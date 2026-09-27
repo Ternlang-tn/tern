@@ -1,0 +1,86 @@
+# Function values and closures: captures are copies made when the closure is created,
+# so closures are plain values (shareable across threads, no cycles, no leaks).
+struct Point:
+    x, y: int
+
+struct Button:
+    label: str
+    on_click: fn(int) str
+
+fn double(x: int) int:
+    return x * 2
+
+fn apply(f: fn(int) int, x: int) int:
+    return f(x)
+
+fn twice(f: fn(int) int) fn(int) int:
+    return fn(x) f(f(x))                  # a closure capturing a closure
+
+fn make_counter_label(prefix: str) fn(int) str:
+    fn label(n: int) str:
+        if n == 1:
+            return f"{prefix}: one"
+        return f"{prefix}: {n}"
+    return label
+
+fn scale(p: mut Point, k: int):
+    p.x *= k
+    p.y *= k
+
+fn main():
+    # named functions as values
+    print(apply(double, 21), apply(twice(double), 3))
+    # capture happens at creation
+    k = 10
+    add = fn(x: int) x + k
+    k = 99
+    print(add(5), k)
+    # heap captures: strings and arrays (a later change doesn't reach the copy)
+    xs = [1, 2, 3]
+    total = fn() len(xs)
+    xs.push(4)
+    xs[0] = 100
+    print(total(), xs)
+    # closures in structs, arrays, and maps
+    who = "tern"
+    b = Button("go", fn(n) f"{who} clicked {n} times")
+    print(b.label, b.on_click(3))
+    ops: {str: fn(int, int) int} = {"add": fn(a, b) a + b, "mul": fn(a, b) a * b}
+    for name, op in ops:
+        print(name, op(6, 7))
+    fs: [fn(int) int] = [double, add, fn(x) x * x]
+    out: [int] = []
+    for f in fs:
+        out.push(f(7))
+    print(out, fs[2](5))
+    # nested named functions (recursion, captures)
+    base = 3
+    fn power(n: int) int:
+        if n == 0:
+            return 1
+        return base * power(n - 1)
+    print(power(4), make_counter_label("items")(1), make_counter_label("items")(5))
+    # `mut` and `take` parameters
+    grow: fn(mut Point) = fn(p) scale(&p, 3)
+    p = Point(1, 2)
+    grow(&p)
+    print(p)
+    keep: fn(take [str]) int = fn(words) len(words)
+    ws = ["a", "b"]
+    print(keep(ws))
+    # copying and reassigning (the old closure is released)
+    g = copy(add)
+    add = fn(x: int) x - 1
+    print(g(1), add(1))
+    # closures are values: shared by parallel tasks
+    sq = fn(x: int) x * x
+    r1 = 0
+    r2 = 0
+    parallel:
+        r1 = sq(12)
+        r2 = sq(13)
+    ys = [0] * 8
+    parallel for i in 0..8:
+        ys[i] = sq(i) + k
+    print(r1, r2, ys)
+    print(sq)

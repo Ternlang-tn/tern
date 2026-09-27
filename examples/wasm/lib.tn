@@ -1,0 +1,52 @@
+# A Tern library for JavaScript. Build it with
+#   python3 ../../ternc.py build --lib --target wasm lib.tn -o lib.wasm
+# which writes lib.wasm, lib.mjs (the loader) and lib.d.ts (types). Then:
+#   node demo.mjs                           (Node)
+#   python3 -m http.server, open index.html (browser)
+
+fn sieve(n: int) [bool]:
+    composite = [false] * (n + 1)
+    i = 2
+    while i * i <= n:
+        if not composite[i]:
+            j = i * i
+            while j <= n:
+                composite[j] = true
+                j += i
+        i += 1
+    return composite
+
+export fn count_primes(n: int) int:
+    c = sieve(n)
+    count = 0
+    for k in 2..n + 1:
+        if not c[k]:
+            count += 1
+    return count
+
+export fn primes_json(n: int) str:
+    c = sieve(n)
+    out: [str] = []
+    for k in 2..n + 1:
+        if not c[k]:
+            out.push(str(k))
+    return "[" + ", ".join(out) + "]"
+
+export fn greet(name: str) str:
+    return f"Hello, {name}! ({len(name)} bytes of UTF-8)"
+
+export fn word_count(text: str) int:
+    n = 0
+    for w in text.split(" "):
+        if w.trim() != "":
+            n += 1
+    return n
+
+export fn mean(a: float, b: float) float:
+    return (a + b) / 2.0
+
+export fn is_even(n: int) bool:
+    return n % 2 == 0
+
+export fn char_at(s: str, i: int) str:
+    return s[i]                  # out of range: a TernError in JavaScript

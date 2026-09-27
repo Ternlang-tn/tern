@@ -1,0 +1,9 @@
+fn main():
+    xs = []
+    for i in 0..3:
+        xs.push(i * i)
+    m = {}
+    m["a"] = [1]
+    words = []
+    words.push("hi")
+    print(xs, m, words, len(xs))

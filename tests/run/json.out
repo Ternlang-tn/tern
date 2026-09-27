@@ -1,0 +1,8 @@
+{"id":1,"name":"Ada \"the first\"\n","score":99.5,"admin":true,"tags":["x","é"],"home":{"city":"London","zip":"N1"},"meta":{"logins":3}}
+true true ["x", "é"] London {"logins": 3} 99.5
+true User{id: 7, name: "Bo", score: 1.0, admin: false, tags: ["a", "b"], home: Address{city: "Rome", zip: "75"}, meta: {}}
+false 7 Bo
+true [1, 2, 3, -4] [1,2,3,-4]
+true {1: [true, false], 22: []} {"1":[true,false],"22":[]}
+"tab\there é" 3.25 [{"city":"London","zip":"N1"}]
+true é😀 ok

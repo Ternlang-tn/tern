@@ -1,0 +1,43 @@
+# Values: assignment copies. No pointers, no lifetimes, no garbage collector.
+
+struct Point:
+    x, y: int
+
+struct Shape:
+    name: str
+    points: [Point]
+
+fn scale(p: mut Point, k: int):      # `mut`: the only way to change the caller's value
+    p.x *= k
+    p.y *= k
+
+fn size(p: Point) int:           # parameters are read-only by default
+    return abs(p.x) + abs(p.y)
+
+fn count(s: take Shape) int:     # `take`: ownership moves in, nothing is copied
+    return len(s.points)
+
+fn main():
+    a = Point(3, -4)
+    b = a                  # a copy
+    scale(&b, 10)          # `&` shows the change at the call site
+    print("a =", a, "b =", b, "size(b) =", size(b))
+
+    big = [1, 2, 3, 4, 5, 6, 7, 8]
+    snapshot = big         # instant: storage is shared until someone writes
+    big.push(9)            # first write while shared makes one copy
+    big.push(10)           # already unique: no copy
+    print("snapshot:", snapshot)
+    print("big:     ", big)
+
+    s = Shape(name="tri", points=[a, b, Point(x=0, y=0)])
+    s.points[2].x = 7      # nested update, still no pointers
+    t = s
+    s.points[0].y = 99     # t is unaffected
+    print(t)
+    print(s)
+
+    total = 0
+    for p in s.points:
+        total += size(p)
+    print("total size:", total, "points:", count(s))

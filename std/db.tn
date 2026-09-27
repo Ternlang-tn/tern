@@ -1,0 +1,21 @@
+# db: SQLite databases (the system SQLite; linked only when you import db).
+#
+#   d = db.open("app.db")
+#   d.exec("CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, title TEXT)", [])
+#   id = d.exec("INSERT INTO todos (title) VALUES (?)", [title])     # returns the new row id
+#   rows = d.query("SELECT id, title FROM todos WHERE id = ?", [str(id)])   # [{str: str}]
+#
+# Parameters are passed as strings and bound safely (no SQL injection); SQLite converts
+# them by column type. A Db can be shared read-only by every server thread: each thread
+# gets its own connection and prepared-statement cache, so queries run in parallel. SQL errors
+# are runtime errors (inside a web request they become a 500).
+
+struct Db:
+    handle: int
+
+# Typed queries read rows straight into your structs (columns matched to fields by name;
+# fields may be int, float, bool, or str). Returns the number of rows.
+#   worlds: [World] = []
+#   n = d.query_into("SELECT id, randomNumber FROM world", [], &worlds)
+#   w = World(0, 0)
+#   found = d.query_into("SELECT id, randomNumber FROM world WHERE id = ?", [str(id)], &w) > 0

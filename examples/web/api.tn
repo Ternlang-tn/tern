@@ -1,0 +1,47 @@
+# A small JSON API. The app data is shared read-only by every server thread,
+# so requests run fully in parallel with no locks.
+
+import http
+
+struct User:
+    id: int
+    name: str
+    email: str
+    tags: [str]
+
+struct App:
+    users: {int: User}
+    greeting: str
+
+fn user_json(u: User) str:
+    tags = []
+    for t in u.tags:
+        tags.push(json_quote(t))
+    return f"{{\"id\": {u.id}, \"name\": {json_quote(u.name)}, \"email\": {json_quote(u.email)}, \"tags\": [{", ".join(tags)}]}}"
+
+fn handle(req: http.Request, app: App) http.Response:
+    if req.path == "/":
+        return http.html("<h1>Tern API</h1><p>Try <a href=\"/users\">/users</a> or /users/2</p>")
+    if req.path == "/hello":
+        name = http.query_param(req, "name")
+        if name == "":
+            name = "world"
+        return http.text(f"{app.greeting}, {name}!")
+    if req.path == "/users":
+        items = []
+        for id, u in app.users:
+            items.push(user_json(u))
+        return http.json(f"[{", ".join(items)}]")
+    if req.path.starts_with("/users/"):
+        id = req.path[len("/users/")..].to_int(-1)
+        if id in app.users:
+            return http.json(user_json(app.users[id]))
+        return http.status(404, f"no user {id}")
+    return http.not_found()
+
+fn main():
+    users: {int: User} = {}
+    users[1] = User(1, "Ada Lovelace", "ada@example.com", ["admin", "math"])
+    users[2] = User(2, "Grace Hopper", "grace@example.com", ["compilers"])
+    users[3] = User(3, "Linus", "linus@example.com", [])
+    http.serve(8080, handle, App(users, "Hello"))

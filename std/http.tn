@@ -1,0 +1,71 @@
+# http: web servers.
+#
+#   import http
+#   fn handle(req: http.Request) http.Response:
+#       return http.text("hi")
+#   fn main():
+#       http.serve(8080, handle)            # or serve(8080, handle, app) / (…, &app)
+#
+# `serve` is built into the compiler (it generates the glue for your handler).
+
+struct Request:
+    method: str                 # "GET", "POST", ...
+    path: str                   # "/users/42"
+    query: str                  # "page=2&sort=name" (raw; see query_param)
+    headers: {str: str}         # names as sent by the client
+    body: str
+
+struct Response:
+    status: int
+    content_type: str
+    body: str
+    headers: {str: str}
+
+fn text(body: str) Response:
+    return Response(200, "text/plain; charset=utf-8", body, {})
+
+fn html(body: str) Response:
+    return Response(200, "text/html; charset=utf-8", body, {})
+
+fn json(body: str) Response:
+    return Response(200, "application/json", body, {})
+
+fn status(code: int, body: str) Response:
+    return Response(code, "text/plain; charset=utf-8", body, {})
+
+fn not_found() Response:
+    return Response(404, "text/plain; charset=utf-8", "not found", {})
+
+fn query_param(req: Request, name: str) str:
+    for pair in req.query.split("&"):
+        i = pair.find("=")
+        if i < 0:
+            continue
+        if url_decode(pair[..i]) == name:
+            return url_decode(pair[i + 1..])
+    return ""
+
+fn header(req: Request, name: str) str:
+    want = name.lower()
+    for k, v in req.headers:
+        if k.lower() == want:
+            return v
+    return ""
+
+fn redirect(to: str) Response:
+    return Response(302, "text/plain; charset=utf-8", "", {"Location": to})
+
+# match("/users/42", "/users/{id}", &params) true, params == {"id": "42"}
+fn match(path: str, pattern: str, params: mut {str: str}) bool:
+    a = path.split("/")
+    b = pattern.split("/")
+    if len(a) != len(b):
+        return false
+    found: {str: str} = {}
+    for i in 0..len(b):
+        if b[i].starts_with("{") and b[i].ends_with("}"):
+            found[b[i][1..len(b[i]) - 1]] = url_decode(a[i])
+        elif a[i] != b[i]:
+            return false
+    params = found
+    return true

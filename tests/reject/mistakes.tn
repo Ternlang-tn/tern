@@ -1,0 +1,22 @@
+fn count(xs: take [int]) int:
+    return len(xs)
+
+fn bump(n: int):
+    n += 1                   # refused: parameters are read-only unless `mut`
+
+fn main():
+    xs = [1, 2, 3]
+    print(count(xs))         # xs is handed over, not copied
+    print(len(xs))           # refused: xs is gone
+
+    for i in 0..3:
+        i = 10               # refused: loop variables can't change
+
+    names = [1, 2, 3]
+    for n in names:
+        names.push(n)        # refused: changing a list while looping over it
+
+    item = [1]
+    bag: [[int]] = []
+    for k in 0..3:
+        bag.push(item)       # refused: item is handed over on the first pass

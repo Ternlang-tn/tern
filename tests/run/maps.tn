@@ -1,0 +1,50 @@
+struct Store:
+    users: {int: str}
+    counts: {str: int}
+
+fn count_words(text: str) {str: int}:
+    counts: {str: int} = {}
+    for w in text.split(" "):
+        if w == "":
+            continue
+        counts[w] = counts.get(w, 0) + 1
+    return counts
+
+fn add(s: mut Store, id: int, name: str):
+    s.users[id] = name
+    s.counts[name] = s.counts.get(name, 0) + 1
+
+fn main():
+    ages = {"ada": 36, "bob": 25}
+    ages["cy"] = 41
+    ages["bob"] += 1
+    print(ages, len(ages), "ada" in ages, "zed" in ages, ages.get("zed", -1))
+    for name, age in ages:
+        print(name, age)
+    snapshot = ages
+    ages.remove("ada")
+    print(ages, snapshot, ages.keys(), snapshot.values())
+    wc = count_words("the cat and the hat and the bat")
+    print(wc)
+    for i, w in ["a", "b", "c"]:
+        print(i, w)
+    st = Store({}, {})
+    add(&st, 1, "ada")
+    add(&st, 2, "bob")
+    add(&st, 3, "ada")
+    print(st)
+    big: {int: int} = {}
+    for i in 0..100_000:
+        big[i] = i * 2
+    for i in 0..100_000:
+        if i % 3 == 0:
+            big.remove(i)
+    total = 0
+    for k, v in big:
+        total += v
+    print(len(big), total, big[99_998], 99_999 in big)
+    nested: {str: [int]} = {}
+    nested["xs"] = [1, 2]
+    nested["xs"].push(3)
+    nested["xs"][0] = 10
+    print(nested)

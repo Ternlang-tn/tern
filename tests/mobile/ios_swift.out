@@ -1,0 +1,5 @@
+describe: 8 numbers, total 31, largest 9
+sum_csv: 42
+squares_total(1000): 332833500
+from 4 GCD threads: [3000, 3500, 4000, 4500]
+nth(10) = 0 error: runtime error (line 40): index 10 out of bounds (length 3)

@@ -1,0 +1,5 @@
+describe: 8 numbers, total 31, largest 9
+thread 1,2,3 -> 6000
+thread 4,5,6 -> 15000
+nth(10) = 0, error: runtime error (line 40): index 10 out of bounds (length 3)
+JNI entry point present: yes

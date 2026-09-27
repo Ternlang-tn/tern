@@ -1,0 +1,3 @@
+import models
+fn main():
+    print(models._clean("x"))

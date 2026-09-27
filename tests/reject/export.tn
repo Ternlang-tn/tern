@@ -1,0 +1,21 @@
+# Exported functions are called from C or JS: plain values in, one value out.
+struct P:
+    x: int
+
+export fn ok(a: int, b: float, c: bool, d: str, e: ptr) str:
+    return d
+
+export fn bad_mut(xs: mut [int]):
+    pass
+
+export fn bad_take(s: take str):
+    pass
+
+export fn bad_struct(p: P) int:
+    return p.x
+
+export fn bad_ret() [int]:
+    return [1]
+
+fn main():
+    pass

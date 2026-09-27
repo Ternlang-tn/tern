@@ -1,0 +1,100 @@
+import math
+
+enum Shape:
+    Circle(radius: float)
+    Rect(w: float, h: float)
+    Empty
+
+enum Expr:                          # recursive: Add/Mul hold Exprs (boxed automatically)
+    Num(v: int)
+    Var(name: str)
+    Add(l: Expr, r: Expr)
+    Mul(l: Expr, r: Expr)
+
+enum Color:
+    Red
+    Green
+    Blue
+
+struct Scene:
+    name: str
+    shapes: [Shape]
+
+fn area(s: Shape) float:
+    match s:
+        Circle(r):
+            return math.pi() * r * r
+        Rect(w, h):
+            return w * h
+        Empty:
+            return 0.0
+
+fn eval(e: Expr, env: {str: int}) int:
+    match e:
+        Num(v):
+            return v
+        Var(name):
+            return env.get(name, 0)
+        Add(l, r):
+            return eval(l, env) + eval(r, env)
+        Mul(l, r):
+            return eval(l, env) * eval(r, env)
+
+fn show(e: Expr) str:
+    match e:
+        Num(v):
+            return str(v)
+        Var(name):
+            return name
+        Add(l, r):
+            return f"({show(l)} + {show(r)})"
+        Mul(l, r):
+            return f"{show(l)} * {show(r)}"
+
+fn status_text(code: int) str:
+    match code:
+        200:
+            return "ok"
+        404:
+            return "not found"
+        _:
+            return "other"
+
+fn method_kind(m: str) str:
+    match m:
+        "GET":
+            return "read"
+        "POST":
+            return "write"
+        _:
+            return "?"
+
+fn main():
+    shapes = [Shape.Circle(1.0), Shape.Rect(w=2.0, h=3.0), Shape.Empty]
+    total = 0.0
+    for s in shapes:
+        total += area(s)
+    print(math.round(total * 1000.0) / 1000.0, shapes)
+    scene = Scene("demo", shapes)
+    copy_ = scene
+    scene.shapes[0] = Shape.Rect(1.0, 1.0)
+    print(copy_.shapes[0], scene.shapes[0])
+
+    e = Expr.Add(Expr.Num(2), Expr.Mul(Expr.Var("x"), Expr.Num(10)))
+    print(show(e), "=", eval(e, {"x": 4}))
+    deep = Expr.Num(0)
+    for i in 1..2000:
+        deep = Expr.Add(deep, Expr.Num(i))
+    print(eval(deep, {}))
+
+    c = Color.Green
+    print(c == Color.Green, c != Color.Blue, c)
+    print(status_text(404), status_text(500), method_kind("POST"), method_kind("PUT"))
+    n = 0
+    for s in shapes:
+        match s:
+            Empty:
+                break
+            _:
+                n += 1
+    print(n)

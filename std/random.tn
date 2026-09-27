@@ -1,0 +1,4 @@
+# random: fast pseudo-random numbers (xoshiro256**, one generator per thread).
+#   random.int(lo, hi) int      (lo..hi inclusive)
+#   random.float() float        (0.0 <= x < 1.0)
+# Not for cryptography.

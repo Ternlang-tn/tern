@@ -1,0 +1,24 @@
+import db
+import json
+
+struct Todo:
+    id: int
+    title: str
+    done: bool
+    score: float
+
+fn main():
+    d = db.open(":memory:")
+    d.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, title TEXT, done INTEGER, score REAL, extra TEXT)", [])
+    for i in 1..6:
+        d.exec("INSERT INTO t (title, done, score, extra) VALUES (?, ?, ?, ?)", [f"task {i}", str(i % 2), str(i) + ".5", "x"])
+    d.exec("INSERT INTO t (title, done, score) VALUES (?, 0, 0)", ["007"])
+    all: [Todo] = []
+    n = d.query_into("SELECT * FROM t ORDER BY id", [], &all)
+    print(n, json.encode(all[0]), all[5].title)
+    one = Todo(0, "old", false, 0.0)
+    found = d.query_into("SELECT id, title FROM t WHERE id = ?", ["3"], &one)
+    print(found, one)
+    missing = d.query_into("SELECT id, title FROM t WHERE id = ?", ["99"], &one)
+    print(missing, one.title)
+    print(len(d.query("SELECT * FROM t WHERE title = ?", ["007"])))

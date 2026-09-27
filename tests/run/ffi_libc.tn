@@ -1,0 +1,23 @@
+# Calling C: libm and libc through their headers, and a function declared without one.
+extern "math.h":
+    fn cbrt(x: float) float
+    fn hypot(a: float, b: float) float
+    fn c_floor(x: float) float = "floor"      # a Tern name for a C function
+
+extern "stdlib.h":
+    fn getenv(name: str) str                  # NULL comes back as ""
+    fn atoi(s: str) int                       # the header's `int` result widens to int
+
+extern "string.h":
+    fn strlen(s: str) int
+
+extern:                                       # no header: ternc declares it, so the C types
+    fn llabs(n: int) int                      # must be exactly int64_t / double / bool / char* / void*
+    fn pow(x: float, y: float) float
+
+fn main():
+    print(cbrt(27.0), hypot(3.0, 4.0), c_floor(2.7), pow(2.0, 10.0))
+    print(strlen("hello"), strlen(""), llabs(-42), atoi("123abc"))
+    print(getenv("TERN_SURELY_UNSET_VAR") == "", len(getenv("TERN_SURELY_UNSET_VAR")))
+    p = null
+    print(p, p.is_null(), p == null)

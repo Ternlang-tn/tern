@@ -1,0 +1,25 @@
+# Runtime errors in a handler answer 500; the server keeps running.
+
+import http
+
+fn handle(req: http.Request, app: mut {str: int}) http.Response:
+    if req.path == "/count":
+        app["hits"] = app.get("hits", 0) + 1
+        return http.text(str(app["hits"]))
+    if req.path == "/missing":
+        return http.text(str(app["no such key"]))      # runtime error: missing key
+    if req.path == "/oob":
+        xs = [1, 2, 3]
+        return http.text(str(xs[10]))                  # runtime error: index out of bounds
+    if req.path == "/div":
+        return http.text(str(10 / (len(req.query) - len(req.query))))   # division by zero
+    if req.path == "/tasks":
+        out = [0] * 1000
+        parallel for i in 0..1000:
+            out[i] = 100 / (500 - i)              # one iteration divides by zero
+        return http.text(str(out[0]))
+    return http.not_found()
+
+fn main():
+    app = {"hits": 0}
+    http.serve(8082, handle, &app)

@@ -1,0 +1,17 @@
+# Fork-join recursion: ~120k nested parallel blocks.
+
+fn fib(n: int) int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn pfib(n: int) int:
+    if n < 20:
+        return fib(n)
+    parallel:
+        a = pfib(n - 1)
+        b = pfib(n - 2)
+    return a + b
+
+fn main():
+    print(pfib(44))

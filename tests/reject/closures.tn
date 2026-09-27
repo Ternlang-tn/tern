@@ -1,0 +1,36 @@
+# What closures may not do: they hold copies, so they can't change the variables they
+# capture; and the usual rules (aliasing, moves, races, types) still apply.
+struct App:
+    count: int
+    on_event: fn(mut App)
+
+fn tick(a: mut App):
+    a.count += 1
+
+fn main():
+    total = 0
+    fn inc():
+        total = total + 1
+    f = fn(x) x + 1
+    g: fn(int) int = fn(x) x + 1
+    h: fn(int) int = fn(a, b) a + b
+    s: fn(int) int = fn(x) "no"
+    print(g == g)
+    print(f"{g}")
+    words = ["a"]
+    give: fn(take [str]) int = fn(w) len(w)
+    print(give(words), len(words))
+    app = App(0, fn(a) tick(&a))
+    app.on_event(&app)
+    n = 5
+    n(3)
+    parallel:
+        total = 1
+        print(g(total))
+    m: {fn(int) int: int} = {}
+    moved = ["x"]
+    print(give(moved))
+    late = fn() len(moved)
+    parallel:
+        total = 2
+        seen = fn() total

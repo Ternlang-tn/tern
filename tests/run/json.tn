@@ -1,0 +1,34 @@
+import json
+
+struct Address:
+    city: str
+    zip: str
+
+struct User:
+    id: int
+    name: str
+    score: float
+    admin: bool
+    tags: [str]
+    home: Address
+    meta: {str: int}
+
+fn main():
+    u = User(1, "Ada \"the first\"\n", 99.5, true, ["x", "é"], Address("London", "N1"), {"logins": 3})
+    text = json.encode(u)
+    print(text)
+    v = User(0, "", 0.0, false, [], Address("", ""), {})
+    ok = json.decode(text, &v)
+    print(ok, v.name == u.name, v.tags, v.home.city, v.meta, v.score)
+    w = User(7, "keep", 1.0, false, ["old"], Address("Paris", "75"), {})
+    ok2 = json.decode("{\"name\": \"Bo\", \"extra\": [1, {\"a\": null}], \"tags\": [\"a\",\"b\"], \"home\": {\"city\": \"Rome\"}, \"score\": null}", &w)
+    print(ok2, w)
+    bad = json.decode("{\"id\": \"not a number\"}", &w)
+    print(bad, w.id, w.name)
+    xs: [int] = []
+    print(json.decode("[1, 2, 3.0, -4]", &xs), xs, json.encode(xs))
+    m: {int: [bool]} = {}
+    print(json.decode("{\"1\": [true, false], \"22\": []}", &m), m, json.encode(m))
+    print(json.encode("tab\there é"), json.encode(3.25), json.encode([u.home]))
+    s = ""
+    print(json.decode("\"\\u00e9\\ud83d\\ude00 ok\"", &s), s)

@@ -1,0 +1,20 @@
+fn main():
+    for round in 0..3:
+        a = [0] * 300_000
+        b = [7] * 300_000
+        c = [false] * 300_000
+        d = [0.0] * 1000
+        e: [[int]] = []
+        g = [e] * 100_000
+        s = 0
+        for x in a:
+            s += x
+        for x in b:
+            s += x
+        for i in 0..len(a):
+            a[i] = i
+        n = 0
+        for f in c:
+            if f:
+                n += 1
+        print(s, n, len(g), len(g[5]), d[999], a[299_999])

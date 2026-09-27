@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tern in the browser</title>
+<style>
+  :root { --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a66; --line: #e3e0d8; --accent: #2f6f5e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ecebe6; --muted: #9a9892; --line: #2c2b28; --accent: #7cc4ad; } }
+  body { background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 32px 16px; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 24px; }
+  section { border-top: 1px solid var(--line); padding: 16px 0; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); width: 12rem; max-width: 100%; }
+  output { display: block; margin-top: 8px; font-family: ui-monospace, monospace; color: var(--accent); overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tern, compiled to WebAssembly</h1>
+  <p class="sub">Every result below is computed by <code>lib.tn</code> running in this page (<span id="size"></span>).</p>
+  <section>
+    <label for="n">Count primes up to</label>
+    <input id="n" type="number" value="1000000" min="2" max="50000000">
+    <output id="primes">…</output>
+  </section>
+  <section>
+    <label for="name">Greet</label>
+    <input id="name" value="wörld">
+    <output id="greet">…</output>
+  </section>
+  <section>
+    <label for="idx">Character of "abc" at index (try 10)</label>
+    <input id="idx" type="number" value="1">
+    <output id="char">…</output>
+  </section>
+</main>
+<script type="module">
+  import { load, TernError } from './lib.mjs';
+  const lib = await load();
+  const $ = (id) => document.getElementById(id);
+  const bytes = (await (await fetch('./lib.wasm')).arrayBuffer()).byteLength;
+  $('size').textContent = `${(bytes / 1024).toFixed(0)} KB of wasm`;
+  const primes = () => {
+    const t = performance.now();
+    const c = lib.count_primes(Number($('n').value) || 2);
+    $('primes').textContent = `${c.toLocaleString()} primes (${(performance.now() - t).toFixed(1)} ms)`;
+  };
+  const greet = () => { $('greet').textContent = lib.greet($('name').value); };
+  const char = () => {
+    try { $('char').textContent = JSON.stringify(lib.char_at('abc', Number($('idx').value) || 0)); }
+    catch (e) { $('char').textContent = (e instanceof TernError ? 'TernError: ' : '') + e.message; }
+  };
+  $('n').addEventListener('input', primes); $('name').addEventListener('input', greet); $('idx').addEventListener('input', char);
+  primes(); greet(); char();
+</script>
+</body>
+</html>

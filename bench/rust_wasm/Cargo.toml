@@ -1,0 +1,31 @@
+# The Rust benchmarks built for WebAssembly (wasm32-wasip1): same sources as ../rust,
+# without mimalloc (a C library). rayon runs on the calling thread when wasm has no threads.
+[package]
+name = "bench_wasm"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rayon = "1.10"
+
+[[bin]]
+name = "fib"
+path = "../rust/src/bin/fib.rs"
+[[bin]]
+name = "nbody"
+path = "../rust/src/bin/nbody.rs"
+[[bin]]
+name = "sieve"
+path = "../rust/src/bin/sieve.rs"
+[[bin]]
+name = "tasks"
+path = "../rust/src/bin/tasks.rs"
+[[bin]]
+name = "trees"
+path = "../rust/src/bin/trees.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

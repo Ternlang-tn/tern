@@ -1,0 +1,19 @@
+# Values that have no C form, and the usual safety rules, at the C boundary.
+struct P:
+    x: int
+
+extern "geom.h":
+    fn takes_struct(p: P) int
+    fn takes_bools(xs: [bool]) int
+    fn takes_owned(s: take str)
+    fn gives_array() [int]
+    fn fill2(a: mut [float], b: mut [float])
+    fn out_str(s: mut str)
+
+fn main():
+    xs = [1.0, 2.0]
+    fill2(&xs, &xs)
+    p = null
+    q = p + 1
+    if p < null:
+        pass

@@ -1,0 +1,6 @@
+5: error: can't modify parameter `n`: parameters are read-only unless declared `mut`
+10: error: `xs` was handed to a `take` parameter earlier and is gone (pass `copy(xs)` to keep it)
+13: error: can't modify loop variable `i`
+17: error: can't modify `names` while looping over it; loop over indices instead: `for i in 0..len(names):`
+21: error: `item` is handed over inside this loop, so the next pass would use it after it's gone (pass `copy(item)`)
+5 error(s); not compiled.

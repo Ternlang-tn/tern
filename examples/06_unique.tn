@@ -1,0 +1,36 @@
+# The optimizer must never change what a program means: shared arrays still copy on write.
+
+fn leak(src: mut [int], dst: mut [int]):
+    dst = src                # src escapes into dst
+
+fn fill(xs: mut [int]):
+    for i in 0..len(xs):
+        xs[i] = i * 10
+
+fn same(xs: [int]) [int]:
+    return xs                # a read-only parameter escaping through the return value
+
+fn main():
+    a = [0] * 3
+    b = [0] * 3
+    leak(&a, &b)             # a and b now share storage
+    a[0] = 42                # must copy: b stays [0, 0, 0]
+    print(a, b)
+
+    c = [1, 2, 3]            # provably never shared: no checks at all
+    fill(&c)
+    print(c)
+
+    d = [7, 8, 9]
+    e = same(d)              # d escapes through the return value
+    d[0] = 0
+    print(d, e)
+
+    evens: [int] = []
+    for i in 0..20:
+        if i % 2 == 1:
+            continue
+        if i > 12:
+            break
+        evens.push(i)
+    print(evens, min(3, 9), max(2.5, 1.0))

@@ -1,0 +1,10 @@
+fn main():
+    xs = [1, 2, 3]
+    last = xs.pop()
+    words = ["a", "b"]
+    w = words.pop()
+    flags = [true, false]
+    f = flags.pop()
+    stack = [[1], [2, 3]]
+    top = stack.pop()
+    print(last, xs, w, words, f, flags, top, stack, chr(65) + chr(10) == "A\n", len(chr(0)))

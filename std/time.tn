@@ -1,0 +1,2 @@
+# time: clocks and sleeping.
+#   time.now() float (seconds since 1970)    time.now_ms() int    time.sleep(ms)

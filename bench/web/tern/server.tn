@@ -1,0 +1,33 @@
+# Benchmark server: the same three routes in Tern, Go, and Rust.
+
+import http
+
+struct User:
+    id: int
+    name: str
+    email: str
+    tags: [str]
+
+fn user_json(u: User) str:
+    tags = []
+    for t in u.tags:
+        tags.push(json_quote(t))
+    return f"{{\"id\":{u.id},\"name\":{json_quote(u.name)},\"email\":{json_quote(u.email)},\"tags\":[{",".join(tags)}]}}"
+
+fn handle(req: http.Request, users: {int: User}) http.Response:
+    if req.path == "/plaintext":
+        return http.text("Hello, World!")
+    if req.path == "/json":
+        return http.json(f"{{\"message\":{json_quote("Hello, World!")}}}")
+    if req.path.starts_with("/users/"):
+        id = req.path[7..].to_int(-1)
+        if id in users:
+            return http.json(user_json(users[id]))
+        return http.not_found()
+    return http.not_found()
+
+fn main():
+    users = {}
+    for i in 0..1000:
+        users[i] = User(i, f"user {i}", f"user{i}@example.com", ["member", f"group{i % 10}"])
+    http.serve(8090, handle, users)

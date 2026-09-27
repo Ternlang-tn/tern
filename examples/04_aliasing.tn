@@ -1,0 +1,15 @@
+struct Account:
+    balance: int
+
+fn transfer(src: mut Account, dst: mut Account, amount: int):
+    src.balance -= amount
+    dst.balance += amount
+
+fn main():
+    a = Account(100)
+    b = Account(50)
+    transfer(&a, &b, 30)               # fine: two different accounts
+    transfer(&a, &a, 30)               # refused: both parameters would be the same account
+    pair = [a, b]
+    transfer(&pair[0], &pair[1], 10)   # refused (conservatively): can't prove the indices differ
+    print(a, b, pair)

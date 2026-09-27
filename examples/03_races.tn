@@ -1,0 +1,19 @@
+# Each of these is a data race in Go. Tern refuses to compile them.
+
+fn main():
+    hits = 0
+    parallel:
+        hits += 1
+        hits += 1
+
+    config = [1, 2, 3]
+    parallel:
+        config.push(4)
+        print(len(config))
+
+    total = 0
+    out = [0] * 100
+    parallel for i in 0..100:
+        total += i             # every iteration writes `total`
+        out[i] = out[i + 1]    # reads a neighbour another iteration is writing
+    print(hits, config, total, out)

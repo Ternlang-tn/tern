@@ -1,0 +1,3 @@
+12: error: `transfer` would see the same value twice: `&a` can be changed, but `a` is also passed (argument 2)
+14: error: `transfer` would see the same value twice: `&pair[..]` can be changed, but `pair[..]` is also passed (argument 2)
+2 error(s); not compiled.

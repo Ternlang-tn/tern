@@ -1,0 +1,14 @@
+# Tern calling C: 200M calls of a small C function, plus 5M calls passing a string.
+extern "cside.h" source "cside.c":
+    fn mix(acc: int, i: int) int
+    fn len_of(s: str) int
+
+fn main():
+    acc = 0
+    for i in 0..200_000_000:
+        acc = mix(acc, i)
+    s = "hello from tern"
+    n = 0
+    for i in 0..5_000_000:
+        n += len_of(s)
+    print(acc, n)

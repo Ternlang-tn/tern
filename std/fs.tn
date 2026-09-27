@@ -1,0 +1,5 @@
+# fs: files and directories.
+#   fs.read(path) str        ("" if it can't be read; check fs.exists first)
+#   fs.write(path, text) bool    fs.append(path, text) bool
+#   fs.exists(path) bool     fs.remove(path) bool
+#   fs.list(dir) [str]       fs.mkdir(path) bool

@@ -1,0 +1,28 @@
+struct Tree:
+    kids: [Tree]
+
+fn make(d: int) Tree:
+    if d == 0:
+        return Tree([])
+    return Tree([make(d - 1), make(d - 1)])
+
+fn check(t: Tree) int:
+    n = 1
+    for k in t.kids:
+        n += check(k)
+    return n
+
+fn main():
+    total = 0
+    for round in 0..20:
+        forest = [Tree([])] * 64
+        parallel for i in 0..64:
+            forest[i] = make(12)          # built on worker threads
+        for t in forest:
+            total += check(t)
+        forest = [Tree([])] * 1           # freed on the main thread
+        parallel:
+            a = check(make(14))
+            b = check(make(14))
+        total += a + b
+    print(total)

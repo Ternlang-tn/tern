@@ -1,0 +1,8 @@
+describe: 8 numbers, total 31, largest 9
+squares_total(1000) = 332833500
+thread: sum_csv("1,2,3") x 2000 = 12000
+thread: sum_csv("10,20,30") x 2000 = 120000
+nth(1) = 6, error: none
+nth(10) = 0, error: runtime error (line 40): index 10 out of bounds (length 3)
+still running: sum_csv = 42
+1 leaked

@@ -1,0 +1,82 @@
+struct P:
+    a, b: int
+    tag: [int]
+
+fn main1():
+    xs: [int] = []
+    for i in 0..100_000:
+        xs.push(i)
+    snap = xs
+    xs[5] = -1
+    xs.push(7)
+    s = 0
+    for v in snap:
+        s += v
+    print(len(xs), len(snap), xs[5], snap[5], s)
+
+    grid: [[int]] = []
+    for r in 0..300:
+        row = [0] * r
+        for k in 0..r:
+            row[k] = r * k
+        grid.push(row)
+    g2 = grid
+    grid[299][3] = 5
+    print(grid[299][3], g2[299][3], len(grid[150]))
+
+    ps: [P] = []
+    for i in 0..1000:
+        ps.push(P(i, i * 2, [i, i]))
+    q = ps
+    ps[10].tag.push(99)
+    print(len(ps[10].tag), len(q[10].tag), ps[999].b)
+
+    flags = [false] * 5000
+    for i in 0..10000:
+        flags.push(i % 2 == 0)
+    f2 = flags
+    flags[1] = true
+    c = 0
+    for f in flags:
+        if f:
+            c += 1
+    print(len(flags), c, f2[1])
+
+struct Node:
+    name: str
+    kids: [Node]
+    marks: [bool]
+
+fn grow(n: mut Node, depth: int):
+    if depth == 0:
+        return
+    n.kids.push(Node("k", [], [true]))
+    n.kids.push(Node("k", [], [false, true]))
+    for i in 0..len(n.kids):
+        grow(&n.kids[i], depth - 1)
+    n.marks.push(depth % 2 == 0)
+
+fn count(n: Node) int:
+    t = 1
+    for k in n.kids:
+        t += count(k)
+    return t
+
+fn main2():
+    root = Node("root", [], [])
+    grow(&root, 10)
+    snapshot = root
+    root.kids[0].kids[1].name = "changed"
+    root.kids[1] = Node("replaced", [], [])
+    print(count(root), count(snapshot), root.kids[0].kids[1].name, snapshot.kids[0].kids[1].name)
+    print(len(root.marks), root.marks[0], snapshot.kids[1].marks)
+    grid = [[0] * 3] * 4
+    grid[2][1] = 9
+    rows: [[int]] = []
+    rows.push([1, 2])
+    rows[0].push(3)
+    print(grid, rows)
+
+fn main():
+    main1()
+    main2()

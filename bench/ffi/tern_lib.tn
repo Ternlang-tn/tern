@@ -1,0 +1,10 @@
+# The library side of the export benchmark (host.c calls these).
+export fn step(acc: int, i: int) int:
+    return acc * 31 + i + 7
+
+export fn count_char(s: str, c: str) int:
+    n = 0
+    for ch in s:
+        if ch == c:
+            n += 1
+    return n

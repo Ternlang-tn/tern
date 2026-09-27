@@ -1,0 +1,47 @@
+# A todo API with shared, changing state. The handler takes `app: mut App`, so the
+# server runs these requests one at a time: no data races, no locks to write.
+
+import http
+
+struct Todo:
+    id: int
+    title: str
+    done: bool
+
+struct App:
+    todos: {int: Todo}
+    next_id: int
+
+fn todo_json(t: Todo) str:
+    return f"{{\"id\": {t.id}, \"title\": {json_quote(t.title)}, \"done\": {t.done}}}"
+
+fn handle(req: http.Request, app: mut App) http.Response:
+    if req.path == "/todos" and req.method == "GET":
+        items = []
+        for id, t in app.todos:
+            items.push(todo_json(t))
+        return http.json(f"[{", ".join(items)}]")
+    if req.path == "/todos" and req.method == "POST":
+        title = req.body.trim()
+        if title == "":
+            return http.status(400, "empty title")
+        id = app.next_id
+        app.next_id += 1
+        app.todos[id] = Todo(id, title, false)
+        return http.Response(201, "application/json", todo_json(app.todos[id]), {"Location": f"/todos/{id}"})
+    if req.path.starts_with("/todos/"):
+        id = req.path[len("/todos/")..].to_int(-1)
+        if not (id in app.todos):
+            return http.status(404, f"no todo {id}")
+        if req.method == "PUT":
+            app.todos[id].done = true
+            return http.json(todo_json(app.todos[id]))
+        if req.method == "DELETE":
+            app.todos.remove(id)
+            return http.status(204, "")
+        return http.json(todo_json(app.todos[id]))
+    return http.not_found()
+
+fn main():
+    app = App({}, 1)
+    http.serve(8081, handle, &app)

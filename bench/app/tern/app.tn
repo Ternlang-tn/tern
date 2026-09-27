@@ -1,0 +1,33 @@
+# TechEmpower-style app: JSON serialization, one random DB row, N random DB rows.
+import http
+import json
+import db
+import random
+
+struct Message:
+    message: str
+
+struct World:
+    id: int
+    randomNumber: int
+
+fn fetch(d: db.Db, id: int) World:
+    w = World(0, 0)
+    d.query_into("SELECT id, randomNumber FROM world WHERE id = ?", [str(id)], &w)
+    return w
+
+fn handle(req: http.Request, d: db.Db) http.Response:
+    if req.path == "/json":
+        return http.json(json.encode(Message("Hello, World!")))
+    if req.path == "/db":
+        return http.json(json.encode(fetch(d, random.int(1, 10000))))
+    if req.path == "/queries":
+        n = max(1, min(500, http.query_param(req, "n").to_int(1)))
+        worlds = []
+        for i in 0..n:
+            worlds.push(fetch(d, random.int(1, 10000)))
+        return http.json(json.encode(worlds))
+    return http.not_found()
+
+fn main():
+    http.serve(8093, handle, db.open("world.db"))

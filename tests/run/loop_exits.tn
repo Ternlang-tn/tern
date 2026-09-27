@@ -1,0 +1,27 @@
+# Leaving a loop over a temporary early (return / break / continue) must not leak it.
+
+fn first_long(text: str) str:
+    for w in text.split(" "):
+        if len(w) > 3:
+            return w.upper()
+    return ""
+
+fn count_until(text: str, stop: str) int:
+    n = 0
+    for w in text.split(","):
+        if w == stop:
+            break
+        if w == "":
+            continue
+        n += 1
+    return n
+
+fn main():
+    total = 0
+    for i in 0..1000:
+        total += len(first_long("a bb ccc dddd eeeee"))
+        total += count_until("x,,y,z,stop,q", "stop")
+    for k, v in {"a": 1, "b": 2}:
+        if v == 2:
+            break
+    print(total)

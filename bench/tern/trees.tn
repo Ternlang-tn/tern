@@ -1,0 +1,39 @@
+# Benchmarks-game binary-trees: allocate and free millions of small tree nodes.
+# The classic garbage-collector stress test.
+
+struct Tree:
+    kids: [Tree]          # empty for a leaf, two children otherwise
+
+fn make(depth: int) Tree:
+    if depth == 0:
+        return Tree([])
+    return Tree([make(depth - 1), make(depth - 1)])
+
+fn check(t: Tree) int:
+    total = 1
+    for kid in t.kids:
+        total += check(kid)
+    return total
+
+fn pow2(k: int) int:
+    r = 1
+    for i in 0..k:
+        r *= 2
+    return r
+
+fn main():
+    n = 21
+    print("stretch tree of depth", n + 1, "check:", check(make(n + 1)))
+    long_lived = make(n)
+    count = (n - 4) / 2 + 1
+    results = [0] * count
+    parallel for k in 0..count:
+        depth = 4 + 2 * k
+        total = 0
+        for i in 0..pow2(n - depth + 4):
+            total += check(make(depth))
+        results[k] = total
+    for k in 0..count:
+        depth = 4 + 2 * k
+        print(pow2(n - depth + 4), "trees of depth", depth, "check:", results[k])
+    print("long lived tree of depth", n, "check:", check(long_lived))

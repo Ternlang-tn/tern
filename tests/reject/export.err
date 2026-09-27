@@ -1,0 +1,5 @@
+8: error: exported `bad_mut` can't take `mut` or `take` parameters (C passes plain values)
+11: error: exported `bad_take` can't take `mut` or `take` parameters (C passes plain values)
+14: error: `P` can't cross the C boundary (exported functions take int, float, bool, str, or ptr)
+17: error: exported `bad_ret` returns [int], which can't cross the C boundary (return int, float, bool, str, or ptr)
+4 error(s); not compiled.

@@ -1,0 +1,25 @@
+# Passing a borrowed value (loop variable, read-only parameter, match binding) to a
+# `take` parameter copies it; only variables that own their value are moved.
+
+enum Box:
+    Full(items: [int])
+    Empty
+
+fn keep(xs: [int], all: mut [[int]]):
+    all.push(xs)
+
+fn main():
+    rows = [[1, 2], [3], [4, 5, 6]]
+    out: [[int]] = []
+    for r in rows:
+        out.push(r)
+    keep(rows[0], &out)
+    for b in [Box.Full([7, 8]), Box.Empty]:
+        match b:
+            Full(items):
+                out.push(items)
+            Empty:
+                pass
+    mine = [9]
+    out.push(mine)                   # a local that owns its value: moved
+    print(rows, out, len(out))

@@ -1,0 +1,35 @@
+enum Shape:
+    Circle(radius: float)
+    Rect(w: float, h: float)
+    Empty
+
+fn area(s: Shape) float:
+    match s:                         # refused: doesn't handle Empty
+        Circle(r):
+            return r
+        Rect(w, h):
+            return w * h
+    return 0.0
+
+fn bad(s: Shape):
+    match s:
+        Triangle(a):                 # refused: no such variant
+            pass
+        Rect(w):                     # refused: Rect has two values
+            pass
+        _:
+            pass
+    x = s.radius                     # refused: enums have no fields; use match
+    print(s == Shape.Empty)          # refused: variants carry values
+    t = Shape.Rect(1.0)              # refused: missing h
+    u = Shape.Square(2.0)            # refused: no such variant
+
+fn changes(s: mut Shape):
+    match s:
+        Circle(r):
+            s = Shape.Empty          # refused: can't change what's being matched
+        _:
+            pass
+
+fn main():
+    pass

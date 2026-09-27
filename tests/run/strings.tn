@@ -1,0 +1,26 @@
+struct User:
+    name: str
+    tags: [str]
+
+fn greet(u: User) str:
+    return f"Hello, {u.name}! You have {len(u.tags)} tags: {", ".join(u.tags)}"
+
+fn main():
+    s = "hello"
+    t = s + " world"
+    print(t, len(t), t[0], t[6..], t[..5], t[1..4])
+    print(t.find("world"), "wor" in t, t.starts_with("he"), t.ends_with("x"))
+    print("  padded\t".trim(), "MiXeD".upper(), "MiXeD".lower(), "a-b-c".replace("-", "+"))
+    parts = "GET /users/42 HTTP/1.1".split(" ")
+    print(parts, len(parts), parts[1].split("/"))
+    id = parts[1].split("/")[2].to_int(-1)
+    print(id + 1, "abc".to_int(-1), "3.5".to_float(0.0) * 2.0)
+    u = User("ada", ["admin", "dev"])
+    print(greet(u))
+    v = u
+    v.name = "bob"
+    print(u.name, v.name, u)
+    out = ""
+    for i in 0..5:
+        out += str(i) + ","
+    print(out, "x" * 0 == "" )

@@ -1,0 +1,25 @@
+# `parallel:` runs each line as its own task and waits for all of them.
+# Tasks can read anything; a variable written by one task can't be touched by another.
+
+fn sum(xs: [int], lo: int, hi: int) int:
+    total = 0
+    for i in lo..hi:
+        total += xs[i]
+    return total
+
+fn main():
+    data: [int] = []
+    for i in 0..1000:
+        data.push(i * i)
+    half = len(data) / 2
+
+    parallel:
+        left = sum(data, 0, half)          # reads data, writes left
+        right = sum(data, half, len(data)) # reads data, writes right
+
+    doubled = [0] * len(data)
+    parallel for i in 0..len(data):        # every iteration can run on its own core
+        doubled[i] = data[i] * 2           # ok: iteration i only writes doubled[i]
+
+    print("left + right =", left + right, " check =", sum(data, 0, len(data)))
+    print("doubled[999] =", doubled[999])

@@ -1,0 +1,22 @@
+# 2M tiny independent tasks (Collatz lengths): spawn overhead + load balancing.
+
+fn collatz(start: int) int:
+    n = start
+    steps = 0
+    while n != 1:
+        if n % 2 == 0:
+            n = n / 2
+        else:
+            n = 3 * n + 1
+        steps += 1
+    return steps
+
+fn main():
+    n = 2_000_000
+    out = [0] * n
+    parallel for i in 0..n:
+        out[i] = collatz(i + 1)
+    total = 0
+    for x in out:
+        total += x
+    print(total)

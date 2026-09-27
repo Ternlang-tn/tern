@@ -1,0 +1,25 @@
+# Closures: map / filter / sort_by over 2M structs, then 50M calls of a captured closure.
+struct Item:
+    id: int
+    score: int
+
+fn main():
+    n = 2_000_000
+    items: [Item] = []
+    seed = 12345
+    for i in 0..n:
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        items.push(Item(i, seed % 1000000))
+    bonus = 7
+    scored = items.map(fn(it) it.score * 3 + bonus)
+    evens = scored.filter(fn(x) x % 2 == 0)
+    ranked = items.sort_by(fn(it) it.score)
+    t = 0
+    for x in evens:
+        t += x
+    print(len(evens), t, ranked[0].score, ranked[n - 1].score, ranked[n / 2].id)
+    f = fn(x: int) (x * 31 + bonus) % 1000000007
+    acc = 1
+    for i in 0..50_000_000:
+        acc = f(acc)
+    print(acc)

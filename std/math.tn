@@ -1,0 +1,3 @@
+# math: floating-point functions.
+#   math.sqrt floor ceil round log exp sin cos tan (float) float
+#   math.pow(x, y) float    math.pi() float

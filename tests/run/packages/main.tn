@@ -1,0 +1,9 @@
+import store
+from models import User, new_user
+
+fn main():
+    s = store.empty()
+    store.add(&s, "  ada ")
+    store.add(&s, "bob")
+    u: User = new_user(9, " cy ")
+    print(store.names(s), u, len(s.users))

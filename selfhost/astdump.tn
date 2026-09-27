@@ -1,0 +1,182 @@
+# Prints the AST of a Tern file as S-expressions (the same format as compiler/astdump.py).
+import fs
+import os
+from parser import Arm, Expr, FPart, Field, Func, Kw, Pattern, Program, Stmt, Task, TypeDecl, parse
+
+fn q(s: str) str:
+    return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r").replace(chr(0), "\\0") + "\""
+
+fn opt(xs: [Expr]) str:
+    if len(xs) == 0:
+        return "-"
+    return expr(xs[0])
+
+fn kws(kw: [Kw]) str:
+    out = "(kw"
+    for k in kw:
+        out += f" ({k.name} {expr(k.val)})"
+    return out + ")"
+
+fn exprs(xs: [Expr]) str:
+    parts = []
+    for x in xs:
+        parts.push(expr(x))
+    return "(" + " ".join(parts) + ")"
+
+fn expr(e: Expr) str:
+    match e:
+        Lit(line, kind, text):
+            if kind == "str":
+                return f"(lit {line} str {q(text)})"
+            return f"(lit {line} {kind} {text})"
+        FStr(line, parts):
+            out = f"(fstr {line}"
+            for part in parts:
+                if part.is_lit:
+                    out += " " + q(part.text)
+                else:
+                    out += " " + expr(part.e[0])
+            return out + ")"
+        Name(line, name):
+            return f"(name {line} {name})"
+        Field(line, obj, name):
+            return f"(field {line} {expr(obj)} {name})"
+        Index(line, obj, idx):
+            return f"(index {line} {expr(obj)} {expr(idx)})"
+        Slice(line, obj, lo, hi):
+            return f"(slice {line} {expr(obj)} {opt(lo)} {opt(hi)})"
+        Method(line, obj, name, args, kw):
+            return f"(method {line} {expr(obj)} {name} {exprs(args)} {kws(kw)})"
+        Call(line, fname, args, kw):
+            return f"(call {line} {fname} {exprs(args)} {kws(kw)})"
+        New(line, sname, pos, kw):
+            return f"(new {line} {sname} {exprs(pos)} {kws(kw)})"
+        Bin(line, op, l, r):
+            return f"(bin {line} {op} {expr(l)} {expr(r)})"
+        Neg(line, x):
+            return f"(neg {line} {expr(x)})"
+        Not(line, x):
+            return f"(not {line} {expr(x)})"
+        Ref(line, place):
+            return f"(ref {line} {expr(place)})"
+        Array(line, items):
+            out = f"(array {line}"
+            for x in items:
+                out += " " + expr(x)
+            return out + ")"
+        Map(line, keys, vals):
+            out = f"(map {line}"
+            for i in 0..len(keys):
+                out += f" ({expr(keys[i])} {expr(vals[i])})"
+            return out + ")"
+        Fill(line, v, n):
+            return f"(fill {line} {expr(v)} {expr(n)})"
+
+fn body(ss: [Stmt]) str:
+    parts = []
+    for s in ss:
+        parts.push(stmt(s))
+    return "(" + " ".join(parts) + ")"
+
+fn pattern(pat: Pattern) str:
+    match pat:
+        PAny(line):
+            return f"(any {line})"
+        PLit(line, e):
+            return f"(plit {line} {expr(e)})"
+        PVariant(line, name, qual, binds):
+            return f"(pvariant {line} {name} {dash(qual)} ({" ".join(binds)}))"
+
+fn dash(s: str) str:
+    if s == "":
+        return "-"
+    return s
+
+fn stmt(st: Stmt) str:
+    match st:
+        Decl(line, name, annot, e):
+            return f"(decl {line} {name} {dash(annot)} {expr(e)})"
+        Assign(line, target, e):
+            return f"(assign {line} {expr(target)} {expr(e)})"
+        ExprStmt(line, e):
+            return f"(expr {line} {expr(e)})"
+        Return(line, e):
+            return f"(return {line} {opt(e)})"
+        Break(line):
+            return f"(break {line})"
+        Continue(line):
+            return f"(continue {line})"
+        Pass(line):
+            return f"(pass {line})"
+        If(line, cond, then, els):
+            return f"(if {line} {expr(cond)} {body(then)} {body(els)})"
+        While(line, cond, b):
+            return f"(while {line} {expr(cond)} {body(b)})"
+        For(line, v, lo, hi, b):
+            return f"(for {line} {v} {expr(lo)} {expr(hi)} {body(b)})"
+        Foreach(line, v, v2, iter, b):
+            return f"(foreach {line} {v} {dash(v2)} {expr(iter)} {body(b)})"
+        Parallel(line, tasks):
+            out = f"(parallel {line}"
+            for t in tasks:
+                if t.kind == "spawnfor":
+                    out += f" (task spawnfor {t.line} {t.var} {expr(t.lo[0])} {expr(t.hi[0])} {body(t.body)})"
+                else:
+                    out += f" (task spawn {t.line} - - - {body(t.body)})"
+            return out + ")"
+        Do(line, b):
+            return f"(do {line} {body(b)})"
+        Match(line, subject, arms):
+            out = f"(match {line} {expr(subject)}"
+            for a in arms:
+                out += f" (arm {pattern(a.pat)} {body(a.body)})"
+            return out + ")"
+
+fn fields(fs: [Field]) str:
+    parts = []
+    for f in fs:
+        parts.push(f"({f.name} {f.ty})")
+    return " ".join(parts)
+
+fn dump(prog: Program) str:
+    out = ""
+    for im in prog.imports:
+        out += f"(import {im.line} {im.mod} {dash(im.alias)} ({" ".join(im.names)}))\n"
+    for t in prog.types:
+        if t.kind == "enum":
+            out += f"(enum {t.line} {t.name}"
+            for v in t.variants:
+                out += f" ({v.name} {fields(v.fields)})"
+            out += ")\n"
+        else:
+            out += f"(struct {t.line} {t.name} {fields(t.fields)})\n"
+    for f in prog.fns:
+        ps = []
+        for p in f.params:
+            ps.push(f"(p {p.line} {p.name} {p.mode} {p.ty})")
+        params = " ".join(ps)
+        if f.is_extern:
+            header = "-"
+            if f.has_header:
+                header = q(f.header)
+            srcs = []
+            for x in f.sources:
+                srcs.push(q(x))
+            libs = []
+            for x in f.links:
+                libs.push(q(x))
+            out += f"(extern-fn {f.line} {f.name} {f.cname} {header} ({" ".join(srcs)}) ({" ".join(libs)}) ({params}) {f.ret})\n"
+        else:
+            flag = "-"
+            if f.exported:
+                flag = "export"
+            out += f"(fn {f.line} {f.name} {flag} ({params}) {f.ret} {body(f.body)})\n"
+    return out
+
+fn main():
+    args = os.args()
+    if len(args) < 2:
+        print("usage: astdump file.tn")
+        os.exit(2)
+    text = dump(parse(fs.read(args[1])))
+    print(text[..len(text) - 1])

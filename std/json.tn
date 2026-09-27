@@ -1,0 +1,10 @@
+# json: encode and decode any Tern value.
+#
+#   import json
+#   text = json.encode(user)                 # structs, arrays, maps, str, int, float, bool
+#   ok = json.decode(req.body, &user)        # fills user; false (and no change) if invalid
+#
+# Both are built into the compiler, which generates a dedicated encoder/decoder for
+# each type (no reflection). Struct fields map to JSON object keys by name; missing
+# keys keep their current value; unknown keys are ignored; null keeps the value.
+# Map keys may be str or int (int keys are written as JSON strings).

@@ -1,0 +1,2 @@
+# os: the process environment.
+#   os.env(name, default) str    os.args() [str]    os.exit(code)

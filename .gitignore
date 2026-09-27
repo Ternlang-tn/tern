@@ -1,0 +1,11 @@
+# build output
+__pycache__/
+*.pyc
+target/
+bench/bin/
+bench/*/bin_*
+# SQLite side files
+*.db-wal
+*.db-shm
+.DS_Store
+build/

@@ -1,0 +1,25 @@
+fn flip(b: mut bool):
+    b = not b
+
+fn main():
+    flags = [true, false, true]
+    flags.push(false)
+    for i in 0..70:
+        flags.push(i % 3 == 0)
+    flip(&flags[1])
+    flags[0] = false
+    copy_ = flags
+    flags[2] = false
+    n = 0
+    for f in flags:
+        if f:
+            n += 1
+    print(n, flags[0], flags[1], flags[2], copy_[2], len(flags))
+    big = [false] * 1000
+    parallel for i in 0..1000:
+        big[i] = i % 7 == 0
+    c = 0
+    for v in big:
+        if v:
+            c += 1
+    print(c, [true, false])

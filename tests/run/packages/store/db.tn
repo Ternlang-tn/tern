@@ -1,0 +1,8 @@
+import models
+
+struct Store:
+    users: {int: models.User}
+    next_id: int
+
+fn empty() Store:
+    return Store({}, 1)

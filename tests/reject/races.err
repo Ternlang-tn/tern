@@ -1,0 +1,5 @@
+7: error: data race on `hits`: the task on line 6 writes it while the task on line 7 writes it at the same time. Give each task its own variable and combine them after the block
+12: error: data race on `config`: the task on line 11 writes it while the task on line 12 reads it at the same time. Give each task its own variable and combine them after the block
+17: error: iterations of `parallel for` run at the same time, so writing `total` from every iteration would race; store per-iteration results in an array indexed by `i`, or combine results after the loop
+18: error: each iteration writes `out[i]`, so reading any other part of `out` inside the loop would race
+4 error(s); not compiled.

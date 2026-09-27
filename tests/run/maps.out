@@ -1,0 +1,12 @@
+{"ada": 36, "bob": 26, "cy": 41} 3 true false -1
+ada 36
+bob 26
+cy 41
+{"bob": 26, "cy": 41} {"ada": 36, "bob": 26, "cy": 41} ["bob", "cy"] [36, 26, 41]
+{"the": 3, "cat": 1, "and": 2, "hat": 1, "bat": 1}
+0 a
+1 b
+2 c
+Store{users: {1: "ada", 2: "bob", 3: "ada"}, counts: {"ada": 2, "bob": 1}}
+66666 6666533334 199996 false
+{"xs": [10, 2, 3]}

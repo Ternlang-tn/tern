@@ -1,0 +1,18 @@
+# Sieve of Eratosthenes to 200M: tight loops over one big array.
+
+fn main():
+    n = 200_000_000
+    composite = [false] * (n + 1)
+    i = 2
+    while i * i <= n:
+        if not composite[i]:
+            j = i * i
+            while j <= n:
+                composite[j] = true
+                j += i
+        i += 1
+    count = 0
+    for k in 2..n + 1:
+        if not composite[k]:
+            count += 1
+    print(count)

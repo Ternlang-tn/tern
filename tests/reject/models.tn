@@ -1,0 +1,9 @@
+struct User:
+    id: int
+    name: str
+
+fn new_user(id: int, name: str) User:
+    return User(id, _clean(name))
+
+fn _clean(s: str) str:          # private to this module
+    return s.trim()

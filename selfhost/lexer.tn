@@ -1,0 +1,191 @@
+# The Tern lexer, written in Tern (self-hosting, stage 1).
+#
+# A line-for-line port of compiler/lexer.py: source text -> tokens, with leading
+# whitespace turned into indent/dedent tokens and line ends into newline tokens
+# (ignored inside brackets). tests/selfhost.py checks it produces exactly the same
+# tokens as the Python lexer for every .tn file in the repository.
+
+import os
+
+struct Token:
+    kind: str       # kw name sym int float str fstr newline indent dedent eof
+    val: str
+    line: int
+
+fn keywords() [str]:
+    return ["struct", "fn", "if", "elif", "else", "while", "for", "in", "return", "parallel", "do",
+            "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from", "extern", "export", "null", "enum"]
+
+fn symbols() [str]:
+    # longest first, so "==" wins over "="
+    return ["->", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "(", ")", "[", "]", "{", "}",
+            ",", ":", ".", "=", "+", "-", "*", "/", "%", "<", ">", "&"]
+
+fn is_digit(c: int) bool:
+    return c >= 48 and c <= 57
+
+fn is_alpha(c: int) bool:             # letters and underscore
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+fn fail(line: int, msg: str):
+    print(f"{line}: error: {msg}")
+    os.exit(1)
+
+fn last_kind(toks: [Token]) str:
+    if len(toks) == 0:
+        return ""
+    return toks[len(toks) - 1].kind
+
+fn escape_char(c: int) str:
+    if c == 110:            # n
+        return "\n"
+    if c == 116:            # t
+        return "\t"
+    if c == 114:            # r
+        return "\r"
+    if c == 48:             # 0
+        return chr(0)
+    if c == 34:             # "
+        return "\""
+    if c == 92:             # backslash
+        return "\\"
+    return "\\" + chr(c)
+
+fn lex(src: str) [Token]:
+    toks: [Token] = []
+    indents = [0]
+    kws = keywords()
+    syms = symbols()
+    i = 0
+    n = len(src)
+    line = 1
+    depth = 0
+    at_start = true
+    while i < n:
+        if at_start and depth == 0:
+            j = i
+            width = 0
+            while j < n and (src.byte(j) == 32 or src.byte(j) == 9):
+                if src.byte(j) == 9:
+                    width += 4
+                else:
+                    width += 1
+                j += 1
+            if j >= n:
+                break
+            if src.byte(j) == 10:
+                line += 1
+                i = j + 1
+                continue
+            if src.byte(j) == 35:
+                while j < n and src.byte(j) != 10:
+                    j += 1
+                i = j
+                continue
+            if width > indents[len(indents) - 1]:
+                indents.push(width)
+                toks.push(Token("indent", "", line))
+            else:
+                while width < indents[len(indents) - 1]:
+                    indents.pop()
+                    toks.push(Token("dedent", "", line))
+                if width != indents[len(indents) - 1]:
+                    fail(line, "this line's indentation doesn't match any enclosing block")
+            i = j
+            at_start = false
+            continue
+        c = src.byte(i)
+        if c == 10:
+            if depth == 0 and len(toks) > 0 and last_kind(toks) != "newline":
+                toks.push(Token("newline", "", line))
+            line += 1
+            i += 1
+            at_start = depth == 0
+        elif c == 32 or c == 9 or c == 13:
+            i += 1
+        elif c == 35:
+            while i < n and src.byte(i) != 10:
+                i += 1
+        elif c == 92 and i + 1 < n and src.byte(i + 1) == 10:
+            i += 2
+            line += 1
+        elif is_digit(c):
+            j = i
+            while j < n and (is_digit(src.byte(j)) or src.byte(j) == 95):
+                j += 1
+            if j + 1 < n and src.byte(j) == 46 and is_digit(src.byte(j + 1)):
+                j += 1
+                while j < n and is_digit(src.byte(j)):
+                    j += 1
+                toks.push(Token("float", str(src[i..j].replace("_", "").to_float(0.0)), line))
+            else:
+                toks.push(Token("int", str(src[i..j].replace("_", "").to_int(0)), line))
+            i = j
+        elif is_alpha(c) and not (c == 102 and i + 1 < n and src.byte(i + 1) == 34):
+            j = i
+            while j < n and (is_alpha(src.byte(j)) or is_digit(src.byte(j))):
+                j += 1
+            w = src[i..j]
+            if w in kws:
+                toks.push(Token("kw", w, line))
+            else:
+                toks.push(Token("name", w, line))
+            i = j
+        elif c == 34 or (c == 102 and i + 1 < n and src.byte(i + 1) == 34):
+            fmt = c == 102
+            j = i + 1
+            if fmt:
+                j = i + 2
+            out = ""
+            fdepth = 0                        # inside {...} of an f-string, quotes nest
+            while j < n and src.byte(j) != 10 and (src.byte(j) != 34 or fdepth > 0):
+                b = src.byte(j)
+                if fmt and b == 123:
+                    if fdepth == 0 and j + 1 < n and src.byte(j + 1) == 123:
+                        out += "{{"
+                        j += 2
+                        continue
+                    fdepth += 1
+                elif fmt and b == 125 and fdepth > 0:
+                    fdepth -= 1
+                elif fmt and b == 34 and fdepth > 0:
+                    k = src[j + 1..].find("\"")
+                    if k < 0:
+                        fail(line, "unterminated string inside f-string")
+                    out += src[j..j + k + 2]
+                    j = j + k + 2
+                    continue
+                if b == 92 and j + 1 < n and fdepth == 0:
+                    out += escape_char(src.byte(j + 1))
+                    j += 2
+                else:
+                    out += src[j..j + 1]
+                    j += 1
+            if j >= n or src.byte(j) != 34:
+                fail(line, "unterminated string")
+            if fmt:
+                toks.push(Token("fstr", out, line))
+            else:
+                toks.push(Token("str", out, line))
+            i = j + 1
+        else:
+            matched = ""
+            for s in syms:
+                if src[i..i + len(s)] == s:
+                    matched = s
+                    break
+            if matched == "":
+                fail(line, f"unexpected character {src[i..i + 1]}")
+            if matched == "(" or matched == "[" or matched == "{":
+                depth += 1
+            elif matched == ")" or matched == "]" or matched == "}":
+                depth = max(0, depth - 1)
+            toks.push(Token("sym", matched, line))
+            i += len(matched)
+    if len(toks) > 0 and last_kind(toks) != "newline":
+        toks.push(Token("newline", "", line))
+    while len(indents) > 1:
+        indents.pop()
+        toks.push(Token("dedent", "", line))
+    toks.push(Token("eof", "", line))
+    return toks

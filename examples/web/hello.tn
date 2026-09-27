@@ -1,0 +1,9 @@
+# The smallest Tern web server.
+
+import http
+
+fn handle(req: http.Request) http.Response:
+    return http.text("Hello, World!")
+
+fn main():
+    http.serve(8080, handle)

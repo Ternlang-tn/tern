@@ -1,0 +1,13 @@
+import models
+
+fn add(s: mut Store, name: str) int:        # Store comes from db.tn: same package
+    id = s.next_id
+    s.users[id] = models.new_user(id, name)
+    s.next_id += 1
+    return id
+
+fn names(s: Store) [str]:
+    out = []
+    for id, u in s.users:
+        out.push(u.name)
+    return out

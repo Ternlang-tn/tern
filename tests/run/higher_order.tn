@@ -1,0 +1,26 @@
+# map / filter / sort_by: functions over arrays that take a function value.
+struct City:
+    name: str
+    people: int
+
+fn is_big(c: City) bool:
+    return c.people > 1_000_000
+
+fn main():
+    xs = [5, 3, 8, 1, 9, 2]
+    print(xs.map(fn(x) x * 10), xs.filter(fn(x) x % 2 == 0), xs.sort_by(fn(x) x))
+    print(xs.sort_by(fn(x) 0 - x), xs)                    # descending; xs itself is unchanged
+    words = ["pear", "fig", "banana", "kiwi", "apple"]
+    print(words.map(fn(w) len(w)), words.sort_by(fn(w) w), words.sort_by(fn(w) len(w)))  # stable
+    print(words.map(fn(w) w.upper()).filter(fn(w) "A" in w))
+    cities = [City("Lyon", 522_000), City("Tokyo", 13_960_000), City("Oslo", 709_000), City("Lagos", 15_300_000)]
+    big = cities.filter(is_big)
+    print(big.map(fn(c) c.name), cities.sort_by(fn(c) c.people).map(fn(c) c.name))
+    min_people = 600_000
+    print(cities.filter(fn(c) c.people >= min_people).map(fn(c) f"{c.name} ({c.people})"))
+    grid = [[3, 1], [2], [9, 9, 9]]
+    print(grid.sort_by(fn(row) len(row)), grid.map(fn(row) row.sort_by(fn(x) x)))
+    flags = [true, false, true]
+    print(flags.map(fn(b) not b), flags.filter(fn(b) b), [1.5, -2.0, 0.5].sort_by(fn(x) x))
+    empty: [int] = []
+    print(empty.map(fn(x) x + 1), empty.sort_by(fn(x) x), empty.filter(fn(x) true))

@@ -1,0 +1,40 @@
+# A Tern library called from C (see host.c and run.sh).
+#   python3 ../../ternc.py build --lib lib.tn -o build/libstats.a   -> build/libstats.a + build/stats.h
+
+struct Summary:
+    count: int
+    total: int
+    largest: int
+
+fn summarize(xs: [int]) Summary:
+    s = Summary(0, 0, 0)
+    for x in xs:
+        s.count += 1
+        s.total += x
+        s.largest = max(s.largest, x)
+    return s
+
+fn parse(csv: str) [int]:
+    out: [int] = []
+    for part in csv.split(","):
+        out.push(part.trim().to_int(0))
+    return out
+
+export fn sum_csv(csv: str) int:
+    return summarize(parse(csv)).total
+
+export fn describe(csv: str) str:
+    s = summarize(parse(csv))
+    return f"{s.count} numbers, total {s.total}, largest {s.largest}"
+
+export fn squares_total(n: int) int:
+    sq = [0] * n
+    parallel for i in 0..n:            # runs on Tern's worker threads, called from any host thread
+        sq[i] = i * i
+    t = 0
+    for x in sq:
+        t += x
+    return t
+
+export fn nth(csv: str, i: int) int:
+    return parse(csv)[i]               # out of range: a runtime error, reported to the caller
