@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Checks the self-hosted compiler stages against the Python bootstrap compiler.
 
-Stage 1 (selfhost/lexer.tn): for every .tn file in the repository, the Tern-written
-lexer must produce exactly the same tokens as compiler/lexer.py.
-Stage 2 (selfhost/parser.tn): the Tern-written parser must build the same AST as
-compiler/parser.py (both printed as S-expressions by selfhost/astdump.tn and
-compiler/astdump.py).
+For every .tn file in the repository, each stage's Tern-written program must print
+exactly what the Python compiler prints:
+
+  stage 1  selfhost/lexer.tn     tokens                (ternc.py tokens)
+  stage 2  selfhost/parser.tn    the AST               (compiler/astdump.py)
+  stage 3a selfhost/modules.tn   the resolved program  (compiler/astdump.py --resolved)
+  stage 3b selfhost/checker.tn   the checked, typed program and its errors
+                                                      (compiler/astdump.py --typed)
+
+Exit status 3 from either side means "this program is rejected" (both must agree);
+any other failure of the Python side is a test failure, never a skip.
 """
 import glob
 import os
@@ -16,58 +22,66 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TERNC = [sys.executable, os.path.join(ROOT, 'ternc.py')]
+PY = [sys.executable, '-m']
 
 
-def main():
-    tool = os.path.join(tempfile.mkdtemp(), 'tern_tokens')
-    subprocess.run(TERNC + ['build', os.path.join(ROOT, 'selfhost', 'tokens.tn'), '-o', tool], check=True)
-    files = sorted(f for f in glob.glob(os.path.join(ROOT, '**', '*.tn'), recursive=True) if '/target/' not in f)
-    failed, t_py, t_tn, nbytes = 0, 0.0, 0.0, 0
+def build(src, out):
+    subprocess.run(TERNC + ['build', os.path.join(ROOT, 'selfhost', src), '-o', out], check=True)
+
+
+def compare(stage, files, python_cmd, tern_cmd):
+    failed, t_py, t_tn = 0, 0.0, 0.0
     for f in files:
-        nbytes += os.path.getsize(f)
         t0 = time.perf_counter()
-        want = subprocess.run(TERNC + ['tokens', f], capture_output=True, text=True).stdout
+        want = subprocess.run(python_cmd(f), capture_output=True, text=True, cwd=ROOT)
         t1 = time.perf_counter()
-        got = subprocess.run([tool, f], capture_output=True, text=True).stdout
+        got = subprocess.run(tern_cmd(f), capture_output=True, text=True, cwd=ROOT)
         t2 = time.perf_counter()
         t_py += t1 - t0
         t_tn += t2 - t1
-        if got != want:
+        name = os.path.relpath(f, ROOT)
+        if want.returncode not in (0, 3):
             failed += 1
-            wl, gl = want.splitlines(), got.splitlines()
-            first = next((i for i, (a, b) in enumerate(zip(wl, gl)) if a != b), min(len(wl), len(gl)))
-            print(f"MISMATCH {os.path.relpath(f, ROOT)} at token {first}: python={wl[first:first+1]} tern={gl[first:first+1]}")
-    print(f"stage 1 (lexer): {len(files) - failed}/{len(files)} files identical "
-          f"({nbytes // 1024} KB of source; python {t_py:.2f}s, tern {t_tn:.2f}s incl. process start)")
-    failed1, failed = failed, 0
-    dumper = os.path.join(os.path.dirname(tool), 'tern_astdump')
-    subprocess.run(TERNC + ['build', os.path.join(ROOT, 'selfhost', 'astdump.tn'), '-o', dumper], check=True)
-    t_py = t_tn = 0.0
-    for f in files:
-        t0 = time.perf_counter()
-        want = subprocess.run([sys.executable, '-m', 'compiler.astdump', f], capture_output=True, text=True, cwd=ROOT)
-        t1 = time.perf_counter()
-        got = subprocess.run([dumper, f], capture_output=True, text=True)
-        t2 = time.perf_counter()
-        t_py += t1 - t0
-        t_tn += t2 - t1
-        if want.returncode not in (0, 3):  # the Python dumper crashed: that's a test failure
-            failed += 1
-            print(f"PYTHON DUMPER FAILED on {os.path.relpath(f, ROOT)}: {want.stderr.strip().splitlines()[-1:]}")
+            print(f"PYTHON SIDE FAILED ({stage}) on {name}: {want.stderr.strip().splitlines()[-1:]}")
             continue
-        if want.returncode == 3:          # the Python parser rejects it: tern must too
-            if got.returncode == 0:
+        if want.returncode == 3 or got.returncode != 0:
+            if want.returncode != got.returncode or want.stdout != got.stdout:
                 failed += 1
-                print(f"MISMATCH {os.path.relpath(f, ROOT)}: python rejects it, tern accepts it")
+                print(f"MISMATCH ({stage}) {name}: python exit {want.returncode} {want.stdout.strip()[:120]!r}, "
+                      f"tern exit {got.returncode} {(got.stdout + got.stderr).strip()[-200:]!r}")
             continue
         if got.stdout != want.stdout:
             failed += 1
             wl, gl = want.stdout.splitlines(), got.stdout.splitlines()
             first = next((i for i, (a, b) in enumerate(zip(wl, gl)) if a != b), min(len(wl), len(gl)))
-            print(f"MISMATCH {os.path.relpath(f, ROOT)} at item {first}:\n  python={wl[first:first+1]}\n  tern  ={gl[first:first+1]}")
-    print(f"stage 2 (parser): {len(files) - failed}/{len(files)} files identical "
+            print(f"MISMATCH ({stage}) {name} at item {first}:\n  python={wl[first:first+1]}\n  tern  ={gl[first:first+1]}")
+    print(f"{stage}: {len(files) - failed}/{len(files)} files identical "
           f"(python {t_py:.2f}s, tern {t_tn:.2f}s incl. process start)")
-    return 1 if failed1 or failed else 0
+    return failed
+
+
+def main():
+    only = sys.argv[1:]
+    tmp = tempfile.mkdtemp()
+    files = sorted(f for f in glob.glob(os.path.join(ROOT, '**', '*.tn'), recursive=True) if '/target/' not in f)
+    failed = 0
+    if not only or '1' in only:
+        build('tokens.tn', os.path.join(tmp, 'tokens'))
+        failed += compare('stage 1 (lexer)', files, lambda f: TERNC + ['tokens', f],
+                          lambda f: [os.path.join(tmp, 'tokens'), f])
+    if not only or '2' in only:
+        build('astdump_main.tn', os.path.join(tmp, 'astdump'))
+        failed += compare('stage 2 (parser)', files, lambda f: PY + ['compiler.astdump', f],
+                          lambda f: [os.path.join(tmp, 'astdump'), f])
+    if not only or '3a' in only:
+        build('resolved.tn', os.path.join(tmp, 'resolved'))
+        failed += compare('stage 3a (modules)', files, lambda f: PY + ['compiler.astdump', '--resolved', f],
+                          lambda f: [os.path.join(tmp, 'resolved'), ROOT, f])
+    if (not only or '3b' in only) and os.path.exists(os.path.join(ROOT, 'selfhost', 'checked.tn')):
+        build('checked.tn', os.path.join(tmp, 'checked'))
+        failed += compare('stage 3b (checker)', files, lambda f: PY + ['compiler.astdump', '--typed', f],
+                          lambda f: [os.path.join(tmp, 'checked'), ROOT, f])
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

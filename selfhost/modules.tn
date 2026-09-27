@@ -1,0 +1,480 @@
+# Modules and packages, written in Tern (self-hosting, stage 3a).
+#
+# A port of compiler/modules.py: every file is a module, a directory of .tn files is
+# one package. `import json` looks in std/ and then next to the main file. Every
+# function and type gets a qualified name ("json.encode", "http.Request"; the main
+# program's own names stay plain), so the checker sees one flat program.
+import fs
+import os
+from ast import Arm, Capture, Expr, FPart, Field, Func, Import, Kw, LParam, Param, Pattern, Program, Stmt, Task, TypeDecl, Variant, expr_line
+from parser import parse
+
+# builtin functions (compiler/types.py BUILTINS, including the std functions)
+fn builtin_names() [str]:
+    return ["print", "len", "push", "pop", "chr", "copy", "float", "int", "sqrt", "abs", "min", "max",
+            "str", "join", "split", "find", "contains", "starts_with", "ends_with", "replace", "trim",
+            "upper", "lower", "to_int", "to_float", "byte", "repeat", "get", "remove", "keys", "values",
+            "is_null", "map", "filter", "sort_by", "url_decode", "json_quote", "http.serve",
+            "json.encode", "json.decode", "db.query_into",
+            "fs.read", "fs.write", "fs.append", "fs.exists", "fs.remove", "fs.mkdir", "fs.list",
+            "os.env", "os.args", "os.exit", "time.now", "time.now_ms", "time.sleep",
+            "math.sqrt", "math.floor", "math.ceil", "math.round", "math.log", "math.exp", "math.sin",
+            "math.cos", "math.tan", "math.pow", "math.pi", "random.int", "random.float",
+            "db.open", "db.exec", "db.query"]
+
+fn prims() [str]:
+    return ["int", "float", "bool", "str", "ptr"]
+
+struct Module:
+    name: str
+    files: [str]
+    prefix: str
+    aliases: {str: str}         # alias -> module name
+    from_names: {str: str}      # name -> qualified name
+    type_names: [str]           # local names, in definition order
+    types: {str: TypeDecl}
+    fn_names: [str]
+    fns: {str: Func}
+
+struct Loader:
+    root: str                   # the Tern installation (std/ lives here)
+    project: str                # the main program's directory
+    order: [str]                # modules in the order they finished loading
+    modules: {str: Module}
+    loading: [str]
+
+# A program-level failure (like CompileError in Python): printed, then exit 3.
+fn fail(file: str, line: int, msg: str):
+    print(f"{line}: error: {msg}")
+    os.exit(3)
+
+fn dirname(path: str) str:
+    parts = path.split("/")
+    if len(parts) <= 1:
+        return "."
+    parts.pop()
+    d = "/".join(parts)
+    if d == "":
+        return "/"
+    return d
+
+fn join_path(a: str, b: str) str:
+    if b.starts_with("/"):
+        return b
+    if a.ends_with("/"):
+        return a + b
+    return a + "/" + b
+
+fn find_module(l: Loader, name: str, line: int, path: str) [str]:
+    for base in [join_path(l.root, "std"), l.project]:
+        f = join_path(base, name + ".tn")
+        if fs.exists(f) and len(fs.list(f)) == 0:
+            return [f]
+        d = join_path(base, name)
+        entries = fs.list(d)
+        files: [str] = []
+        for x in sort_by(entries, fn(x) x):
+            if x.ends_with(".tn"):
+                files.push(join_path(d, x))
+        if len(files) > 0:
+            return files
+    fail(path, line, f"can't find module `{name}` (looked in std/ and {l.project})")
+    return []
+
+struct Pending:             # an import to process after a module's files are read
+    file: str
+    imp: Import
+
+fn load(l: mut Loader, name: str, files: [str]):
+    if name in l.modules:
+        return
+    if name in l.loading:
+        chain = copy(l.loading)
+        chain.push(name)
+        fail(files[0], 1, f"import cycle: {" -> ".join(chain)}")
+    l.loading.push(name)
+    prefix = ""
+    if name != "":
+        prefix = name + "."
+    m = Module(name, files, prefix, {}, {}, [], {}, [], {})
+    pending: [Pending] = []
+    for f in files:
+        prog = parse(fs.read(f))
+        for t in prog.types:
+            if t.name in m.types or t.name in m.fns:
+                fail(f, t.line, f"`{t.name}` is defined twice in module `{module_label(name)}`")
+            m.type_names.push(t.name)
+            m.types[t.name] = TypeDecl(t.kind, t.line, t.name, t.fields, t.variants, f, [])
+        for fun in prog.fns:
+            if fun.name in m.types or fun.name in m.fns:
+                fail(f, fun.line, f"`{fun.name}` is defined twice in module `{module_label(name)}`")
+            g = fun
+            g.file = f
+            if g.is_extern:
+                # bundled C files and local headers are found next to the .tn file
+                srcs: [str] = []
+                for s in g.sources:
+                    srcs.push(join_path(dirname(f), s))
+                g.sources = srcs
+            m.fn_names.push(fun.name)
+            m.fns[fun.name] = g
+        for im in prog.imports:
+            pending.push(Pending(f, im))
+    for pd in pending:
+        im = pd.imp
+        load(&l, im.mod, find_module(l, im.mod, im.line, pd.file))
+        dep = l.modules[im.mod]
+        if im.alias != "":
+            m.aliases[im.alias] = im.mod
+        for n in im.names:
+            if n.starts_with("_"):
+                fail(pd.file, im.line, f"`{n}` is private to module `{im.mod}`")
+            if not (n in dep.types) and not (n in dep.fns) and not ((im.mod + "." + n) in builtin_names()):
+                fail(pd.file, im.line, f"module `{im.mod}` has no `{n}`")
+            m.from_names[n] = im.mod + "." + n
+    l.loading.pop()
+    l.order.push(name)
+    l.modules[name] = m
+
+fn module_label(name: str) str:
+    if name == "":
+        return "main"
+    return name
+
+# ---------------------------------------------------------------- the resolver
+
+struct Resolver:
+    m: Module
+    file: str
+    types: {str: TypeDecl}      # every type, by qualified name
+    fns: {str: bool}            # every function's qualified name
+
+fn qualify(r: Resolver, name: str, line: int) str:
+    i = name.find(".")
+    if i >= 0:
+        alias = name[..i]
+        rest = name[i + 1..]
+        if not (alias in r.m.aliases):
+            fail(r.file, line, f"`{alias}` isn't an imported module (add `import {alias}`)")
+        mod = r.m.aliases[alias]
+        if rest.starts_with("_"):
+            fail(r.file, line, f"`{rest}` is private to module `{mod}`")
+        return mod + "." + rest
+    q = r.m.prefix + name
+    if q in r.types or q in r.fns:
+        return q
+    if name in r.m.from_names:
+        return r.m.from_names[name]
+    return name
+
+fn split_top(inner: str) [str]:
+    parts: [str] = []
+    depth = 0
+    cur = ""
+    for i in 0..len(inner):
+        c = inner.byte(i)
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+        if c == 44 and depth == 0:
+            parts.push(cur)
+            cur = ""
+        else:
+            cur += chr(c)
+    if cur != "":
+        parts.push(cur)
+    return parts
+
+fn fn_close(t: str) int:            # index of the `)` closing `fn(`
+    depth = 0
+    for i in 0..len(t):
+        c = t.byte(i)
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(t) - 1
+
+fn map_split(t: str) int:           # index of the top-level `:` in `{K:V}`
+    depth = 0
+    for i in 1..len(t) - 1:
+        c = t.byte(i)
+        if c == 91 or c == 123:
+            depth += 1
+        elif c == 93 or c == 125:
+            depth -= 1
+        elif c == 58 and depth == 0:
+            return i
+    return -1
+
+fn resolve_type(r: Resolver, t: str, line: int) str:
+    if t == "" or t in prims() or t == "void" or t == "?":
+        return t
+    if t.starts_with("fn("):
+        close = fn_close(t)
+        ps: [str] = []
+        for p in split_top(t[3..close]):
+            sp = p.find(" ")
+            if sp >= 0 and (p[..sp] == "mut" or p[..sp] == "take"):
+                ps.push(p[..sp + 1] + resolve_type(r, p[sp + 1..], line))
+            else:
+                ps.push(resolve_type(r, p, line))
+        ret = t[close + 1..]
+        if ret != "":
+            ret = resolve_type(r, ret, line)
+        return "fn(" + ",".join(ps) + ")" + ret
+    if t.starts_with("["):
+        return "[" + resolve_type(r, t[1..len(t) - 1], line) + "]"
+    if t.starts_with("{"):
+        c = map_split(t)
+        return "{" + resolve_type(r, t[1..c], line) + ":" + resolve_type(r, t[c + 1..len(t) - 1], line) + "}"
+    return qualify(r, t, line)
+
+fn enum_ref(r: Resolver, obj: Expr) str:
+    name = ""
+    match obj:
+        Name(l, t, n, q):
+            name = n
+        Field(l, t, o, n):
+            match o:
+                Name(l2, t2, alias, q2):
+                    if alias in r.m.aliases:
+                        name = alias + "." + n
+                _:
+                    pass
+        _:
+            pass
+    if name == "":
+        return ""
+    qn = qualify(r, name, expr_line(obj))
+    if qn in r.types and r.types[qn].kind == "enum":
+        return qn
+    return ""
+
+fn alias_of(r: Resolver, e: Expr) str:      # `json` in json.encode(...), if it's an imported module
+    match e:
+        Name(l, t, n, q):
+            if n in r.m.aliases:
+                return n
+        _:
+            pass
+    return ""
+
+fn call_or_new(r: Resolver, line: int, name: str, args: [Expr], kw: [Kw]) Expr:
+    qn = qualify(r, name, line)
+    if qn in r.types:
+        return Expr.New(line, "", qn, args, kw)
+    if len(kw) > 0:
+        fail(r.file, line, "named arguments are only for building structs")
+    if qn in r.fns or qn in builtin_names():
+        a = args
+        if qn == "http.serve" and len(args) > 1:
+            match args[1]:
+                Name(l2, t2, h, q2):
+                    hq = qualify(r, h, l2)
+                    if hq in r.fns:
+                        a[1] = Expr.Name(l2, t2, hq, q2)
+                _:
+                    pass
+        return Expr.Call(line, "", qn, a, [], name, [])
+    if qn.find(".") >= 0:
+        k = qn.find(".")
+        fail(r.file, line, f"module `{qn[..k]}` has no `{qn[k + 1..]}`")
+    return Expr.Call(line, "", qn, args, [], name, [])
+
+fn resolve_exprs(r: Resolver, xs: [Expr]) [Expr]:
+    out: [Expr] = []
+    for x in xs:
+        out.push(resolve_expr(r, x))
+    return out
+
+fn resolve_kws(r: Resolver, kw: [Kw]) [Kw]:
+    out: [Kw] = []
+    for k in kw:
+        out.push(Kw(k.name, resolve_expr(r, k.val)))
+    return out
+
+fn resolve_expr(r: Resolver, e: Expr) Expr:
+    match e:
+        Lit(l, t, k, x):
+            return e
+        FStr(l, t, parts):
+            ps: [FPart] = []
+            for p in parts:
+                if p.is_lit:
+                    ps.push(p)
+                else:
+                    ps.push(FPart(false, "", [resolve_expr(r, p.e[0])]))
+            return Expr.FStr(l, t, ps)
+        Name(l, t, n, q):
+            qn = qualify(r, n, l)
+            if qn in r.fns:
+                return Expr.Name(l, t, n, qn)        # a function used as a value (unless a local shadows it)
+            return e
+        Field(l, t, obj, n):
+            o = resolve_expr(r, obj)
+            alias = alias_of(r, o)
+            if alias != "":
+                qn = qualify(r, alias + "." + n, l)
+                if qn in r.fns:                        # mod.f used as a value
+                    return Expr.Name(l, "", qn, qn)
+            en = enum_ref(r, o)
+            if en != "":                               # Shape.Empty
+                return Expr.Variant(l, "", en, n, [], [], [])
+            return Expr.Field(l, t, o, n)
+        Index(l, t, obj, idx):
+            return Expr.Index(l, t, resolve_expr(r, obj), resolve_expr(r, idx))
+        Slice(l, t, obj, lo, hi):
+            return Expr.Slice(l, t, resolve_expr(r, obj), resolve_exprs(r, lo), resolve_exprs(r, hi))
+        Method(l, t, obj, n, args, kw):
+            o = resolve_expr(r, obj)
+            a = resolve_exprs(r, args)
+            k = resolve_kws(r, kw)
+            en = enum_ref(r, o)
+            if en != "":                               # Shape.Circle(2.0)
+                return Expr.Variant(l, "", en, n, a, k, [])
+            alias = alias_of(r, o)
+            if alias != "":                            # json.encode(x) / http.Response(...)
+                return call_or_new(r, l, alias + "." + n, a, k)
+            qn = qualify(r, n, l)
+            if qn in r.fns:
+                return Expr.Method(l, t, o, qn, a, k)
+            return Expr.Method(l, t, o, n, a, k)
+        Call(l, t, f, args, kw, lc, md):
+            return call_or_new(r, l, f, resolve_exprs(r, args), resolve_kws(r, kw))
+        New(l, t, s, pos, kw):
+            qn = qualify(r, s, l)
+            if not (qn in r.types):
+                fail(r.file, l, f"unknown struct `{qn}`")
+            return Expr.New(l, t, qn, resolve_exprs(r, pos), resolve_kws(r, kw))
+        Variant(l, t, en, n, args, kw, vals):
+            return e
+        Bin(l, t, op, a, b):
+            return Expr.Bin(l, t, op, resolve_expr(r, a), resolve_expr(r, b))
+        Neg(l, t, x):
+            return Expr.Neg(l, t, resolve_expr(r, x))
+        Not(l, t, x):
+            return Expr.Not(l, t, resolve_expr(r, x))
+        Ref(l, t, x):
+            return Expr.Ref(l, t, resolve_expr(r, x))
+        Array(l, t, xs):
+            return Expr.Array(l, t, resolve_exprs(r, xs))
+        Map(l, t, ks, vs):
+            return Expr.Map(l, t, resolve_exprs(r, ks), resolve_exprs(r, vs))
+        Fill(l, t, v, n):
+            return Expr.Fill(l, t, resolve_expr(r, v), resolve_expr(r, n))
+        Lambda(l, t, params, b, caps, ret):
+            ps: [LParam] = []
+            for p in params:
+                ps.push(LParam(p.line, p.name, p.mode, resolve_type(r, p.ty, p.line)))
+            return Expr.Lambda(l, t, ps, resolve_expr(r, b), caps, ret)
+        CallV(l, t, callee, args, md, ft):
+            return Expr.CallV(l, t, resolve_expr(r, callee), resolve_exprs(r, args), md, ft)
+
+fn resolve_body(r: Resolver, ss: [Stmt]) [Stmt]:
+    out: [Stmt] = []
+    for s in ss:
+        out.push(resolve_stmt(r, s))
+    return out
+
+fn resolve_func(r: Resolver, f: Func) Func:
+    g = f
+    ps: [Param] = []
+    for p in f.params:
+        ps.push(Param(p.line, p.name, p.mode, resolve_type(r, p.ty, p.line)))
+    g.params = ps
+    g.ret = resolve_type(r, f.ret, f.line)
+    if not f.is_extern:
+        g.body = resolve_body(r, f.body)
+    return g
+
+fn resolve_stmt(r: Resolver, s: Stmt) Stmt:
+    match s:
+        Decl(l, n, annot, e, t):
+            x = resolve_expr(r, e)
+            a = annot
+            if annot != "":
+                a = resolve_type(r, annot, l)
+            return Stmt.Decl(l, n, a, x, t)
+        Assign(l, target, e):
+            return Stmt.Assign(l, resolve_expr(r, target), resolve_expr(r, e))
+        ExprStmt(l, e):
+            return Stmt.ExprStmt(l, resolve_expr(r, e))
+        Return(l, e):
+            return Stmt.Return(l, resolve_exprs(r, e))
+        Break(l):
+            return s
+        Continue(l):
+            return s
+        Pass(l):
+            return s
+        If(l, c, t, e):
+            return Stmt.If(l, resolve_expr(r, c), resolve_body(r, t), resolve_body(r, e))
+        While(l, c, b):
+            return Stmt.While(l, resolve_expr(r, c), resolve_body(r, b))
+        For(l, v, lo, hi, b):
+            return Stmt.For(l, v, resolve_expr(r, lo), resolve_expr(r, hi), resolve_body(r, b))
+        Foreach(l, v, v2, it, b):
+            return Stmt.Foreach(l, v, v2, resolve_expr(r, it), resolve_body(r, b))
+        Parallel(l, tasks, h):
+            ts: [Task] = []
+            for t in tasks:
+                ts.push(Task(t.kind, t.line, t.var, resolve_exprs(r, t.lo), resolve_exprs(r, t.hi), resolve_body(r, t.body), []))
+            return Stmt.Parallel(l, ts, h)
+        Do(l, b):
+            return Stmt.Do(l, resolve_body(r, b))
+        Match(l, subj, arms, ex):
+            as: [Arm] = []
+            for a in arms:
+                pat = a.pat
+                match a.pat:
+                    PLit(pl, pe):
+                        pat = Pattern.PLit(pl, resolve_expr(r, pe))
+                    _:
+                        pass
+                as.push(Arm(pat, resolve_body(r, a.body)))
+            return Stmt.Match(l, resolve_expr(r, subj), as, ex)
+        FnDecl(l, f, caps, t):
+            return Stmt.FnDecl(l, resolve_func(r, f), caps, t)
+
+# ---------------------------------------------------------------- loading a program
+
+fn load_program(root: str, main_path: str) Program:
+    l = Loader(root, dirname(main_path), [], {}, [])
+    load(&l, "", [main_path])
+    types: {str: TypeDecl} = {}
+    type_order: [str] = []
+    fnset: {str: bool} = {}
+    for name in l.order:
+        m = l.modules[name]
+        for n in m.type_names:
+            types[m.prefix + n] = m.types[n]
+            type_order.push(m.prefix + n)
+        for n in m.fn_names:
+            fnset[m.prefix + n] = true
+    prog = Program([], [], [])
+    for name in l.order:
+        m = l.modules[name]
+        for n in m.type_names:
+            t = m.types[n]
+            r = Resolver(m, t.file, types, fnset)
+            fields: [Field] = []
+            for f in t.fields:
+                fields.push(Field(f.name, resolve_type(r, f.ty, t.line)))
+            vs: [Variant] = []
+            for v in t.variants:
+                vf: [Field] = []
+                for f in v.fields:
+                    vf.push(Field(f.name, resolve_type(r, f.ty, t.line)))
+                vs.push(Variant(v.name, vf))
+            prog.types.push(TypeDecl(t.kind, t.line, m.prefix + n, fields, vs, t.file, []))
+        for n in m.fn_names:
+            f = m.fns[n]
+            r = Resolver(m, f.file, types, fnset)
+            g = resolve_func(r, f)
+            g.name = m.prefix + n
+            prog.fns.push(g)
+    return prog
