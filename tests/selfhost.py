@@ -51,7 +51,11 @@ def main():
         t2 = time.perf_counter()
         t_py += t1 - t0
         t_tn += t2 - t1
-        if want.returncode != 0:          # the Python parser rejects it too: both must fail
+        if want.returncode not in (0, 3):  # the Python dumper crashed: that's a test failure
+            failed += 1
+            print(f"PYTHON DUMPER FAILED on {os.path.relpath(f, ROOT)}: {want.stderr.strip().splitlines()[-1:]}")
+            continue
+        if want.returncode == 3:          # the Python parser rejects it: tern must too
             if got.returncode == 0:
                 failed += 1
                 print(f"MISMATCH {os.path.relpath(f, ROOT)}: python rejects it, tern accepts it")

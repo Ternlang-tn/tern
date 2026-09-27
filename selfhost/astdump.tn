@@ -71,6 +71,13 @@ fn expr(e: Expr) str:
             return out + ")"
         Fill(line, v, n):
             return f"(fill {line} {expr(v)} {expr(n)})"
+        Lambda(line, params, b):
+            ps = []
+            for x in params:
+                ps.push(f"(p {x.line} {x.name} {dash(x.mode)} {dash(x.ty)})")
+            return f"(lambda {line} ({" ".join(ps)}) {expr(b)})"
+        CallV(line, callee, args):
+            return f"(callv {line} {expr(callee)} {exprs(args)})"
 
 fn body(ss: [Stmt]) str:
     parts = []
@@ -131,6 +138,8 @@ fn stmt(st: Stmt) str:
             for a in arms:
                 out += f" (arm {pattern(a.pat)} {body(a.body)})"
             return out + ")"
+        FnDecl(line, f):
+            return f"(fndecl {line} {func(f)})"
 
 fn fields(fs: [Field]) str:
     parts = []
@@ -151,10 +160,15 @@ fn dump(prog: Program) str:
         else:
             out += f"(struct {t.line} {t.name} {fields(t.fields)})\n"
     for f in prog.fns:
-        ps = []
-        for p in f.params:
-            ps.push(f"(p {p.line} {p.name} {p.mode} {p.ty})")
-        params = " ".join(ps)
+        out += func(f) + "\n"
+    return out
+
+fn func(f: Func) str:
+    ps = []
+    for p in f.params:
+        ps.push(f"(p {p.line} {p.name} {p.mode} {p.ty})")
+    params = " ".join(ps)
+    if true:
         if f.is_extern:
             header = "-"
             if f.has_header:
@@ -165,13 +179,11 @@ fn dump(prog: Program) str:
             libs = []
             for x in f.links:
                 libs.push(q(x))
-            out += f"(extern-fn {f.line} {f.name} {f.cname} {header} ({" ".join(srcs)}) ({" ".join(libs)}) ({params}) {f.ret})\n"
-        else:
-            flag = "-"
-            if f.exported:
-                flag = "export"
-            out += f"(fn {f.line} {f.name} {flag} ({params}) {f.ret} {body(f.body)})\n"
-    return out
+            return f"(extern-fn {f.line} {f.name} {f.cname} {header} ({" ".join(srcs)}) ({" ".join(libs)}) ({params}) {f.ret})"
+    flag = "-"
+    if f.exported:
+        flag = "export"
+    return f"(fn {f.line} {f.name} {flag} ({params}) {f.ret} {body(f.body)})"
 
 fn main():
     args = os.args()

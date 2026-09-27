@@ -64,6 +64,11 @@ def expr(e):
         return f"(map {L}" + ''.join(f" ({expr(a)} {expr(b)})" for a, b in e.items) + ')'
     if k == 'fill':
         return f"(fill {L} {expr(e.v)} {expr(e.n)})"
+    if k == 'lambda':
+        ps = ' '.join(f"(p {p.line} {p.name} {p.mode or '-'} {p.pty or '-'})" for p in e.params)
+        return f"(lambda {L} ({ps}) {expr(e.body)})"
+    if k == 'callv':
+        return f"(callv {L} {expr(e.callee)} {exprs(e.args)})"
     raise ValueError(k)
 
 
@@ -112,6 +117,8 @@ def stmt(s):
         return f"(do {L} {body(s.body)})"
     if k == 'match':
         return f"(match {L} {expr(s.subject)}" + ''.join(f" (arm {pattern(p)} {body(b)})" for p, b in s.arms) + ')'
+    if k == 'fndecl':
+        return f"(fndecl {L} {fn(s.fn)})"
     raise ValueError(k)
 
 
@@ -131,16 +138,26 @@ def dump(src):
         else:
             out.append(f"(struct {st.line} {st.name} {fields(st.fields)})")
     for f in fns.values():
-        params = ' '.join(f"(p {p.line} {p.name} {p.mode} {p.pty})" for p in f.params)
-        if f.body is None:
-            ext = f.extern
-            out.append(f"(extern-fn {f.line} {f.name} {f.cname} {opt(ext.header, q)} ("
-                       + ' '.join(q(x) for x in ext.sources) + ') (' + ' '.join(q(x) for x in ext.links)
-                       + f") ({params}) {f.ret})")
-        else:
-            out.append(f"(fn {f.line} {f.name} {'export' if getattr(f, 'export', False) else '-'} ({params}) {f.ret} {body(f.body)})")
+        out.append(fn(f))
     return '\n'.join(out) + '\n'
 
 
+def fn(f):
+    params = ' '.join(f"(p {p.line} {p.name} {p.mode} {p.pty})" for p in f.params)
+    if True:
+        if f.body is None:
+            ext = f.extern
+            return (f"(extern-fn {f.line} {f.name} {f.cname} {opt(ext.header, q)} ("
+                    + ' '.join(q(x) for x in ext.sources) + ') (' + ' '.join(q(x) for x in ext.links)
+                    + f") ({params}) {f.ret})")
+        return f"(fn {f.line} {f.name} {'export' if getattr(f, 'export', False) else '-'} ({params}) {f.ret} {body(f.body)})"
+
+
 if __name__ == '__main__':
-    sys.stdout.write(dump(open(sys.argv[1]).read()))
+    from .errors import CompileError
+    try:
+        text = dump(open(sys.argv[1]).read())
+    except CompileError as ex:              # a program the parser rejects: exit 3 (a crash exits 1)
+        print(f"{ex.line}: error: {ex.msg}")
+        sys.exit(3)
+    sys.stdout.write(text)
