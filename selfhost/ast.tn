@@ -1,0 +1,255 @@
+# The Tern AST (self-hosted compiler).
+#
+# The parser builds it with empty types (""); the checker fills in every `ty` and
+# rewrites some nodes (x.f(a) becomes f(x, a), `x = v` for a new x becomes a Decl, ...),
+# exactly as compiler/checker.py does, so the code generator gets a fully typed tree.
+
+struct Kw:                  # a named argument: f(x=1)
+    name: str
+    val: Expr
+
+struct FPart:               # a piece of an f-string: literal text or an expression
+    is_lit: bool
+    text: str
+    e: [Expr]
+
+struct LParam:              # a lambda parameter; mode and type may be left out ("")
+    line: int
+    name: str
+    mode: str
+    ty: str
+
+struct Capture:             # a variable a closure copies when it is created
+    name: str
+    ty: str
+
+enum Expr:
+    Lit(line: int, ty: str, kind: str, text: str)          # kind: int float str bool ptr
+    FStr(line: int, ty: str, parts: [FPart])
+    Name(line: int, ty: str, name: str, fnq: str)          # fnq: the function this name may refer to
+    Field(line: int, ty: str, obj: Expr, name: str)
+    Index(line: int, ty: str, obj: Expr, idx: Expr)
+    Slice(line: int, ty: str, obj: Expr, lo: [Expr], hi: [Expr])      # optional bounds: 0 or 1 items
+    Method(line: int, ty: str, obj: Expr, name: str, args: [Expr], kw: [Kw])
+    Call(line: int, ty: str, fname: str, args: [Expr], kw: [Kw], local: str, modes: [str])
+    New(line: int, ty: str, sname: str, pos: [Expr], kw: [Kw])
+    Variant(line: int, ty: str, ename: str, name: str, args: [Expr], kw: [Kw], values: [Expr])
+    Bin(line: int, ty: str, op: str, l: Expr, r: Expr)
+    Neg(line: int, ty: str, e: Expr)
+    Not(line: int, ty: str, e: Expr)
+    Ref(line: int, ty: str, place: Expr)
+    Array(line: int, ty: str, items: [Expr])
+    Map(line: int, ty: str, keys: [Expr], vals: [Expr])
+    Fill(line: int, ty: str, v: Expr, n: Expr)             # [v] * n
+    Lambda(line: int, ty: str, params: [LParam], body: Expr, captures: [Capture], ret: str)
+    CallV(line: int, ty: str, callee: Expr, args: [Expr], modes: [str], fnty: str)
+
+struct Task:                # one task of a parallel block
+    kind: str               # spawn / spawnfor
+    line: int
+    var: str
+    lo: [Expr]
+    hi: [Expr]
+    body: [Stmt]
+    unique_names: [str]     # arrays a parallel for writes element-wise (set by the checker)
+
+enum Pattern:
+    PAny(line: int)
+    PLit(line: int, e: Expr)
+    PVariant(line: int, name: str, qual: str, binds: [str])
+
+struct Arm:
+    pat: Pattern
+    body: [Stmt]
+
+enum Stmt:
+    Decl(line: int, name: str, annot: str, e: Expr, ty: str)
+    Assign(line: int, target: Expr, e: Expr)
+    ExprStmt(line: int, e: Expr)
+    Return(line: int, e: [Expr])
+    Break(line: int)
+    Continue(line: int)
+    Pass(line: int)
+    If(line: int, cond: Expr, then: [Stmt], els: [Stmt])
+    While(line: int, cond: Expr, body: [Stmt])
+    For(line: int, var: str, lo: Expr, hi: Expr, body: [Stmt])
+    Foreach(line: int, var: str, var2: str, iter: Expr, body: [Stmt])
+    Parallel(line: int, tasks: [Task], hoisted: [Capture])
+    Do(line: int, body: [Stmt])
+    Match(line: int, subject: Expr, arms: [Arm], exhaustive: bool)
+    FnDecl(line: int, f: Func, captures: [Capture], ty: str)      # a nested function (a closure)
+
+struct Field:
+    name: str
+    ty: str
+
+struct Variant:
+    name: str
+    fields: [Field]
+
+struct TypeDecl:            # a struct or an enum
+    kind: str
+    line: int
+    name: str
+    fields: [Field]
+    variants: [Variant]
+    file: str
+    boxed: [str]            # "Variant.field" of recursive enum fields stored boxed
+
+struct Param:
+    line: int
+    name: str
+    mode: str               # let / inout / sink
+    ty: str
+
+struct Func:
+    line: int
+    name: str
+    exported: bool
+    params: [Param]
+    ret: str
+    body: [Stmt]
+    is_extern: bool
+    cname: str
+    has_header: bool
+    header: str
+    sources: [str]
+    links: [str]
+    file: str
+
+struct Import:
+    line: int
+    mod: str
+    alias: str              # "" for `from m import ...`
+    names: [str]
+
+struct Program:
+    imports: [Import]
+    types: [TypeDecl]
+    fns: [Func]
+
+fn expr_line(e: Expr) int:
+    match e:
+        Lit(line, t, k, x):
+            return line
+        FStr(line, t, ps):
+            return line
+        Name(line, t, n, q):
+            return line
+        Field(line, t, o, n):
+            return line
+        Index(line, t, o, i):
+            return line
+        Slice(line, t, o, a, b):
+            return line
+        Method(line, t, o, n, a, k):
+            return line
+        Call(line, t, f, a, k, l, m):
+            return line
+        New(line, t, s, a, k):
+            return line
+        Variant(line, t, en, n, a, k, v):
+            return line
+        Bin(line, t, op, l, r):
+            return line
+        Neg(line, t, x):
+            return line
+        Not(line, t, x):
+            return line
+        Ref(line, t, x):
+            return line
+        Array(line, t, xs):
+            return line
+        Map(line, t, ks, vs):
+            return line
+        Fill(line, t, v, n):
+            return line
+        Lambda(line, t, ps, b, c, r):
+            return line
+        CallV(line, t, c, a, m, f):
+            return line
+
+fn expr_ty(e: Expr) str:
+    match e:
+        Lit(l, ty, k, x):
+            return ty
+        FStr(l, ty, ps):
+            return ty
+        Name(l, ty, n, q):
+            return ty
+        Field(l, ty, o, n):
+            return ty
+        Index(l, ty, o, i):
+            return ty
+        Slice(l, ty, o, a, b):
+            return ty
+        Method(l, ty, o, n, a, k):
+            return ty
+        Call(l, ty, f, a, k, lc, m):
+            return ty
+        New(l, ty, s, a, k):
+            return ty
+        Variant(l, ty, en, n, a, k, v):
+            return ty
+        Bin(l, ty, op, x, r):
+            return ty
+        Neg(l, ty, x):
+            return ty
+        Not(l, ty, x):
+            return ty
+        Ref(l, ty, x):
+            return ty
+        Array(l, ty, xs):
+            return ty
+        Map(l, ty, ks, vs):
+            return ty
+        Fill(l, ty, v, n):
+            return ty
+        Lambda(l, ty, ps, b, c, r):
+            return ty
+        CallV(l, ty, c, a, m, f):
+            return ty
+
+fn stmt_line(s: Stmt) int:
+    match s:
+        Decl(line, n, a, e, t):
+            return line
+        Assign(line, t, e):
+            return line
+        ExprStmt(line, e):
+            return line
+        Return(line, e):
+            return line
+        Break(line):
+            return line
+        Continue(line):
+            return line
+        Pass(line):
+            return line
+        If(line, c, t, e):
+            return line
+        While(line, c, b):
+            return line
+        For(line, v, a, b, body):
+            return line
+        Foreach(line, v, w, i, b):
+            return line
+        Parallel(line, ts, h):
+            return line
+        Do(line, b):
+            return line
+        Match(line, s2, arms, ex):
+            return line
+        FnDecl(line, f, c, t):
+            return line
+
+fn is_place(e: Expr) bool:
+    match e:
+        Name(l, t, n, q):
+            return true
+        Field(l, t, o, n):
+            return true
+        Index(l, t, o, i):
+            return true
+        _:
+            return false

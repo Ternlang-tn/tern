@@ -5,206 +5,7 @@
 # are identical for every .tn file in the repository.
 import os
 from lexer import Token, lex
-
-# ---------------------------------------------------------------- the AST
-
-struct Kw:                  # a named argument: f(x=1)
-    name: str
-    val: Expr
-
-struct FPart:               # a piece of an f-string: literal text or an expression
-    is_lit: bool
-    text: str
-    e: [Expr]
-
-enum Expr:
-    Lit(line: int, kind: str, text: str)          # kind: int float str bool ptr
-    FStr(line: int, parts: [FPart])
-    Name(line: int, name: str)
-    Field(line: int, obj: Expr, name: str)
-    Index(line: int, obj: Expr, idx: Expr)
-    Slice(line: int, obj: Expr, lo: [Expr], hi: [Expr])      # optional bounds: 0 or 1 items
-    Method(line: int, obj: Expr, name: str, args: [Expr], kw: [Kw])
-    Call(line: int, fname: str, args: [Expr], kw: [Kw])
-    New(line: int, sname: str, pos: [Expr], kw: [Kw])
-    Bin(line: int, op: str, l: Expr, r: Expr)
-    Neg(line: int, e: Expr)
-    Not(line: int, e: Expr)
-    Ref(line: int, place: Expr)
-    Array(line: int, items: [Expr])
-    Map(line: int, keys: [Expr], vals: [Expr])
-    Fill(line: int, v: Expr, n: Expr)             # [v] * n
-    Lambda(line: int, params: [LParam], body: Expr)   # fn(x) x * k
-    CallV(line: int, callee: Expr, args: [Expr])      # calling a function value: fs[i](x)
-
-struct LParam:              # a lambda parameter; mode and type may be left out ("")
-    line: int
-    name: str
-    mode: str
-    ty: str
-
-struct Task:                # one task of a parallel block
-    kind: str               # spawn / spawnfor
-    line: int
-    var: str
-    lo: [Expr]
-    hi: [Expr]
-    body: [Stmt]
-
-enum Pattern:
-    PAny(line: int)
-    PLit(line: int, e: Expr)
-    PVariant(line: int, name: str, qual: str, binds: [str])
-
-struct Arm:
-    pat: Pattern
-    body: [Stmt]
-
-enum Stmt:
-    Decl(line: int, name: str, annot: str, e: Expr)
-    Assign(line: int, target: Expr, e: Expr)
-    ExprStmt(line: int, e: Expr)
-    Return(line: int, e: [Expr])
-    Break(line: int)
-    Continue(line: int)
-    Pass(line: int)
-    If(line: int, cond: Expr, then: [Stmt], els: [Stmt])
-    While(line: int, cond: Expr, body: [Stmt])
-    For(line: int, var: str, lo: Expr, hi: Expr, body: [Stmt])
-    Foreach(line: int, var: str, var2: str, iter: Expr, body: [Stmt])
-    Parallel(line: int, tasks: [Task])
-    Do(line: int, body: [Stmt])
-    Match(line: int, subject: Expr, arms: [Arm])
-    FnDecl(line: int, f: Func)                    # a nested function (a closure)
-
-struct Field:
-    name: str
-    ty: str
-
-struct Variant:
-    name: str
-    fields: [Field]
-
-struct TypeDecl:            # a struct or an enum
-    kind: str
-    line: int
-    name: str
-    fields: [Field]
-    variants: [Variant]
-
-struct Param:
-    line: int
-    name: str
-    mode: str               # let / inout / sink
-    ty: str
-
-struct Func:
-    line: int
-    name: str
-    exported: bool
-    params: [Param]
-    ret: str
-    body: [Stmt]
-    is_extern: bool
-    cname: str
-    has_header: bool
-    header: str
-    sources: [str]
-    links: [str]
-
-struct Import:
-    line: int
-    mod: str
-    alias: str              # "" for `from m import ...`
-    names: [str]
-
-struct Program:
-    imports: [Import]
-    types: [TypeDecl]
-    fns: [Func]
-
-fn expr_line(e: Expr) int:
-    match e:
-        Lit(line, k, t):
-            return line
-        FStr(line, ps):
-            return line
-        Name(line, n):
-            return line
-        Field(line, o, n):
-            return line
-        Index(line, o, i):
-            return line
-        Slice(line, o, a, b):
-            return line
-        Method(line, o, n, a, k):
-            return line
-        Call(line, f, a, k):
-            return line
-        New(line, s, a, k):
-            return line
-        Bin(line, op, l, r):
-            return line
-        Neg(line, x):
-            return line
-        Not(line, x):
-            return line
-        Ref(line, x):
-            return line
-        Array(line, xs):
-            return line
-        Map(line, ks, vs):
-            return line
-        Fill(line, v, n):
-            return line
-        Lambda(line, ps, b):
-            return line
-        CallV(line, c, a):
-            return line
-
-fn stmt_line(s: Stmt) int:
-    match s:
-        Decl(line, n, a, e):
-            return line
-        Assign(line, t, e):
-            return line
-        ExprStmt(line, e):
-            return line
-        Return(line, e):
-            return line
-        Break(line):
-            return line
-        Continue(line):
-            return line
-        Pass(line):
-            return line
-        If(line, c, t, e):
-            return line
-        While(line, c, b):
-            return line
-        For(line, v, a, b, body):
-            return line
-        Foreach(line, v, w, i, b):
-            return line
-        Parallel(line, ts):
-            return line
-        Do(line, b):
-            return line
-        Match(line, s2, arms):
-            return line
-        FnDecl(line, f):
-            return line
-
-fn is_place(e: Expr) bool:
-    match e:
-        Name(l, n):
-            return true
-        Field(l, o, n):
-            return true
-        Index(l, o, i):
-            return true
-        _:
-            return false
+from ast import Arm, Capture, Expr, FPart, Field, Func, Import, Kw, LParam, Param, Pattern, Program, Stmt, Task, TypeDecl, Variant, expr_line, is_place, stmt_line
 
 # ---------------------------------------------------------------- the parser
 
@@ -348,7 +149,7 @@ fn parse_extern(p: mut Parser) [Func]:
                 fail(p.toks[p.i].line, "after `=`, write the C function name in quotes")
             cname = next_tok(&p).val
         eat_kind(&p, "newline")
-        fns.push(Func(h.line, h.name, false, h.params, ret, [], true, cname, has_header, header, sources, links))
+        fns.push(Func(h.line, h.name, false, h.params, ret, [], true, cname, has_header, header, sources, links, ""))
     eat_kind(&p, "dedent")
     return fns
 
@@ -410,7 +211,7 @@ fn parse_struct(p: mut Parser) TypeDecl:
             fields.push(Field(nm, t))
         eat_kind(&p, "newline")
     eat_kind(&p, "dedent")
-    return TypeDecl("struct", line, name, fields, [])
+    return TypeDecl("struct", line, name, fields, [], "", [])
 
 fn parse_enum(p: mut Parser) TypeDecl:
     line = eat(&p, "enum").line
@@ -436,7 +237,7 @@ fn parse_enum(p: mut Parser) TypeDecl:
         variants.push(Variant(vname, fields))
         eat_kind(&p, "newline")
     eat_kind(&p, "dedent")
-    return TypeDecl("enum", line, name, [], variants)
+    return TypeDecl("enum", line, name, [], variants, "", [])
 
 struct FnHead:
     line: int
@@ -469,7 +270,7 @@ fn parse_fn(p: mut Parser) Func:
     if accept(&p, "->") or not at(p, ":"):     # Go style: `fn add(a: int) int:`
         ret = parse_type(&p)
     body = parse_block(&p)
-    return Func(h.line, h.name, false, h.params, ret, body, false, "", false, "", [], [])
+    return Func(h.line, h.name, false, h.params, ret, body, false, "", false, "", [], [], "")
 
 fn parse_block(p: mut Parser) [Stmt]:
     eat(&p, ":")
@@ -537,23 +338,23 @@ fn parse_stmt(p: mut Parser) Stmt:
             eat(&p, "..")
             hi = parse_expr(&p, 0)
             body = parse_block(&p)
-            return Stmt.Parallel(t.line, [Task("spawnfor", t.line, v, [lo], [hi], body)])
+            return Stmt.Parallel(t.line, [Task("spawnfor", t.line, v, [lo], [hi], body, [])], [])
         tasks: [Task] = []
         for st in parse_block(&p):
             match st:
                 Do(line, body):
-                    tasks.push(Task("spawn", line, "", [], [], body))
+                    tasks.push(Task("spawn", line, "", [], [], body, []))
                 Pass(line):
                     pass
                 _:
-                    tasks.push(Task("spawn", stmt_line(st), "", [], [], [st]))
-        return Stmt.Parallel(t.line, tasks)
+                    tasks.push(Task("spawn", stmt_line(st), "", [], [], [st], []))
+        return Stmt.Parallel(t.line, tasks, [])
     if at(p, "do"):
         p.i += 1
         return Stmt.Do(t.line, parse_block(&p))
     nxt = peek(p, 1)
     if at(p, "fn") and nxt.kind == "name":               # a nested function: a closure
-        return Stmt.FnDecl(t.line, parse_fn(&p))
+        return Stmt.FnDecl(t.line, parse_fn(&p), [], "")
     soft = nxt.kind == "name" or nxt.kind == "int" or nxt.kind == "float" or nxt.kind == "str" or nxt.kind == "fstr"
     soft = soft or (nxt.kind == "kw" and (nxt.val == "true" or nxt.val == "false" or nxt.val == "not"))
     if t.kind == "name" and t.val == "match" and soft:        # `match` is a soft keyword
@@ -570,7 +371,7 @@ fn parse_stmt(p: mut Parser) Stmt:
             pat = parse_pattern(&p)
             arms.push(Arm(pat, parse_block(&p)))
         eat_kind(&p, "dedent")
-        return Stmt.Match(t.line, subject, arms)
+        return Stmt.Match(t.line, subject, arms, false)
     st = parse_simple(&p)
     eat_kind(&p, "newline")
     return st
@@ -592,7 +393,7 @@ fn parse_simple(p: mut Parser) Stmt:
         p.i += 2
         annot = parse_type(&p)
         eat(&p, "=")
-        return Stmt.Decl(t.line, t.val, annot, parse_expr(&p, 0))
+        return Stmt.Decl(t.line, t.val, annot, parse_expr(&p, 0), "")
     e = parse_expr(&p, 0)
     if accept(&p, "="):
         check_target(e, t.line)
@@ -600,7 +401,7 @@ fn parse_simple(p: mut Parser) Stmt:
     for op in ["+=", "-=", "*=", "/=", "%="]:
         if accept(&p, op):
             check_target(e, t.line)
-            rhs = Expr.Bin(t.line, op[..1], e, parse_expr(&p, 0))
+            rhs = Expr.Bin(t.line, "", op[..1], e, parse_expr(&p, 0))
             return Stmt.Assign(t.line, e, rhs)
     return Stmt.ExprStmt(t.line, e)
 
@@ -632,7 +433,7 @@ fn binops(lvl: int) [str]:
 
 fn single_item(e: Expr) [Expr]:          # [x] -> [x]; anything else -> []
     match e:
-        Array(line, items):
+        Array(line, t0, items):
             if len(items) == 1:
                 return items
         _:
@@ -649,22 +450,22 @@ fn parse_expr(p: mut Parser, lvl: int) Expr:
         right = parse_expr(&p, lvl + 1)
         one = single_item(left)
         if op == "*" and len(one) == 1:
-            left = Expr.Fill(expr_line(left), one[0], right)      # [value] * count
+            left = Expr.Fill(expr_line(left), "", one[0], right)      # [value] * count
         else:
-            left = Expr.Bin(expr_line(left), op, left, right)
+            left = Expr.Bin(expr_line(left), "", op, left, right)
     return left
 
 fn parse_unary(p: mut Parser) Expr:
     t = p.toks[p.i]
     if accept(&p, "-"):
-        return Expr.Neg(t.line, parse_unary(&p))
+        return Expr.Neg(t.line, "", parse_unary(&p))
     if accept(&p, "not"):
-        return Expr.Not(t.line, parse_unary(&p))
+        return Expr.Not(t.line, "", parse_unary(&p))
     if accept(&p, "&"):
         e = parse_postfix(&p)
         if not is_place(e):
             fail(t.line, "`&` needs a variable, field, or element")
-        return Expr.Ref(t.line, e)
+        return Expr.Ref(t.line, "", e)
     return parse_postfix(&p)
 
 fn fstring_parts(p: Parser, text: str, line: int) [FPart]:
@@ -733,16 +534,16 @@ fn parse_postfix(p: mut Parser) Expr:
             name = eat_kind(&p, "name").val
             if at(p, "("):
                 a = parse_args(&p)
-                e = Expr.Method(expr_line(e), e, name, a.pos, a.kw)
+                e = Expr.Method(expr_line(e), "", e, name, a.pos, a.kw)
             else:
-                e = Expr.Field(expr_line(e), e, name)
+                e = Expr.Field(expr_line(e), "", e, name)
         elif accept(&p, "["):
             if accept(&p, ".."):                          # xs[..hi] / xs[..]
                 hi: [Expr] = []
                 if not at(p, "]"):
                     hi.push(parse_expr(&p, 0))
                 eat(&p, "]")
-                e = Expr.Slice(expr_line(e), e, [], hi)
+                e = Expr.Slice(expr_line(e), "", e, [], hi)
                 continue
             idx = parse_expr(&p, 0)
             if accept(&p, ".."):                          # xs[lo..hi] / xs[lo..]
@@ -750,14 +551,14 @@ fn parse_postfix(p: mut Parser) Expr:
                 if not at(p, "]"):
                     hi.push(parse_expr(&p, 0))
                 eat(&p, "]")
-                e = Expr.Slice(expr_line(e), e, [idx], hi)
+                e = Expr.Slice(expr_line(e), "", e, [idx], hi)
                 continue
             eat(&p, "]")
-            e = Expr.Index(expr_line(e), e, idx)
+            e = Expr.Index(expr_line(e), "", e, idx)
         elif at(p, "("):
             called = ""
             match e:
-                Name(line, name):
+                Name(line, t0, name, q0):
                     called = name
                 _:
                     pass
@@ -765,11 +566,11 @@ fn parse_postfix(p: mut Parser) Expr:
             if called == "":                              # calling a function value: fs[i](x)
                 if len(a.kw) > 0:
                     fail(expr_line(e), "named arguments are only for building structs")
-                e = Expr.CallV(expr_line(e), e, a.pos)
+                e = Expr.CallV(expr_line(e), "", e, a.pos, [], "")
             elif called in p.structs:
-                e = Expr.New(expr_line(e), called, a.pos, a.kw)
+                e = Expr.New(expr_line(e), "", called, a.pos, a.kw)
             else:
-                e = Expr.Call(expr_line(e), called, a.pos, a.kw)
+                e = Expr.Call(expr_line(e), "", called, a.pos, a.kw, called, [])
         else:
             return e
     return e
@@ -777,17 +578,17 @@ fn parse_postfix(p: mut Parser) Expr:
 fn parse_primary(p: mut Parser) Expr:
     t = next_tok(&p)
     if t.kind == "int" or t.kind == "float" or t.kind == "str":
-        return Expr.Lit(t.line, t.kind, t.val)
+        return Expr.Lit(t.line, "", t.kind, t.val)
     if t.kind == "fstr":
-        return Expr.FStr(t.line, fstring_parts(p, t.val, t.line))
+        return Expr.FStr(t.line, "", fstring_parts(p, t.val, t.line))
     if t.kind == "kw" and (t.val == "true" or t.val == "false"):
-        return Expr.Lit(t.line, "bool", t.val)
+        return Expr.Lit(t.line, "", "bool", t.val)
     if t.kind == "kw" and t.val == "null":
-        return Expr.Lit(t.line, "ptr", "null")
+        return Expr.Lit(t.line, "", "ptr", "null")
     if t.kind == "kw" and t.val == "fn":
         return parse_lambda(&p, t.line)
     if t.kind == "name":
-        return Expr.Name(t.line, t.val)
+        return Expr.Name(t.line, "", t.val, "")
     if t.kind == "sym" and t.val == "{":
         keys: [Expr] = []
         vals: [Expr] = []
@@ -798,7 +599,7 @@ fn parse_primary(p: mut Parser) Expr:
             if not at(p, "}"):
                 eat(&p, ",")
         eat(&p, "}")
-        return Expr.Map(t.line, keys, vals)
+        return Expr.Map(t.line, "", keys, vals)
     if t.kind == "sym" and t.val == "[":
         items: [Expr] = []
         while not at(p, "]"):
@@ -806,13 +607,13 @@ fn parse_primary(p: mut Parser) Expr:
             if not at(p, "]"):
                 eat(&p, ",")
         eat(&p, "]")
-        return Expr.Array(t.line, items)
+        return Expr.Array(t.line, "", items)
     if t.kind == "sym" and t.val == "(":
         e = parse_expr(&p, 0)
         eat(&p, ")")
         return e
     fail(t.line, f"unexpected {describe(t)}")
-    return Expr.Name(t.line, "?")
+    return Expr.Name(t.line, "", "?", "")
 
 fn parse_lambda(p: mut Parser, line: int) Expr:
     eat(&p, "(")
@@ -833,7 +634,7 @@ fn parse_lambda(p: mut Parser, line: int) Expr:
         if not at(p, ")"):
             eat(&p, ",")
     eat(&p, ")")
-    return Expr.Lambda(line, params, parse_expr(&p, 0))
+    return Expr.Lambda(line, "", params, parse_expr(&p, 0), [], "")
 
 fn parse(src: str) Program:
     p = new_parser(lex(src))
