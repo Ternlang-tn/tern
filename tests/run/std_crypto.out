@@ -1,0 +1,36 @@
+ok sha256 empty
+ok sha256 abc
+ok sha256 448 bits
+ok sha256 million a
+ok sha512 abc
+ok hmac_sha256 rfc4231 #1
+ok hmac_sha256 rfc4231 #2
+ok hmac_sha256 rfc4231 #6
+ok hmac_sha512 rfc4231 #2
+ok pbkdf2 rfc7914
+ok pbkdf2 4096
+ok argon2id t2 m64MiB p1
+ok argon2id t3 m4MiB p4
+true 97
+true false
+true
+true false
+[] true  true
+[Zg==] true Zg true
+[Zm8=] true Zm8 true
+[Zm9v] true Zm9v true
+[Zm9vYg==] true Zm9vYg true
+[Zm9vYmE=] true Zm9vYmE true
+[Zm9vYmFy] true Zm9vYmFy true
++/8A/g== -_8A_g fbff00fe
+true crypto.base64_decode: not base64
+true true
+true crypto.unhex: odd number of hex digits
+true crypto.unhex: not a hex digit
+deadbeef
+true false false
+32 true 0
+6
+7
+36 4 true true
+36 7 true true

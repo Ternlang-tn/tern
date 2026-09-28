@@ -1,0 +1,25 @@
+# field, variant, and variable names that are C keywords or reserved identifiers
+import json
+struct T:
+    static: bool
+    default: [str]
+    __x: int
+    errno: str
+enum E:
+    Case(switch: int, union: str)
+    default
+fn main():
+    t = T(static=true, default=["a"], __x=1, errno="e")
+    t.default.push("b")
+    static = 5
+    f = fn(x: int) x + static
+    print(t, t.static, f(1), E.Case(1, "u"), E.default)
+    s = json.encode(t)
+    print(s)
+    u = T(false, [], 0, "")
+    print(json.decode(s, &u), u)
+    match E.Case(2, "w"):
+        Case(sw, un):
+            print(sw, un)
+        default:
+            pass

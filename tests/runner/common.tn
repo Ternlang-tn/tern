@@ -1,0 +1,191 @@
+# Shared by the test suites: finding the checkout and the compiler, running commands,
+# temporary directories, and a pool of tasks that runs cases in parallel.
+import fs
+import os
+import task
+
+struct Ctx:
+    root: str                  # the checkout
+    tern: str                  # the compiler under test ($TERN, else bin/tern)
+    tmp: str                   # a fresh temporary directory
+    update: bool               # --update: rewrite expected files that differ
+    verbose: bool              # -v
+    flags: [str]               # extra compiler flags (--target=..., --flags="...")
+    only: [str]                # positional arguments
+
+struct Res:                    # the outcome of one case
+    index: int
+    ok: bool
+    skip: bool
+    why: str                   # what went wrong, or why it was skipped
+    out: str                   # the stdout it produced
+
+fn res(ok: bool, why: str, out: str) Res:
+    return Res(0, ok, false, why, out)
+
+fn find_root() str:
+    r = os.env("TERN_ROOT", "")
+    if r != "":
+        return r
+    d = os.env("PWD", ".")
+    while d != "" and d != "/":
+        if fs.exists(d + "/runtime/tern_rt.h"):
+            return d
+        d = parent(d)
+    return "."
+
+fn parent(p: str) str:
+    k = len(p) - 1
+    while k > 0 and p.byte(k) != 47:
+        k -= 1
+    if k <= 0:
+        return "/"
+    return p[..k]
+
+fn base_name(p: str) str:
+    k = len(p) - 1
+    while k >= 0 and p.byte(k) != 47:
+        k -= 1
+    return p[k + 1..]
+
+fn q(s: str) str:              # a shell word
+    return "'" + s.replace("'", "'\\''") + "'"
+
+fn words(xs: [str]) str:
+    out: [str] = []
+    for x in xs:
+        out.push(q(x))
+    return " ".join(out)
+
+fn sh(cmd: str) os.Output:
+    return os.run("sh", ["-c", cmd])
+
+fn temp_dir(prefix: str) str:
+    return sh("mktemp -d -t " + prefix).out.trim()
+
+fn cores() int:
+    return sh("getconf _NPROCESSORS_ONLN").out.trim().to_int(4)
+
+# Parses the command line: -v, --update, --target=T, --flags="...", and positional words.
+fn setup(args: [str]) Ctx:
+    root = find_root()
+    c = Ctx(root, os.env("TERN", root + "/bin/tern"), temp_dir("terntest"), false, false, [], [])
+    for a in args:
+        if a == "-v":
+            c.verbose = true
+        elif a == "--update":
+            c.update = true
+        elif a.starts_with("--target="):
+            c.flags.push("--target")
+            c.flags.push(a[9..])
+        elif a.starts_with("--flags="):
+            for f in a[8..].split(" "):
+                if f != "":
+                    c.flags.push(f)
+        else:
+            c.only.push(a)
+    return c
+
+# Runs the compiler in dir with args (TERN_STATS=1, so the runtime reports leaks, and an
+# in-memory SQLite database).
+fn tern(c: Ctx, dir: str, args: [str]) os.Output:
+    return sh(f"cd {q(dir)} && TERN_STATS=1 DBPATH=:memory: exec {q(c.tern)} {words(args)}")
+
+# The files in dir whose names end with ext, sorted (dir/name paths).
+fn files(dir: str, ext: str) [str]:
+    out: [str] = []
+    for n in fs.list(dir).sort_by(fn(x) x):
+        if n.ends_with(ext):
+            out.push(dir + "/" + n)
+    return out
+
+# Every file under dir whose name ends with ext, sorted by path.
+fn walk(dir: str, ext: str) [str]:
+    out: [str] = []
+    walk_into(dir, ext, &out)
+    return out.sort_by(fn(x) x)
+
+fn walk_into(dir: str, ext: str, out: mut [str]):
+    for n in fs.list(dir):
+        p = dir + "/" + n
+        if fs.stat(p).is_dir:
+            walk_into(p, ext, &out)
+        elif n.ends_with(ext):
+            out.push(p)
+
+fn rel(c: Ctx, path: str) str:
+    if path.starts_with(c.root + "/"):
+        return path[len(c.root) + 1..]
+    return path
+
+fn lines(s: str) [str]:
+    t = s.trim()
+    if t == "":
+        return []
+    return t.split("\n")
+
+fn last_line(s: str) str:
+    ls = lines(s)
+    if len(ls) == 0:
+        return ""
+    return ls[len(ls) - 1]
+
+fn tail(s: str, n: int) str:
+    if len(s) <= n:
+        return s
+    return s[len(s) - n..]
+
+fn is_digit(b: int) bool:
+    return b >= 48 and b <= 57
+
+# "path/x.tn:12: error: ..." -> "12: error: ..." (drops everything before the first
+# `:LINE: `); other lines are unchanged.
+fn strip_file(line: str) str:
+    for i in 0..len(line):
+        if line.byte(i) != 58:
+            continue
+        j = i + 1
+        while j < len(line) and is_digit(line.byte(j)):
+            j += 1
+        if j > i + 1 and j + 1 < len(line) and line.byte(j) == 58 and line.byte(j + 1) == 32:
+            return line[i + 1..]
+    return line
+
+# The runtime's statistics line ends with "... N leaked ..."; -1 when there's none.
+fn leaked(stats: str) int:
+    k = stats.find(" leaked")
+    if k < 0:
+        return -1
+    j = k
+    while j > 0 and (is_digit(stats.byte(j - 1)) or stats.byte(j - 1) == 45):
+        j -= 1
+    return stats[j..k].to_int(-1)
+
+fn worker(jobs: chan[int], done: chan[Res], f: fn(int) Res):
+    i = 0
+    while jobs.next(&i):
+        r = f(i)
+        r.index = i
+        done.send(r)
+
+# Runs f(0) .. f(n-1) on one task per core; the results in order.
+fn par(n: int, f: fn(int) Res) [Res]:
+    jobs: chan[int] = task.channel(0)
+    for i in 0..n:
+        jobs.send(i)
+    jobs.close()
+    done: chan[Res] = task.channel(0)
+    for w in 0..cores():
+        task.spawn(fn() worker(jobs, done, f))
+    out: [Res] = []
+    for i in 0..n:
+        out.push(res(false, "", ""))
+    for k in 0..n:
+        r = done.recv()
+        out[r.index] = r
+    return out
+
+fn mark(ok: bool) str:
+    if ok:
+        return "ok  "
+    return "FAIL"

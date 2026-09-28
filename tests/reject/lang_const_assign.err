@@ -1,0 +1,4 @@
+4: error: can't assign to `LIMIT`: it is a constant
+5: error: can't assign to `LIMIT`: it is a constant
+6: error: `LIMIT` is a constant; a variable needs another name
+3 error(s); not compiled.

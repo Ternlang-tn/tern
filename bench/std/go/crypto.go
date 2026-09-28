@@ -1,0 +1,46 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+)
+
+func main() {
+	big := []byte(strings.Repeat("abcdefgh", 8*1024*1024))
+	t := time.Now()
+	var d [32]byte
+	for i := 0; i < 4; i++ {
+		d = sha256.Sum256(big)
+	}
+	dt := time.Since(t).Seconds()
+	fmt.Printf("sha256_MBps %d %s\n", int(256/dt), hex.EncodeToString(d[:])[:8])
+
+	msg := []byte(strings.Repeat("x", 64))
+	key := []byte(strings.Repeat("k", 32))
+	t = time.Now()
+	acc := 0
+	for i := 0; i < 1000000; i++ {
+		m := hmac.New(sha256.New, key)
+		m.Write(msg)
+		acc += int(m.Sum(nil)[i%32])
+	}
+	fmt.Printf("hmac64_ns %d %d\n", int(time.Since(t).Seconds()*1000), acc)
+
+	t = time.Now()
+	var h []byte
+	for i := 0; i < 20; i++ {
+		h = argon2.IDKey([]byte("password"), []byte("somesalt12345678"), 2, 19456, 1, 32)
+	}
+	fmt.Printf("argon2id_ms %d %s\n", int(time.Since(t).Seconds()*1000/20*10), hex.EncodeToString(h)[:8])
+
+	t = time.Now()
+	k, _ := pbkdf2.Key(sha256.New, "password", []byte("somesalt"), 600000, 32)
+	fmt.Printf("pbkdf2_600k_ms %d %s\n", int(time.Since(t).Seconds()*1000*10), hex.EncodeToString(k)[:8])
+}

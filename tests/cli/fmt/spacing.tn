@@ -1,0 +1,21 @@
+struct Point:
+    x,y:int
+
+fn make(x:int,y:int)->Point:
+    return Point(y=y,x=-x)
+
+fn neg(a:int)int:
+    return -a+ - a*2
+
+fn main():
+    xs=[1,2,3]
+    ys=xs[1..]+xs[..len(xs)-1]
+    m={"a":1,"b":-2}
+    f=fn(x:int) -x
+    g = fn(n) [n , n]
+    p=make(1 ,2)
+    bump(&p.x )
+    if not(1 in xs)and p.x>=0 : print(p)
+    print( f(3),g(4)[0],m["a"] , xs[i+1..])
+    for i in 0..len( xs ):
+        xs[i]*=2

@@ -1,0 +1,12 @@
+fn main():
+    a = true
+    b = false
+    print(a & b)
+    print(a | b)
+    print(1.5 ^ 2.0)
+    print(~"x")
+    print(1 << 64)
+    print(1 >> -1)
+    s = "a" << 2
+    x = 3
+    x &= 1.0

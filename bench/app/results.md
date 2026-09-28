@@ -1,7 +1,16 @@
 # App benchmark: JSON + SQLite (Apple M4 Pro; 128 keep-alive connections, 5s per route)
 
 Tern wraps the reads of each request in one read transaction automatically. The
-"manual transaction" row shows Rust doing the same by hand; Go and plain Rust don't.
+"manual transaction" row shows Rust doing the same by hand, so **that row is the fair Rust
+comparison**: with it, Rust is within 1-2% of Tern on json and db (noise on this machine) and
+7% (8 threads) to 15% (2 threads) behind on queries?n=20. Plain Rust and Go take a transaction per
+query (the default in rusqlite and database/sql); the 3-10x gap on queries?n=20 is that
+per-query locking, not the language. Go could do the same with an explicit `db.BeginTx`.
+
+Binary sizes aren't like-for-like for Go: mattn/go-sqlite3 compiles the SQLite amalgamation
+into the binary (cgo), so several MB of Go's 11.2 MB is SQLite. Tern and Rust (rusqlite without the
+`bundled` feature) link the system's libsqlite3.dylib. Idle RAM is comparable; Go's includes its
+runtime and GC heap.
 
 ## 8 server threads, load generator on 6 cores
 | server | json | db | queries?n=20 | idle RAM | RAM under load | binary |

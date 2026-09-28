@@ -1,0 +1,152 @@
+# pg: a PostgreSQL client for tasks: a connection pool, parameters bound safely, rows read
+# into your structs, and transactions that belong to the task that started them.
+#
+#   import pg
+#   import json
+#
+#   struct World:
+#       id: int
+#       randomNumber: int
+#
+#   db = pg.pool("postgres://user:password@localhost:5432/app", 16)   # 16 connections, shared by every task
+#   if not db.ok():
+#       print(pg.error())                          # why the first connection failed
+#   n = db.exec("UPDATE world SET randomNumber = $1 WHERE id = $2", ["42", "7"])    # rows changed (-1: error)
+#   rows = db.query("SELECT id, name FROM users WHERE id = $1", ["7"])            # [{str: str}]
+#   worlds: [World] = []
+#   json.decode(db.query_json("SELECT id, randomNumber FROM world LIMIT 5", []), &worlds)
+#   w = World(0, 0)
+#   json.decode(db.query_row_json("SELECT * FROM world WHERE id = $1", ["7"]), &w)
+#
+#   db.begin()                                     # from here until commit/rollback, this task's
+#   db.exec("INSERT INTO log (msg) VALUES ($1)", ["hi"])    # statements run on one connection,
+#   db.commit()                                    # which no other task can use meanwhile
+#
+# Functions (a Pool is shared by copying it, like a channel):
+#   pg.pool(url str, size int) Pool     at most size connections, opened as needed (the first
+#                                       one right away, so p.ok() can report a bad url or password)
+#   pg.connect(url str) Pool            pg.pool(url, 1)
+#   p.ok() bool                         pg.error() str: why the last call failed ("" after a success)
+#   p.exec(sql str, params [str]) int   rows affected, or -1 (pg.error() has the server's message,
+#                                       e.g. "ERROR 23505: duplicate key value violates unique constraint ...")
+#   p.query(sql str, params [str]) [{str: str}]     every value as text; NULL is ""
+#   p.query_json(sql str, params [str]) str         the rows as a JSON array: numbers, booleans and
+#                                                   null stay typed, so json.decode fills structs
+#   p.query_row_json(sql str, params [str]) str     the first row as a JSON object ("null" if none)
+#   p.begin() bool  p.commit() bool  p.rollback() bool
+#   p.close()                           closes the idle connections
+#
+# Parameters are $1, $2, ... and are sent separately from the SQL (no injection), as text;
+# PostgreSQL converts them to the column types. Statements are prepared on each connection
+# the first time and reused after that.
+#
+# Transactions are bound to the task: any statement that leaves its connection inside a
+# transaction (begin(), or exec("BEGIN")) keeps that connection for the task until the
+# transaction ends, so other tasks never see or join it. A task that waits (a channel, a
+# socket, a sleep) in the middle of a transaction keeps holding its connection.
+#
+# URL: postgres://user:password@host:port/dbname?sslmode=require (sslmode=require or
+# verify-full need `import tls`; the default is no TLS). Login: SCRAM-SHA-256 (PostgreSQL's
+# default) or password. Not available on wasm.
+
+import json
+import net
+import task
+
+struct Pool:
+    id: int
+    url: str
+    free: chan[int]             # idle connections; -1 is a slot not connected yet
+    size: int
+    first_ok: bool
+
+fn pool(url: str, size: int) Pool:
+    free: chan[int] = task.channel(0)
+    first = _connect(url)
+    free.send(first)
+    for i in 1..size:
+        free.send(-1)
+    return Pool(_pool_new(), url, free, size, first >= 0)
+
+fn connect(url: str) Pool:
+    return pool(url, 1)
+
+fn ok(p: Pool) bool:
+    return p.first_ok
+
+# the connection for a statement: the task's own (in a transaction), or one from the pool
+fn _take(p: Pool) int:
+    mine = _bound(p.id)
+    if mine >= 0:
+        return mine
+    id = p.free.recv()
+    if id >= 0 and _broken(id):
+        _close(id)
+        id = -1
+    if id < 0:
+        id = _connect(p.url)
+        if id < 0:
+            p.free.send(-1)
+    return id
+
+# after a statement: keep the connection for the task while a transaction is open
+fn _give_back(p: Pool, id: int):
+    if id < 0:
+        return
+    bound = _bound(p.id) == id
+    if _broken(id):
+        if bound:
+            _unbind(p.id)
+        _close(id)
+        p.free.send(-1)
+    elif _in_tx(id):
+        if not bound:
+            _bind(p.id, id)
+    else:
+        if bound:
+            _unbind(p.id)
+        p.free.send(id)
+
+fn exec(p: Pool, sql: str, params: [str]) int:
+    id = _take(p)
+    if id < 0:
+        return -1
+    n = _exec(id, sql, params)
+    _give_back(p, id)
+    return n
+
+fn _rows(p: Pool, sql: str, params: [str], mode: int) str:
+    id = _take(p)
+    if id < 0:
+        if mode == 3:
+            return "null"
+        return "[]"
+    out = _query(id, sql, params, mode)
+    _give_back(p, id)
+    return out
+
+fn query_json(p: Pool, sql: str, params: [str]) str:
+    return _rows(p, sql, params, 1)
+
+fn query_row_json(p: Pool, sql: str, params: [str]) str:
+    return _rows(p, sql, params, 3)
+
+fn query(p: Pool, sql: str, params: [str]) [{str: str}]:
+    rows: [{str: str}] = []
+    json.decode(_rows(p, sql, params, 2), &rows)
+    return rows
+
+fn begin(p: Pool) bool:
+    return exec(p, "BEGIN", []) >= 0
+
+fn commit(p: Pool) bool:
+    return exec(p, "COMMIT", []) >= 0
+
+fn rollback(p: Pool) bool:
+    return exec(p, "ROLLBACK", []) >= 0
+
+fn close(p: Pool):
+    id = 0
+    while p.free.try_recv(&id):
+        if id >= 0:
+            _close(id)

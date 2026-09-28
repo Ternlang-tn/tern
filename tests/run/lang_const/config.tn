@@ -1,0 +1,5 @@
+# constants other modules use
+const PORT = 8000 + 80
+const HOST = "localhost"
+const _SECRET = 42                      # private to this module
+const TIMEOUT_MS = _SECRET * 1000

@@ -1,0 +1,42 @@
+# The test suites, in Tern. From the checkout:
+#
+#     tern run tests/runner/main.tn -- run [--target=wasm] [--flags="--portable"] [--update] [--mobile]
+#     tern run tests/runner/main.tn -- hints
+#     tern run tests/runner/main.tn -- docs [-v] [--update] [--flags="--target wasm"] [docs/x.md ...]
+#     tern run tests/runner/main.tn -- all          run, hints, and docs
+#
+# The compiler under test is $TERN, else bin/tern.
+import os
+from common import Ctx, setup, sh, q
+from suite_docs import docs_suite
+from suite_hints import hints_suite
+from suite_run import run_suite
+
+fn usage():
+    os.eprint("usage: tern run tests/runner/main.tn -- run|hints|docs|all [options]")
+    os.exit(64)
+
+fn main():
+    args = os.args()
+    if len(args) < 2:
+        usage()
+    rest: [str] = []
+    for k in 2..len(args):
+        rest.push(args[k])
+    c = setup(rest)
+    suite = args[1]
+    status = 0
+    if suite == "run":
+        status = run_suite(c)
+    elif suite == "hints":
+        status = hints_suite(c)
+    elif suite == "docs":
+        status = docs_suite(c)
+    elif suite == "all":
+        for s in [run_suite(c), hints_suite(c), docs_suite(c)]:
+            if s != 0:
+                status = s
+    else:
+        usage()
+    sh("rm -rf " + q(c.tmp))
+    os.exit(status)

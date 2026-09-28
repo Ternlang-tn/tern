@@ -1,0 +1,2 @@
+1: error: can't compute `const A`: `+` doesn't work on int and str
+1 error(s); not compiled.

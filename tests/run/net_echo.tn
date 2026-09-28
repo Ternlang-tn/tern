@@ -1,0 +1,46 @@
+import net
+import task
+
+fn serve(c: net.Conn):
+    while true:
+        line = c.read_line()
+        if line == "":
+            break
+        c.write("echo: " + line)
+    c.close()
+
+fn accept_loop(l: net.Listener, n: int):
+    hs: [task[void]] = []
+    for i in 0..n:
+        c = l.accept()
+        hs.push(task.spawn(fn() serve(c)))
+    for h in hs:
+        h.join()
+
+fn client(port: int, id: int) str:
+    c = net.connect("127.0.0.1", port)
+    if not c.ok():
+        return "connect failed: " + net.error()
+    out = ""
+    for i in 0..3:
+        c.write(f"client {id} msg {i}\n")
+        out += c.read_line()
+    c.close()
+    return out
+
+fn main():
+    l = net.listen_on("127.0.0.1", 0)
+    port = l.port()
+    server = task.spawn(fn() accept_loop(l, 21))
+    hs: [task[str]] = []
+    for id in 0..20:
+        hs.push(task.spawn(fn() client(port, id)))
+    lines = 0
+    for h in hs:
+        lines += len(h.join().split("\n")) - 1
+    print(lines)
+    print(client(port, 99).starts_with("echo: client 99 msg 0"))
+    server.join()
+    bad = net.connect("127.0.0.1", 1)
+    print(bad.ok(), net.error().starts_with("connect"))
+    l.stop()

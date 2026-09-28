@@ -1,0 +1,15 @@
+# every task waits on another: the runtime reports a deadlock instead of hanging
+import task
+
+fn relay(a: chan[int], b: chan[int]) int:
+    x = a.recv()
+    b.send(x)
+    return x
+
+fn main():
+    a: chan[int] = task.channel(1)
+    b: chan[int] = task.channel(1)
+    t1 = task.spawn(fn() relay(a, b))
+    t2 = task.spawn(fn() relay(b, a))
+    print("waiting")
+    print(t1.join() + t2.join())

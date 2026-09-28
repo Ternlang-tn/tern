@@ -1,0 +1,8 @@
+const LIMIT = 10
+
+fn main():
+    LIMIT = 2
+    LIMIT += 1
+    LIMIT: int = 3
+    xs = [1]
+    print(xs, LIMIT)

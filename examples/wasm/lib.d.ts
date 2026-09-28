@@ -9,6 +9,11 @@ export interface Library {
   is_even(n: bigint | number): boolean;
   char_at(s: string, i: bigint | number): string;
   memory: WebAssembly.Memory;
+  close(): void;          // stops the worker threads of a threaded module
 }
-export interface LoadOptions { write?: (fd: 1 | 2, text: string) => void }
+export interface LoadOptions {
+  write?: (fd: 1 | 2, text: string) => void;   // where printed output goes
+  threads?: number;                           // threaded modules: how many (default: cores)
+  env?: Record<string, string>;
+}
 export function load(source?: string | URL | ArrayBuffer | Response, options?: LoadOptions): Promise<Library>;

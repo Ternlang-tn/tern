@@ -1,0 +1,803 @@
+# The Tern language server (`tern lsp`): JSON-RPC over stdin/stdout, for editors.
+#
+#   lsp_serve(check_cmd) int     serve until `exit`; 0 after a `shutdown` request, else 1
+#
+# Diagnostics come from running `check_cmd FILE` (a shell command prefix that prints
+# `check --json` output, e.g. "tern check --json"). An unsaved buffer is written to a
+# hidden sibling file `.NAME.lsp.tn` (so its imports still resolve), checked, and removed.
+# Go-to-definition, hover, signature help, completion, and symbols are textual: names are
+# looked up as `fn`, `struct`, or `enum` lines in the file, then in the modules it imports.
+# Formatting is fmt_source's (the same as `tern fmt`).
+import fs
+import json
+import os
+from fmt_source import format_source
+
+extern "lsp_io.h" source "lsp_io.c":
+    fn lsp_read_header() int = "lsp_read_header"
+    fn lsp_read_body(n: int) take str = "lsp_read_body"
+    fn lsp_write(body: str) = "lsp_write"
+    fn lsp_capture(cmd: str) take str = "lsp_capture"
+    fn lsp_cwd() take str = "lsp_cwd"
+    fn lsp_log(s: str) = "lsp_log"
+
+struct Head:
+    method: str
+    id: int
+
+struct HeadS:
+    method: str
+    id: str
+
+struct TextDoc:
+    uri: str
+    text: str
+
+struct Change:
+    text: str
+
+struct Pos:
+    line: int
+    character: int
+
+struct Params:
+    textDocument: TextDoc
+    contentChanges: [Change]
+    position: Pos
+    rootUri: str
+    rootPath: str
+    query: str
+
+struct Msg:
+    params: Params
+
+struct CheckErr:
+    file: str
+    line: int
+    message: str
+    hint: str
+
+struct CheckOut:
+    ok: bool
+    errors: [CheckErr]
+
+struct Server:
+    check_cmd: str
+    root: str
+    cwd: str
+    docs: {str: str}
+    shut: bool
+    workspace: str
+
+struct Word:
+    qual: str                  # `json` in json.encode, else ""
+    name: str
+
+struct Loc:
+    found: bool
+    file: str
+    line: int
+    col: int
+    sig: str                   # the definition's line (and a struct's or enum's body)
+    doc: str                   # the comment lines directly above it
+
+fn no_id() int:
+    return -4611686018427387904
+
+fn lsp_serve(check_cmd: str) int:
+    s = Server(check_cmd, os.env("TERN_ROOT", ""), lsp_cwd(), {}, false, lsp_cwd())
+    while true:
+        n = lsp_read_header()
+        if n < 0:
+            break
+        body = lsp_read_body(n)
+        method = ""
+        idj = ""
+        h = Head("", no_id())
+        if json.decode(body, &h):
+            method = h.method
+            if h.id != no_id():
+                idj = str(h.id)
+        else:
+            hs = HeadS("", "")
+            if json.decode(body, &hs):
+                method = hs.method
+                idj = json_quote(hs.id)
+        if method == "exit":
+            break
+        m = Msg(Params(TextDoc("", ""), [], Pos(0, 0), "", "", ""))
+        json.decode(body, &m)
+        handle(&s, method, idj, m.params)
+    if s.shut:
+        return 0
+    return 1
+
+fn handle(s: mut Server, method: str, idj: str, p: Params):
+    uri = p.textDocument.uri
+    if method == "initialize":
+        if p.rootUri != "":
+            s.workspace = uri_to_path(p.rootUri)
+        elif p.rootPath != "":
+            s.workspace = p.rootPath
+        respond(idj, capabilities())
+    elif method == "shutdown":
+        s.shut = true
+        respond(idj, "null")
+    elif method == "textDocument/didOpen":
+        s.docs[uri] = p.textDocument.text
+        diagnose(s, uri)
+    elif method == "textDocument/didChange":
+        if len(p.contentChanges) > 0:
+            s.docs[uri] = p.contentChanges[len(p.contentChanges) - 1].text
+        diagnose(s, uri)
+    elif method == "textDocument/didSave":
+        if p.textDocument.text != "":
+            s.docs[uri] = p.textDocument.text
+        diagnose(s, uri)
+    elif method == "textDocument/didClose":
+        s.docs.remove(uri)
+        publish(uri, [])
+    elif method == "textDocument/definition":
+        loc = lookup(s, uri, p.position)
+        if loc.found:
+            respond(idj, location(loc))
+        else:
+            respond(idj, "null")
+    elif method == "textDocument/hover":
+        loc = lookup(s, uri, p.position)
+        if loc.found:
+            value = "```tern\n" + loc.sig + "\n```"
+            if loc.doc != "":
+                value += "\n\n" + loc.doc
+            respond(idj, "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json_quote(value) + "}}")
+        else:
+            respond(idj, "null")
+    elif method == "textDocument/formatting":
+        respond(idj, formatting(doc_text(s, uri)))
+    elif method == "textDocument/documentSymbol":
+        lines = doc_text(s, uri).split("\n")
+        respond(idj, "[" + ",".join(doc_symbols(lines, 0, len(lines))) + "]")
+    elif method == "textDocument/completion":
+        respond(idj, completion(s, uri, p.position))
+    elif method == "textDocument/signatureHelp":
+        respond(idj, signature_help(s, uri, p.position))
+    elif method == "workspace/symbol":
+        respond(idj, "[" + ",".join(workspace_symbols(s.workspace, p.query)) + "]")
+    elif idj != "" and not method.starts_with("$/"):
+        lsp_write("{\"jsonrpc\":\"2.0\",\"id\":" + idj + ",\"error\":{\"code\":-32601,\"message\":" + json_quote("unsupported method " + method) + "}}")
+
+fn capabilities() str:
+    caps = ["\"textDocumentSync\":1", "\"definitionProvider\":true", "\"hoverProvider\":true",
+            "\"documentFormattingProvider\":true", "\"documentSymbolProvider\":true",
+            "\"workspaceSymbolProvider\":true",
+            "\"completionProvider\":{\"triggerCharacters\":[\".\"]}",
+            "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}"]
+    return "{\"capabilities\":{" + ",".join(caps) + "},\"serverInfo\":{\"name\":\"tern\"}}"
+
+fn doc_text(s: Server, uri: str) str:
+    if uri in s.docs:
+        return s.docs[uri]
+    return fs.read(uri_to_path(uri))
+
+fn respond(idj: str, result: str):
+    if idj != "":
+        lsp_write("{\"jsonrpc\":\"2.0\",\"id\":" + idj + ",\"result\":" + result + "}")
+
+fn notify(method: str, params: str):
+    lsp_write("{\"jsonrpc\":\"2.0\",\"method\":" + json_quote(method) + ",\"params\":" + params + "}")
+
+fn publish(uri: str, diags: [str]):
+    notify("textDocument/publishDiagnostics", "{\"uri\":" + json_quote(uri) + ",\"diagnostics\":[" + ",".join(diags) + "]}")
+
+fn range_json(line: int, a: int, b: int) str:
+    return f"{{\"start\":{{\"line\":{line},\"character\":{a}}},\"end\":{{\"line\":{line},\"character\":{b}}}}}"
+
+fn diagnostic(line: int, width: int, msg: str) str:
+    return "{\"range\":" + range_json(line, 0, width) + ",\"severity\":1,\"source\":\"tern\",\"message\":" + json_quote(msg) + "}"
+
+# ------------------------------------------------------------------ diagnostics
+
+fn diagnose(s: Server, uri: str):
+    path = uri_to_path(uri)
+    text = s.docs.get(uri, "")
+    target = path
+    tmp = ""
+    if not fs.exists(path) or fs.read(path) != text:
+        tmp = dirname(path) + "/." + stem(basename(path)) + ".lsp.tn"
+        fs.write(tmp, text)
+        target = tmp
+    out = lsp_capture(s.check_cmd + " " + shell_quote(target))
+    if tmp != "":
+        fs.remove(tmp)
+    lines = text.split("\n")
+    diags: [str] = []
+    res = CheckOut(false, [])
+    if not json.decode(out, &res):
+        msg = "couldn't run `" + s.check_cmd + "`"
+        if out.trim() != "":
+            msg = "`" + s.check_cmd + "` printed: " + out.trim()[..400]
+        diags.push(diagnostic(0, 0, msg))
+        publish(uri, diags)
+        return
+    want = abs_path(s.cwd, target)
+    for e in res.errors:
+        msg = e.message
+        if e.hint != "":
+            msg += "\nhint: " + e.hint
+        if e.file == "" or abs_path(s.cwd, e.file) == want:
+            k = max(e.line - 1, 0)
+            width = 0
+            if k < len(lines):
+                width = len(lines[k])
+            diags.push(diagnostic(k, width, msg))
+        else:
+            diags.push(diagnostic(0, 0, f"{e.file}:{e.line}: {msg}"))
+    publish(uri, diags)
+
+# ------------------------------------------------------------------ definition and hover
+
+fn location(loc: Loc) str:
+    return "{\"uri\":" + json_quote(path_to_uri(loc.file)) + ",\"range\":" + range_json(loc.line, loc.col, loc.col) + "}"
+
+fn lookup(s: Server, uri: str, pos: Pos) Loc:
+    text = doc_text(s, uri)
+    lines = text.split("\n")
+    if pos.line < 0 or pos.line >= len(lines):
+        return Loc(false, "", 0, 0, "", "")
+    return find_word(s, uri_to_path(uri), text, word_at(lines[pos.line], pos.character))
+
+fn find_word(s: Server, path: str, text: str, w: Word) Loc:
+    none = Loc(false, "", 0, 0, "", "")
+    if w.name == "":
+        return none
+    dir = dirname(path)
+    mods = imports(text)
+    if w.qual != "" and w.qual in mods:
+        files = module_files(s.root, dir, w.qual)
+        loc = search_files(files, w.name)
+        if not loc.found and len(files) > 0:
+            return header_mention(files[0], w.qual + "." + w.name)
+        return loc
+    if w.name in mods:                       # the module name itself: its first file
+        files = module_files(s.root, dir, w.name)
+        if len(files) > 0:
+            return Loc(true, files[0], 0, 0, "import " + w.name, "")
+        return none
+    here = search(path, text, w.name)
+    if here.found:
+        return here
+    for m in mods:
+        loc = search_files(module_files(s.root, dir, m), w.name)
+        if loc.found:
+            return loc
+    return none
+
+fn is_ident(b: int) bool:
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+
+fn word_at(line: str, ch: int) Word:
+    n = len(line)
+    i = min(max(ch, 0), n)
+    if (i == n or not is_ident(line.byte(i))) and i > 0 and is_ident(line.byte(i - 1)):
+        i -= 1
+    if i >= n or not is_ident(line.byte(i)):
+        return Word("", "")
+    a = i
+    while a > 0 and is_ident(line.byte(a - 1)):
+        a -= 1
+    b = i
+    while b < n and is_ident(line.byte(b)):
+        b += 1
+    qual = ""
+    if a >= 2 and line.byte(a - 1) == 46:
+        q = a - 1
+        while q > 0 and is_ident(line.byte(q - 1)):
+            q -= 1
+        qual = line[q..a - 1]
+    return Word(qual, line[a..b])
+
+fn imports(text: str) [str]:                 # `import m` and `from m import ...` module names
+    out: [str] = []
+    for line in text.split("\n"):
+        t = line.trim()
+        name = ""
+        if t.starts_with("import "):
+            name = t[7..].trim()
+        elif t.starts_with("from "):
+            rest = t[5..]
+            k = rest.find(" ")
+            if k > 0:
+                name = rest[..k]
+        k = name.find("#")
+        if k >= 0:
+            name = name[..k].trim()
+        if name != "" and not (name in out):
+            out.push(name)
+    return out
+
+fn module_files(root: str, dir: str, mod: str) [str]:
+    bases: [str] = []
+    if root != "":
+        bases.push(root + "/std")
+    bases.push(dir)
+    for base in bases:
+        f = base + "/" + mod + ".tn"
+        if fs.exists(f):
+            return [f]
+        d = base + "/" + mod
+        if fs.exists(d):
+            files: [str] = []
+            for name in fs.list(d).sort_by(fn(x) x):
+                if name.ends_with(".tn"):
+                    files.push(d + "/" + name)
+            if len(files) > 0:
+                return files
+    return []
+
+fn search_files(files: [str], name: str) Loc:
+    for f in files:
+        loc = search(f, fs.read(f), name)
+        if loc.found:
+            return loc
+    return Loc(false, "", 0, 0, "", "")
+
+# A builtin module function (json.encode) has no `fn`: point at its module's header comment,
+# on the first line that mentions it.
+fn header_mention(file: str, qname: str) Loc:
+    lines = fs.read(file).split("\n")
+    for i, line in lines:
+        if not line.starts_with("#"):
+            break
+        k = line.find(qname)
+        if k >= 0:
+            return Loc(true, file, i, k, line[1..].trim(), "")
+    return Loc(false, "", 0, 0, "", "")
+
+fn indent_of(line: str) int:
+    k = 0
+    while k < len(line) and line.byte(k) == 32:
+        k += 1
+    return k
+
+fn search(file: str, text: str, name: str) Loc:
+    lines = text.split("\n")
+    for i, line in lines:
+        t = line.trim()
+        for prefix in ["fn ", "export fn ", "struct ", "enum "]:
+            head = prefix + name
+            if t.starts_with(head) and (len(t) == len(head) or not is_ident(t.byte(len(head)))):
+                col = indent_of(line) + len(prefix)
+                return Loc(true, file, i, col, signature(lines, i, prefix), doc_above(lines, i))
+    return Loc(false, "", 0, 0, "", "")
+
+fn signature(lines: [str], i: int, prefix: str) str:
+    sig = lines[i].trim()
+    if prefix == "struct " or prefix == "enum ":
+        base = indent_of(lines[i])
+        k = i + 1
+        while k < len(lines) and k < i + 30:
+            l = lines[k]
+            if l.trim() != "" and indent_of(l) <= base:
+                break
+            if l.trim() != "":
+                sig += "\n" + l[base..]
+            k += 1
+    return sig
+
+fn doc_above(lines: [str], i: int) str:
+    k = i - 1
+    while k >= 0 and lines[k].trim().starts_with("#"):
+        k -= 1
+    out: [str] = []
+    for j in k + 1..i:
+        t = lines[j].trim()[1..]
+        if t.starts_with(" "):
+            t = t[1..]
+        out.push(t)
+    return "\n".join(out)
+
+# ------------------------------------------------------------------ formatting and symbols
+
+fn range2(l1: int, c1: int, l2: int, c2: int) str:
+    return f"{{\"start\":{{\"line\":{l1},\"character\":{c1}}},\"end\":{{\"line\":{l2},\"character\":{c2}}}}}"
+
+fn formatting(text: str) str:
+    f = format_source(text)
+    if f == text:
+        return "[]"
+    lines = text.split("\n")
+    last = len(lines) - 1
+    return "[{\"range\":" + range2(0, 0, last, len(lines[last])) + ",\"newText\":" + json_quote(f) + "}]"
+
+fn def_prefix(t: str) str:           # the keyword part of a definition line, or ""
+    for k in ["export fn ", "fn ", "struct ", "enum "]:
+        if t.starts_with(k) and len(t) > len(k) and is_ident(t.byte(len(k))):
+            return k
+    if t.starts_with("extern"):
+        return "extern"
+    return ""
+
+fn ident_at(t: str, k: int) str:
+    j = k
+    while j < len(t) and is_ident(t.byte(j)):
+        j += 1
+    return t[k..j]
+
+fn def_name(t: str, prefix: str) str:
+    if prefix == "extern":
+        k = t.find(":")
+        if k > 0:
+            return t[..k].trim()
+        return t
+    return ident_at(t, len(prefix))
+
+fn symbol_kind(prefix: str) int:
+    if prefix == "struct ":
+        return 23
+    if prefix == "enum ":
+        return 10
+    if prefix == "extern":
+        return 2
+    return 12
+
+fn is_code(line: str) bool:
+    t = line.trim()
+    return t != "" and not t.starts_with("#")
+
+fn block_end(lines: [str], i: int) int:    # one past the last line of the block starting at i
+    base = indent_of(lines[i])
+    last = i
+    k = i + 1
+    while k < len(lines):
+        if is_code(lines[k]):
+            if indent_of(lines[k]) <= base:
+                break
+            last = k
+        k += 1
+    return last + 1
+
+fn strip_comment(t: str) str:
+    k = t.find("#")
+    if k >= 0:
+        return t[..k].trim()
+    return t.trim()
+
+fn symbol_json(name: str, detail: str, kind: int, l1: int, l2: int, lines: [str], col: int, kids: [str]) str:
+    sel = range2(l1, col, l1, col + len(name))
+    whole = range2(l1, 0, l2, len(lines[l2]))
+    return "{\"name\":" + json_quote(name) + ",\"detail\":" + json_quote(detail) + f",\"kind\":{kind},\"range\":{whole},\"selectionRange\":{sel},\"children\":[" + ",".join(kids) + "]}"
+
+fn members(lines: [str], a: int, b: int, is_enum: bool) [str]:
+    out: [str] = []
+    for i in a..b:
+        t = strip_comment(lines[i])
+        if t == "":
+            continue
+        col = indent_of(lines[i])
+        if is_enum:
+            name = ident_at(t, 0)
+            out.push(symbol_json(name, t[len(name)..], 22, i, i, lines, col, []))
+            continue
+        k = t.find(":")
+        if k < 0:
+            continue
+        for part in t[..k].split(","):
+            name = part.trim()
+            c = col + lines[i][col..].find(name)
+            out.push(symbol_json(name, t[k + 1..].trim(), 8, i, i, lines, c, []))
+    return out
+
+fn doc_symbols(lines: [str], a: int, b: int) [str]:
+    out: [str] = []
+    i = a
+    while i < b:
+        t = lines[i].trim()
+        pre = def_prefix(t)
+        if pre == "":
+            i += 1
+            continue
+        end = min(block_end(lines, i), b)
+        kids: [str] = []
+        if pre == "struct " or pre == "enum ":
+            kids = members(lines, i + 1, end, pre == "enum ")
+        else:
+            kids = doc_symbols(lines, i + 1, end)
+        name = def_name(t, pre)
+        col = indent_of(lines[i]) + len(pre)
+        if pre == "extern":
+            col = indent_of(lines[i])
+        out.push(symbol_json(name, strip_comment(t), symbol_kind(pre), i, end - 1, lines, col, kids))
+        i = end
+    return out
+
+fn workspace_symbols(root: str, query: str) [str]:
+    out: [str] = []
+    if root != "":
+        walk_symbols(root, query.lower(), &out)
+    return out
+
+fn walk_symbols(d: str, q: str, out: mut [str]):
+    for n in fs.list(d).sort_by(fn(x) x):
+        if len(out) >= 500:
+            return
+        if n.starts_with(".") or n == "deps" or n == "build" or n == "node_modules":
+            continue
+        p = d + "/" + n
+        if n.ends_with(".tn"):
+            file_symbols(p, q, &out)
+        elif not n.contains("."):
+            walk_symbols(p, q, &out)
+
+fn file_symbols(path: str, q: str, out: mut [str]):
+    lines = fs.read(path).split("\n")
+    for i, line in lines:
+        t = line.trim()
+        pre = def_prefix(t)
+        if pre == "" or pre == "extern":
+            continue
+        name = def_name(t, pre)
+        if q == "" or name.lower().contains(q):
+            col = indent_of(line) + len(pre)
+            loc = "{\"uri\":" + json_quote(path_to_uri(path)) + ",\"range\":" + range_json(i, col, col + len(name)) + "}"
+            out.push("{\"name\":" + json_quote(name) + f",\"kind\":{symbol_kind(pre)},\"location\":{loc},\"containerName\":" + json_quote(basename(path)) + "}")
+
+# ------------------------------------------------------------------ completion
+
+fn keyword_names() [str]:
+    return ["and", "break", "continue", "do", "elif", "else", "enum", "export", "extern", "false", "fn", "for",
+            "from", "if", "import", "in", "match", "mut", "not", "null", "or", "parallel", "pass", "return",
+            "struct", "take", "true", "while"]
+
+fn builtin_names() [str]:
+    return ["print", "len", "push", "pop", "chr", "copy", "float", "int", "sqrt", "abs", "min", "max", "str",
+            "join", "split", "find", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower",
+            "to_int", "to_float", "byte", "repeat", "get", "remove", "keys", "values", "is_null", "map", "filter",
+            "sort_by", "url_decode", "json_quote"]
+
+fn item(label: str, kind: int, detail: str) str:
+    return "{\"label\":" + json_quote(label) + f",\"kind\":{kind},\"detail\":" + json_quote(detail) + "}"
+
+fn item_kind(pre: str) int:
+    if pre == "struct ":
+        return 22
+    if pre == "enum ":
+        return 13
+    return 3
+
+fn add_item(seen: mut {str: bool}, out: mut [str], label: str, kind: int, detail: str):
+    if label == "" or label in seen:
+        return
+    seen[label] = true
+    out.push(item(label, kind, detail))
+
+fn completion(s: Server, uri: str, pos: Pos) str:
+    text = doc_text(s, uri)
+    lines = text.split("\n")
+    before = ""
+    if pos.line >= 0 and pos.line < len(lines):
+        before = lines[pos.line][..max(pos.character, 0)]
+    k = len(before)
+    while k > 0 and is_ident(before.byte(k - 1)):
+        k -= 1
+    seen: {str: bool} = {}
+    out: [str] = []
+    mods = imports(text)
+    if k > 0 and before.byte(k - 1) == 46:
+        w = word_at(before, k - 2)
+        if w.name in mods:
+            module_items(module_files(s.root, dirname(uri_to_path(uri)), w.name), w.name, &seen, &out)
+        return "{\"isIncomplete\":false,\"items\":[" + ",".join(out) + "]}"
+    for line in lines:
+        t = line.trim()
+        pre = def_prefix(t)
+        if pre != "" and pre != "extern":
+            add_item(&seen, &out, def_name(t, pre), item_kind(pre), strip_comment(t))
+    for m in mods:
+        add_item(&seen, &out, m, 9, "import " + m)
+    for kw in keyword_names():
+        add_item(&seen, &out, kw, 14, "keyword")
+    for b in builtin_names():
+        add_item(&seen, &out, b, 3, "builtin")
+    return "{\"isIncomplete\":false,\"items\":[" + ",".join(out) + "]}"
+
+# The public definitions of a module, and the functions its header comment lists as
+# `mod.name` (those built into the compiler have no `fn` line).
+fn module_items(files: [str], mod: str, seen: mut {str: bool}, out: mut [str]):
+    for f in files:
+        header = true
+        for line in fs.read(f).split("\n"):
+            if header and line.starts_with("#"):
+                header_items(line, mod, &seen, &out)
+                continue
+            header = false
+            if indent_of(line) != 0:
+                continue
+            pre = def_prefix(line)
+            if pre != "" and pre != "extern":
+                name = def_name(line, pre)
+                if not name.starts_with("_"):
+                    add_item(&seen, &out, name, item_kind(pre), strip_comment(line))
+
+fn header_items(line: str, mod: str, seen: mut {str: bool}, out: mut [str]):
+    rest = line
+    k = rest.find(mod + ".")
+    while k >= 0:
+        if k == 0 or not is_ident(rest.byte(k - 1)):
+            name = ident_at(rest, k + len(mod) + 1)
+            if name != "" and not name.starts_with("_"):
+                add_item(&seen, &out, name, 3, line[1..].trim())
+        rest = rest[k + len(mod) + 1..]
+        k = rest.find(mod + ".")
+
+# ------------------------------------------------------------------ signature help
+
+struct Call:
+    at: int                    # index of the call's `(` in the text, or -1
+    commas: int
+
+fn open_call(t: str) Call:     # the innermost unclosed `(` before the end of t
+    stack: [Call] = []
+    kinds: [int] = []
+    i = 0
+    while i < len(t):
+        b = t.byte(i)
+        if b == 34:
+            i = skip_string(t, i)
+            continue
+        if b == 35:
+            while i < len(t) and t.byte(i) != 10:
+                i += 1
+            continue
+        if b == 40 or b == 91 or b == 123:
+            stack.push(Call(i, 0))
+            kinds.push(b)
+        elif (b == 41 or b == 93 or b == 125) and len(stack) > 0:
+            stack.pop()
+            kinds.pop()
+        elif b == 44 and len(stack) > 0:
+            stack[len(stack) - 1].commas += 1
+        i += 1
+    k = len(stack) - 1
+    while k >= 0:
+        if kinds[k] == 40:
+            return stack[k]
+        k -= 1
+    return Call(-1, 0)
+
+fn skip_string(t: str, i: int) int:  # i is at the opening quote; -> just past the closing one
+    k = i + 1
+    while k < len(t) and t.byte(k) != 34 and t.byte(k) != 10:
+        if t.byte(k) == 92:
+            k += 1
+        k += 1
+    return k + 1
+
+fn params_of(sig: str) [str]:
+    a = sig.find("(")
+    out: [str] = []
+    if a < 0:
+        return out
+    depth = 0
+    cur = ""
+    for i in a + 1..len(sig):
+        c = sig[i]
+        if c == "(" or c == "[" or c == "{":
+            depth += 1
+        elif c == ")" or c == "]" or c == "}":
+            if depth == 0:
+                break
+            depth -= 1
+        if c == "," and depth == 0:
+            out.push(cur.trim())
+            cur = ""
+        else:
+            cur += c
+    if cur.trim() != "":
+        out.push(cur.trim())
+    return out
+
+fn signature_help(s: Server, uri: str, pos: Pos) str:
+    text = doc_text(s, uri)
+    lines = text.split("\n")
+    if pos.line < 0 or pos.line >= len(lines):
+        return "null"
+    first = max(pos.line - 20, 0)
+    before = "\n".join(lines[first..pos.line])
+    if pos.line > first:
+        before += "\n"
+    before += lines[pos.line][..max(pos.character, 0)]
+    call = open_call(before)
+    if call.at <= 0:
+        return "null"
+    w = word_at(before, call.at - 1)
+    if w.name == "" or w.name == "fn":
+        return "null"
+    loc = find_word(s, uri_to_path(uri), text, w)
+    if not loc.found:
+        return "null"
+    sig = loc.sig.split("\n")[0].trim()
+    if sig.ends_with(":"):
+        sig = sig[..len(sig) - 1]
+    active = call.commas
+    if w.qual != "" and not (w.qual in imports(text)):
+        active += 1                    # x.f(a) is f(x, a)
+    ps: [str] = []
+    for p in params_of(sig):
+        ps.push("{\"label\":" + json_quote(p) + "}")
+    return "{\"signatures\":[{\"label\":" + json_quote(sig) + ",\"parameters\":[" + ",".join(ps) + f"]}}],\"activeSignature\":0,\"activeParameter\":{active}}}"
+
+# ------------------------------------------------------------------ paths and URIs
+
+fn hexval(b: int) int:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 97 and b <= 102:
+        return b - 87
+    if b >= 65 and b <= 70:
+        return b - 55
+    return -1
+
+fn uri_to_path(uri: str) str:
+    p = uri
+    if p.starts_with("file://"):
+        p = p[7..]
+    out = ""
+    i = 0
+    while i < len(p):
+        if p.byte(i) == 37 and i + 2 < len(p) and hexval(p.byte(i + 1)) >= 0 and hexval(p.byte(i + 2)) >= 0:
+            out += chr(hexval(p.byte(i + 1)) * 16 + hexval(p.byte(i + 2)))
+            i += 3
+        else:
+            out += p[i]
+            i += 1
+    return out
+
+fn path_to_uri(path: str) str:
+    digits = "0123456789ABCDEF"
+    out = "file://"
+    for i in 0..len(path):
+        b = path.byte(i)
+        if is_ident(b) or b == 45 or b == 46 or b == 47 or b == 126:
+            out += path[i]
+        else:
+            out += "%" + digits[b / 16] + digits[b % 16]
+    return out
+
+fn shell_quote(s: str) str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+fn basename(p: str) str:
+    i = len(p) - 1
+    while i >= 0 and p.byte(i) != 47:
+        i -= 1
+    return p[i + 1..]
+
+fn dirname(p: str) str:
+    i = len(p) - 1
+    while i >= 0 and p.byte(i) != 47:
+        i -= 1
+    if i < 0:
+        return "."
+    if i == 0:
+        return "/"
+    return p[..i]
+
+fn stem(name: str) str:
+    if name.ends_with(".tn"):
+        return name[..len(name) - 3]
+    return name
+
+fn abs_path(cwd: str, p: str) str:
+    q = p
+    if not q.starts_with("/"):
+        q = cwd + "/" + q
+    parts: [str] = []
+    for s in q.split("/"):
+        if s == "" or s == ".":
+            continue
+        if s == "..":
+            if len(parts) > 0:
+                parts.pop()
+            continue
+        parts.push(s)
+    return "/" + "/".join(parts)

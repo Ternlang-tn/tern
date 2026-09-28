@@ -1,0 +1,30 @@
+# C structs: declared in the extern block, converted field by field (C's int/float/uchar
+# fields hold Tern ints and floats), passed by value, returned, and changed through `mut`.
+extern "shapes.h" source "shapes.c":
+    struct Rect:
+        x, y, w, h: int
+    struct Color:
+        r, g, b: float
+        a: int
+    struct Sprite:
+        bounds: Rect
+        fill: Color
+        layer: int
+    fn rect_area(r: Rect) int
+    fn rect_union(a: Rect, b: Rect) Rect
+    fn rect_grow(r: mut Rect, by: int)
+    fn sprite_new(x: int, y: int) Sprite
+    fn color_brightness(c: Color) float
+
+fn main():
+    a = Rect(0, 0, 10, 20)
+    b = Rect(5, 15, 10, 10)
+    print(rect_area(a), rect_union(a, b))
+    rect_grow(&a, 2)
+    print(a, rect_area(a))
+    s = sprite_new(40, 50)
+    print(s)
+    print(color_brightness(s.fill), color_brightness(Color(0.0, 0.0, 0.3, 0)))
+    sprites = [s, sprite_new(1, 2)]
+    rect_grow(&sprites[1].bounds, 1)          # a field of an array element, through `mut`
+    print(sprites[1].bounds)

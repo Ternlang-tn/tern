@@ -1,2 +1,30 @@
-# os: the process environment.
-#   os.env(name, default) str    os.args() [str]    os.exit(code)
+# os: the process: arguments, environment, exit, stderr, stdin, subprocesses, signals.
+#   os.env(name str, default str) str       os.args() [str]  (args()[0] is the program)
+#   os.exit(code int)                       (stdout is flushed first)
+#   os.eprint(s str)                        a line to stderr
+#   os.read_line() str                      the next line of stdin, with its "\n" ("" at the end)
+#   os.read_all() str                       the rest of stdin
+#   os.run(cmd str, args [str]) Output      run a program (PATH is searched) and wait for it
+#   os.run_input(cmd str, args [str], input str) Output     ... with input as its stdin
+#       Output fields: status (exit code; 128+n if killed by signal n; -1 if it couldn't be
+#       started, and then err says why), out (its stdout), err (its stderr)
+#   os.wait_signal() str                    wait for SIGINT, SIGTERM, SIGHUP, SIGUSR1 or SIGUSR2 and
+#                                           return its name; the first call makes those signals
+#                                           events instead of ending the program. Each signal goes
+#                                           to one waiter. (web.serve drains and returns on
+#                                           SIGINT / SIGTERM by itself.)
+# Reading stdin or waiting for a subprocess or a signal parks only the task (in a task).
+#
+#   r = os.run("git", ["rev-parse", "HEAD"])
+#   if r.status == 0:
+#       print(r.out.trim())
+#   else:
+#       os.eprint("git failed: " + r.err)
+
+struct Output:
+    status: int
+    out: str
+    err: str
+
+fn run(cmd: str, args: [str]) Output:
+    return run_input(cmd, args, "")

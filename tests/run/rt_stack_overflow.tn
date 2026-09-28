@@ -1,0 +1,11 @@
+# native only: unbounded recursion on the main thread is a runtime error (exit status 2), not a crash
+fn depth(n: int) int:
+    if n == 0:
+        return 0
+    if n % 3 == 0:
+        return depth(n - 1) * 7 % 1000003
+    return depth(n - 1) + n
+
+fn main():
+    print(depth(1000))
+    print(depth(100000000))

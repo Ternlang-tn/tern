@@ -1,6 +1,9 @@
 5: error: can't modify parameter `n`: parameters are read-only unless declared `mut`
+5: hint: to change only a local copy, copy it first (`n2 = n`) and change `n2`; to change the caller's value, declare `n: mut T` and call with `f(&x)` or `x.f()`
 10: error: `xs` was handed to a `take` parameter earlier and is gone (pass `copy(xs)` to keep it)
 13: error: can't modify loop variable `i`
 17: error: can't modify `names` while looping over it; loop over indices instead: `for i in 0..len(names):`
+17: hint: or build a new array: `out: [T] = []`, push into `out` in the loop, then `names = out`
 21: error: `item` is handed over inside this loop, so the next pass would use it after it's gone (pass `copy(item)`)
+21: hint: `push` moves a str, array, map, or function into the array (no copy), so `item` is gone afterwards; write `xs.push(copy(item))` to keep using it
 5 error(s); not compiled.

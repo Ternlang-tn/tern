@@ -1,0 +1,23 @@
+# web: r.max_connections(n): past n open connections the server stops accepting until one
+# closes (new clients wait in the backlog instead of being refused).
+import net
+import task
+import web
+
+fn main():
+    r = web.router()
+    r.get("/", fn(req) web.text("hi"))
+    r.max_connections(2)
+    srv = web.start(r, 0)
+    a = net.connect("127.0.0.1", srv.port)
+    b = net.connect("127.0.0.1", srv.port)
+    a.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    b.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    print(a.read_line().trim(), b.read_line().trim())     # both served (and kept open)
+    third = task.spawn(fn() web.get(f"http://127.0.0.1:{srv.port}/").body)
+    task.sleep(300)
+    print("third done while two are open:", third.done())
+    a.close()
+    print("third after one closed:", third.join())
+    b.close()
+    srv.stop()

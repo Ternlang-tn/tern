@@ -2,7 +2,7 @@
 import fs
 import os
 from ast import Arm, Expr, FPart, Field, Func, Kw, Pattern, Program, Stmt, Task, TypeDecl
-from parser import parse
+from parser import const_value, is_const, parse
 
 fn q(s: str) str:
     return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r").replace(chr(0), "\\0") + "\""
@@ -60,6 +60,8 @@ fn expr(e: Expr) str:
             return f"(neg {line} {expr(x)})"
         Not(line, t0, x):
             return f"(not {line} {expr(x)})"
+        BitNot(line, t0, x):
+            return f"(bnot {line} {expr(x)})"
         Ref(line, t0, place):
             return f"(ref {line} {expr(place)})"
         Array(line, t0, items):
@@ -74,6 +76,8 @@ fn expr(e: Expr) str:
             return out + ")"
         Fill(line, t0, v, n):
             return f"(fill {line} {expr(v)} {expr(n)})"
+        IfExpr(line, t0, c, a, b):
+            return f"(ifexpr {line} {expr(c)} {expr(a)} {expr(b)})"
         Lambda(line, t0, params, b, cps, rt):
             ps = []
             for x in params:
@@ -154,6 +158,9 @@ fn dump(prog: Program) str:
     out = ""
     for im in prog.imports:
         out += f"(import {im.line} {im.mod} {dash(im.alias)} ({" ".join(im.names)}))\n"
+    for f in prog.fns:
+        if is_const(f):
+            out += f"(const {f.line} {f.name} {dash(f.ret)} {expr(const_value(f))})\n"
     for t in prog.types:
         if t.kind == "enum":
             out += f"(enum {t.line} {t.name}"
@@ -163,7 +170,8 @@ fn dump(prog: Program) str:
         else:
             out += f"(struct {t.line} {t.name} {fields(t.fields)})\n"
     for f in prog.fns:
-        out += func(f) + "\n"
+        if not is_const(f):
+            out += func(f) + "\n"
     return out
 
 fn func(f: Func) str:

@@ -1,0 +1,6 @@
+6: error: the two sides of `if ... else` have different types: int and str
+7: error: condition must be a bool
+8: error: this expression has no value
+9: error: can't tell the type of an empty array; add a type, e.g. `xs: [int] = []`
+11: error: the two sides of `if ... else` have different types: [int] and int
+5 error(s); not compiled.

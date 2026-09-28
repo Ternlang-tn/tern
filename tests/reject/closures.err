@@ -4,6 +4,7 @@
 17: error: this function should return int, not str
 18: error: `==` only compares int, float, bool, or str (not fn(int)int)
 19: error: f-strings can show int, float, bool, or str values, not fn(int)int
+19: hint: pass it to print separately, `print("xs =", xs)`, or `import json` and use `{json.encode(xs)}`
 22: error: `words` was handed to a `take` parameter earlier and is gone (pass `copy(words)` to keep it)
 24: error: `app.on_event` would see the same value twice: `&app` can be changed, but `app.on_event` is the function being called
 26: error: `n` is an int, not a function

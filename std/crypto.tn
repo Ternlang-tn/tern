@@ -1,0 +1,34 @@
+# crypto: hashes, MACs, password hashing, secure random numbers, hex / base64 / UUIDs.
+# Self-contained C (runtime/crypto.h); nothing is linked in unless you import crypto.
+#
+#   import crypto
+#   digest = crypto.hex(crypto.sha256("hello"))          # "2cf24dba5fb0a30e..."
+#   mac = crypto.hmac_sha256(secret, body)               # 32 raw bytes
+#   ok = crypto.equal(mac, crypto.unhex(req.header("x-signature")))   # constant time
+#   h = crypto.hash_password(pw)                         # "$argon2id$v=19$m=19456,t=2,p=1$..."
+#   if crypto.verify_password(attempt, h): ...
+#   token = crypto.base64url(crypto.random_bytes(32))    # a URL-safe session token
+#   id = crypto.uuid7()                                  # time-ordered, good for primary keys
+#
+# Hashes and MACs return raw bytes in a str (crypto.hex / crypto.base64 make them printable):
+#   crypto.sha256(data str) str          (32 bytes)     crypto.sha512(data str) str   (64 bytes)
+#   crypto.hmac_sha256(key str, msg str) str            crypto.hmac_sha512(key str, msg str) str
+# Keys from passwords:
+#   crypto.hash_password(pw str) str     Argon2id, a random salt, OWASP's cost (19 MiB, t=2, p=1),
+#                                        as a PHC string (the format other argon2 libraries read)
+#   crypto.verify_password(pw str, hash str) bool       (false for a malformed hash too)
+#   crypto.argon2id(pw str, salt str, t int, m_kib int, p int, length int) str   raw Argon2id
+#   crypto.pbkdf2_sha256(pw str, salt str, iterations int, length int) str
+#   From a task, these run on the blocking-thread pool (like task.blocking), so the other
+#   tasks keep running while a password is hashed.
+# Randomness, from the operating system (arc4random / getrandom / WASI random_get):
+#   crypto.random_bytes(n int) str      crypto.random_int(lo int, hi int) int  (lo..hi inclusive)
+#   crypto.uuid4() str                  crypto.uuid7() str   ("0192f7e4-8c1a-7b3e-9f2d-...")
+# Comparing secrets:
+#   crypto.equal(a str, b str) bool     takes the same time wherever a and b differ
+# Encodings:
+#   crypto.hex(data str) str            crypto.unhex(s str) str
+#   crypto.base64(data str) str         crypto.base64_decode(s str) str       (with = padding)
+#   crypto.base64url(data str) str      crypto.base64url_decode(s str) str    (- and _, no padding)
+#   Decoders return "" for bad input and crypto.error() says why ("" after a success).
+#   crypto.error() str

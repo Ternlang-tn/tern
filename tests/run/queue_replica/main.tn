@@ -1,0 +1,76 @@
+# ternq replication: a follower mirrors the primary's log (everything so far, then
+# the live stream); when the primary goes away the follower promotes itself and
+# serves the same queues, with unacked messages still there.
+import broker
+import queue
+import task
+import time
+import fs
+import net
+
+fn wipe(dir: str):
+    if not fs.exists(dir):
+        return
+    for q in fs.list(dir):
+        for f in fs.list(dir + "/" + q):
+            fs.remove(dir + "/" + q + "/" + f)
+        fs.remove(dir + "/" + q)
+    fs.remove(dir)
+
+fn config(dir: str) broker.Config:
+    cfg = broker.defaults(dir)
+    cfg.port = 0
+    cfg.segment_bytes = 2048
+    cfg.ckpt_bytes = 1024 * 1024
+    cfg.promote_ms = 200
+    return cfg
+
+fn stop_broker(port: int):
+    c = net.connect("127.0.0.1", port)
+    c.write("X\n")
+    time.sleep(200)
+    c.close()
+
+fn grab(c: queue.Client, s: queue.Sub, n: int, ack: bool) [str]:
+    out: [str] = []
+    m = queue.empty_msg()
+    for i in 0..n:
+        if not s.next_timeout(&m, 3000):
+            print("timed out after", len(out))
+            break
+        if ack:
+            c.ack(m)
+        out.push(m.body)
+    return out
+
+fn main():
+    wipe("/tmp/tern_queue_primary")
+    wipe("/tmp/tern_queue_follower")
+    started: chan[int] = task.channel(0)
+    task.spawn(fn() broker.serve(config("/tmp/tern_queue_primary"), started))
+    port = started.recv()
+    c = queue.connect("127.0.0.1", port)
+    for i in 0..10:                                # before the follower exists
+        c.publish("orders", f"early-{i}")
+    s = c.subscribe("orders", "billing", 20)
+    print(len(grab(c, s, 4, true)), "acked")        # early-0..3 are done
+    fstarted: chan[int] = task.channel(0)
+    task.spawn(fn() broker.follow(config("/tmp/tern_queue_follower"), "127.0.0.1", port, fstarted))
+    time.sleep(300)
+    for i in 0..10:                                # streamed live
+        c.publish("orders", f"late-{i}")
+    c.publish("emails", "hello")
+    time.sleep(300)
+    c.close()
+    stop_broker(port)                              # the primary goes away...
+    fport = fstarted.recv()                        # ...and the follower takes over
+    c2 = queue.connect("127.0.0.1", fport)
+    s2 = c2.subscribe("orders", "billing", 100)
+    got = grab(c2, s2, 16, true)
+    print(len(got), got[0], got[len(got) - 1])
+    e = c2.subscribe("emails", "g", 1)
+    print(grab(c2, e, 1, true))
+    c2.close()
+    stop_broker(fport)
+    wipe("/tmp/tern_queue_primary")
+    wipe("/tmp/tern_queue_follower")

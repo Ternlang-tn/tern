@@ -1,0 +1,70 @@
+# TLS: an HTTPS server and client on this machine (a test CA in this directory), a raw
+# tls.connect / tls.accept echo, certificate checks, and plain-HTTP interop.
+# Paths are relative to tests/ (where tests/run.py runs programs).
+import net
+import tls
+import task
+import web
+
+fn echo(c: net.Conn, s: tls.Server):
+    if not tls.accept(c, s):                           # (the client that gave up)
+        c.close()
+        return
+    line = c.read_line()
+    while line != "":
+        c.write("echo: " + line)
+        line = c.read_line()
+    c.close()
+
+fn serve_echo(l: net.Listener, s: tls.Server, n: int):
+    hs: [task[void]] = []
+    for i in 0..n:
+        c = l.accept()
+        hs.push(task.spawn(fn() echo(c, s)))
+    for h in hs:
+        h.join()
+
+fn main():
+    dir = "run/std_tls/"
+    # before trusting the test CA, its certificates are rejected
+    r = web.router()
+    r.get("/hello/{name}", fn(req) web.text("hello " + req.param("name") + " over TLS"))
+    r.post("/echo", fn(req) web.text(req.body))
+    srv = web.start_tls(r, "127.0.0.1", 0, dir + "cert.pem", dir + "key.pem")
+    base = f"https://localhost:{srv.port}"
+    res = web.get(base + "/hello/ada")
+    print(res.status, res.body.contains("certificate verify failed"))
+
+    print(tls.trust(dir + "ca.pem"))
+    res = web.get(base + "/hello/ada")
+    print(res.status, res.body)
+    big = "x".repeat(300000)
+    res = web.post(base + "/echo", big, "text/plain")
+    print(res.status, len(res.body), res.body == big)
+    for i in 0..20:                                   # pooled keep-alive TLS connections
+        res = web.get(base + f"/hello/{i}")
+        if res.body != f"hello {i} over TLS":
+            print("FAIL", i, res.body)
+    ip = web.get(f"https://127.0.0.1:{srv.port}/hello/ip")
+    print(ip.body)
+    plain = web.get(f"http://localhost:{srv.port}/hello/plain")   # plain HTTP to a TLS port
+    print(plain.status)
+    srv.stop()
+
+    # raw TLS sockets
+    l = net.listen_on("127.0.0.1", 0)
+    s = tls.server(dir + "cert.pem", dir + "key.pem")
+    h = task.spawn(fn() serve_echo(l, s, 2))
+    c = tls.connect("localhost", l.port())
+    print(c.ok(), tls.version(c).starts_with("TLSv1."), tls.error() == "")
+    c.write("one\n")
+    c.write("two\n")
+    print(c.read_line().trim(), c.read_line().trim())
+    c.close()
+    bad = net.connect("127.0.0.1", l.port())
+    print(tls.upgrade(bad, "wrong.example"), tls.error())     # not the name in the certificate
+    bad.close()
+    h.join()
+    l.stop()
+    missing = tls.trust(dir + "no-such-file.pem")
+    print(missing)

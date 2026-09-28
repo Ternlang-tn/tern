@@ -10,7 +10,11 @@ static int tern_stacks_used;
 static void tern_stacks_init(int n) { (void)n; }
 static void tern_stack_attr(pthread_attr_t *attr) {
     pthread_attr_init(attr);
+#ifdef __wasm__
+    pthread_attr_setstacksize(attr, (size_t)4 << 20);   // wasm thread stacks come out of linear memory
+#else
     pthread_attr_setstacksize(attr, TERN_STACK);
+#endif
 }
 #else
 static void tern_stacks_init(int n) {
@@ -19,6 +23,9 @@ static void tern_stacks_init(int n) {
                            MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) tern_oom();
     tern_stacks = (char *)(((uintptr_t)p + sz - 1) & ~(uintptr_t)(sz - 1));
+#ifdef MADV_NOHUGEPAGE
+    madvise(p, (size_t)(n + 1) * sz, MADV_NOHUGEPAGE);   // stacks touch few pages: no 2MB huge pages
+#endif
 }
 
 static void tern_stack_attr(pthread_attr_t *attr) {
@@ -30,29 +37,129 @@ static void tern_stack_attr(pthread_attr_t *attr) {
 }
 #endif
 
+// ---------------------------------------------------------------- stack overflow
+// Deep recursion runs into the guard page below a thread's stack. A SIGSEGV/SIGBUS
+// handler (on a small stack of each thread's own) recognizes that and ends the program
+// with a runtime error instead of a bare crash. Each Tern thread records the address
+// range where its overflows land (tern_thread_guard) when it starts.
+#ifndef __wasm__
+#include <signal.h>
+static __thread char *tern_guard_lo, *tern_guard_hi;
+static __thread bool tern_altstack_set;
+static bool (*tern_segv_task_hook)(char *addr);   // tasks' shared stacks (async.h)
+static void tern_segv_stack(void) {
+    if (tern_altstack_set) return;
+    stack_t ss;
+    ss.ss_size = 65536;
+    ss.ss_sp = malloc(ss.ss_size);
+    ss.ss_flags = 0;
+    if (ss.ss_sp && sigaltstack(&ss, NULL) == 0) tern_altstack_set = true;
+}
+static void tern_thread_guard(void) {
+    tern_segv_stack();
+#ifdef TERN_PORTABLE
+    char *lo;
+#ifdef __APPLE__
+    lo = (char *)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
+#else
+    pthread_attr_t a;
+    void *addr = NULL;
+    size_t size = 0;
+    if (pthread_getattr_np(pthread_self(), &a) != 0) return;
+    pthread_attr_getstack(&a, &addr, &size);
+    pthread_attr_destroy(&a);
+    lo = (char *)addr;
+#endif
+    tern_guard_lo = lo - ((size_t)256 << 10);
+    tern_guard_hi = lo + ((size_t)64 << 10);
+#else
+    char *slot = (char *)((uintptr_t)__builtin_frame_address(0) & ~(uintptr_t)(TERN_STACK - 1));
+    tern_guard_lo = slot;
+    tern_guard_hi = slot + TERN_STACK_GUARD;
+#endif
+}
+static void tern_overflow_exit(const char *m, size_t n) {
+    static int once;
+    if (__atomic_exchange_n(&once, 1, __ATOMIC_ACQ_REL)) for (;;) pause();   // (another thread reports it)
+    if (ftrylockfile(stdout) == 0) { fflush(stdout); funlockfile(stdout); }
+    ssize_t r = write(2, m, n); (void)r;
+    _exit(2);
+}
+static void tern_segv(int sig, siginfo_t *si, void *ctx) {
+    (void)ctx;
+    char *a = (char *)si->si_addr;
+    if (tern_segv_task_hook && tern_segv_task_hook(a)) {
+        static const char m[] = "runtime error: stack overflow in a task (recursion too deep)\n";
+        tern_overflow_exit(m, sizeof m - 1);
+    }
+    if (tern_guard_hi && a >= tern_guard_lo && a < tern_guard_hi) {
+        static const char m[] = "runtime error: stack overflow (recursion too deep)\n";
+        tern_overflow_exit(m, sizeof m - 1);
+    }
+    signal(sig, SIG_DFL);                       // not ours: crash as usual
+}
+static void tern_segv_install(void) {
+    static int done;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = tern_segv;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+#else
+static void tern_segv_stack(void) {}
+static void tern_thread_guard(void) {}
+static void tern_segv_install(void) {}
+#endif
+// a Tern thread's entry: record its guard zone, then run
+typedef struct { void *(*fn)(void *); void *arg; } tern_thread_start;
+static void *tern_thread_tramp(void *p) {
+    tern_thread_start s = *(tern_thread_start *)p;
+    free(p);
+    tern_thread_guard();
+    return s.fn(s.arg);
+}
+static int tern_thread_create(pthread_t *th, pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
+    tern_thread_start *s = (tern_thread_start *)malloc(sizeof *s);
+    if (!s) tern_oom();
+    s->fn = fn; s->arg = arg;
+    return pthread_create(th, attr, tern_thread_tramp, s);
+}
+
 #ifdef TERN_NO_THREADS
 static void tern_start(void) { tern_started = 1; }
 static void tern_run_main(void *(*fn)(void *)) { fn(NULL); }
 #else
+#ifdef __wasm__
+// wasm threads: the program runs on the thread that started it (in a browser that may be a
+// Worker; a thread of its own would only add a join the host thread may not block on)
+static void tern_run_main(void *(*fn)(void *)) { fn(NULL); }
+#endif
 static void tern_start(void) {
     tern_started = 1;
     for (int i = 1; i < tern_nworkers; i++) {
         pthread_attr_t attr;
         tern_stack_attr(&attr);
         pthread_t th;
-        pthread_create(&th, &attr, tern_worker, (void *)(intptr_t)i);
+        tern_thread_create(&th, &attr, tern_worker, (void *)(intptr_t)i);
         pthread_detach(th);
     }
 }
 
 // the program itself also runs on a Tern stack
+#ifndef __wasm__
 static void tern_run_main(void *(*fn)(void *)) {
+    tern_segv_install();
     pthread_attr_t attr;
     tern_stack_attr(&attr);
     pthread_t th;
-    pthread_create(&th, &attr, fn, NULL);
+    tern_thread_create(&th, &attr, fn, NULL);
     pthread_join(th, NULL);
 }
+#endif
 #endif
 
 static inline void tern_spawn(tern_scope *sc, tern_job *j, tern_fn fn, void *env, int64_t lo, int64_t hi) {

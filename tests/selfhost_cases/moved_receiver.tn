@@ -1,0 +1,8 @@
+# A method call on a moved variable reports it once (the receiver is peeked, not read).
+fn consume(xs: take [int]) int:
+    return len(xs)
+
+fn main():
+    xs = [1, 2]
+    print(consume(xs))
+    xs.push(3)

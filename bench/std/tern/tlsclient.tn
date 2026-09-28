@@ -1,0 +1,42 @@
+# TLS client benchmark (TERN_ASYNC_THREADS=1): new connection per request (handshake cost),
+# sequential keep-alive requests, and 50 concurrent keep-alive clients.
+import os
+import task
+import time
+import tls
+import web
+
+fn fetch_one(url: str, close: bool) int:
+    cr = web.request("GET", url)
+    if close:
+        cr.headers = web.header_line("Connection", "close")
+    res = web.fetch(cr)
+    if res.status != 200:
+        print("FAIL", res.body)
+        os.exit(1)
+    return len(res.body)
+
+fn worker(url: str, n: int) int:
+    total = 0
+    for i in 0..n:
+        total += fetch_one(url, false)
+    return total
+
+fn main():
+    url = "https://localhost:" + os.args()[1] + "/"
+    tls.trust("../ca.pem")
+    t = time.now()
+    for i in 0..500:
+        fetch_one(url, true)
+    print(f"handshake_rps {int(500.0 / (time.now() - t))}")
+    t = time.now()
+    for i in 0..20000:
+        fetch_one(url, false)
+    print(f"keepalive_rps {int(20000.0 / (time.now() - t))}")
+    t = time.now()
+    hs: [task[int]] = []
+    for w in 0..50:
+        hs.push(task.spawn(fn() worker(url, 400)))
+    for h in hs:
+        h.join()
+    print(f"concurrent50_rps {int(20000.0 / (time.now() - t))}")

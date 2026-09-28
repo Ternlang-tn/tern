@@ -1,0 +1,35 @@
+# number literals and bitwise operators
+fn fnv1a(s: str) int:
+    h = 0xcbf2_9ce4_8422_2325                 # all 64 bits: a negative int
+    for c in s:
+        h ^= c.byte(0)
+        h *= 0x100_0000_01b3
+    return h
+
+fn popcount(x: int) int:
+    n = 0
+    v = x
+    while v != 0:
+        v &= v - 1
+        n += 1
+    return n
+
+fn main():
+    print(0xff, 0XFF, 0b1010, 0o17, 0x0, 1_000_000, 0xFFFF_FFFF_FFFF_FFFF, 0x7fff_ffff_ffff_ffff)
+    print(-9223372036854775808, 1e9, 2.5e-3, 6.02E+23, 1.5e3, 1e0, 3E-2)
+    x = 0b1100
+    y = 0b1010
+    print(x & y, x | y, x ^ y, ~x, ~0, ~-1)
+    print(1 << 10, 1 << 63, -16 >> 2, -16 >>> 60, 16 >> 2, -1 >>> 1)
+    print(x & 4 == 4, 1 + 2 << 1, 6 & 3 | 8, 1 | 2 ^ 3 & 1)
+    n = 5
+    print(1 << n, 1024 >> n, -1 >>> (n + 58))
+    print(fnv1a("hello"), fnv1a(""), popcount(0xff), popcount(-1))
+    f = 3
+    f <<= 4
+    f |= 1
+    f ^= 0b11
+    f &= 0xf0 | 0x0f
+    f >>= 1
+    f >>>= 1
+    print(f)

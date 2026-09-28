@@ -14,3 +14,18 @@ build/
 examples/wasm/lib.wasm
 examples/wasm/lib.mjs
 examples/wasm/lib.d.ts
+
+examples/wasm/threads/primes.wasm
+examples/wasm/threads/primes.mjs
+examples/wasm/threads/primes.d.ts
+
+# the `tern` command, built by ./install.sh
+/bin/
+
+# npm install in editor/vscode
+node_modules/
+
+# benchmark binaries and outputs
+bench/*/bin/
+bench/*/*/bin_*
+bench/linux/out/

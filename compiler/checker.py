@@ -13,6 +13,88 @@ from .types import *  # noqa: F401,F403 (type helpers and builtin tables)
 #      writes; `parallel for` iterations may only write the element at their own index
 
 
+def order_children(e):
+    """An expression's subexpressions, in evaluation order (selfhost/checker.tn: order_children)."""
+    return [x for x in _order_children(e) if x is not None]     # (None: a value missing after an error)
+
+
+def _order_children(e):
+    k = e.kind
+    if k == 'fstr':
+        return [x for part, x in e.parts if part == 'expr']
+    if k in ('field', 'ref'):
+        return [e.place] if k == 'ref' else [e.obj]
+    if k == 'index':
+        return [e.obj, e.idx]
+    if k == 'slice':
+        return [e.obj] + [x for x in (e.lo, e.hi) if x is not None]
+    if k == 'method':
+        return [e.obj] + list(e.args) + list((getattr(e, 'kw', None) or {}).values())
+    if k == 'call':
+        return list(e.args) + list((getattr(e, 'kw', None) or {}).values())
+    if k == 'callv':
+        return [e.callee] + list(e.args)
+    if k == 'new':
+        return list(getattr(e, 'pos', None) or []) + list((getattr(e, 'fields', None) or {}).values())
+    if k == 'variant':
+        return list(getattr(e, 'values', None) or [])
+    if k == 'bin':
+        return [e.l, e.r]
+    if k in ('neg', 'not', 'bnot'):
+        return [e.e]
+    if k in ('array', 'tuple'):
+        return list(e.items)
+    if k == 'map':
+        return [kv[0] for kv in e.items] + [kv[1] for kv in e.items]
+    if k == 'fill':
+        return [e.v, e.n]
+    if k == 'ifexpr':
+        return [e.cond, e.then, e.els]
+    return []                                  # lit, name, lambda (its body is checked on its own)
+
+
+BITOPS = ('&', '|', '^', '<<', '>>', '>>>')
+SHIFTS = ('<<', '>>', '>>>')
+
+
+def const_int(e):
+    """The value of an int literal (or a negated one), else None."""
+    if e.kind == 'lit' and e.lk == 'int':
+        return e.v
+    if e.kind == 'neg' and e.e.kind == 'lit' and e.e.lk == 'int':
+        return -e.e.v
+    return None
+
+
+def empty_literal(e):
+    return e.kind in ('array', 'map') and not e.items
+
+
+def order_names(e, what):
+    """what='reads': variables read in e (not the variable a `&place` names);
+    what='refs': variables a `&place` in e names."""
+    out = set()
+
+    def walk(x):
+        if x.kind == 'lambda':
+            return
+        if x.kind == 'ref':
+            root = x.place
+            while root.kind in ('field', 'index', 'slice'):
+                if what == 'reads' and root.kind == 'index':
+                    walk(root.idx)
+                root = root.obj
+            if what == 'refs' and root.kind == 'name':
+                out.add(root.name)
+            return
+        if x.kind == 'name' and what == 'reads':
+            out.add(x.name)
+        for c in order_children(x):
+            walk(c)
+    walk(e)
+    return out
+
+
 class Checker:
     def __init__(self, structs, fns):
         self.structs, self.fns = structs, fns
@@ -20,7 +102,10 @@ class Checker:
         self.array_types = set()
         self.map_types = set()
         self.fn_types = set()
+        self.handle_types = set()   # chan[T], task[T], shared[T]
+        self.tuple_types = []       # (int,str), ... in the order first seen
         self.barriers = []      # closures being checked, outermost first (see check_closure)
+        self.pushed = set()     # variables moved by `push` (Var ids are unique program-wide)
 
     def err(self, line, msg):
         e = (getattr(self, 'file', None) or '?', line, msg)
@@ -50,6 +135,18 @@ class Checker:
                 self.map_types.add(t)
                 return True
             return False
+        if is_tuple(t):
+            if all(self.note_type(x, line) for x in tuple_elems(t)):
+                if t not in self.tuple_types:
+                    self.tuple_types.append(t)
+                return True
+            return False
+        if is_handle(t):
+            kind, inner = handle_parts(t)
+            if (inner == 'void' and kind == 'task') or self.note_type(inner, line):
+                self.handle_types.add(t)
+                return True
+            return False
         if t in self.structs:
             return True
         self.err(line, f"unknown type `{t}`")
@@ -59,6 +156,8 @@ class Checker:
         for st in self.structs.values():
             for _, ft in st.fields:
                 self.note_type(ft, st.line)
+            if getattr(st, 'cstruct', None) is not None:
+                self.check_cstruct(st)
             for _, fs in (getattr(st, 'variants', None) or []):
                 for _, ft in fs:
                     self.note_type(ft, st.line)
@@ -79,7 +178,22 @@ class Checker:
         for f in self.fns.values():
             if f.body is not None:
                 self.check_fn(f)
+        for t in self.tuple_types:          # tuples are anonymous structs with fields _0, _1, ...
+            self.structs[t] = N('struct', 0, name=t, fields=[(f"_{i}", x) for i, x in enumerate(tuple_elems(t))],
+                                tuple=True)
         return sorted(self.errors, key=lambda e: (e[0], e[1]))
+
+    def is_cstruct(self, t):
+        st = self.structs.get(t)
+        return st is not None and getattr(st, 'cstruct', None) is not None
+
+    def check_cstruct(self, st):
+        """An extern struct holds only values C can store: numbers, bool, ptr, other C structs."""
+        self.file = getattr(st, 'file', None)
+        for fname, ft in st.fields:
+            if ft not in C_SCALARS and not self.is_cstruct(ft):
+                self.err(st.line, f"field `{fname}` of C struct `{st.name}` is {ft}; C struct fields can be "
+                                  f"int, float, bool, ptr, or another extern struct")
 
     def check_extern(self, f):
         """Only values with a direct C form cross the boundary (see C_SCALARS / C_BUFFERS)."""
@@ -87,13 +201,17 @@ class Checker:
         for p in f.params:
             if p.mode == 'sink':
                 self.err(p.line, f"`{f.name}` is a C function; `take` doesn't mean anything to C (drop it)")
+            elif self.is_cstruct(p.pty):
+                pass                                    # by value, or by pointer when `mut`
             elif c_param_type(p.pty, p.mode) is None:
                 how = "a `mut` parameter can be int, float, bool, ptr, [int], or [float]" if p.mode == 'inout' else \
                     "use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values"
                 self.err(p.line, f"`{p.pty}` can't cross the C boundary ({how})")
-        if c_return_type(f.ret) is None:
+        if c_return_type(f.ret) is None and not self.is_cstruct(f.ret):
             self.err(f.line, f"`{f.name}` returns {f.ret}, which can't cross the C boundary "
-                             f"(C functions return int, float, bool, str, or ptr)")
+                             f"(C functions return int, float, bool, str, ptr, or an extern struct)")
+        if getattr(f, 'ret_owned', False) and f.ret != 'str':
+            self.err(f.line, f"`take` on a result means Tern frees a C string with free(); `{f.name}` returns {f.ret}")
 
     def check_export(self, f):
         """Exported functions are called from C (or JS): plain values in, one value out."""
@@ -112,6 +230,8 @@ class Checker:
     def fields_of(self, t):
         """(name, type) of everything stored by value in struct or enum t. A recursive enum
         field is boxed: stored as a one-element array, so the value stays finite."""
+        if is_tuple(t):
+            return [(f"_{i}", x) for i, x in enumerate(tuple_elems(t))]
         node = self.structs.get(t)
         if node is None:
             return []
@@ -126,7 +246,7 @@ class Checker:
         def reaches(t, target, seen):
             if t == target:
                 return True
-            if t in seen or t not in self.structs:
+            if t in seen or (t not in self.structs and not is_tuple(t)):
                 return False
             return any(reaches(ft, target, seen | {t}) for _, ft in self.fields_of(t))
         changed = True
@@ -155,8 +275,8 @@ class Checker:
                 return
             state[name] = 1
             for _, ft in self.fields_of(name):
-                if ft in self.structs:
-                    visit(ft, self.structs[name].line)
+                if ft in self.structs or is_tuple(ft):
+                    visit(ft, self.structs[name].line if name in self.structs else line)
             state[name] = 2
 
         for name, st in self.structs.items():
@@ -242,7 +362,9 @@ class Checker:
     def read(self, v, line, idxvar=None):
         if v is None:
             return
-        if v in self.moved:
+        if v in self.moved and v in self.pushed:
+            self.err(line, f"`{v.name}` was pushed into an array earlier and is gone (push `copy({v.name})` to keep it)")
+        elif v in self.moved:
             self.err(line, f"`{v.name}` was handed to a `take` parameter earlier and is gone (pass `copy({v.name})` to keep it)")
         self.access(v, 'r', line, idxvar)
 
@@ -258,12 +380,51 @@ class Checker:
             self.scopes.append({})
         for st in stmts:
             self.stmt(st)
+            self.order_stmt(st)
         if new_scope:
             self.scopes.pop()
+
+    # ---- evaluation order: calls in an expression run before the plain reads around them
+    # (they're computed first, into temporaries). So reading `x` and then changing it with a
+    # call's `&x` further along the same expression would read the new value; that's refused.
+    ORDER_EXPRS = {'decl': ('expr',), 'assign': ('expr',), 'unpack': ('expr',), 'exprstmt': ('expr',), 'return': ('expr',),
+                   'if': ('cond',), 'while': ('cond',), 'for': ('lo', 'hi'), 'foreach': ('iter',),
+                   'match': ('subject',)}
+
+    def order_stmt(self, st):
+        for a in self.ORDER_EXPRS.get(st.kind, ()):
+            if getattr(st, a, None) is not None:
+                self.order_expr(getattr(st, a))
+
+    def order_expr(self, e):
+        k = e.kind
+        if k == 'lambda':
+            return
+        ops = []
+        if k in ('call', 'method', 'callv'):
+            ops = list(e.args)
+        elif k == 'bin' and e.op not in ('and', 'or'):
+            ops = [e.l, e.r]
+        elif k in ('array', 'tuple'):
+            ops = list(e.items)
+        elif k == 'fstr':
+            ops = [x for part, x in e.parts if part == 'expr']
+        for i in range(len(ops)):
+            reads = order_names(ops[i], 'reads')
+            for j in range(i + 1, len(ops)):
+                later = set() if ops[j].kind == 'ref' else order_names(ops[j], 'refs')   # a direct `&x`: exclusivity's job
+                for name in sorted(reads & later):
+                    self.err(ops[i].line, f"can't read `{name}` here: a call later in this expression changes it "
+                                          f"with `&{name}`, and that call runs first. Read `{name}` into a variable "
+                                          f"on the line before")
+        for x in order_children(e):
+            self.order_expr(x)
 
     # ---- statements
     def stmt(self, st):
         k = st.kind
+        if k == 'decl' and getattr(st, 'const_clash', False):
+            self.err(st.line, f"`{st.name}` is a constant; a variable needs another name")
         if k == 'decl':
             empty = st.annot is None and st.expr.kind in ('array', 'map') and not st.expr.items
             if empty and getattr(st, 'inferred', None):
@@ -285,6 +446,10 @@ class Checker:
                 self.err(st.line, "this expression has no value")
             st.ty = ty
             st.var = self.declare(st.name, ty, True, 'var', st.line)
+        elif k == 'assign' and st.target.kind == 'name' and self.find(st.target.name) is None and \
+                getattr(st.target, 'cval', None) is not None:
+            self.err(st.line, f"can't assign to `{st.target.name}`: it is a constant")
+            self.expr(st.expr)
         elif k == 'assign' and st.target.kind == 'name' and self.find(st.target.name) is None:
             # `x = value` introduces x
             st.kind, st.name, st.mutable, st.annot = 'decl', st.target.name, True, None
@@ -304,6 +469,8 @@ class Checker:
                     v.ty = t                      # first assignment inside `parallel:` fixes the type
                     self.note_type(t, st.line)
             self.write_place(st.target, st.line, is_assign=True)
+        elif k == 'unpack':
+            self.unpack(st)
         elif k == 'if':
             self.cond(st.cond)
             before = set(self.moved)
@@ -325,12 +492,16 @@ class Checker:
             self.scopes.pop()
         elif k == 'foreach':
             t = self.expr(st.iter)
-            if t not in ('?', 'str') and not is_arr(t) and not is_map(t):
-                self.err(st.line, f"can only loop over an array, a str, or a map, not {t} (for a range, write `for i in 0..n:`)")
+            if t not in ('?', 'str') and not is_arr(t) and not is_map(t) and not t.startswith('chan['):
+                self.err(st.line, f"can only loop over an array, a str, a map, or a channel, not {t} (for a range, write `for i in 0..n:`)")
             path = place_path(st.iter)
             root = self.find(path[0]) if path else None
             self.scopes.append({})
-            if is_map(t):
+            if t.startswith('chan['):
+                first, second = handle_parts(t)[1], None     # for x in ch: until it's closed
+                if st.var2:
+                    self.err(st.line, "a channel gives one value at a time: `for x in ch:`")
+            elif is_map(t):
                 first, second = map_kv(t)            # for k in m / for k, v in m
             elif is_arr(t) or t == 'str':
                 item = elem(t) if is_arr(t) else 'str'
@@ -380,6 +551,46 @@ class Checker:
             st.var = self.declare(f.name, t, False, 'fnlocal', st.line)
         elif k == 'scope':
             self.scope(st)
+
+    def unpack(self, st):
+        """`a, b = value`: value is a tuple of as many values; each target is a new variable,
+        an existing variable, field, or element, or `_` (skipped)."""
+        want = None
+        if all(t.kind in ('name', 'field', 'index') for t in st.targets):
+            tys = [self.peek_type(t) if not (t.kind == 'name' and (t.name == '_' or self.find(t.name) is None))
+                   else None for t in st.targets]
+            if all(tys):
+                want = '(' + ','.join(tys) + ')'
+        t = self.expr(st.expr, want)
+        n = len(st.targets)
+        if t != '?' and not is_tuple(t):
+            self.err(st.line, f"`{', '.join(show(x) for x in st.targets)} = ...` needs a tuple of {n} values, not {t}")
+            t = '?'
+        elems = tuple_elems(t) if t != '?' else ['?'] * n
+        if len(elems) != n:
+            self.err(st.line, f"the value is a tuple of {len(elems)} values, but there are {n} names on the left")
+            elems = (elems + ['?'] * n)[:n]
+        st.new = []
+        for x, et in zip(st.targets, elems):
+            if x.kind == 'name' and x.name == '_':
+                st.new.append(False)
+                continue
+            if x.kind == 'name' and self.find(x.name) is None:
+                if getattr(x, 'cval', None) is not None:
+                    self.err(st.line, f"can't assign to `{x.name}`: it is a constant")
+                if et == 'void':
+                    self.err(st.line, "this expression has no value")
+                x.ty = et
+                self.note_type(et, st.line)
+                st.new.append(True)
+                self.declare(x.name, et, True, 'var', st.line)
+                continue
+            st.new.append(False)
+            tt = self.place_type(x)
+            x.ty = tt
+            if not compat(et, tt):
+                self.err(st.line, f"can't assign {et} to `{show(x)}` of type {tt}")
+            self.write_place(x, st.line, is_assign=True)
 
     def check_variant(self, e):
         node = self.structs[e.enum]
@@ -556,7 +767,10 @@ class Checker:
             v = self.lookup(e.name, e.line)
             return v.ty if v else '?'
         if e.kind == 'field':
-            return self.field_type(self.place_type(e.obj), e.name, e.line)
+            t = self.place_type(e.obj)
+            if is_tuple(t):
+                e.name = tuple_field(e.name)
+            return self.field_type(t, e.name, e.line)
         if e.kind == 'index':
             t = self.place_type(e.obj)
             if t == 'str':
@@ -586,10 +800,14 @@ class Checker:
         if v in self.matching:
             self.err(line, f"can't change `{v.name}` inside a `match` on it (its values are in use); "
                            f"change it after the match")
+        elif v in self.iterating and is_map(v.ty):
+            self.err(line, f"can't modify `{v.name}` while looping over it; loop over a copy of its keys instead: `for k in {v.name}.keys():`")
         elif v in self.iterating:
             self.err(line, f"can't modify `{v.name}` while looping over it; loop over indices instead: `for i in 0..len({v.name}):`")
         if is_assign and not path[1]:
             self.moved.discard(v)
+        elif v in self.moved and v in self.pushed:
+            self.err(line, f"`{v.name}` was pushed into an array earlier and is gone")
         elif v in self.moved:
             self.err(line, f"`{v.name}` was handed to a `take` parameter earlier and is gone")
         self.access(v, 'w', line, self.idx_var(root_index(e)))
@@ -605,6 +823,12 @@ class Checker:
     def field_type(self, t, name, line):
         if t == '?':
             return '?'
+        if is_tuple(t):
+            ft = dict(self.fields_of(t)).get(name)
+            if ft is None:
+                self.err(line, f"{t} has no field `{name}` (its values are .0 to .{len(tuple_elems(t)) - 1})")
+                return '?'
+            return ft
         if t in self.structs:
             if self.structs[t].kind == 'enum':
                 self.err(line, f"{t} is an enum: use `match` to get at its values")
@@ -638,6 +862,9 @@ class Checker:
             return e.lk
         if k == 'name':
             v = self.find(e.name)
+            if v is None and getattr(e, 'cval', None) is not None:    # a constant: its value
+                e.kind, (e.lk, e.v) = 'lit', e.cval
+                return e.lk
             if v is None and getattr(e, 'fnq', None):          # a function used as a value
                 f = self.fns[e.fnq]
                 e.fnval = e.fnq
@@ -650,7 +877,25 @@ class Checker:
             self.read(v, e.line)
             return v.ty if v else '?'
         if k == 'field':
-            return self.field_type(self.expr(e.obj), e.name, e.line)
+            t = self.expr(e.obj)
+            if is_tuple(t):
+                e.name = tuple_field(e.name)
+            return self.field_type(t, e.name, e.line)
+        if k == 'tuple':
+            want = tuple_elems(expected) if expected and is_tuple(expected) else []
+            if len(e.items) < 2:
+                self.err(e.line, "a tuple has two or more values: `(a, b)`")
+            ts = []
+            for i, x in enumerate(e.items):
+                xt = self.expr(x, want[i] if len(want) == len(e.items) else None)
+                if xt == 'void':
+                    self.err(x.line, "this expression has no value")
+                ts.append(xt)
+            if '?' in ts:
+                return '?'
+            t = '(' + ','.join(ts) + ')'
+            self.note_type(t, e.line)
+            return t
         if k == 'index':
             if e.obj.kind == 'name':
                 v = self.lookup(e.obj.name, e.line)
@@ -671,6 +916,11 @@ class Checker:
             if not compat(self.expr(e.e), 'bool'):
                 self.err(e.line, "`not` needs a bool")
             return 'bool'
+        if k == 'bnot':
+            t = self.expr(e.e)
+            if not compat(t, 'int'):
+                self.err(e.line, f"`~` works on an int, not {t}")
+            return 'int'
         if k == 'array':
             want = elem(expected) if expected and is_arr(expected) else None
             if not e.items:
@@ -720,6 +970,8 @@ class Checker:
             mt = '{' + kt + ':' + vt + '}'
             self.note_type(mt, e.line)
             return mt
+        if k == 'ifexpr':
+            return self.if_expr(e, expected)
         if k == 'fill':
             want = elem(expected) if expected and is_arr(expected) else None
             t = self.expr(e.v, want)
@@ -731,6 +983,26 @@ class Checker:
         if k == 'method':
             # x.f(a, b) means f(x, a, b), or f(&x, a, b) when f's first parameter is `mut`.
             # f is looked up normally, then in the module that defines x's type (d.exec -> db.exec).
+            alias = METHOD_ALIASES.get((self.recv_type(e.obj), e.name.rsplit('.', 1)[-1]))    # (web) see types.py
+            if alias == 'json.decode' and len(e.args) == 1:        # req.json(&v): json.decode(req.body, &v)
+                e.kind, e.fn, e.args = 'call', alias, [N('field', e.line, obj=e.obj, name='body')] + e.args
+                return self.call(e, expected)
+            if alias and alias != 'json.decode':
+                e.name = alias
+            f0 = self.fns.get(e.name)
+            if f0 is not None and f0.params and '.' in e.name:
+                # a function of this module shares the name but takes something else: the
+                # receiver's own method wins (ch.next(&x) in a module that defines `next`)
+                rt = self.recv_type(e.obj) or '?'
+                if rt != '?' and not compat(f0.params[0].pty, rt):
+                    base = e.name.rsplit('.', 1)[-1]
+                    if is_handle(rt) and 'task.' + base in TASK_FNS:
+                        e.name = 'task.' + base
+                    elif rt in self.structs and '.' in rt and (rt.rsplit('.', 1)[0] + '.' + base in self.fns or
+                                                               rt.rsplit('.', 1)[0] + '.' + base in BUILTINS):
+                        e.name = rt.rsplit('.', 1)[0] + '.' + base
+            if e.name not in self.fns and 'task.' + e.name in TASK_FNS and is_handle(self.recv_type(e.obj) or ''):
+                e.name = 'task.' + e.name              # ch.send(v), h.join(), s.update(f)
             if e.name not in self.fns and e.name not in BUILTINS:
                 ot = self.expr(e.obj)
                 if ot in self.structs and is_fn(dict(self.fields_of(ot)).get(e.name, '')):
@@ -793,6 +1065,51 @@ class Checker:
             return self.call(e, expected)
         return '?'
 
+    def if_expr(self, e, expected):
+        """`a if cond else b`: only one side runs, so each may hand over values on its own.
+        An empty `[]` / `{}` on the left takes its type from the right."""
+        self.cond(e.cond)
+        before = set(self.moved)
+        first, second = (e.els, e.then) if expected is None and empty_literal(e.then) else (e.then, e.els)
+        a = self.expr(first, expected)
+        moved_first, self.moved = self.moved, before
+        b = self.expr(second, expected or (a if a not in ('?', 'void') else None))
+        self.moved |= moved_first
+        if first is e.els:
+            a, b = b, a
+        if a == 'void' or b == 'void':
+            self.err(e.line, "this expression has no value")
+        if not compat(a, b):
+            self.err(e.line, f"the two sides of `if ... else` have different types: {a} and {b}")
+        return a if a != '?' else b
+
+    def peek_type(self, e):
+        """The type of a variable, field, or element, looked up without counting as a read
+        (so choosing which function `x.f()` means doesn't report x twice). None otherwise."""
+        if e.kind == 'name':
+            v = self.find(e.name)
+            return v.ty if v is not None else None
+        if e.kind in ('field', 'index'):
+            t = self.peek_type(e.obj)
+            if t is None or t == '?':
+                return None
+            if e.kind == 'index':
+                return elem(t) if is_arr(t) else map_kv(t)[1] if is_map(t) else None
+            if is_tuple(t):
+                return dict(self.fields_of(t)).get(tuple_field(e.name))
+            node = self.structs.get(t)
+            if node is None or node.kind == 'enum':
+                return None
+            return dict(node.fields).get(e.name)
+        return None
+
+    def recv_type(self, e):
+        """The receiver's type for choosing a method: peeked for variables and fields (no
+        read recorded), checked for anything else (a call, a literal)."""
+        if e.kind in ('name', 'field', 'index'):
+            return self.peek_type(e)
+        return self.expr(e)
+
     def binop(self, e):
         op = e.op
         if op in ('and', 'or'):
@@ -817,6 +1134,8 @@ class Checker:
             return 'bool'
         a = self.expr(e.l)
         b = self.expr(e.r, a if a != '?' else None)
+        if op in BITOPS:
+            return self.bitop(e, a, b)
         if op == '*' and a == 'str' and b in ('int', '?'):
             return 'str'                         # "ab" * 3 == "ababab"
         if not compat(a, b):
@@ -843,6 +1162,21 @@ class Checker:
         elif t not in ('int', 'float', '?'):
             self.err(e.line, f"`{op}` needs numbers, not {t}")
         return t
+
+    def bitop(self, e, a, b):
+        """& | ^ << >> >>> work on ints. A shift count written as a number must be 0 to 63."""
+        op = e.op
+        for t in (a, b):
+            if t == 'bool' and op in ('&', '|'):
+                self.err(e.line, f"`{op}` works on ints, not bool (for true/false logic, use `{'and' if op == '&' else 'or'}`)")
+                return 'int'
+            if not compat(t, 'int'):
+                self.err(e.line, f"`{op}` works on ints, not {t}")
+                return 'int'
+        n = const_int(e.r)
+        if op in SHIFTS and n is not None and not 0 <= n <= 63:
+            self.err(e.line, f"can't shift by {n}: the count must be 0 to 63")
+        return 'int'
 
     def check_serve(self, e):
         """serve(port, handler), serve(port, handler, app) or serve(port, handler, &app):
@@ -896,6 +1230,7 @@ class Checker:
             ptypes = [p.pty for p in f.params]
             ret = f.ret
         elif e.fn in BUILTINS:
+            e.expected = expected
             modes = BUILTINS[e.fn] or ['let'] * len(e.args)
             spec = STD_FNS.get(e.fn) or STR_FNS.get(e.fn) or {'db.query_into': (['db.Db', 'str', '[str]', '?'],)}.get(e.fn)
             ptypes = spec[0] if spec and len(spec[0]) == len(e.args) else None   # expected types flow into `[]`
@@ -1006,6 +1341,9 @@ class Checker:
         paths, moves, atypes = list(extra_paths), [], []
         for i, (m, a) in enumerate(zip(modes, e.args)):
             want = ptypes[i] if ptypes else None
+            cf = getattr(e, 'fn', None)
+            if cf in TASK_FNS:
+                want = self.task_arg_want(cf, i, atypes)
             if m == 'inout':
                 if a.kind != 'ref':
                     self.err(a.line, f"argument {i + 1} of `{fname}` is `mut`: write `&{show(a) if place_path(a) else '...'}` so the change is visible here")
@@ -1057,6 +1395,8 @@ class Checker:
         for v, line in moves:
             self.access(v, 'w', line)
             self.moved.add(v)
+            if getattr(e, 'fn', None) == 'push':
+                self.pushed.add(v)          # only changes how the "is gone" error reads
         if ret is not None:
             return ret
         return self.builtin_type(e, atypes)
@@ -1078,15 +1418,102 @@ class Checker:
         """Only values holding heap data can be handed over; numbers and plain structs just copy."""
         if t == '?' or is_heap(t):
             return True
-        return t in self.structs and any(self.owns_heap(ft) for _, ft in self.fields_of(t))
+        return (t in self.structs or is_tuple(t)) and any(self.owns_heap(ft) for _, ft in self.fields_of(t))
+
+    def task_arg_want(self, f, i, atypes):
+        """Expected argument types for the task builtins (they flow into lambdas and `[]`)."""
+        if f in ('task.spawn', 'task.blocking') and i == 0:
+            return 'fn()?'
+        if f in ('task.channel', 'task.sleep') and i == 0:
+            return 'int'
+        if f == 'task.recv_timeout' and i == 2:
+            return 'int'
+        if f == 'task.select':                  # select(chans, &x, ms): chans is [chan[T]], x is T
+            if i == 2:
+                return 'int'
+            if i == 1 and atypes and is_arr(atypes[0]) and is_handle(elem(atypes[0])):
+                return handle_parts(elem(atypes[0]))[1]
+            return None
+        if i >= 1 and atypes and is_handle(atypes[0]):
+            inner = handle_parts(atypes[0])[1]
+            if f in ('task.send', 'task.set', 'task.next', 'task.try_recv', 'task.recv_timeout'):
+                return inner
+            if f == 'task.update':
+                return 'fn(mut ' + inner + ')?'
+        return None
+
+    def task_type(self, e, at):
+        f, line = e.fn, e.line
+        kinds = {'task.send': 'chan', 'task.recv': 'chan', 'task.next': 'chan', 'task.try_recv': 'chan',
+                 'task.recv_timeout': 'chan', 'task.close': 'chan', 'task.join': 'task', 'task.done': 'task',
+                 'task.cancel': 'task', 'task.get': 'shared', 'task.set': 'shared', 'task.update': 'shared'}
+        if f in kinds:
+            h = at[0]
+            if h == '?':
+                return '?'
+            if not is_handle(h) or handle_parts(h)[0] != kinds[f]:
+                self.err(line, f"{f[5:]}() works on a {kinds[f]}[...], not {h}")
+                return '?'
+            inner = handle_parts(h)[1]
+            if f in ('task.recv', 'task.join', 'task.get'):
+                return inner
+            if f in ('task.next', 'task.try_recv', 'task.recv_timeout', 'task.done'):
+                return 'bool'
+            if f == 'task.update':
+                fv = at[1]
+                if fv == '?':
+                    return '?'
+                if not is_fn(fv) or fn_parts(fv)[:2] != (['inout'], [inner]):
+                    self.err(line, f"update() takes a function of one `mut {inner}`, e.g. `s.update(fn(v: mut {inner}) ...)`")
+                    return '?'
+                return fn_parts(fv)[2]
+            return 'void'
+        if f == 'task.spawn':
+            fv = at[0]
+            if fv == '?':
+                return '?'
+            if not is_fn(fv) or fn_parts(fv)[1]:
+                self.err(line, f"task.spawn() takes a function with no parameters, e.g. `task.spawn(fn() work(x))`, not {fv}")
+                return '?'
+            t = 'task[' + fn_parts(fv)[2] + ']'
+            self.note_type(t, line)
+            return t
+        if f == 'task.select':
+            cs = at[0]
+            if cs != '?' and not (is_arr(cs) and elem(cs).startswith('chan[')):
+                self.err(line, f"task.select(chans, &x, ms) needs an array of channels, not {cs}")
+            return 'int'
+        if f == 'task.blocking':
+            fv = at[0]
+            if fv == '?':
+                return '?'
+            if not is_fn(fv) or fn_parts(fv)[1]:
+                self.err(line, f"task.blocking() takes a function with no parameters, e.g. `task.blocking(fn() slow(x))`, not {fv}")
+                return '?'
+            return fn_parts(fv)[2]
+        if f == 'task.channel':
+            want = getattr(e, 'expected', None)
+            if want and want.startswith('chan['):
+                return want
+            self.err(line, "give the channel a type, e.g. `ch: chan[int] = task.channel(100)`")
+            return '?'
+        if f == 'task.shared':
+            if at[0] in ('?', 'void'):
+                return '?'
+            t = 'shared[' + at[0] + ']'
+            self.note_type(t, line)
+            return t
+        return 'void'       # yield_now, sleep
 
     def builtin_type(self, e, at):
         f = e.fn
+        if f in TASK_FNS:
+            return self.task_type(e, at)
         if f == 'print':
             return 'void'
         if f == 'len':
-            if at[0] not in ('?', 'str') and not is_arr(at[0]) and not is_map(at[0]):
-                self.err(e.line, f"len() needs a str, array, or map, not {at[0]}")
+            if at[0] not in ('?', 'str') and not is_arr(at[0]) and not is_map(at[0]) and not at[0].startswith('chan['):
+                self.err(e.line, f"len() needs a str, array, map, or channel, not {at[0]}")
             return 'int'
         if f in ('get', 'remove', 'keys', 'values'):
             if at[0] == '?':
@@ -1106,11 +1533,8 @@ class Checker:
             out = '[' + (kt if f == 'keys' else vt) + ']'
             self.note_type(out, e.line)
             return out
-        if f in STD_FNS:
+        if f in STD_FNS:              # argument types were checked with the call (check_args)
             want, ret, _ = STD_FNS[f]
-            for i, (w, got) in enumerate(zip(want, at)):
-                if not compat(w, got):
-                    self.err(e.line, f"{f}(): argument {i + 1} should be {w}, not {got}")
             if ret != 'void':
                 self.note_type(ret, e.line)
             return ret
@@ -1137,11 +1561,8 @@ class Checker:
             if at[0] not in ('int', 'float', 'bool', 'str', '?'):
                 self.err(e.line, f"str() converts int, float, bool, or str, not {at[0]}")
             return 'str'
-        if f in STR_FNS:
+        if f in STR_FNS:              # argument types were checked with the call (check_args)
             want, ret = STR_FNS[f]
-            for i, (w, got) in enumerate(zip(want, at)):
-                if not compat(w, got):
-                    self.err(e.line, f"{f}(): argument {i + 1} should be {w}, not {got}")
             if ret == '[str]':
                 self.note_type('[str]', e.line)
             return ret
@@ -1187,10 +1608,8 @@ class Checker:
                 v.pending.inferred = '[' + at[1] + ']'
             return 'void'
         if f == 'push':
-            if at[0] != '?' and not is_arr(at[0]):
+            if at[0] != '?' and not is_arr(at[0]):     # (the element type was checked with the call)
                 self.err(e.line, f"push() needs an array, not {at[0]}")
-            elif at[0] != '?' and not compat(elem(at[0]), at[1]):
-                self.err(e.line, f"can't push {at[1]} onto {at[0]}")
             return 'void'
         if f == 'abs':
             if at[0] not in ('int', 'float', '?'):
@@ -1205,7 +1624,7 @@ class Checker:
         if f in ('float', 'sqrt'):
             want = 'int' if f == 'float' else 'float'
             if not compat(at[0], want):
-                self.err(e.line, f"{f}() needs a {want}")
+                self.err(e.line, f"{f}() needs {'an' if want == 'int' else 'a'} {want}")
             return 'float'
         if f == 'int':
             if not compat(at[0], 'float'):

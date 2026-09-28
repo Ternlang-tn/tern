@@ -31,7 +31,10 @@ fn main():
         print(out[..len(out) - 1])
         os.exit(3)
     g = new_gen(args[1], Program(prog.imports, c.types, c.fns), c.array_types, c.map_types, c.fn_types)
+    g.handle_types = c.handle_types
     g.lib = lib
     if lib:
         g.modes.push("TERN_PORTABLE")
+    if "-g" in args:
+        g.modes.push("TERN_DEBUG")
     print(program(&g))

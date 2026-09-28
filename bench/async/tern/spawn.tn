@@ -1,0 +1,15 @@
+# spawn 1M tasks, join them all
+import task
+
+fn work(i: int) int:
+    return i % 7
+
+fn main():
+    n = 1000000
+    hs: [task[int]] = []
+    for i in 0..n:
+        hs.push(task.spawn(fn() work(i)))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print(total)

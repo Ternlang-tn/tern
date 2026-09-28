@@ -1,0 +1,55 @@
+import task
+
+fn square(n: int) int:
+    return n * n
+
+fn produce(ch: chan[int], n: int):
+    for i in 0..n:
+        ch.send(i)
+    ch.close()
+
+fn bump(n: mut int):
+    n += 1
+
+fn main():
+    h = task.spawn(fn() square(12))
+    print(h.join())
+    hs: [task[int]] = []
+    for i in 0..10:
+        hs.push(task.spawn(fn() square(i)))
+    total = 0
+    for x in hs:
+        total += x.join()
+    print(total)
+
+    ch: chan[int] = task.channel(4)
+    task.spawn(fn() produce(ch, 100))
+    sum = 0
+    for v in ch:
+        sum += v
+    print(sum)
+
+    words: chan[str] = task.channel(0)
+    words.send("hello")
+    words.send("world")
+    print(words.recv(), words.recv(), len(words))
+    got = ""
+    print(words.try_recv(&got), got)
+    print(words.recv_timeout(&got, 20), got)
+
+    hits = task.shared(0)
+    ws: [task[void]] = []
+    for i in 0..50:
+        ws.push(task.spawn(fn() hits.update(bump)))
+    for w in ws:
+        w.join()
+    print(hits.get())
+
+    names = task.shared(["a"])
+    names.update(fn(xs: mut [str]) xs.push("b"))
+    print(names.get())
+
+    slow = task.spawn(fn() task.sleep(10000))
+    slow.cancel()
+    task.sleep(5)
+    print(slow.done())

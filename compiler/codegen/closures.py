@@ -16,13 +16,14 @@ class ClosuresMixin:
         n = self.n_closures
         env, code = f"tern_clo{n}", f"tn_lam{n}"
         node.code_name = code
+        self.closure_names.append((code, getattr(self, 'cur_fn_name', '')))
         caps = node.captures
-        fields = ''.join(f" {self.ctype(t)} {name};" for name, t in caps)
+        fields = ''.join(f" {self.ctype(t)} {cf(name)};" for name, t in caps)
         self.closure_protos.append(f"typedef struct {{ tern_fnv h;{fields} }} {env};")
         # the lifted body: captures are borrowed from the block for the whole call
         fx = FnCtx(self)
         for name, t in caps:
-            fx.declare(name, t, f"E->{name}", False)
+            fx.declare(name, t, f"E->{cf(name)}", False)
         sig = [f"tern_fnv* self_"]
         for name, mode, pty in params:
             ct = self.ctype(pty)
@@ -46,14 +47,14 @@ class ClosuresMixin:
         rc_caps = [(name, t) for name, t in caps if self.is_rc(t)]
         if rc_caps:
             drop = f"{code}_drop"
-            rel = ' '.join(f"rl_{mangle(t)}(E->{name});" for name, t in reversed(rc_caps))
+            rel = ' '.join(f"rl_{mangle(t)}(E->{cf(name)});" for name, t in reversed(rc_caps))
             self.closure_protos.append(f"static void {drop}(tern_fnv* f) {{ {env}* E = ({env}*)f; {rel} }}")
         self.closure_defs.append(proto + " {\n" + '\n'.join(lines) + "\n}\n")
         # creation: copy each capture into the block (a retain for heap values)
         tmp = self.tmp('_f')
         cx.pre.append(f"{env}* {tmp} = ({env}*)tern_fn_new(sizeof({env}), (void*){code}, {drop});")
         for name, t in caps:
-            cx.pre.append(f"{tmp}->{name} = {self.own(cx, fx_outer.lookup(name).lv, False, t)};")
+            cx.pre.append(f"{tmp}->{cf(name)} = {self.own(cx, fx_outer.lookup(name).lv, False, t)};")
         return f"((tern_fnv*){tmp})", True
 
     def lambda_body(self, e):
@@ -127,7 +128,7 @@ class ClosuresMixin:
         cx.pre.append(f"tern_fnv* {fv} = {f};")
         args, writeback = self.lower_args(list(zip(modes, types)), e.args, cx)
         known = self.known_code(e.callee, cx)
-        target = known or f"(({mangle(t)}_code)tern_fn_code({fv}, {e.line}))"
+        target = known or f"(({mangle(t)}_code)tern_fn_code({fv}, {self.ln(e.line)}))"
         return self.emit_call(f"{target}({', '.join([fv] + args)})", ret, writeback, cx)
 
     def elem_read(self, arr, i, t):
@@ -145,7 +146,7 @@ class ClosuresMixin:
         if fa.kind == 'name' and getattr(fa, 'fnval', None):
             code = f"{cfn(fa.fnval)}__fv"
         else:
-            code = self.known_code(fa, cx) or f"(({mangle(ft)}_code)tern_fn_code({fv}, {e.line}))"
+            code = self.known_code(fa, cx) or f"(({mangle(ft)}_code)tern_fn_code({fv}, {self.ln(e.line)}))"
         _, _, rt = fn_parts(ft)
         out, i, n = self.tmp('_o'), self.tmp('_i'), self.tmp('_n')
         cx.pre.append(f"int64_t {n} = {xs}->len;")
@@ -168,13 +169,13 @@ class ClosuresMixin:
             keys, order, v = self.tmp('_ks'), self.tmp('_ord'), self.tmp('_v')
             keep = f"rt_{mangle(et)}({v}); " if self.is_rc(et) else ""
             cx.pre += [
-                f"uint64_t* {keys} = malloc(sizeof(uint64_t) * ({n} + 1));",
+                f"uint64_t* {keys} = tern_tmp_alloc(sizeof(uint64_t) * (size_t)({n} + 1));",
                 f"for (int64_t {i} = 0; {i} < {n}; {i}++) {keys}[{i}] = tern_key_{kt}({code}({fv}, {self.elem_read(xs, i, xt)}));",
-                f"uint32_t* {order} = tern_radix_order({keys}, {n}); free({keys});",
+                f"uint32_t* {order} = tern_sort_order({keys}, {n});",
                 f"{self.ctype(xt)} {out} = {mangle(xt)}_new({n});",
                 f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {self.ctype(et)} {v} = {self.elem_read(xs, f'{order}[{i}]', xt)}; "
                 f"{keep}{mangle(xt)}_push(&{out}, {v}); }}",
-                f"free({order});",
+                f"tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1));",
             ]
             return out, True
         # strings: every key once, stable merge sort of the indices, then gather

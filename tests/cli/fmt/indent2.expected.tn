@@ -1,0 +1,10 @@
+fn main():
+    x = 1
+    if x > 0:
+        for i in 0..3:
+            print(i,
+                  x)
+    else:
+        print("no")
+    while x < 3:
+        x += 1

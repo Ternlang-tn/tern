@@ -1,0 +1,15 @@
+import crypto
+import task
+
+fn work(i: int) bool:
+    h = crypto.hash_password(f"pw{i}")
+    return crypto.verify_password(f"pw{i}", h) and not crypto.verify_password("x", h)
+
+fn main():
+    hs: [task[bool]] = []
+    for i in 0..8:
+        hs.push(task.spawn(fn() work(i)))
+    ok = true
+    for h in hs:
+        ok = ok and h.join()
+    print(ok, crypto.hex(crypto.pbkdf2_sha256("password", "salt", 40000, 32)).len())

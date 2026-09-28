@@ -1,0 +1,37 @@
+import task
+import time
+
+fn slow_sum(n: int) [int]:
+    time.sleep(30)                 # on a pool thread: this blocks that thread, not a worker
+    out: [int] = []
+    for i in 0..n:
+        out.push(i)
+    return out
+
+fn ticker(n: int) int:
+    c = 0
+    for i in 0..n:
+        task.sleep(1)
+        c += 1
+    return c
+
+fn fails() int:
+    z = 0
+    return 1 / z
+
+fn main():
+    t = task.spawn(fn() ticker(10))           # keeps running while the blocking call waits
+    xs = task.blocking(fn() slow_sum(5))
+    print(xs, t.join())
+    hs: [task[int]] = []
+    for i in 0..20:
+        hs.push(task.spawn(fn() len(task.blocking(fn() slow_sum(i)))))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print(total)
+    task.blocking(fn() print("side effect"))
+    e = task.spawn(fn() task.blocking(fails))
+    task.sleep(50)
+    print(e.done())
+    e.cancel()                        # (its error is expected: don't end the program with it)

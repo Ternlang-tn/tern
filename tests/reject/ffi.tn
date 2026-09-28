@@ -17,3 +17,8 @@ fn main():
     q = p + 1
     if p < null:
         pass
+
+extern:
+    struct Named:              # a C struct can't hold Tern strings, arrays, or maps
+        name: str
+        ids: [int]

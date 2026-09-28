@@ -1,0 +1,87 @@
+import task
+
+struct Big:
+    a, b, c, d: int
+    name: str
+    tags: [str]
+
+fn depth(n: int) int:
+    if n == 0:
+        task.yield_now()          # park deep in the recursion: a big stack copy
+        return 0
+    return 1 + depth(n - 1)
+
+fn make(i: int) Big:
+    return Big(i, i * 2, i * 3, i * 4, f"big{i}", [f"t{i}", "x"])
+
+fn send_bigs(ch: chan[Big], n: int):
+    for i in 0..n:
+        ch.send(make(i))
+    ch.close()
+
+fn late_send(ch: chan[int], ms: int, v: int):
+    task.sleep(ms)
+    ch.send(v)
+
+fn sum_to(n: int) int:
+    t = 0
+    for i in 0..n:
+        t += i
+    return t
+
+fn main():
+    # struct values bigger than a wait record's inline buffer, through a tiny channel
+    ch: chan[Big] = task.channel(1)
+    task.spawn(fn() send_bigs(ch, 50))
+    total = 0
+    names = 0
+    for b in ch:
+        total += b.a + b.b + b.c + b.d
+        names += len(b.name) + len(b.tags)
+    print(total, names)
+
+    # timeouts: nothing arrives, then something arrives in time
+    q: chan[int] = task.channel(0)
+    x = -1
+    print(q.recv_timeout(&x, 10), x)
+    task.spawn(fn() late_send(q, 5, 42))
+    print(q.recv_timeout(&x, 2000), x)
+
+    # deep recursion in many tasks that all park at the bottom
+    hs: [task[int]] = []
+    for i in 0..20:
+        hs.push(task.spawn(fn() depth(2000 + i)))
+    d = 0
+    for h in hs:
+        d += h.join()
+    print(d)
+
+    # tasks spawned from inside a parallel block (worker threads that aren't tasks)
+    parallel:
+        a = task.spawn(fn() sum_to(1000)).join()
+        b = task.spawn(fn() sum_to(2000)).join()
+    print(a, b)
+
+    # a channel used from a parallel block: those lines wait like threads
+    res: chan[int] = task.channel(0)
+    parallel:
+        res.send(1)
+        res.send(2)
+    s = res.recv() + res.recv()
+    print(s)
+
+    # shared struct state updated by many tasks
+    st = task.shared(make(0))
+    fn tag(v: mut Big):
+        v.tags.push("u")
+        v.a += 1
+    ws: [task[void]] = []
+    for i in 0..40:
+        ws.push(task.spawn(fn() st.update(tag)))
+    for w in ws:
+        w.join()
+    final = st.get()
+    print(final.a, len(final.tags))
+    fn count(v: mut Big) int:
+        return len(v.tags)
+    print(st.update(count))

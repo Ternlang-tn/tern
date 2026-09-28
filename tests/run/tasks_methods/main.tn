@@ -1,0 +1,10 @@
+import task
+import mylib
+fn fill(ch: chan[int]):
+    for i in 0..5:
+        ch.send(i)
+    ch.close()
+fn main():
+    ch: chan[int] = task.channel(0)
+    task.spawn(fn() fill(ch))
+    print(mylib.drain(ch))

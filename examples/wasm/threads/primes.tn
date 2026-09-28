@@ -1,0 +1,35 @@
+# A threaded Tern library for JavaScript: `parallel for` runs on Web Workers.
+#   python3 ../../../ternc.py build --lib --target wasm-threads primes.tn -o primes.wasm
+#   node demo.mjs             (Node)
+#   python3 serve.py          (browser: http://localhost:8766, served with the COOP/COEP headers)
+
+fn count_range(lo: int, hi: int) int:
+    n = 0
+    for k in lo..hi:
+        if k < 2:
+            continue
+        prime = true
+        d = 2
+        while d * d <= k:
+            if k % d == 0:
+                prime = false
+                break
+            d += 1
+        if prime:
+            n += 1
+    return n
+
+export fn count_primes(limit: int, chunks: int) int:
+    counts = [0] * chunks
+    parallel for c in 0..chunks:
+        counts[c] = count_range(limit * c / chunks, limit * (c + 1) / chunks)
+    t = 0
+    for x in counts:
+        t += x
+    return t
+
+export fn fail_in_task(n: int) int:
+    xs = [0] * 4
+    parallel for i in 0..4:
+        xs[i] = 100 / (n - i)          # divides by zero when i == n
+    return xs[0]

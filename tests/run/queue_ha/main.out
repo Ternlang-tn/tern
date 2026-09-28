@@ -1,0 +1,11 @@
+E 0 unauthorized: send I <epoch> <token> first
+acked with no follower false
+acked once the follower has it true
+follower serving true
+publish after failover true
+["o0", "o1", "o2", "o3", "o4", "o5"]
+follower epoch 2
+ternq: a newer primary exists (epoch 2); shutting down. Restart this broker with --follow.
+old primary fenced true
+ternq: /tmp/tern_queue_ha_primary belongs to a replaced primary (epoch 2 took over); start this broker with --follow <the new primary>
+restart refused true

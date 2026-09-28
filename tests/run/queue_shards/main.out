@@ -1,0 +1,4 @@
+connected true
+both shards used true
+received 30
+["orders","events"] ["emails","logs","jobs","audit"] 6

@@ -18,10 +18,6 @@ struct Path:                # a.b[i].c -> root "a", segs ["b", "*", "c"]
     root: str
     segs: [str]
 
-struct Spec:                # a builtin's parameter types and result
-    params: [str]
-    ret: str
-
 fn prims() [str]:
     return ["int", "float", "bool", "str", "ptr"]
 
@@ -49,8 +45,23 @@ fn map_kv(t: str) KV:
             return KV(t[1..i], t[i + 1..len(t) - 1])
     return KV("?", "?")
 
-fn is_heap(t: str) bool:
-    return is_arr(t) or t == "str" or is_map(t) or is_fn(t)
+fn is_heap(t: str) bool:       # refcounted heap blocks (compressed references inside structs)
+    return is_arr(t) or t == "str" or is_map(t) or is_fn(t) or is_handle(t)
+
+# handles: chan[T], task[T], shared[T]. Copying one shares the same channel / task / cell
+# (the one place values are shared; all three are internally synchronized)
+fn is_handle(t: str) bool:
+    if not t.ends_with("]"):
+        return false
+    k = t.find("[")
+    if k < 0:
+        return false
+    kind = t[..k]
+    return kind == "chan" or kind == "task" or kind == "shared"
+
+fn handle_parts(t: str) KV:          # "chan[[int]]" -> ("chan", "[int]")
+    k = t.find("[")
+    return KV(t[..k], t[k + 1..len(t) - 1])
 
 fn split_top(inner: str) [str]:
     parts: [str] = []
@@ -208,99 +219,6 @@ fn always_returns(ss: [Stmt]) bool:
             return true
         _:
             return false
-
-# ---------------------------------------------------------------- builtin tables
-
-# parameter modes of each builtin; "*" = variadic (all read-only)
-fn builtin_modes(name: str) [str]:
-    if name == "print" or name == "http.serve":
-        return ["*"]
-    one = ["len", "chr", "copy", "float", "int", "sqrt", "abs", "str", "trim", "upper", "lower", "keys",
-           "values", "is_null", "url_decode", "json_quote", "json.encode", "fs.read", "fs.exists",
-           "fs.remove", "fs.mkdir", "fs.list", "os.exit", "time.sleep", "math.sqrt", "math.floor",
-           "math.ceil", "math.round", "math.log", "math.exp", "math.sin", "math.cos", "math.tan", "db.open"]
-    two = ["min", "max", "join", "split", "find", "contains", "starts_with", "ends_with", "to_int", "to_float",
-           "byte", "repeat", "map", "filter", "sort_by", "fs.write", "fs.append", "os.env", "math.pow", "random.int"]
-    if name in one:
-        return ["let"]
-    if name in two:
-        return ["let", "let"]
-    if name == "push":
-        return ["inout", "sink"]
-    if name == "pop":
-        return ["inout"]
-    if name == "replace" or name == "get" or name == "db.exec" or name == "db.query":
-        return ["let", "let", "let"]
-    if name == "remove":
-        return ["inout", "let"]
-    if name == "json.decode":
-        return ["let", "inout"]
-    if name == "db.query_into":
-        return ["let", "let", "let", "inout"]
-    return []                   # os.args, time.now, time.now_ms, math.pi, random.float
-
-fn is_builtin(name: str) bool:
-    return len(builtin_modes(name)) > 0 or name in ["os.args", "time.now", "time.now_ms", "math.pi", "random.float"]
-
-fn std_spec(name: str) [Spec]:      # compiler/types.py STD_FNS; [] if not one
-    if name == "fs.read":
-        return [Spec(["str"], "str")]
-    if name == "fs.write" or name == "fs.append":
-        return [Spec(["str", "str"], "bool")]
-    if name == "fs.exists" or name == "fs.remove" or name == "fs.mkdir":
-        return [Spec(["str"], "bool")]
-    if name == "fs.list":
-        return [Spec(["str"], "[str]")]
-    if name == "os.env":
-        return [Spec(["str", "str"], "str")]
-    if name == "os.args":
-        return [Spec([], "[str]")]
-    if name == "os.exit":
-        return [Spec(["int"], "void")]
-    if name == "time.now":
-        return [Spec([], "float")]
-    if name == "time.now_ms":
-        return [Spec([], "int")]
-    if name == "time.sleep":
-        return [Spec(["int"], "void")]
-    if name in ["math.sqrt", "math.floor", "math.ceil", "math.round", "math.log", "math.exp", "math.sin", "math.cos", "math.tan"]:
-        return [Spec(["float"], "float")]
-    if name == "math.pow":
-        return [Spec(["float", "float"], "float")]
-    if name == "math.pi" or name == "random.float":
-        return [Spec([], "float")]
-    if name == "random.int":
-        return [Spec(["int", "int"], "int")]
-    if name == "db.open":
-        return [Spec(["str"], "db.Db")]
-    if name == "db.exec":
-        return [Spec(["db.Db", "str", "[str]"], "int")]
-    if name == "db.query":
-        return [Spec(["db.Db", "str", "[str]"], "[{str:str}]")]
-    return []
-
-fn str_spec(name: str) [Spec]:      # compiler/types.py STR_FNS; [] if not one
-    if name == "find":
-        return [Spec(["str", "str"], "int")]
-    if name == "contains" or name == "starts_with" or name == "ends_with":
-        return [Spec(["str", "str"], "bool")]
-    if name == "replace":
-        return [Spec(["str", "str", "str"], "str")]
-    if name == "trim" or name == "upper" or name == "lower" or name == "url_decode" or name == "json_quote":
-        return [Spec(["str"], "str")]
-    if name == "to_int":
-        return [Spec(["str", "int"], "int")]
-    if name == "to_float":
-        return [Spec(["str", "float"], "float")]
-    if name == "byte":
-        return [Spec(["str", "int"], "int")]
-    if name == "repeat":
-        return [Spec(["str", "int"], "str")]
-    if name == "split":
-        return [Spec(["str", "str"], "[str]")]
-    if name == "join":
-        return [Spec(["str", "[str]"], "str")]
-    return []
 
 # ---------------------------------------------------------------- the C boundary (extern / export)
 

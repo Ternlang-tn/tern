@@ -22,3 +22,12 @@ double integrate(double a, double b, int64_t steps, double (*f)(void *, double),
     for (int64_t i = 0; i < steps; i++) s += f(ud, a + h * ((double)i + 0.5));
     return s * h;
 }
+#include <string.h>
+#include <ctype.h>
+char *shout(const char *s) {            // the caller owns the result
+    size_t n = strlen(s);
+    char *out = malloc(n + 2);
+    for (size_t i = 0; i < n; i++) out[i] = (char)toupper((unsigned char)s[i]);
+    out[n] = '!'; out[n + 1] = 0;
+    return out;
+}

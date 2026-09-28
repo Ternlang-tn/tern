@@ -1,0 +1,38 @@
+# Graceful shutdown: SIGTERM while web.serve runs lets the request in progress finish,
+# then serve returns (and main carries on). os.wait_signal() hands signals to a task.
+import os
+import task
+import time
+import web
+
+extern "signal.h":
+    fn raise(sig: int) int
+
+fn client() str:
+    time.sleep(100)                               # the server is up by now
+    h = task.spawn(fn() web.get("http://127.0.0.1:18931/slow").body)
+    time.sleep(100)                               # the request is in progress
+    raise(15)                                     # SIGTERM
+    return h.join()
+
+fn main():
+    w = task.spawn(fn() os_signal_name())
+    time.sleep(50)
+    raise(1)                                      # SIGHUP (the same number everywhere)
+    print("waiter got", w.join())
+
+    r = web.router()
+    r.get("/slow", fn(req) slow())
+    c = task.spawn(fn() client())
+    web.serve(r, 18931)
+    print("serve returned")
+    print("client got:", c.join())
+    after = web.get("http://127.0.0.1:18931/slow")
+    print("after shutdown:", after.status)
+
+fn slow() web.Response:
+    time.sleep(300)
+    return web.text("slow done")
+
+fn os_signal_name() str:
+    return os.wait_signal()

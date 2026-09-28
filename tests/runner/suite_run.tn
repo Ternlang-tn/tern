@@ -1,0 +1,138 @@
+# The main suite: tests/run/*.tn (and run/*/main.tn) must run leak-free and print exactly
+# their .out file (with a .err file: fail at run time with exit 2 and exactly that stderr);
+# tests/reject/*.tn must fail to compile with exactly the messages in their .err file;
+# tests/embed/*.sh (a host program in another language calls a Tern library) must print
+# their .out file.
+import fs
+from common import Ctx, Res, files, last_line, leaked, lines, mark, par, rel, res, sh, strip_file, tail, tern, q
+
+fn is_wasm(c: Ctx) bool:
+    for f in c.flags:
+        if f.starts_with("wasm"):
+            return true
+    return false
+
+fn run_cases(c: Ctx) [str]:
+    out = files(c.root + "/tests/run", ".tn")
+    for d in fs.list(c.root + "/tests/run").sort_by(fn(x) x):
+        p = c.root + "/tests/run/" + d + "/main.tn"
+        if fs.exists(p):
+            out.push(p)
+    return out.sort_by(fn(x) x)
+
+fn stem(path: str) str:
+    return path[..len(path) - 3]
+
+fn read_or(path: str, dflt: str) str:
+    if fs.exists(path):
+        return fs.read(path)
+    return dflt
+
+fn run_case(c: Ctx, path: str) Res:
+    if is_wasm(c) and fs.read(path).split("\n")[0].contains("# native only"):
+        r = res(true, "native only (stack overflow detection needs guard pages)", "")
+        r.skip = true
+        return r
+    args = ["run", path]
+    for f in c.flags:
+        args.push(f)
+    r = tern(c, c.root + "/tests", args)
+    if r.status != 0 and r.err.contains("not available on"):
+        why = lines(r.err)[0]
+        k = why.find("error: ")
+        if k >= 0:
+            why = why[k + 7..]
+        s = res(true, why, "")
+        s.skip = true
+        return s
+    expect_file = stem(path) + ".out"
+    err_file = stem(path) + ".err"
+    if fs.exists(err_file):        # expects a runtime error: exit 2, stdout, and stderr
+        err = ""
+        for l in r.err.split("\n"):
+            if l != "" and not l.starts_with("-- memory:"):
+                err += l + "\n"
+        if c.update and r.status == 2:
+            fs.write(expect_file, r.out)
+            fs.write(err_file, err)
+        ok = r.status == 2 and err == fs.read(err_file) and r.out == read_or(expect_file, "")
+        return res(ok, "\n" + tail(r.out, 1000) + tail(r.err, 2000), r.out)
+    ok = r.status == 0 and leaked(last_line(r.err)) == 0
+    if c.update and ok:
+        fs.write(expect_file, r.out)
+    ok = ok and fs.exists(expect_file) and fs.read(expect_file) == r.out
+    return res(ok, "\n" + tail(r.err, 2000), r.out)
+
+fn reject_case(c: Ctx, path: str) Res:
+    r = tern(c, c.root + "/tests", ["check", path])
+    errs = ""
+    for l in lines(r.err):
+        errs += strip_file(l) + "\n"
+    if len(lines(r.err)) == 0:
+        errs = "\n"
+    expect_file = stem(path) + ".err"
+    if c.update and r.status != 0:
+        fs.write(expect_file, errs)
+    ok = r.status != 0 and fs.exists(expect_file) and fs.read(expect_file) == errs
+    return res(ok, "\n" + errs, "")
+
+fn embed_case(c: Ctx, path: str) Res:
+    dir = path[..len(path) - len(path.split("/")[len(path.split("/")) - 1]) - 1]
+    r = sh(f"cd {q(dir)} && TERN_STATS=1 TERN={q(c.tern)} sh {q(path)}")
+    expect_file = stem(path) + ".out"
+    if c.update and r.status == 0:
+        fs.write(expect_file, r.out)
+    ok = r.status == 0 and fs.exists(expect_file) and fs.read(expect_file) == r.out
+    return res(ok, "\n" + tail(r.out, 1500) + tail(r.err, 1500), r.out)
+
+fn run_suite(c: Ctx) int:
+    if len(c.flags) > 0 and c.update:
+        print("--update only works with the default flags and target")
+        return 2
+    cases = run_cases(c)
+    rejects: [str] = []
+    for p in files(c.root + "/tests/reject", ".tn"):
+        if not p.ends_with("/models.tn"):
+            rejects.push(p)
+    embeds: [str] = []
+    if len(c.flags) == 0:
+        embeds = files(c.root + "/tests/embed", ".sh")
+    if "--mobile" in c.only:       # needs an iOS Simulator and an Android emulator/device
+        for p in files(c.root + "/tests/mobile", ".sh"):
+            embeds.push(p)
+    all: [str] = []
+    for p in cases:
+        all.push(p)
+    for p in rejects:
+        all.push(p)
+    for p in embeds:
+        all.push(p)
+    nrun = len(cases)
+    nrej = len(rejects)
+    fn one(i: int) Res:
+        if i < nrun:
+            return run_case(c, all[i])
+        if i < nrun + nrej:
+            return reject_case(c, all[i])
+        return embed_case(c, all[i])
+    results = par(len(all), one)
+    failed = 0
+    skipped = 0
+    for i, r in results:
+        name = rel(c, all[i])[6..]         # without "tests/"
+        if r.skip:
+            skipped += 1
+            print(f"skip {name}: {r.why}")
+            continue
+        if not r.ok:
+            failed += 1
+            print(f"FAIL {name}{r.why}")
+        else:
+            print(f"ok   {name}")
+    summary = f"\n{len(all) - failed - skipped} passed, {failed} failed"
+    if skipped > 0:
+        summary += f", {skipped} skipped"
+    print(summary)
+    if failed > 0:
+        return 1
+    return 0

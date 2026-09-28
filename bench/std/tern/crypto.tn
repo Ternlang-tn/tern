@@ -1,0 +1,33 @@
+# crypto throughput: the same work as bench/std/go/crypto.go and bench/std/rust/src/bin/crypto.rs
+import crypto
+import time
+
+fn main():
+    big = "abcdefgh".repeat(8 * 1024 * 1024)         # 64 MiB
+    t = time.now()
+    d = ""
+    for i in 0..4:
+        d = crypto.sha256(big)
+    dt = time.now() - t
+    print(f"sha256_MBps {int(256.0 / dt)} {crypto.hex(d)[..8]}")
+
+    msg = "x".repeat(64)
+    key = "k".repeat(32)
+    t = time.now()
+    acc = 0
+    for i in 0..1000000:
+        acc += crypto.hmac_sha256(key, msg).byte(i % 32)
+    dt = time.now() - t
+    print(f"hmac64_ns {int(dt * 1000.0)} {acc}")
+
+    t = time.now()
+    h = ""
+    for i in 0..20:
+        h = crypto.argon2id("password", "somesalt12345678", 2, 19456, 1, 32)
+    dt = time.now() - t
+    print(f"argon2id_ms {int(dt * 1000.0 / 20.0 * 10.0)} {crypto.hex(h)[..8]}")
+
+    t = time.now()
+    k = crypto.pbkdf2_sha256("password", "somesalt", 600000, 32)
+    dt = time.now() - t
+    print(f"pbkdf2_600k_ms {int(dt * 1000.0 * 10.0)} {crypto.hex(k)[..8]}")

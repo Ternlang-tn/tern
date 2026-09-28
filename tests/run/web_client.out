@@ -1,0 +1,9 @@
+ok responses 1000
+timeout true timed out waiting for the response
+after timeout 3
+redirects 200 landed
+too many 302 /hop/6
+big post 3000000
+chunked 200 hello, world text/plain
+close-delimited 200 until the end
+bye

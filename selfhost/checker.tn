@@ -14,7 +14,8 @@
 # int id stands for identity (and for Python's Var.counter ordering).
 import fs
 from ast import Arm, Capture, Expr, FPart, Field, Func, Kw, LParam, Param, Pattern, Program, Stmt, Task, TypeDecl, Variant, expr_line, expr_ty, is_place
-from types import FnParts, KV, Path, Spec, always_returns, builtin_modes, c_param_ok, c_return_ok, c_scalar, compat, elem, fn_parts, fn_type, is_arr, is_builtin, is_fn, is_heap, is_map, map_kv, overlaps, place_path, prims, root_index, show, split_top, std_spec, str_spec
+from types import FnParts, KV, Path, always_returns, c_param_ok, c_return_ok, c_scalar, compat, elem, fn_parts, fn_type, handle_parts, is_arr, is_fn, is_handle, is_heap, is_map, map_kv, overlaps, place_path, prims, root_index, show, split_top
+from tables import Spec, builtin_modes, is_builtin, is_task_fn, method_alias, std_spec, str_spec
 
 struct Var:
     name: str
@@ -101,9 +102,12 @@ struct Checker:
     map_types: {str: bool}
     fn_types: {str: bool}
     lib: bool
+    pushed: {int: bool}     # variables moved by `push` (only changes how the "is gone" error reads)
+    handle_types: {str: bool}   # chan[T], task[T], shared[T]
+    const_clash: {str: bool}    # "line:name" of variables named like a constant
 
 fn new_checker(root: str, prog: Program) Checker:
-    c = Checker(root, prog.types, {}, prog.fns, {}, [], "?", [], [{}], [], {}, [], 0, 0, [], [], "", "void", [], {}, {}, {}, {}, false)
+    c = Checker(root, prog.types, {}, prog.fns, {}, [], "?", [], [{}], [], {}, [], 0, 0, [], [], "", "void", [], {}, {}, {}, {}, false, {}, {}, {})
     for i in 0..len(prog.types):
         c.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):
@@ -145,6 +149,12 @@ fn note_type(c: mut Checker, t: str, line: int) bool:
             c.map_types[t] = true
             return true
         return false
+    if is_handle(t):
+        h = handle_parts(t)
+        if (h.v == "void" and h.k == "task") or note_type(&c, h.v, line):
+            c.handle_types[t] = true
+            return true
+        return false
     if t in c.tix:
         return true
     err(&c, line, f"unknown type `{t}`")
@@ -155,6 +165,8 @@ fn check(c: mut Checker) [Err]:
     for st in types:
         for f in st.fields:
             note_type(&c, f.ty, st.line)
+        if st.cstruct != "":
+            check_cstruct(&c, st)
         for v in st.variants:
             for f in v.fields:
                 note_type(&c, f.ty, st.line)
@@ -183,18 +195,32 @@ fn pad(n: int) str:
     s = str(n)
     return "0".repeat(12 - len(s)) + s
 
+fn is_cstruct(c: Checker, t: str) bool:
+    return t in c.tix and c.types[c.tix[t]].cstruct != ""
+
+# an extern struct holds only values C can store: numbers, bool, ptr, other C structs
+fn check_cstruct(c: mut Checker, st: TypeDecl):
+    c.file = st.file
+    for f in st.fields:
+        if not c_scalar(f.ty) and not is_cstruct(c, f.ty):
+            err(&c, st.line, f"field `{f.name}` of C struct `{st.name}` is {f.ty}; C struct fields can be int, float, bool, ptr, or another extern struct")
+
 fn check_extern(c: mut Checker, f: Func):
     c.file = f.file
     for p in f.params:
         if p.mode == "sink":
             err(&c, p.line, f"`{f.name}` is a C function; `take` doesn't mean anything to C (drop it)")
+        elif is_cstruct(c, p.ty):
+            pass                                    # by value, or by pointer when `mut`
         elif not c_param_ok(p.ty, p.mode):
             how = "use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values"
             if p.mode == "inout":
                 how = "a `mut` parameter can be int, float, bool, ptr, [int], or [float]"
             err(&c, p.line, f"`{p.ty}` can't cross the C boundary ({how})")
-    if not c_return_ok(f.ret):
-        err(&c, f.line, f"`{f.name}` returns {f.ret}, which can't cross the C boundary (C functions return int, float, bool, str, or ptr)")
+    if not c_return_ok(f.ret) and not is_cstruct(c, f.ret):
+        err(&c, f.line, f"`{f.name}` returns {f.ret}, which can't cross the C boundary (C functions return int, float, bool, str, ptr, or an extern struct)")
+    if f.ret_owned and f.ret != "str":
+        err(&c, f.line, f"`take` on a result means Tern frees a C string with free(); `{f.name}` returns {f.ret}")
 
 fn check_export(c: mut Checker, f: Func):
     c.file = f.file
@@ -374,7 +400,10 @@ fn access(c: mut Checker, v: int, mode: str, line: int, idx: int):
 fn read(c: mut Checker, v: int, line: int, idx: int):
     if v < 0:
         return
-    if v in c.moved:
+    if v in c.moved and v in c.pushed:
+        name = c.vars[v].name
+        err(&c, line, f"`{name}` was pushed into an array earlier and is gone (push `copy({name})` to keep it)")
+    elif v in c.moved:
         name = c.vars[v].name
         err(&c, line, f"`{name}` was handed to a `take` parameter earlier and is gone (pass `copy({name})` to keep it)")
     access(&c, v, "r", line, idx)
@@ -403,10 +432,191 @@ fn block(c: mut Checker, ss: [Stmt], new_scope: bool) [Stmt]:
         c.scopes.push({})
     out: [Stmt] = []
     for s in ss:
-        out.push(stmt(&c, s))
+        cs = stmt(&c, s)
+        order_stmt(&c, cs)
+        out.push(cs)
     if new_scope:
         c.scopes.pop()
     return out
+
+# ---- evaluation order: calls in an expression run before the plain reads around them
+# (they're computed first, into temporaries). So reading `x` and then changing it with a
+# call's `&x` further along the same expression would read the new value; that's refused.
+fn order_stmt(c: mut Checker, s: Stmt):
+    match s:
+        Decl(l, n, a, e, t):
+            order_expr(&c, e)
+        Assign(l, target, e):
+            order_expr(&c, e)
+        ExprStmt(l, e):
+            order_expr(&c, e)
+        Return(l, es):
+            for e in es:
+                order_expr(&c, e)
+        If(l, cond, th, el):
+            order_expr(&c, cond)
+        While(l, cond, b):
+            order_expr(&c, cond)
+        For(l, v, lo, hi, b):
+            order_expr(&c, lo)
+            order_expr(&c, hi)
+        Foreach(l, v, v2, it, b, tys):
+            order_expr(&c, it)
+        Match(l, subj, arms, ex):
+            order_expr(&c, subj)
+        _:
+            pass
+
+fn order_expr(c: mut Checker, e: Expr):
+    ops: [Expr] = []
+    match e:
+        Lambda(l, t, ps, body, caps, ret):
+            return
+        Call(l, t, fname, args, kw, lc, md):
+            ops = args
+        Method(l, t, obj, n, args, kw):
+            ops = args
+        CallV(l, t, callee, args, md, ft):
+            ops = args
+        Bin(l, t, op, a, b):
+            if op != "and" and op != "or":
+                ops = [a, b]
+        Array(l, t, items):
+            ops = items
+        FStr(l, t, parts):
+            for p in parts:
+                if not p.is_lit:
+                    ops.push(p.e[0])
+        _:
+            pass
+    for i in 0..len(ops):
+        reads: {str: bool} = {}
+        order_names(ops[i], "reads", &reads)
+        for j in i + 1..len(ops):
+            later: {str: bool} = {}
+            direct = false          # a direct `&x` argument: the exclusivity check's job
+            match ops[j]:
+                Ref(rl, rt, rp):
+                    direct = true
+                _:
+                    pass
+            if not direct:
+                order_names(ops[j], "refs", &later)
+            for name in sort_by(keys(later), fn(x) x):
+                if name in reads:
+                    err(&c, expr_line(ops[i]), f"can't read `{name}` here: a call later in this expression changes it with `&{name}`, and that call runs first. Read `{name}` into a variable on the line before")
+    for x in order_children(e):
+        order_expr(&c, x)
+
+# An expression's subexpressions, in evaluation order (compiler/checker.py: order_children).
+fn order_children(e: Expr) [Expr]:
+    out: [Expr] = []
+    match e:
+        FStr(l, t, parts):
+            for p in parts:
+                if not p.is_lit:
+                    out.push(p.e[0])
+        Field(l, t, obj, n):
+            out.push(obj)
+        Ref(l, t, place):
+            out.push(place)
+        Index(l, t, obj, idx):
+            out.push(obj)
+            out.push(idx)
+        Slice(l, t, obj, lo, hi):
+            out.push(obj)
+            for x in lo:
+                out.push(x)
+            for x in hi:
+                out.push(x)
+        Method(l, t, obj, n, args, kw):
+            out.push(obj)
+            for x in args:
+                out.push(x)
+            for k in kw:
+                out.push(k.val)
+        Call(l, t, fname, args, kw, lc, md):
+            for x in args:
+                out.push(x)
+            for k in kw:
+                out.push(k.val)
+        CallV(l, t, callee, args, md, ft):
+            out.push(callee)
+            for x in args:
+                out.push(x)
+        New(l, t, sn, pos, kw):
+            for x in pos:
+                out.push(x)
+            for k in kw:
+                out.push(k.val)
+        Variant(l, t, en, n, args, kw, vals, ck):
+            for x in vals:
+                out.push(x)
+        Bin(l, t, op, a, b):
+            out.push(a)
+            out.push(b)
+        Neg(l, t, x):
+            out.push(x)
+        Not(l, t, x):
+            out.push(x)
+        BitNot(l, t, x):
+            out.push(x)
+        Array(l, t, items):
+            for x in items:
+                out.push(x)
+        Map(l, t, ks, vs):
+            for x in ks:
+                out.push(x)
+            for x in vs:
+                out.push(x)
+        Fill(l, t, v, n):
+            out.push(v)
+            out.push(n)
+        IfExpr(l, t, cnd, a, b):
+            out.push(cnd)
+            out.push(a)
+            out.push(b)
+        _:
+            pass                        # lit, name, lambda (its body is checked on its own)
+    return out
+
+# what="reads": variables read in e (not the variable a `&place` names);
+# what="refs": variables a `&place` in e names
+fn order_names(e: Expr, what: str, out: mut {str: bool}):
+    match e:
+        Lambda(l, t, ps, body, caps, ret):
+            return
+        Ref(l, t, place):
+            root = place
+            going = true
+            while going:
+                nxt = root
+                match root:
+                    Field(fl, ft, obj, n):
+                        nxt = obj
+                    Index(il, it, obj, idx):
+                        if what == "reads":
+                            order_names(idx, what, &out)
+                        nxt = obj
+                    Slice(sl, st, obj, lo, hi):
+                        nxt = obj
+                    _:
+                        going = false
+                root = nxt
+            if what == "refs":
+                match root:
+                    Name(nl, nt, n, q):
+                        out[n] = true
+                    _:
+                        pass
+            return
+        Name(l, t, n, q):
+            if what == "reads":
+                out[n] = true
+        _:
+            pass
+    for x in order_children(e):
+        order_names(x, what, &out)
 
 fn union_moved(c: mut Checker, other: {int: bool}):
     for k in keys(other):
@@ -417,6 +627,9 @@ fn union_moved(c: mut Checker, other: {int: bool}):
 fn stmt(c: mut Checker, s: Stmt) Stmt:
     match s:
         Decl(l, name, annot0, e, ty0):
+            if ty0 == "!const" or f"{l}:{name}" in c.const_clash:
+                c.const_clash[f"{l}:{name}"] = true
+                err(&c, l, f"`{name}` is a constant; a variable needs another name")
             annot = annot0
             empty = false
             is_array = false
@@ -456,6 +669,9 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
         Assign(l, target, e):
             match target:
                 Name(nl, nt, n, nq):
+                    if find_var(&c, n) < 0 and nq.starts_with("="):
+                        err(&c, l, f"can't assign to `{n}`: it is a constant")
+                        return Stmt.Assign(l, target, expr(&c, e, ""))
                     if find_var(&c, n) < 0:                  # `x = value` introduces x
                         return stmt(&c, Stmt.Decl(l, n, "", e, ""))
                 _:
@@ -515,8 +731,8 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
         Foreach(l, var, var2, iter, b, ts):
             ni = expr(&c, iter, "")
             t = expr_ty(ni)
-            if t != "?" and t != "str" and not is_arr(t) and not is_map(t):
-                err(&c, l, f"can only loop over an array, a str, or a map, not {t} (for a range, write `for i in 0..n:`)")
+            if t != "?" and t != "str" and not is_arr(t) and not is_map(t) and not t.starts_with("chan["):
+                err(&c, l, f"can only loop over an array, a str, a map, or a channel, not {t} (for a range, write `for i in 0..n:`)")
             path = place_path(iter)
             root = -1
             if path.ok:
@@ -524,7 +740,11 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
             c.scopes.push({})
             first = "?"
             second = "?"
-            if is_map(t):
+            if t.starts_with("chan["):
+                first = handle_parts(t).v              # for x in ch: until it's closed
+                if var2 != "":
+                    err(&c, l, "a channel gives one value at a time: `for x in ch:`")
+            elif is_map(t):
                 kv = map_kv(t)                         # for k in m / for k, v in m
                 first = kv.k
                 second = kv.v
@@ -739,6 +959,51 @@ fn check_match(c: mut Checker, line: int, subj: Expr, arms: [Arm]) Stmt:
         err(&c, line, f"match on {t} doesn't handle {", ".join(missing)} (add them, or a `_:` arm)")
     return Stmt.Match(line, ns, out, exhaustive)
 
+fn empty_literal(e: Expr) bool:
+    match e:
+        Array(l, t, items):
+            return len(items) == 0
+        Map(l, t, ks, vs):
+            return len(ks) == 0
+        _:
+            return false
+
+# `a if cond else b`: only one side runs, so each may hand over values on its own.
+# An empty `[]` / `{}` on the left takes its type from the right.
+fn if_expr(c: mut Checker, line: int, cnd: Expr, a: Expr, b: Expr, expected: str) Expr:
+    nc = cond(&c, cnd)
+    before = c.moved
+    swap = expected == "" and empty_literal(a)
+    first = a
+    second = b
+    if swap:
+        first = b
+        second = a
+    nf = expr(&c, first, expected)
+    ft = expr_ty(nf)
+    moved_first = c.moved
+    c.moved = before
+    want = expected
+    if want == "" and ft != "?" and ft != "void":
+        want = ft
+    ns = expr(&c, second, want)
+    union_moved(&c, moved_first)
+    na = nf
+    nb = ns
+    if swap:
+        na = ns
+        nb = nf
+    at = expr_ty(na)
+    bt = expr_ty(nb)
+    if at == "void" or bt == "void":
+        err(&c, line, "this expression has no value")
+    if not compat(at, bt):
+        err(&c, line, f"the two sides of `if ... else` have different types: {at} and {bt}")
+    t = at
+    if at == "?":
+        t = bt
+    return Expr.IfExpr(line, t, nc, na, nb)
+
 fn cond(c: mut Checker, e: Expr) Expr:
     x = expr(&c, e, "")
     if not compat(expr_ty(x), "bool"):
@@ -921,11 +1186,15 @@ fn write_place(c: mut Checker, e: Expr, line: int, is_assign: bool):
             err(&c, line, f"can't modify loop variable `{var.name}`")
     if v in c.matching:
         err(&c, line, f"can't change `{var.name}` inside a `match` on it (its values are in use); change it after the match")
+    elif v in c.iterating and is_map(var.ty):
+        err(&c, line, f"can't modify `{var.name}` while looping over it; loop over a copy of its keys instead: `for k in {var.name}.keys():`")
     elif v in c.iterating:
         err(&c, line, f"can't modify `{var.name}` while looping over it; loop over indices instead: `for i in 0..len({var.name}):`")
     if is_assign and len(path.segs) == 0:
         if v in c.moved:
             c.moved.remove(v)
+    elif v in c.moved and v in c.pushed:
+        err(&c, line, f"`{var.name}` was pushed into an array earlier and is gone")
     elif v in c.moved:
         err(&c, line, f"`{var.name}` was handed to a `take` parameter earlier and is gone")
     access(&c, v, "w", line, idx_var(c, root_index(e)))
@@ -976,6 +1245,9 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             return Expr.Lit(l, kind, kind, text)
         Name(l, t0, n, fq):
             v = find_var(&c, n)
+            if v < 0 and fq.starts_with("="):          # a constant: its value ("=kind:text")
+                i = fq.find(":")
+                return Expr.Lit(l, fq[1..i], fq[1..i], fq[i + 1..])
             if v < 0 and fq != "":                      # a function used as a value
                 f = c.fns[c.fix[fq]]
                 modes: [str] = []
@@ -1022,6 +1294,12 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             if not compat(expr_ty(nx), "bool"):
                 err(&c, l, "`not` needs a bool")
             return Expr.Not(l, "bool", nx)
+        BitNot(l, t0, x):
+            nx = expr(&c, x, "")
+            t = expr_ty(nx)
+            if not compat(t, "int"):
+                err(&c, l, f"`~` works on an int, not {t}")
+            return Expr.BitNot(l, "int", nx)
         Array(l, t0, items):
             want = ""
             if expected != "" and is_arr(expected):
@@ -1103,6 +1381,8 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             mt = "{" + kt + ":" + vt + "}"
             note_type(&c, mt, l)
             return Expr.Map(l, mt, nk, nv)
+        IfExpr(l, t0, cnd, a, b):
+            return if_expr(&c, l, cnd, a, b, expected)
         Fill(l, t0, v, n):
             want = ""
             if expected != "" and is_arr(expected):
@@ -1117,22 +1397,58 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
         Method(l, t0, obj, name, args, kw):
             # x.f(a, b) means f(x, a, b), or f(&x, a, b) when f's first parameter is `mut`.
             # f is looked up normally, then in the module that defines x's type (d.exec -> db.exec).
-            o = obj
+            rv = recv_type(&c, obj)
+            o = rv.e
             nm = name
-            if not (name in c.fix) and not is_builtin(name):
-                o = expr(&c, obj, "")
+            last = name
+            dot = name.find(".")
+            while dot >= 0:
+                last = last[dot + 1..]
+                dot = last.find(".")
+            alias = method_alias(rv.ty, last)                          # (web) see types.py
+            if alias == "json.decode" and len(args) == 1:              # req.json(&v): json.decode(req.body, &v)
+                jargs: [Expr] = [Expr.Field(l, "", o, "body")]
+                for a in args:
+                    jargs.push(a)
+                return call(&c, Expr.Call(l, t0, alias, jargs, kw, alias, ["?"]), expected)
+            if alias != "" and alias != "json.decode":
+                nm = alias
+            if nm in c.fix and len(c.fns[c.fix[nm]].params) > 0 and nm.find(".") >= 0:
+                # a module's own `next` / `close` mustn't shadow ch.next() / conn.close():
+                # the receiver type's method wins when the first parameter doesn't fit
+                p0 = c.fns[c.fix[nm]].params[0].ty
+                rv = recv_type(&c, o)
+                o = rv.e
+                rt = rv.ty
+                if rt == "":
+                    rt = "?"
+                if rt != "?" and not compat(p0, rt):
+                    base = nm[last_dot(nm) + 1..]
+                    if is_handle(rt) and is_task_fn("task." + base):
+                        nm = "task." + base
+                    elif rt in c.tix and rt.find(".") >= 0:
+                        cand = rt[..last_dot(rt)] + "." + base
+                        if cand in c.fix or is_builtin(cand):
+                            nm = cand
+            if not (nm in c.fix) and is_task_fn("task." + nm):
+                rv = recv_type(&c, o)
+                o = rv.e
+                if is_handle(rv.ty):
+                    nm = "task." + nm                                  # ch.send(v), h.join(), s.update(f)
+            if not (nm in c.fix) and not is_builtin(nm):
+                o = expr(&c, o, "")
                 ot = expr_ty(o)
                 if ot in c.tix:
                     for f in fields_of(c, ot):
-                        if f.name == name and is_fn(f.ty):
+                        if f.name == nm and is_fn(f.ty):
                             # s.on_click(x): calling a function stored in a field
-                            return call_value(&c, Expr.CallV(l, t0, Expr.Field(l, "", o, name), args, ["?"], ""), expected, "")
+                            return call_value(&c, Expr.CallV(l, t0, Expr.Field(l, "", o, nm), args, ["?"], ""), expected, "")
                 if ot in c.tix and ot.find(".") >= 0:
                     k = len(ot) - 1
                     while ot.byte(k) != 46:
                         k -= 1
-                    cand = ot[..k] + "." + name
-                    if (cand in c.fix or is_builtin(cand)) and not name.starts_with("_"):
+                    cand = ot[..k] + "." + nm
+                    if (cand in c.fix or is_builtin(cand)) and not nm.starts_with("_"):
                         nm = cand
             modes: [str] = ["let"]
             if nm in c.fix:
@@ -1254,6 +1570,9 @@ fn binop(c: mut Checker, line: int, op: str, l: Expr, r: Expr) Expr:
         want = at
     b = expr(&c, r, want)
     bt = expr_ty(b)
+    if is_bitop(op):
+        bitop(&c, line, op, at, bt, b)
+        return Expr.Bin(line, "int", op, a, b)
     if op == "*" and at == "str" and (bt == "int" or bt == "?"):
         return Expr.Bin(line, "str", op, a, b)          # "ab" * 3 == "ababab"
     if not compat(at, bt):
@@ -1285,6 +1604,42 @@ fn binop(c: mut Checker, line: int, op: str, l: Expr, r: Expr) Expr:
     elif op != "%" and t != "int" and t != "float" and t != "?":
         err(&c, line, f"`{op}` needs numbers, not {t}")
     return Expr.Bin(line, t, op, a, b)
+
+fn is_bitop(op: str) bool:
+    return op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>" or op == ">>>"
+
+# the value of an int literal (or a negated one): [] if it isn't one
+fn const_int(e: Expr) [int]:
+    match e:
+        Lit(l, t, k, text):
+            if k == "int":
+                return [text.to_int(0)]
+        Neg(l, t, x):
+            match x:
+                Lit(l2, t2, k, text):
+                    if k == "int":
+                        return [0 - text.to_int(0)]
+                _:
+                    pass
+        _:
+            pass
+    return []
+
+# & | ^ << >> >>> work on ints. A shift count written as a number must be 0 to 63.
+fn bitop(c: mut Checker, line: int, op: str, at: str, bt: str, r: Expr):
+    for t in [at, bt]:
+        if t == "bool" and (op == "&" or op == "|"):
+            word = "or"
+            if op == "&":
+                word = "and"
+            err(&c, line, f"`{op}` works on ints, not bool (for true/false logic, use `{word}`)")
+            return
+        if not compat(t, "int"):
+            err(&c, line, f"`{op}` works on ints, not {t}")
+            return
+    n = const_int(r)
+    if (op == "<<" or op == ">>" or op == ">>>") and len(n) == 1 and (n[0] < 0 or n[0] > 63):
+        err(&c, line, f"can't shift by {n[0]}: the count must be 0 to 63")
 
 # serve(port, handler), serve(port, handler, app) or serve(port, handler, &app):
 # read-only app state is shared by all threads; `mut` state is serialized
@@ -1393,7 +1748,7 @@ fn call(c: mut Checker, e: Expr, expected: str) Expr:
                     else:
                         na.push(expr(&c, a, ""))
                 return Expr.Call(l, "?", fname, na, kw, lc, md)
-            r = check_args(&c, l, fname, fname, args, modes, ptys, ret, has_ret, [])
+            r = check_args(&c, l, fname, fname, args, modes, ptys, ret, has_ret, [], expected)
             nmd = md
             if len(r.modes) != 1 or r.modes[0] != "?":
                 nmd = r.modes
@@ -1533,7 +1888,7 @@ fn call_value(c: mut Checker, e: Expr, expected: str, fn_attr: str) Expr:
             cp = place_path(callee)
             if cp.ok:
                 extra.push(PathArg(-1, cp, false, callee))
-            r = check_args(&c, l, name, fn_attr, args, p.modes, p.types, p.ret, true, extra)
+            r = check_args(&c, l, name, fn_attr, args, p.modes, p.types, p.ret, true, extra, "")
             nmd = md
             if len(r.modes) != 1 or r.modes[0] != "?":
                 nmd = r.modes
@@ -1541,7 +1896,7 @@ fn call_value(c: mut Checker, e: Expr, expected: str, fn_attr: str) Expr:
         _:
             return e
 
-fn check_args(c: mut Checker, line: int, fname: str, fn_attr: str, args: [Expr], modes: [str], ptypes: [str], ret: str, has_ret: bool, extra: [PathArg]) Checked:
+fn check_args(c: mut Checker, line: int, fname: str, fn_attr: str, args: [Expr], modes: [str], ptypes: [str], ret: str, has_ret: bool, extra: [PathArg], expected: str) Checked:
     if len(modes) != len(args):
         err(&c, line, f"`{fname}` takes {len(modes)} argument(s), got {len(args)}")
         r = ret
@@ -1559,6 +1914,8 @@ fn check_args(c: mut Checker, line: int, fname: str, fn_attr: str, args: [Expr],
         want = ""
         if len(ptypes) > 0:
             want = ptypes[i]
+        if is_task_fn(fn_attr):
+            want = task_arg_want(fn_attr, i, atypes)
         t = ""
         if m == "inout":
             match a:
@@ -1635,9 +1992,11 @@ fn check_args(c: mut Checker, line: int, fname: str, fn_attr: str, args: [Expr],
     for k in 0..len(moves):
         access(&c, moves[k], "w", move_lines[k], -1)
         c.moved[moves[k]] = true
+        if fname == "push":
+            c.pushed[moves[k]] = true
     if has_ret:
         return Checked(na, ret, modes)
-    return Checked(na, builtin_type(&c, line, fn_attr, na, atypes), modes)
+    return Checked(na, builtin_type(&c, line, fn_attr, na, atypes, expected), modes)
 
 fn json_ok(c: Checker, t: str, seen: [str]) bool:
     if t == "int" or t == "float" or t == "bool" or t == "str" or t == "?":
@@ -1671,12 +2030,14 @@ fn owns_heap(c: Checker, t: str) bool:
             return true
     return false
 
-fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str]) str:
+fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expected: str) str:
+    if is_task_fn(f):
+        return task_type(&c, line, f, at, expected)
     if f == "print":
         return "void"
     if f == "len":
-        if at[0] != "?" and at[0] != "str" and not is_arr(at[0]) and not is_map(at[0]):
-            err(&c, line, f"len() needs a str, array, or map, not {at[0]}")
+        if at[0] != "?" and at[0] != "str" and not is_arr(at[0]) and not is_map(at[0]) and not at[0].starts_with("chan["):
+            err(&c, line, f"len() needs a str, array, map, or channel, not {at[0]}")
         return "int"
     if f == "get" or f == "remove" or f == "keys" or f == "values":
         if at[0] == "?":
@@ -1699,11 +2060,8 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str]) str:
         note_type(&c, out, line)
         return out
     specs = std_spec(f)
-    if len(specs) > 0:
+    if len(specs) > 0:                  # argument types were checked with the call (check_args)
         sp = specs[0]
-        for i in 0..min(len(sp.params), len(at)):
-            if not compat(sp.params[i], at[i]):
-                err(&c, line, f"{f}(): argument {i + 1} should be {sp.params[i]}, not {at[i]}")
         if sp.ret != "void":
             note_type(&c, sp.ret, line)
         return sp.ret
@@ -1738,11 +2096,8 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str]) str:
             err(&c, line, f"str() converts int, float, bool, or str, not {at[0]}")
         return "str"
     sspecs = str_spec(f)
-    if len(sspecs) > 0:
+    if len(sspecs) > 0:                 # argument types were checked with the call (check_args)
         sp = sspecs[0]
-        for i in 0..min(len(sp.params), len(at)):
-            if not compat(sp.params[i], at[i]):
-                err(&c, line, f"{f}(): argument {i + 1} should be {sp.params[i]}, not {at[i]}")
         if sp.ret == "[str]":
             note_type(&c, "[str]", line)
         return sp.ret
@@ -1799,10 +2154,8 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str]) str:
                 pass
         return "void"
     if f == "push":
-        if at[0] != "?" and not is_arr(at[0]):
+        if at[0] != "?" and not is_arr(at[0]):     # (the element type was checked with the call)
             err(&c, line, f"push() needs an array, not {at[0]}")
-        elif at[0] != "?" and not compat(elem(at[0]), at[1]):
-            err(&c, line, f"can't push {at[1]} onto {at[0]}")
         return "void"
     if f == "abs":
         if at[0] != "int" and at[0] != "float" and at[0] != "?":
@@ -1821,10 +2174,153 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str]) str:
         if f == "float":
             want = "int"
         if not compat(at[0], want):
-            err(&c, line, f"{f}() needs a {want}")
+            article = "a"
+            if want == "int":
+                article = "an"
+            err(&c, line, f"{f}() needs {article} {want}")
         return "float"
     if f == "int":
         if not compat(at[0], "float"):
             err(&c, line, "int() needs a float")
         return "int"
     return "?"
+
+# expected argument types for the task builtins (they flow into lambdas and `[]`)
+fn task_arg_want(f: str, i: int, atypes: [str]) str:
+    if (f == "task.spawn" or f == "task.blocking") and i == 0:
+        return "fn()?"
+    if (f == "task.channel" or f == "task.sleep") and i == 0:
+        return "int"
+    if f == "task.recv_timeout" and i == 2:
+        return "int"
+    if f == "task.select":                  # select(chans, &x, ms): chans is [chan[T]], x is T
+        if i == 2:
+            return "int"
+        if i == 1 and len(atypes) > 0 and is_arr(atypes[0]) and is_handle(elem(atypes[0])):
+            return handle_parts(elem(atypes[0])).v
+        return ""
+    if i >= 1 and len(atypes) > 0 and is_handle(atypes[0]):
+        inner = handle_parts(atypes[0]).v
+        if f == "task.send" or f == "task.set" or f == "task.next" or f == "task.try_recv" or f == "task.recv_timeout":
+            return inner
+        if f == "task.update":
+            return "fn(mut " + inner + ")?"
+    return ""
+
+fn task_kind(f: str) str:
+    if f == "task.send" or f == "task.recv" or f == "task.next" or f == "task.try_recv" or f == "task.recv_timeout" or f == "task.close":
+        return "chan"
+    if f == "task.join" or f == "task.done" or f == "task.cancel":
+        return "task"
+    if f == "task.get" or f == "task.set" or f == "task.update":
+        return "shared"
+    return ""
+
+fn task_type(c: mut Checker, line: int, f: str, at: [str], expected: str) str:
+    kind = task_kind(f)
+    if kind != "":
+        h = at[0]
+        if h == "?":
+            return "?"
+        if not is_handle(h) or handle_parts(h).k != kind:
+            err(&c, line, f"{f[5..]}() works on a {kind}[...], not {h}")
+            return "?"
+        inner = handle_parts(h).v
+        if f == "task.recv" or f == "task.join" or f == "task.get":
+            return inner
+        if f == "task.next" or f == "task.try_recv" or f == "task.recv_timeout" or f == "task.done":
+            return "bool"
+        if f == "task.update":
+            fv = at[1]
+            if fv == "?":
+                return "?"
+            ok = is_fn(fv)
+            if ok:
+                p = fn_parts(fv)
+                ok = len(p.modes) == 1 and p.modes[0] == "inout" and p.types[0] == inner
+            if not ok:
+                err(&c, line, f"update() takes a function of one `mut {inner}`, e.g. `s.update(fn(v: mut {inner}) ...)`")
+                return "?"
+            return fn_parts(fv).ret
+        return "void"
+    if f == "task.spawn":
+        fv = at[0]
+        if fv == "?":
+            return "?"
+        if not is_fn(fv) or len(fn_parts(fv).types) > 0:
+            err(&c, line, f"task.spawn() takes a function with no parameters, e.g. `task.spawn(fn() work(x))`, not {fv}")
+            return "?"
+        t = "task[" + fn_parts(fv).ret + "]"
+        note_type(&c, t, line)
+        return t
+    if f == "task.select":
+        cs = at[0]
+        if cs != "?" and not (is_arr(cs) and elem(cs).starts_with("chan[")):
+            err(&c, line, f"task.select(chans, &x, ms) needs an array of channels, not {cs}")
+        return "int"
+    if f == "task.blocking":
+        fv = at[0]
+        if fv == "?":
+            return "?"
+        if not is_fn(fv) or len(fn_parts(fv).types) > 0:
+            err(&c, line, f"task.blocking() takes a function with no parameters, e.g. `task.blocking(fn() slow(x))`, not {fv}")
+            return "?"
+        return fn_parts(fv).ret
+    if f == "task.channel":
+        if expected != "" and expected.starts_with("chan["):
+            return expected
+        err(&c, line, "give the channel a type, e.g. `ch: chan[int] = task.channel(100)`")
+        return "?"
+    if f == "task.shared":
+        if at[0] == "?" or at[0] == "void":
+            return "?"
+        t = "shared[" + at[0] + "]"
+        note_type(&c, t, line)
+        return t
+    return "void"       # yield_now, sleep
+
+# the type of a variable, field, or element, looked up without counting as a read (so
+# choosing which function `x.f()` means doesn't report x twice); "" otherwise
+fn peek_type(c: mut Checker, e: Expr) str:
+    match e:
+        Name(l, t, n, q):
+            v = find_var(&c, n)
+            if v < 0:
+                return ""
+            return c.vars[v].ty
+        Index(l, t0, obj, idx):
+            t = peek_type(&c, obj)
+            if t == "" or t == "?":
+                return ""
+            if is_arr(t):
+                return elem(t)
+            if is_map(t):
+                return map_kv(t).v
+            return ""
+        Field(l, t0, obj, n):
+            t = peek_type(&c, obj)
+            if t == "" or t == "?" or not (t in c.tix):
+                return ""
+            node = c.types[c.tix[t]]
+            if node.kind == "enum":
+                return ""
+            for f in node.fields:
+                if f.name == n:
+                    return f.ty
+            return ""
+        _:
+            return ""
+
+# the receiver's type for choosing a method: peeked for variables and fields (no read
+# recorded), checked for anything else (a call, a literal)
+fn recv_type(c: mut Checker, e: Expr) Placed:
+    if is_place(e):
+        return Placed(e, peek_type(&c, e))
+    x = expr(&c, e, "")
+    return Placed(x, expr_ty(x))
+
+fn last_dot(s: str) int:
+    k = len(s) - 1
+    while k >= 0 and s.byte(k) != 46:
+        k -= 1
+    return k

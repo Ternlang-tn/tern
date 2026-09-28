@@ -1,0 +1,52 @@
+# fs: error(), stat, rename, streaming files; os: run (also from many tasks), eprint.
+import fs
+import os
+import task
+
+fn shout(word: str) str:
+    return os.run_input("tr", ["a-z", "A-Z"], word).out
+
+fn main():
+    dir = "/tmp/tern_std_os_fs"
+    fs.mkdir(dir)
+    print(fs.read(dir + "/missing.txt") == "", fs.error().ends_with("missing.txt: No such file or directory"))
+    print(fs.write(dir + "/a.txt", "one\ntwo\nthree"), fs.error())
+    f = fs.open(dir + "/a.txt")
+    lines: [str] = []
+    line = f.read_line()
+    while line != "":
+        lines.push(line.trim())
+        line = f.read_line()
+    print(f.ok(), lines, f.close())
+    info = fs.stat(dir + "/a.txt")
+    print(info.exists, info.is_dir, info.size, fs.stat(dir).is_dir)
+    missing = fs.stat(dir + "/nope")
+    print(missing.exists, missing.size)
+    print(fs.rename(dir + "/a.txt", dir + "/b.txt"), fs.exists(dir + "/a.txt"), fs.exists(dir + "/b.txt"))
+    print(fs.rename(dir + "/a.txt", dir + "/c.txt"), fs.error().starts_with("can't rename"))
+    g = fs.create(dir + "/log.txt")
+    for i in 0..3:
+        g.put(f"line {i}\n")
+    g.close()
+    h = fs.open_append(dir + "/log.txt")
+    h.put("more\n")
+    h.close()
+    print(fs.read(dir + "/log.txt"))
+    r = fs.open(dir + "/log.txt")
+    print(r.read_some(4), r.read_some(3))
+    r.close()
+    bad = fs.open(dir + "/nope/x")
+    print(bad.ok(), fs.error() != "")
+    fs.remove(dir + "/b.txt")
+    fs.remove(dir + "/log.txt")
+    print(fs.remove(dir), fs.exists(dir))
+
+    res = os.run("sh", ["-c", "echo out; echo err >&2; exit 3"])
+    print(res.status, res.out.trim(), res.err.trim())
+    print(os.run("no-such-program-tern", []).status)
+    hs: [task[str]] = []
+    for w in ["ada", "grace", "edsger"]:
+        hs.push(task.spawn(fn() shout(w)))
+    for x in hs:
+        print(x.join())
+    os.eprint("(this line goes to stderr)")

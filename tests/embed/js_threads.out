@@ -1,0 +1,6 @@
+threads=1: 216816 primes
+TernError: runtime error (line 34): division by zero
+still works: 25n
+threads=8: 216816 primes
+TernError: runtime error (line 34): division by zero
+still works: 25n

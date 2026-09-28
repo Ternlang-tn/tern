@@ -1,0 +1,37 @@
+# task: tasks (green threads), channels, and shared values. Like Go's goroutines, or
+# tokio without async/await: code in a task looks blocking, but only the task waits.
+#
+#   import task
+#   h = task.spawn(fn() fetch(url))      # h: task[str]; runs on any core
+#   body = h.join()                      # waits; a runtime error in the task is raised here
+#
+#   ch: chan[int] = task.channel(100)    # holds up to 100 values (0: unbounded)
+#   task.spawn(fn() produce(ch))
+#   for x in ch:                         # until the channel is closed and empty
+#       print(x)
+#
+#   hits = task.shared(0)                # shared[int]: one value many tasks change
+#   fn bump(n: mut int):
+#       n += 1
+#   hits.update(bump)                    # runs under a lock; tasks (not threads) wait for it
+#   print(hits.get())                    # a snapshot (O(1): values are copy-on-write)
+#
+# Channels:  ch.send(v)  ch.recv()  ch.next(&x) bool (false: closed)  ch.try_recv(&x) bool
+#            ch.recv_timeout(&x, ms) bool  ch.close()  len(ch)
+#            task.select(chans, &x, ms) int: receive from whichever of chans ([chan[T]]) has a
+#            value first; returns its index, -1 after ms milliseconds (ms < 0: no limit), -2
+#            when all are closed and empty. Like Go's select / tokio's select!.
+# Tasks:     task.spawn(f) task[T]  h.join() T  h.done() bool  h.cancel()
+#            task.sleep(ms)  task.yield_now()      (time.sleep(ms) also parks just the task)
+#            task.blocking(f) T: run f (fn() T) on a pool of extra threads and wait for it;
+#            for work that would stall this core (fsync, SQLite, big files), like tokio's
+#            spawn_blocking. Only the calling task waits.
+# Shared:    task.shared(v) shared[T]  s.get() T  s.set(v)  s.update(f) (f: fn(mut T) R, returns R)
+#
+# Copying a chan / task / shared value shares it (they're handles). Values sent through
+# a channel are copied (copy-on-write, so O(1)). One worker per core (TERN_ASYNC_THREADS
+# to change); a task stays on the core that first runs it. Tasks share their core's
+# 64MB stack, and a waiting task's frames are copied aside (usually well under 1KB), so
+# deep recursion works in any task and a million waiting tasks are fine.
+# Code inside `parallel:` may use channels; there it waits like a thread.
+# Not available on wasm.

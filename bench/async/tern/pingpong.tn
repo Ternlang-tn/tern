@@ -1,0 +1,18 @@
+# two tasks bounce a counter 1M times over two channels
+import task
+
+fn pong(a: chan[int], b: chan[int]):
+    for x in a:
+        b.send(x + 1)
+    b.close()
+
+fn main():
+    a: chan[int] = task.channel(1)
+    b: chan[int] = task.channel(1)
+    task.spawn(fn() pong(a, b))
+    x = 0
+    for i in 0..1000000:
+        a.send(x)
+        x = b.recv()
+    a.close()
+    print(x)

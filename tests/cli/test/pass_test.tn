@@ -1,0 +1,9 @@
+import testing
+
+fn test_strings():
+    testing.eq_str("a,b".split(",")[1], "b")
+    testing.includes("hello", "ell")
+
+fn test_floats():
+    testing.near(0.1 + 0.2, 0.3, 0.000001)
+    testing.is_true(1 < 2, "1 < 2")

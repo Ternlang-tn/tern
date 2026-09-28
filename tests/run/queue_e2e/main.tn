@@ -1,0 +1,187 @@
+# ternq end to end: the broker (examples/queue/broker, linked here) runs in this
+# process, and std/queue talks to it over TCP: publish, batches, groups, acks, nacks,
+# the visibility timeout, dead letters, delayed messages, stats, and recovery after a
+# graceful shutdown.
+import broker
+import queue
+import task
+import time
+import fs
+import net
+
+fn wipe(dir: str):
+    if not fs.exists(dir):
+        return
+    for q in fs.list(dir):
+        for f in fs.list(dir + "/" + q):
+            fs.remove(dir + "/" + q + "/" + f)
+        fs.remove(dir + "/" + q)
+    fs.remove(dir)
+
+fn start(cfg: broker.Config) int:
+    started: chan[int] = task.channel(0)
+    task.spawn(fn() broker.serve(cfg, started))
+    return started.recv()
+
+# ask the broker to shut down (after the clients closed, so they don't try to reconnect)
+fn stop_broker(port: int):
+    c = net.connect("127.0.0.1", port)
+    c.write("X\n")
+    time.sleep(200)
+    c.close()
+
+fn grab(s: queue.Sub, n: int) [queue.Msg]:
+    out: [queue.Msg] = []
+    m = queue.empty_msg()
+    for i in 0..n:
+        if not s.next_timeout(&m, 3000):
+            print("timed out after", len(out))
+            break
+        out.push(copy(m))
+    return out
+
+fn grab_ack(c: queue.Client, s: queue.Sub, n: int) [queue.Msg]:
+    out: [queue.Msg] = []
+    m = queue.empty_msg()
+    for i in 0..n:
+        if not s.next_timeout(&m, 3000):
+            print("timed out after", len(out))
+            break
+        c.ack(m)
+        out.push(copy(m))
+    return out
+
+fn publish_later(c: queue.Client, q: str, body: str, ms: int):
+    time.sleep(ms)
+    c.publish(q, body)
+
+fn bodies(ms: [queue.Msg]) str:
+    return ",".join(ms.map(fn(m) m.body))
+
+fn main():
+    dir = "/tmp/tern_queue_e2e"
+    wipe(dir)
+    cfg = broker.defaults(dir)
+    cfg.port = 0
+    cfg.segment_bytes = 1024
+    cfg.visibility_ms = 300
+    cfg.max_attempts = 3
+    cfg.ckpt_bytes = 1024 * 1024
+    port = start(cfg)
+    c = queue.connect("127.0.0.1", port)
+    print("connected", c.ok)
+
+    # publish: one at a time, pipelined from many tasks, and a batch
+    for i in 0..3:
+        c.publish("jobs", f"job{i}")
+    hs: [task[bool]] = []
+    for i in 3..8:
+        hs.push(task.spawn(fn() c.publish("jobs", f"job{i}")))
+    oks = 0
+    for h in hs:
+        if h.join():
+            oks += 1
+    print("acked", oks)
+    print("batch", c.publish_batch("jobs", ["b0", "b1", "b2"]))
+
+    # a group gets everything; acking empties it
+    s = c.subscribe("jobs", "workers", 4)
+    s2 = c.subscribe("jobs", "audit", 100)
+    got = grab_ack(c, s, 11)
+    print(len(got), got[0].body, got[1].body, got[2].body, got[10].body)
+
+    # a second group gets everything again; a nacked message comes back as attempt 2
+    all2 = grab(s2, 11)
+    c.nack(all2[0])
+    again = grab(s2, 1)
+    print("redelivered", again[0].body, again[0].attempt)
+    for m in all2[1..]:
+        c.ack(m)
+    # not acking it: after the visibility timeout (300ms) it comes back (attempt 3); nacked then,
+    # it has used its 3 attempts and goes to jobs.dlq
+    late = grab(s2, 1)
+    print("timed out", late[0].body, late[0].attempt)
+    c.nack(late[0])
+    dl = c.subscribe("jobs.dlq", "ops", 10)
+    d = grab(dl, 1)
+    print("dead letter", d[0].body)
+    c.ack(d[0])
+
+    # a message from the middle of a batch keeps its own body all the way to the DLQ
+    c.publish_batch("bdl", ["x0", "x1", "x2"])
+    bs = c.subscribe("bdl", "g", 3)
+    for m in grab(bs, 3):
+        if m.body == "x1":
+            c.nack(m)
+        else:
+            c.ack(m)
+    for i in 0..2:
+        c.nack(grab(bs, 1)[0])
+    bd = c.subscribe("bdl.dlq", "ops", 1)
+    print("dead letter from a batch", bodies(grab_ack(c, bd, 1)))
+
+    # delayed
+    t0 = time.now_ms()
+    task.spawn(fn() c.publish_delayed("later", "tick", 150))
+    ls = c.subscribe("later", "g", 1)
+    lm = grab(ls, 1)
+    print("delayed", lm[0].body, time.now_ms() - t0 >= 150)
+    c.ack(lm[0])
+
+    # pull
+    c.publish_batch("pull", ["p0", "p1", "p2"])
+    ps = c.subscribe("pull", "g", 0)
+    first = c.fetch(ps, 2)
+    rest = c.fetch(ps, 10)
+    print("fetched", bodies(first), bodies(rest))
+    for m in first:
+        c.ack(m)
+
+    # segments roll at 1KB; once everyone has acked, the old ones are deleted
+    big = "x" * 300
+    for i in 0..20:
+        c.publish("roll", big)
+    rs = c.subscribe("roll", "g", 50)
+    grab_ack(c, rs, 20)
+    c.publish("roll", "last")
+    grab_ack(c, rs, 1)
+    time.sleep(100)
+    print("roll segments", len(fs.list(dir + "/roll")))
+
+    st = c.stats("jobs")
+    print(st.contains("\"published\":11"), st.contains("\"name\":\"workers\""))
+    print(c.queues())
+
+    # a long-polling pull waits for a message instead of answering 0 right away
+    lp = c.subscribe("lp", "g", 0)
+    t1 = time.now_ms()
+    print("long poll, nothing", len(c.fetch_wait(lp, 5, 150)), time.now_ms() - t1 >= 140)
+    task.spawn(fn() publish_later(c, "lp", "wake", 100))
+    woke = c.fetch_wait(lp, 5, 3000)
+    print("long poll", bodies(woke), time.now_ms() - t1 < 2500)
+    c.ack(woke[0])
+
+    # delivered 3 times (the limit) and never acked: its attempts survive the restart
+    # below, so it goes to the dead-letter queue then instead of starting over
+    c.publish("att", "retry")
+    at = c.subscribe("att", "g", 1)
+    c.nack(grab(at, 1)[0])
+    c.nack(grab(at, 1)[0])
+    print("attempts before restart", grab(at, 1)[0].attempt)
+
+    # unacked messages survive a restart: "p2" was fetched but not acked
+    c.close()
+    stop_broker(port)
+    port2 = start(cfg)
+    c2 = queue.connect("127.0.0.1", port2)
+    ps2 = c2.subscribe("pull", "g", 10)
+    back = grab(ps2, 1)
+    print("after restart", bodies(back))
+    at2 = c2.subscribe("att", "g", 1)
+    m = queue.empty_msg()
+    print("redelivered after restart", at2.next_timeout(&m, 300))
+    ad = c2.subscribe("att.dlq", "ops", 1)
+    print("dead-lettered after restart", bodies(grab(ad, 1)))
+    c2.close()
+    stop_broker(port2)
+    wipe(dir)

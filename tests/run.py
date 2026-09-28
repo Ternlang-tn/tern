@@ -45,10 +45,26 @@ def main():
     for path in cases:
         name = os.path.relpath(path, HERE)
         expect_file = path[:-3] + '.out'
+        wasm = any(f.startswith('wasm') for f in flags)
+        if wasm and '# native only' in open(path).read().split('\n', 1)[0]:
+            skipped += 1
+            print(f"skip {name}: native only (stack overflow detection needs guard pages)")
+            continue
         r = run(['run', path] + flags, {'TERN_STATS': '1', 'DBPATH': ':memory:'})
         if r.returncode != 0 and 'not available on' in r.stderr:
             skipped += 1
             print(f"skip {name}: {r.stderr.strip().splitlines()[0].split('error: ')[-1]}")
+            continue
+        err_file = path[:-3] + '.err'
+        if os.path.exists(err_file):   # expects a runtime error: exit 2, stdout, and stderr
+            err = ''.join(l + '\n' for l in r.stderr.splitlines() if not l.startswith('-- memory:'))
+            if update and r.returncode == 2:
+                open(expect_file, 'w').write(r.stdout)
+                open(err_file, 'w').write(err)
+            want = open(expect_file).read() if os.path.exists(expect_file) else ''
+            ok = r.returncode == 2 and err == open(err_file).read() and r.stdout == want
+            failed += not ok
+            print(f"{'ok  ' if ok else 'FAIL'} {name}" + ('' if ok else f"\n{r.stdout[-1000:]}{r.stderr[-2000:]}"))
             continue
         out = r.stdout
         stats = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else ''

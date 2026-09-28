@@ -1,0 +1,16 @@
+/static 200 text/html; charset=utf-8 14
+/static/ 200 text/html; charset=utf-8 14
+/static/sub/app.css 200 text/css; charset=utf-8 20
+/static/.env 404 text/plain; charset=utf-8 9
+/static/sub/../../main.tn 404 text/plain; charset=utf-8 9
+/static/%2e%2e/main.tn 404 text/plain; charset=utf-8 9
+/static/missing.js 404 text/plain; charset=utf-8 9
+/static/sub 404 text/plain; charset=utf-8 9
+200 640000 true bytes
+304 0
+bytes=16-31 206 0123456789abcdef bytes 16-31/640000
+bytes=-4 206 cdef bytes 639996-639999/640000
+bytes=639990- 206 6789abcdef bytes 639990-639999/640000
+bytes=999999- 416 range not satisfiable bytes */640000
+200 0
+tls 200 true

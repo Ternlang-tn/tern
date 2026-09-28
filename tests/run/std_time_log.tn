@@ -1,0 +1,37 @@
+# std/time: RFC 3339, strftime/strptime layouts, calendar fields, durations, monotonic clock;
+# std/log: levels and formats (the log lines go to stderr).
+import log
+import time
+
+fn main():
+    t = time.parse_rfc3339("2026-02-28T23:30:00.250-05:00")
+    print(t, time.error() == "")
+    print(time.rfc3339(t), time.rfc3339(1790577900.0))
+    print(time.format(t, "%Y/%m/%d %H:%M:%S.%L (%A, day %j)"), time.format(t, "%f"))
+    print(time.utc(t))
+    print(time.parse_rfc3339("2026-09-28 06:45:12Z"), time.parse_rfc3339("2026-09-28T06:45:12.5+00:30"))
+    for bad in ["yesterday", "2026-09-28T06:45:12", "2026-13-01T00:00:00Z", "2026-09-28T06:45:12Zjunk"]:
+        print(time.parse_rfc3339(bad), time.error())
+    print(time.parse("28/09/2026 06:45", "%d/%m/%Y %H:%M"), time.error() == "")
+    print(time.parse("28/09/2026", "%Y-%m-%d"), time.error())
+    print(time.date(2026, 13, 1, 0, 0, 0) == time.parse_rfc3339("2027-01-01T00:00:00Z"))
+    print(time.date(2024, 2, 29, 12, 0, 0), time.utc(time.date(2024, 3, 0, 0, 0, 0)).day)
+    print(time.date(1969, 12, 31, 23, 59, 59), time.utc(-1.5))
+    for s in [3723.5, 0.25, 0.000012, 0.0000000005, 0.0, -90.0, 86400.0]:
+        print(time.duration(s))
+    for s in ["1h30m", "300ms", "1.5h", "-2m3s", "45us", "7"]:
+        print(s, time.parse_duration(s), time.error())
+    a = time.mono_ns()
+    time.sleep(3)
+    print(time.mono_ns() - a >= 3000000, time.mono_ms() > 0)
+    print(time.offset(t) % 900 == 0)                  # every time zone is a multiple of 15 minutes
+
+    log.info("plain")
+    log.info_with("with fields", {"user": "ada lovelace", "id": "7"})
+    log.debug("not shown at the default level")
+    print(log.set_format("json"), log.set_format("xml"), log.set_level("debug"), log.set_level("loud"))
+    log.debug_with("shown now", {"q": "a\"b"})
+    log.set_format("text")
+    log.warn("careful")
+    log.set_level("off")
+    log.error("silenced")

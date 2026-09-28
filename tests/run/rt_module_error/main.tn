@@ -1,0 +1,6 @@
+import util
+
+fn main():
+    xs = [4, 2, 0]
+    for i in 0..3:
+        print(util.ratio(xs, i))

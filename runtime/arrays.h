@@ -42,10 +42,9 @@ static inline int64_t tern_block_big_cap(const void *p) { return ((const uint32_
 static bool tern_block_extend(void *p, size_t bytes, int64_t cap) {
     if (tern_block_class(p) != 0 || ((int32_t *)p)[0] < 0) return false;
     uint32_t *pre = (uint32_t *)p - 2;
-    uint32_t b = pre[1], nb = b;
-    while (((size_t)1 << nb) < bytes + 8) nb++;
-    if (nb >= TERN_BUCKETS || nb == b) return false;
-    if (!tern_region_extend((char *)pre + ((size_t)1 << b), ((size_t)1 << nb) - ((size_t)1 << b))) return false;
+    uint32_t b = pre[1], nb = tern_bucket_for(bytes + 8);
+    if (nb >= TERN_BUCKETS || nb <= b) return false;
+    if (!tern_region_extend((char *)pre + tern_bucket_size(b), tern_bucket_size(nb) - tern_bucket_size(b))) return false;
     pre[0] = (uint32_t)cap;
     pre[1] = nb;
     return true;

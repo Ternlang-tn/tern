@@ -63,6 +63,8 @@ def compare(stage, files, python_cmd, tern_cmd):
 
 def main():
     only = sys.argv[1:]
+    # the builtin tables the self-hosted compiler uses are generated from compiler/types.py
+    subprocess.run([sys.executable, os.path.join(ROOT, 'selfhost', 'gen_tables.py')], check=True)
     tmp = tempfile.mkdtemp()
     files = sorted(f for f in glob.glob(os.path.join(ROOT, '**', '*.tn'), recursive=True) if '/target/' not in f)
     failed = 0

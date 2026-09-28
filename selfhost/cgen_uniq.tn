@@ -81,12 +81,18 @@ fn eu_walk(g: Gen, e: Expr, names: {str: bool}, bad: mut {str: bool}):
             eu_walk(g, x, names, &bad)
         Not(l, t, x):
             eu_walk(g, x, names, &bad)
+        BitNot(l, t, x):
+            eu_walk(g, x, names, &bad)
         Array(l, t, items):
             for x in items:
                 eu_walk(g, x, names, &bad)
         Fill(l, t, v, n):
             eu_walk(g, v, names, &bad)
             eu_walk(g, n, names, &bad)
+        IfExpr(l, t, c, a, b):
+            eu_walk(g, c, names, &bad)
+            eu_walk(g, a, names, &bad)
+            eu_walk(g, b, names, &bad)
         New(l, t, s, pos, kw):
             for k in kw:
                 eu_walk(g, k.val, names, &bad)
@@ -456,6 +462,8 @@ fn gw_expr(g: Gen, e: Expr, mode: str, out: mut {str: bool}):
             gw_expr(g, x, mode, &out)
         Not(l, t, x):
             gw_expr(g, x, mode, &out)
+        BitNot(l, t, x):
+            gw_expr(g, x, mode, &out)
         Ref(l, t, place):
             if mode == "asg":
                 match place:
@@ -472,6 +480,10 @@ fn gw_expr(g: Gen, e: Expr, mode: str, out: mut {str: bool}):
         Fill(l, t, v, n):
             gw_expr(g, v, mode, &out)
             gw_expr(g, n, mode, &out)
+        IfExpr(l, t, c, a, b):
+            gw_expr(g, c, mode, &out)
+            gw_expr(g, a, mode, &out)
+            gw_expr(g, b, mode, &out)
         Lambda(l, t, ps, b, caps, r):
             gw_expr(g, b, mode, &out)
         CallV(l, t, callee, args, md, ft):
@@ -542,12 +554,18 @@ fn ha_walk(g: Gen, e: Expr, written: mut {str: bool}, whole: mut {str: bool}):
             ha_walk(g, x, &written, &whole)
         Not(l, t, x):
             ha_walk(g, x, &written, &whole)
+        BitNot(l, t, x):
+            ha_walk(g, x, &written, &whole)
         Array(l, t, items):
             for x in items:
                 ha_walk(g, x, &written, &whole)
         Fill(l, t, v, n):
             ha_walk(g, v, &written, &whole)
             ha_walk(g, n, &written, &whole)
+        IfExpr(l, t, c, a, b):
+            ha_walk(g, c, &written, &whole)
+            ha_walk(g, a, &written, &whole)
+            ha_walk(g, b, &written, &whole)
         New(l, t, s, pos, kw):
             for k in kw:
                 ha_walk(g, k.val, &written, &whole)

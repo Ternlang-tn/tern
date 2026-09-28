@@ -1,0 +1,46 @@
+import net
+import task
+
+fn read_all(c: net.Conn) str:
+    got = ""
+    while true:
+        s = c.read(100)
+        if s == "":
+            break
+        got += s
+    return got
+
+fn main():
+    l = net.listen_on("127.0.0.1", 0)
+    port = l.port()
+    srv = task.spawn(fn() l.accept())
+    c = net.connect("127.0.0.1", port)
+    s = srv.join()
+    # a task blocked reading the connection...
+    reader = task.spawn(fn() read_all(s))
+    c.write("partial")
+    task.sleep(20)
+    # ...is woken by close() from another task, and sees the end of the stream
+    s.close()
+    print(reader.join())
+    print(s.write("more"))            # writing to a closed connection: false
+    c.close()
+    # a task blocked in accept() ends when the listener stops
+    waiter = task.spawn(fn() l.accept())
+    task.sleep(10)
+    l.stop()
+    task.sleep(10)
+    print(waiter.done())
+    waiter.cancel()                   # (its error is expected: don't end the program with it)
+    # connecting again after a failed connect (the same fd number gets reused)
+    for i in 0..3:
+        bad = net.connect("127.0.0.1", 1)
+        print(bad.ok())
+    l2 = net.listen_on("127.0.0.1", 0)
+    p2 = l2.port()
+    acc = task.spawn(fn() l2.accept())
+    ok = net.connect("127.0.0.1", p2)
+    print(ok.ok())
+    acc.join().close()
+    ok.close()
+    l2.stop()

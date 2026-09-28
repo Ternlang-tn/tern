@@ -1,0 +1,59 @@
+# SQLite from many tasks: each task's transaction is its own, even when tasks share a
+# worker thread and one waits (sleeps, reads a channel) in the middle of a transaction.
+import db
+import fs
+import task
+
+fn count(d: db.Db) str:
+    return d.query("SELECT count(*) AS n FROM log", [])[0]["n"]
+
+# a read transaction: both counts come from the same snapshot, whatever other tasks commit
+fn reader(d: db.Db, started: chan[int], go: chan[int]) str:
+    d.exec("BEGIN", [])
+    before = count(d)
+    started.send(1)
+    go.recv()                                         # waits mid-transaction
+    after = count(d)
+    d.exec("ROLLBACK", [])
+    return before + " " + after
+
+fn commit_one(d: db.Db, who: str):
+    d.exec("INSERT INTO log (who) VALUES (?)", [who])
+
+fn writer(d: db.Db, id: int) int:
+    for i in 0..20:
+        d.exec("BEGIN IMMEDIATE", [])
+        n = d.query("SELECT count(*) AS n FROM counter", [])[0]["n"].to_int(0)
+        task.sleep(1)                                 # yield while holding the write lock
+        d.exec("INSERT INTO counter (v) VALUES (?)", [str(n)])
+        d.exec("COMMIT", [])
+    return id
+
+fn main():
+    path = "/tmp/tern_std_db_tasks.db"
+    fs.remove(path)
+    fs.remove(path + "-wal")
+    fs.remove(path + "-shm")
+    d = db.open(path)
+    d.exec("CREATE TABLE log (who TEXT); CREATE TABLE counter (v INTEGER)", [])
+
+    started: chan[int] = task.channel(1)
+    go: chan[int] = task.channel(1)
+    a = task.spawn(fn() reader(d, started, go))
+    started.recv()
+    commit_one(d, "B, committed")                     # while the reader's transaction is open
+    go.send(1)
+    print("reader saw", a.join())                     # "0 0"
+    print(d.query("SELECT who FROM log", []))         # B's row survived the reader's rollback
+
+    # read-modify-write transactions from 4 tasks: none may see another's uncommitted row
+    hs: [task[int]] = []
+    for w in 0..4:
+        hs.push(task.spawn(fn() writer(d, w)))
+    for h in hs:
+        h.join()
+    rows = d.query("SELECT count(*) AS n, count(DISTINCT v) AS d FROM counter", [])
+    print(rows)
+    fs.remove(path)
+    fs.remove(path + "-wal")
+    fs.remove(path + "-shm")

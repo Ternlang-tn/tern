@@ -1,0 +1,9 @@
+# main waits on a channel nothing will ever send on
+import task
+
+fn main():
+    ch: chan[str] = task.channel(0)
+    sleeper = task.spawn(fn() task.sleep(20))   # (a sleeping task isn't blocked: this waits for it)
+    sleeper.join()
+    print("receiving")
+    print(ch.recv())

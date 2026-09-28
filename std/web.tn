@@ -1,0 +1,812 @@
+# web: an axum-style web framework on the task runtime: routing with path parameters,
+# extractors, middleware, WebSockets, server-sent events, and an HTTP client.
+#
+#   import web
+#   import json
+#   import task
+#
+#   struct User:
+#       id: int
+#       name: str
+#
+#   fn show_user(req: web.Request) web.Response:
+#       id = req.param_int("id", -1)
+#       if id < 0:
+#           return web.status(400, "bad id")
+#       return web.json(json.encode(User(id, "ada")))
+#
+#   fn bump(n: mut int) int:
+#       n += 1
+#       return n
+#
+#   fn main():
+#       hits = task.shared(0)                      # app state: captured by the handlers
+#       r = web.router()
+#       r.get("/", fn(req) web.text("hello"))
+#       r.get("/users/{id}", show_user)
+#       r.post("/hits", fn(req) web.text(str(hits.update(bump))))
+#       r.layer(web.logger())                      # middleware for the routes above
+#       web.serve(r, 8080)                         # a task per connection, every core
+#
+# Handlers are closures `fn(web.Request) web.Response`; state they need is captured (a
+# `shared[T]` for state that changes). A runtime error in a handler answers 500 and the
+# server keeps running. Each connection runs as a task, so handlers may wait (sleep,
+# channels, the client below) without holding up other requests.
+#
+# Router (r.get(...) changes r in place):
+#   web.router() Router
+#   r.get(path, h)  r.post(path, h)  r.put(path, h)  r.delete(path, h)  r.patch(path, h)
+#   r.route(method, path, h)        any method name; "*" matches every method
+#   r.any(path, h)                  every method
+#   r.ws(path, fn(req: web.Request, ws: web.Socket))      a WebSocket endpoint
+#   r.sse(path, fn(req: web.Request, out: web.Stream))    a server-sent events endpoint
+#   r.nest(prefix, sub)             sub's routes under prefix ("/api" + "/users")
+#   r.fallback(h)                   answers requests no route matches (default: 404)
+#   r.post_stream(path, h)  r.put_stream(path, h)   the handler runs when the headers arrive and
+#                                   reads the body itself (big uploads in constant memory):
+#     req.read_body(max) str        the next piece ("" at the end)   req.save_body(path) int
+#     req.next_part(&p) bool        multipart: the next part's name / filename / content_type
+#     req.read_part(max) str        that part's bytes, a piece at a time   req.save_part(path) int
+#   r.max_connections(n)            at most n connections at once (then accepting waits)
+#   r.files(prefix, dir)            static files: GET prefix/a/b.css serves dir/a/b.css (ETag, 304,
+#                                   ranges, content types; ".." and dot files are refused)
+#   web.file_response(path, req) Response    one file as a response (with the same headers)
+#   r.layer(mw)                     wraps the routes added so far (and the fallback)
+#   r.wrap(mw)                      wraps everything, including 404s and 405s
+#   Paths: "/users/{id}" (one segment), "/files/{*rest}" (the rest of the path).
+#   Static segments win over {params}, which win over {*wildcards}. A path that matches
+#   with the wrong method gets 405 with an Allow header; GET routes also answer HEAD.
+#
+# Serving:
+#   web.serve(r, port)              serve forever (prints the address to stderr)
+#   web.start(r, port) Server       serve in the background; port 0 picks a free port
+#   web.start_on(r, host, port) Server
+#   srv.port (a field, int)         srv.stop()   (closes connections, waits for their handlers)
+#   web.serve_tls(r, port, cert, key)          HTTPS: cert and key are PEM files (the cert file
+#   web.start_tls(r, host, port, cert, key) Server    may hold the chain); needs `import tls`
+#
+# Request fields: method, path, raw_query, head (header lines), body, params, ctx
+#   req.param(name) str             a path parameter ("" if absent); req.param_int(name, default) int
+#   req.query(name) str             from the query string, decoded; req.queries() {str: str}
+#   req.header(name) str            case-insensitive; req.headers() {str: str} (lowercase names)
+#   req.cookie(name) str            req.form(name) str (an x-www-form-urlencoded body); req.forms() {str: str}
+#   req.parts() [web.Part]          a multipart/form-data body (file uploads): name, filename,
+#   req.part(name) web.Part         content_type, data of each part
+#   req.json(&value) bool           decode the JSON body into value (false: left unchanged)
+#   req.params() {str: str}         every path parameter
+#   req.add_header(name, value)     (middleware) add a request header for inner handlers
+#   req.set_ctx(key, value)  req.ctx_value(key) str    values middleware passes inward
+#
+# Responses (fields: status, content_type, body, headers, upgrade):
+#   web.text(s)  web.html(s)  web.json(s)  web.status(code, body)  web.not_found()
+#   web.redirect(url) (302)  web.redirect_permanent(url) (308)  web.no_content()
+#   res.set_header(name, value)     res.set_cookie(name, value)   res.set_cookie_with(name, value, attrs)
+#   res.get_header(name) str        web.with_status(res, code) Response
+#
+# Middleware is a closure fn(req: web.Request, next: fn(web.Request) web.Response) web.Response:
+#   web.logger()                    "GET /path 200 1.2ms" per request, to stderr (buffered)
+#   web.cors(origins)               "*" or "https://a.com, https://b.com"; answers preflights
+#   web.request_id()                x-request-id on the request (if missing) and the response
+#   web.timeout(ms)                 runs the handler in a task; 503 when it takes too long
+#   web.bearer_auth(token)          401 unless "Authorization: Bearer <token>"
+#   web.auth(check)                 401 unless check(req) (check: fn(web.Request) bool)
+#   web.gzip()                      compresses text/JSON bodies for clients that accept gzip
+#
+# WebSockets (web.Socket):
+#   ws.next(&msg) bool              the next text or binary message; false once closed
+#   ws.recv() str                   the next message ("" once closed)
+#   ws.is_binary() bool             whether the last message received was binary
+#   ws.send(text) bool  ws.send_binary(data) bool  ws.ping(data) bool   (false: gone)
+#   ws.close()                      ws.is_open() bool
+#   web.ws_connect(url) Socket      a client ("ws://host:port/path"); check ws.ok(), web.error()
+#   web.ws_connect_with(url, headers) Socket    (extra "Name: value\r\n" lines for the handshake)
+#   Pings are answered automatically; fragmented messages are put together.
+#
+# Server-sent events (web.Stream):
+#   out.send(data) bool             one event (multi-line data is fine); false: client gone
+#   out.event(name, data) bool      a named event        out.comment(text) bool  (keep-alive)
+#   out.forward(ch) bool            every message from a chan[str] as an event, until ch closes
+#                                   (false: client gone, noticed within 1s); waiting messages share a write
+#
+# HTTP client (https:// URLs need `import tls`, which links OpenSSL; certificates are verified):
+#   web.get(url) Response           web.post(url, body, content_type) Response
+#   web.fetch(web.ClientRequest(method, url, headers, body, timeout_ms, redirects)) Response
+#   web.request(method, url) ClientRequest   (30s timeout, follows 5 redirects)
+#   web.header_line(name, value) str         ("Name: value\r\n", for ClientRequest.headers)
+#   web.failed(res) bool            the request didn't complete (status 0; body says why)
+#   web.url_encode(s) str
+#   Keep-alive connections are pooled per host and shared by all tasks.
+#
+# Environment: TERN_ASYNC_THREADS (worker threads), TERN_WEB_IDLE_SEC (60),
+# TERN_WEB_HEADER_SEC (10), TERN_WEB_MAX_BODY_MB (16), TERN_WEB_WS_MAX_MB (16).
+# Not available on wasm (no sockets or threads there).
+
+import task
+
+struct Request:
+    method: str                 # "GET", "POST", ...
+    path: str                   # "/users/42" (without the query string)
+    raw_query: str              # "page=2&sort=name" (see query)
+    head: str                   # header lines as received, "Name: value\r\n" each (see header)
+    body: str
+    params: str                 # path parameters, packed (see param)
+    ctx: {str: str}             # values middleware passes to inner handlers (see set_ctx)
+
+struct Response:
+    status: int
+    content_type: str
+    body: str
+    headers: str                # extra header lines, "Name: value\r\n" each (see set_header)
+    upgrade: int                # 1: WebSocket, 2: event stream (set by ws / sse routes)
+
+struct Socket:
+    fd: int
+    gen: int
+
+struct Stream:
+    fd: int
+    gen: int
+
+struct Route:
+    method: str
+    pattern: str
+    handler: fn(Request) Response
+    ws: fn(Request, Socket)
+    sse: fn(Request, Stream)
+    layers: int                 # how many of the router's layers existed when it was added
+    stream: bool                # the handler reads the body itself (post_stream / put_stream)
+
+struct Router:
+    routes: [Route]
+    layers: [fn(Request, fn(Request) Response) Response]
+    wraps: [fn(Request, fn(Request) Response) Response]
+    fallback_handler: fn(Request) Response
+    fallback_layers: int
+    has_fallback: bool
+    max_conns: int              # 0: no limit (see max_connections)
+
+struct Server:
+    id: int
+    port: int
+
+struct ClientRequest:
+    method: str
+    url: str
+    headers: str                # "Name: value\r\n" lines (see header_line)
+    body: str
+    timeout_ms: int
+    redirects: int              # how many redirects to follow
+
+# ---------------------------------------------------------------- responses
+
+fn text(body: str) Response:
+    return Response(200, "text/plain; charset=utf-8", body, "", 0)
+
+fn html(body: str) Response:
+    return Response(200, "text/html; charset=utf-8", body, "", 0)
+
+fn json(body: str) Response:
+    return Response(200, "application/json", body, "", 0)
+
+fn status(code: int, body: str) Response:
+    return Response(code, "text/plain; charset=utf-8", body, "", 0)
+
+fn not_found() Response:
+    return Response(404, "text/plain; charset=utf-8", "not found", "", 0)
+
+fn no_content() Response:
+    return Response(204, "", "", "", 0)
+
+fn redirect(to: str) Response:
+    return Response(302, "", "", "Location: " + to + "\r\n", 0)
+
+fn redirect_permanent(to: str) Response:
+    return Response(308, "", "", "Location: " + to + "\r\n", 0)
+
+fn with_status(res: Response, code: int) Response:
+    out = res
+    out.status = code
+    return out
+
+fn set_header(res: mut Response, name: str, value: str):
+    if name.lower() == "content-type":
+        res.content_type = value
+        return
+    res.headers += name + ": " + value + "\r\n"
+
+fn set_cookie(res: mut Response, name: str, value: str):
+    res.headers += "Set-Cookie: " + name + "=" + value + "; Path=/; HttpOnly; SameSite=Lax\r\n"
+
+fn set_cookie_with(res: mut Response, name: str, value: str, attrs: str):
+    res.headers += "Set-Cookie: " + name + "=" + value + "; " + attrs + "\r\n"
+
+fn get_header(res: Response, name: str) str:
+    if name.lower() == "content-type":
+        return res.content_type
+    return _header(res.headers, name)
+
+fn header_line(name: str, value: str) str:
+    return name + ": " + value + "\r\n"
+
+fn failed(res: Response) bool:
+    return res.status == 0
+
+# ---------------------------------------------------------------- requests
+
+fn param(req: Request, name: str) str:
+    return _param(req.params, name)
+
+fn param_int(req: Request, name: str, default: int) int:
+    return _param(req.params, name).to_int(default)
+
+fn params(req: Request) {str: str}:
+    out: {str: str} = {}
+    for i in 0.._param_count(req.params):
+        out[_param_at(req.params, i, false)] = _param_at(req.params, i, true)
+    return out
+
+fn query(req: Request, name: str) str:
+    return _form(req.raw_query, name)
+
+fn queries(req: Request) {str: str}:
+    return _pairs(req.raw_query)
+
+fn form(req: Request, name: str) str:
+    return _form(req.body, name)
+
+fn forms(req: Request) {str: str}:
+    return _pairs(req.body)
+
+fn _pairs(q: str) {str: str}:
+    out: {str: str} = {}
+    for i in 0.._form_count(q):
+        k = _form_at(q, i, false)
+        if k != "":
+            out[k] = _form_at(q, i, true)
+    return out
+
+# multipart/form-data (HTML forms with <input type="file">): every part of the body
+struct Part:
+    name: str                   # the form field
+    filename: str               # the uploaded file's name ("" for a plain field)
+    content_type: str           # the part's Content-Type ("" if none was sent)
+    data: str
+
+fn _param_of(h: str, key: str) str:
+    for piece in h.split(";"):
+        kv = piece.trim()
+        if kv.lower().starts_with(key + "="):
+            v = kv[len(key) + 1..]
+            if v.starts_with("\"") and v.ends_with("\"") and len(v) >= 2:
+                v = v[1..len(v) - 1]
+            return v
+    return ""
+
+fn parts(req: Request) [Part]:
+    out: [Part] = []
+    ct = _header(req.head, "content-type")
+    if not ct.lower().starts_with("multipart/"):
+        return out
+    boundary = _param_of(ct, "boundary")
+    if boundary == "":
+        return out
+    body = req.body
+    delim = "--" + boundary
+    pos = _find_from(body, delim, 0)
+    while pos >= 0:
+        pos += len(delim)
+        if body[pos..pos + 2] == "--":
+            break
+        head_end = _find_from(body, "\r\n\r\n", pos)
+        if head_end < 0:
+            break
+        next = _find_from(body, "\r\n" + delim, head_end + 4)
+        if next < 0:
+            break
+        p = Part("", "", "", body[head_end + 4..next])
+        for line in body[pos..head_end].split("\r\n"):
+            i = line.find(":")
+            if i < 0:
+                continue
+            k = line[..i].trim().lower()
+            v = line[i + 1..].trim()
+            if k == "content-disposition":
+                p.name = _param_of(v, "name")
+                p.filename = _param_of(v, "filename")
+            elif k == "content-type":
+                p.content_type = v
+        out.push(p)
+        pos = next + 2
+    return out
+
+# the part for form field name (Part with name "" if there's none)
+fn part(req: Request, name: str) Part:
+    for p in parts(req):
+        if p.name == name:
+            return p
+    return Part("", "", "", "")
+
+fn header(req: Request, name: str) str:
+    return _header(req.head, name)
+
+fn headers(req: Request) {str: str}:
+    out: {str: str} = {}
+    for line in req.head.split("\r\n"):
+        i = line.find(":")
+        if i > 0:
+            out[line[..i].lower()] = line[i + 1..].trim()
+    return out
+
+fn cookie(req: Request, name: str) str:
+    return _cookie(_header(req.head, "cookie"), name)
+
+fn add_header(req: mut Request, name: str, value: str):
+    req.head += name + ": " + value + "\r\n"
+
+fn set_ctx(req: mut Request, key: str, value: str):
+    req.ctx[key] = value
+
+fn ctx_value(req: Request, key: str) str:
+    if key in req.ctx:
+        return req.ctx[key]
+    return ""
+
+# ---------------------------------------------------------------- the router
+
+fn _no_ws(req: Request, ws: Socket):
+    pass
+
+fn _no_sse(req: Request, out: Stream):
+    pass
+
+fn _not_found_handler(req: Request) Response:
+    return not_found()
+
+fn router() Router:
+    return Router([], [], [], _not_found_handler, 0, false, 0)
+
+# At most n connections at once (0: no limit, the default; TERN_WEB_MAX_CONNS sets it too).
+# Past the limit the server stops accepting until a connection closes; new clients wait in
+# the kernel's queue rather than being refused.
+fn max_connections(r: mut Router, n: int):
+    r.max_conns = n
+
+fn route(r: mut Router, method: str, path: str, h: fn(Request) Response):
+    r.routes.push(Route(method.upper(), path, h, _no_ws, _no_sse, len(r.layers), false))
+
+# r.get / r.post / ... (the compiler maps these method names on a Router to route_*,
+# since web.get and web.post are the HTTP client's)
+fn route_get(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "GET", path, h)
+
+fn route_post(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "POST", path, h)
+
+fn route_put(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "PUT", path, h)
+
+fn route_delete(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "DELETE", path, h)
+
+fn route_patch(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "PATCH", path, h)
+
+fn any(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "*", path, h)
+
+# Streaming uploads: the handler runs as soon as the headers arrive, and reads the body
+# itself, a piece at a time (no size limit, constant memory). req.body is "".
+fn post_stream(r: mut Router, path: str, h: fn(Request) Response):
+    r.routes.push(Route("POST", path, h, _no_ws, _no_sse, len(r.layers), true))
+
+fn put_stream(r: mut Router, path: str, h: fn(Request) Response):
+    r.routes.push(Route("PUT", path, h, _no_ws, _no_sse, len(r.layers), true))
+
+# the next piece of a streamed body, up to max bytes ("" at the end)
+fn read_body(req: Request, max: int) str:
+    return _body_read(max)
+
+# the rest of a streamed body into a file: bytes written, or -1 (web.error() says why)
+fn save_body(req: Request, path: str) int:
+    return _body_save(path, false)
+
+# a streamed multipart/form-data body, part by part: next_part fills p (its data is "") and
+# is false after the last part; read_part / save_part then read that part's bytes
+fn next_part(req: Request, p: mut Part) bool:
+    np = _part_next()
+    if np.name == "" and np.filename == "":
+        return false
+    p = np
+    return true
+
+fn read_part(req: Request, max: int) str:
+    return _part_read(max)
+
+fn save_part(req: Request, path: str) int:
+    return _body_save(path, true)
+
+# r.files("/assets", "./public"): GET /assets/app.js serves ./public/app.js (a directory
+# serves its index.html). Content types from the file extension, ETag / Last-Modified with
+# 304 answers, single byte ranges (206), and big files streamed from disk. Paths with ".."
+# or dot files (other than .well-known) are 404.
+fn files(r: mut Router, prefix: str, dir: str):
+    p = prefix
+    while p.ends_with("/"):
+        p = p[..len(p) - 1]
+    h = fn(req: Request) _static(dir, req.param("path"), req.head)
+    route(&r, "GET", p + "/{*path}", h)
+    if p != "":
+        route(&r, "GET", p, h)
+
+fn file_response(path: str, req: Request) Response:
+    return _static("", path, req.head)
+
+fn _ws_upgrade(req: Request) Response:
+    if _header(req.head, "upgrade").lower() != "websocket":
+        return status(426, "this endpoint takes WebSocket connections")
+    key = _header(req.head, "sec-websocket-key")
+    if key == "" or _header(req.head, "sec-websocket-version") != "13":
+        return status(400, "bad WebSocket handshake")
+    return Response(101, "", "", "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + _ws_accept(key) + "\r\n", 1)
+
+fn _sse_open(req: Request) Response:
+    return Response(200, "text/event-stream", "", "Cache-Control: no-cache\r\n", 2)
+
+fn ws(r: mut Router, path: str, h: fn(Request, Socket)):
+    r.routes.push(Route("GET", path, _ws_upgrade, h, _no_sse, len(r.layers), false))
+
+fn sse(r: mut Router, path: str, h: fn(Request, Stream)):
+    r.routes.push(Route("GET", path, _sse_open, _no_ws, h, len(r.layers), false))
+
+fn fallback(r: mut Router, h: fn(Request) Response):
+    r.fallback_handler = h
+    r.fallback_layers = len(r.layers)
+    r.has_fallback = true
+
+fn layer(r: mut Router, mw: fn(Request, fn(Request) Response) Response):
+    r.layers.push(copy(mw))
+
+fn wrap(r: mut Router, mw: fn(Request, fn(Request) Response) Response):
+    r.wraps.push(copy(mw))
+
+# h inside mws[first], mws[first + 1], ... (the last one is outermost)
+fn _compose(h: fn(Request) Response, mws: [fn(Request, fn(Request) Response) Response], first: int) fn(Request) Response:
+    out = h
+    i = first
+    while i < len(mws):
+        mw = mws[i]
+        inner = out
+        out = fn(req: Request) mw(req, inner)
+        i += 1
+    return out
+
+fn _join_path(prefix: str, pattern: str) str:
+    p = prefix
+    if p.ends_with("/"):
+        p = p[..len(p) - 1]
+    if pattern == "/":
+        if p == "":
+            return "/"
+        return p
+    return p + pattern
+
+fn nest(r: mut Router, prefix: str, sub: Router):
+    for rt in sub.routes:
+        h = _compose(_compose(rt.handler, sub.layers, rt.layers), sub.wraps, 0)
+        r.routes.push(Route(rt.method, _join_path(prefix, rt.pattern), h, rt.ws, rt.sse, len(r.layers), rt.stream))
+    if sub.has_fallback:
+        fb = _compose(_compose(sub.fallback_handler, sub.layers, sub.fallback_layers), sub.wraps, 0)
+        r.routes.push(Route("*", _join_path(prefix, "/{*rest}"), fb, _no_ws, _no_sse, len(r.layers), false))
+
+fn _405(allow: str) Response:
+    return Response(405, "text/plain; charset=utf-8", "method not allowed", "Allow: " + allow + "\r\n", 0)
+
+fn _method_not_allowed(allow: str) fn(Request) Response:
+    return fn(req: Request) _405(allow)
+
+# the routes with their middleware applied, plus a 405 answer for each path
+fn _finished_routes(r: Router) [Route]:
+    out: [Route] = []
+    allow: {str: str} = {}
+    first: {str: int} = {}
+    has_any: {str: bool} = {}
+    for rt in r.routes:
+        h = _compose(_compose(rt.handler, r.layers, rt.layers), r.wraps, 0)
+        out.push(Route(rt.method, rt.pattern, h, rt.ws, rt.sse, rt.layers, rt.stream))
+        if rt.method == "*":
+            has_any[rt.pattern] = true
+            continue
+        m = rt.method
+        if m == "GET":
+            m = "GET, HEAD"
+        if rt.pattern in allow:
+            allow[rt.pattern] = allow[rt.pattern] + ", " + m
+            first[rt.pattern] = min(first[rt.pattern], rt.layers)
+        else:
+            allow[rt.pattern] = m
+            first[rt.pattern] = rt.layers
+    for pat, methods in allow:
+        if not (pat in has_any):
+            h = _compose(_compose(_method_not_allowed(methods), r.layers, first[pat]), r.wraps, 0)
+            out.push(Route("*", pat, h, _no_ws, _no_sse, 0, false))
+    return out
+
+# ---------------------------------------------------------------- serving
+
+fn _start(r: Router, host: str, port: int, cert: str, key: str) Server:
+    id = _server_new()
+    for rt in _finished_routes(r):
+        _server_route(id, rt.method, rt.pattern, rt.handler, rt.ws, rt.sse)
+        if rt.stream:
+            _route_stream(id)
+    fb = _compose(_compose(r.fallback_handler, r.layers, r.fallback_layers), r.wraps, 0)
+    if r.max_conns > 0:
+        _server_limit(id, r.max_conns)
+    if cert != "":
+        return Server(id, _server_listen_tls(id, host, port, fb, cert, key))
+    return Server(id, _server_listen(id, host, port, fb))
+
+fn start_on(r: Router, host: str, port: int) Server:
+    return _start(r, host, port, "", "")
+
+fn start_tls(r: Router, host: str, port: int, cert: str, key: str) Server:
+    return _start(r, host, port, cert, key)
+
+fn serve_tls(r: Router, port: int, cert: str, key: str):
+    s = _start(r, "", port, cert, key)
+    _server_wait(s.id)
+
+fn start(r: Router, port: int) Server:
+    return start_on(r, "", port)
+
+fn serve(r: Router, port: int):
+    s = start_on(r, "", port)
+    _server_wait(s.id)
+
+fn stop(s: Server):
+    _server_stop(s.id)
+
+# ---------------------------------------------------------------- middleware
+
+fn _fmt_us(us: int) str:
+    if us < 1000:
+        return str(us) + "us"
+    if us < 1_000_000:
+        return str(us / 1000) + "." + str(us / 100 % 10) + "ms"
+    return str(us / 1_000_000) + "." + str(us / 100_000 % 10) + "s"
+
+fn _log_mw(req: Request, inner: fn(Request) Response) Response:
+    t0 = _now_us()
+    res = inner(req)
+    _log(req.method + " " + req.path + " " + str(res.status) + " " + _fmt_us(_now_us() - t0))
+    return res
+
+fn logger() fn(Request, fn(Request) Response) Response:
+    return _log_mw
+
+fn _list_has(list: str, item: str) bool:
+    for x in list.split(","):
+        if x.trim() == item:
+            return true
+    return false
+
+fn _cors(req: Request, inner: fn(Request) Response, origins: str) Response:
+    origin = _header(req.head, "origin")
+    allow = ""
+    if origins == "*":
+        allow = "*"
+    elif origin != "" and _list_has(origins, origin):
+        allow = origin
+    if req.method == "OPTIONS" and _header(req.head, "access-control-request-method") != "":
+        pre = Response(204, "", "", "", 0)
+        if allow != "":
+            asked = _header(req.head, "access-control-request-headers")
+            pre.headers = "Access-Control-Allow-Origin: " + allow + "\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\nAccess-Control-Max-Age: 86400\r\n"
+            if asked != "":
+                pre.headers += "Access-Control-Allow-Headers: " + asked + "\r\n"
+            if allow != "*":
+                pre.headers += "Vary: Origin\r\n"
+        return pre
+    res = inner(req)
+    if allow == "*":
+        res.headers += "Access-Control-Allow-Origin: *\r\n"
+    elif allow != "":
+        res.headers += "Access-Control-Allow-Origin: " + allow + "\r\nVary: Origin\r\n"
+    return res
+
+fn cors(origins: str) fn(Request, fn(Request) Response) Response:
+    return fn(req: Request, inner: fn(Request) Response) _cors(req, inner, origins)
+
+fn _request_id_mw(req: Request, inner: fn(Request) Response) Response:
+    id = _header(req.head, "x-request-id")
+    if id == "":
+        id = _request_id()
+        r2 = req
+        r2.head += "x-request-id: " + id + "\r\n"
+        res = inner(r2)
+        res.headers += "x-request-id: " + id + "\r\n"
+        return res
+    res = inner(req)
+    res.headers += "x-request-id: " + id + "\r\n"
+    return res
+
+fn request_id() fn(Request, fn(Request) Response) Response:
+    return _request_id_mw
+
+fn _deliver(ch: chan[Response], inner: fn(Request) Response, req: Request):
+    task.send(ch, inner(req))
+
+fn _timeout(req: Request, inner: fn(Request) Response, ms: int) Response:
+    ch: chan[Response] = task.channel(1)
+    h = task.spawn(fn() _deliver(ch, inner, req))
+    res = Response(503, "text/plain; charset=utf-8", "request timed out", "", 0)
+    left = ms
+    while left > 0:
+        step = min(left, 25)                 # (looks in on the task, so a failure answers early)
+        if task.recv_timeout(ch, &res, step):
+            return res
+        left -= step
+        if task.done(h):
+            if task.try_recv(ch, &res):
+                return res
+            # the handler failed (its error is reported when the task is dropped)
+            return Response(500, "text/plain; charset=utf-8", "internal server error", "", 0)
+    task.cancel(h)
+    return res
+
+fn timeout(ms: int) fn(Request, fn(Request) Response) Response:
+    return fn(req: Request, inner: fn(Request) Response) _timeout(req, inner, ms)
+
+fn _unauthorized() Response:
+    return Response(401, "text/plain; charset=utf-8", "unauthorized", "WWW-Authenticate: Bearer\r\n", 0)
+
+fn _bearer(req: Request, inner: fn(Request) Response, want: str) Response:
+    if _ct_eq(_header(req.head, "authorization"), want):
+        return inner(req)
+    return _unauthorized()
+
+fn bearer_auth(token: str) fn(Request, fn(Request) Response) Response:
+    want = "Bearer " + token
+    return fn(req: Request, inner: fn(Request) Response) _bearer(req, inner, want)
+
+fn _check(req: Request, inner: fn(Request) Response, ok: fn(Request) bool) Response:
+    if ok(req):
+        return inner(req)
+    return _unauthorized()
+
+fn auth(check: fn(Request) bool) fn(Request, fn(Request) Response) Response:
+    return fn(req: Request, inner: fn(Request) Response) _check(req, inner, check)
+
+fn _compressible(ct: str) bool:
+    return ct.starts_with("text/") or ct.contains("json") or ct.contains("javascript") or ct.contains("xml") or ct.contains("svg")
+
+fn _gzip_mw(req: Request, inner: fn(Request) Response) Response:
+    res = inner(req)
+    if res.upgrade != 0 or len(res.body) < 860 or not _compressible(res.content_type):
+        return res
+    if not _header(req.head, "accept-encoding").contains("gzip") or _header(res.headers, "content-encoding") != "":
+        return res
+    z = _gzip(res.body)
+    if len(z) == 0 or len(z) >= len(res.body):
+        return res
+    res.body = z
+    res.headers += "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
+    return res
+
+fn gzip() fn(Request, fn(Request) Response) Response:
+    return _gzip_mw
+
+# ---------------------------------------------------------------- WebSockets
+
+fn next(ws: Socket, msg: mut str) bool:
+    m = _ws_recv(ws.fd, ws.gen)
+    if _ws_closed(ws.fd, ws.gen):
+        return false
+    msg = m
+    return true
+
+fn recv(ws: Socket) str:
+    return _ws_recv(ws.fd, ws.gen)
+
+fn is_binary(ws: Socket) bool:
+    return _ws_binary(ws.fd, ws.gen)
+
+fn send(ws: Socket, text: str) bool:
+    return _ws_send(ws.fd, ws.gen, text, 1)
+
+fn send_binary(ws: Socket, data: str) bool:
+    return _ws_send(ws.fd, ws.gen, data, 2)
+
+fn ping(ws: Socket, data: str) bool:
+    return _ws_send(ws.fd, ws.gen, data, 9)
+
+fn close(ws: Socket):
+    _ws_close(ws.fd, ws.gen)
+
+fn is_open(ws: Socket) bool:
+    return not _ws_closed(ws.fd, ws.gen)
+
+fn ok(ws: Socket) bool:
+    return ws.fd >= 0
+
+fn ws_connect(url: str) Socket:
+    return _ws_connect(url, "")
+
+fn ws_connect_with(url: str, headers: str) Socket:
+    return _ws_connect(url, headers)
+
+# ---------------------------------------------------------------- server-sent events
+
+# out.send(data) (the compiler maps `send` on a Stream here)
+fn sse_send(out: Stream, data: str) bool:
+    return _sse_send(out.fd, out.gen, "", data, false)
+
+fn event(out: Stream, name: str, data: str) bool:
+    return _sse_send(out.fd, out.gen, name, data, false)
+
+fn comment(out: Stream, text: str) bool:
+    return _sse_send(out.fd, out.gen, "", text, true)
+
+# send every message from ch as an event until ch is closed (true) or the client goes
+# away (false; noticed within a second even when ch is quiet). Messages that are already
+# waiting go out together in one write.
+fn forward(out: Stream, ch: chan[str]) bool:
+    return _sse_forward(out.fd, out.gen, ch)
+
+# ---------------------------------------------------------------- the HTTP client
+
+fn request(method: str, url: str) ClientRequest:
+    return ClientRequest(method.upper(), url, "", "", 30000, 5)
+
+fn get(url: str) Response:
+    return fetch(ClientRequest("GET", url, "", "", 30000, 5))
+
+fn post(url: str, body: str, content_type: str) Response:
+    return fetch(ClientRequest("POST", url, "Content-Type: " + content_type + "\r\n", body, 30000, 5))
+
+fn _origin(url: str) str:
+    skip = 7
+    if url.starts_with("https://"):
+        skip = 8
+    rest = url[skip..]
+    i = rest.find("/")
+    if i < 0:
+        return url
+    return url[..skip + i]
+
+fn _resolve(base: str, loc: str) str:
+    if loc.starts_with("http://") or loc.starts_with("https://"):
+        return loc
+    if loc.starts_with("/"):
+        return _origin(base) + loc
+    cut = base
+    q = cut.find("?")
+    if q >= 0:
+        cut = cut[..q]
+    skip = len(_origin(cut)) - 1
+    i = len(cut) - 1
+    while i > skip and cut[i] != "/":
+        i -= 1
+    if i <= skip:
+        return cut + "/" + loc
+    return cut[..i + 1] + loc
+
+fn fetch(cr: ClientRequest) Response:
+    method = cr.method
+    url = cr.url
+    body = cr.body
+    headers = cr.headers
+    hops = 0
+    while true:
+        res = _fetch(method, url, headers, body, cr.timeout_ms)
+        if res.status < 300 or res.status >= 400 or res.status == 304 or hops >= cr.redirects:
+            return res
+        loc = _header(res.headers, "location")
+        if loc == "":
+            return res
+        url = _resolve(url, loc)
+        hops += 1
+        if res.status == 303 or ((res.status == 301 or res.status == 302) and method == "POST"):
+            method = "GET"
+            body = ""
+    return Response(0, "", "", "", 0)

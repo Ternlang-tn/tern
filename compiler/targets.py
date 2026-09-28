@@ -13,7 +13,11 @@ import sys
 # region placed wherever the OS allows).
 #
 #   native      this machine (the fast runtime: heaps at the bottom of aligned stacks)
+#   macos-x86_64  Intel Macs (runs under Rosetta 2 on Apple silicon)
+#   linux       Linux arm64 (linux-x86_64 too), built and run in Docker from a Mac
+#   linux-static  a fully static Linux executable (musl), for any distribution
 #   wasm        WebAssembly + WASI (Node, browsers, wasmtime); one thread, no SQLite / web server
+#   wasm-threads  WebAssembly with shared memory: `parallel` runs on Web Workers (Node, browsers)
 #   ios         iPhone / iPad (arm64); ios-sim: the iOS Simulator on this Mac
 #   android     Android arm64 (NDK); no SQLite
 
@@ -40,7 +44,7 @@ def brew_prefix(formula):
 class Target:
     name = 'native'
     portable = False
-    features = {'sqlite', 'http', 'threads'}
+    features = {'sqlite', 'http', 'threads', 'async'}
     exe_ext = ''
 
     def modes(self):
@@ -67,8 +71,88 @@ class Target:
         return subprocess.run([binary] + args).returncode
 
 
+class MacX86(Target):
+    """Intel Macs (x86-64). On Apple silicon the programs run under Rosetta 2, which is how
+    the x86-64 code paths get tested here."""
+    name = 'macos-x86_64'
+
+    def cc(self):
+        return [os.environ.get('CC', 'clang'), '-arch', 'x86_64']
+
+    def cflags(self, kind):
+        return []                  # baseline x86-64: runs on any Intel Mac (and under Rosetta)
+
+
+class Linux(Target):
+    """Desktop / server Linux, built and run in a Docker container (this Mac has no Linux
+    toolchain): arm64 natively, x86-64 through Docker's emulation. The container sees the
+    same paths as the host (Docker Desktop shares /Users, /private, /var/folders)."""
+    name, platform, dockerfile = 'linux', 'linux/arm64', 'linux'
+    features = {'sqlite', 'http', 'threads', 'async'}
+    MOUNTS = ['/Users', '/private', '/var/folders', '/tmp']
+
+    def image(self):
+        tag = f"tern-{self.dockerfile}-{self.platform.split('/')[1]}"
+        if not shutil.which('docker'):
+            raise TargetError(f"the {self.name} target builds in Docker; install Docker Desktop")
+        have = subprocess.run(['docker', 'image', 'inspect', tag], capture_output=True)
+        if have.returncode != 0:
+            here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tests', self.dockerfile)
+            print(f"ternc: building the {tag} image (once)...", file=sys.stderr)
+            r = subprocess.run(['docker', 'build', '--platform', self.platform, '-t', tag, here],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise TargetError(f"couldn't build the Linux image (is Docker running?)\n{r.stderr[-800:]}")
+        return tag
+
+    def docker(self, extra_env=()):
+        cmd = ['docker', 'run', '--rm', '-i', '--platform', self.platform, '-w', os.getcwd()]
+        for m in self.MOUNTS:
+            if os.path.isdir(m):
+                cmd += ['-v', f'{m}:{m}']
+        for k in extra_env:
+            cmd += ['-e', k]
+        return cmd + [self.image()]
+
+    def cc(self):
+        return self.docker() + ['clang']
+
+    def cflags(self, kind):
+        return []
+
+    def libs(self, uses_sqlite, kind='exe'):
+        return ['-lm', '-lpthread'] + (['-lsqlite3'] if uses_sqlite else [])
+
+    def shared_ext(self):
+        return '.so'
+
+    def ar(self):
+        return self.docker() + ['ar']
+
+    def run(self, binary, args):
+        env = [k for k in os.environ if k.startswith('TERN_') or k == 'DBPATH']
+        return subprocess.run(self.docker(env) + [binary] + args).returncode
+
+
+class LinuxX86(Linux):
+    name, platform = 'linux-x86_64', 'linux/amd64'
+
+
+class LinuxStatic(Linux):
+    """A fully static Linux executable (musl): one file that runs on any distribution."""
+    name, platform, dockerfile = 'linux-static', 'linux/arm64', 'linux-musl'
+
+    def cflags(self, kind):
+        return ['-static', '-s'] if kind == 'exe' else []
+
+
+class LinuxStaticX86(LinuxStatic):
+    name, platform = 'linux-static-x86_64', 'linux/amd64'
+
+
 class Wasm(Target):
     name = 'wasm'
+    triple = 'wasm32-wasip1'
     portable = True
     features = set()
     exe_ext = '.wasm'
@@ -90,7 +174,7 @@ class Wasm(Target):
 
     def cc(self):
         clang, sysroot, resource, ld = self.toolchain()
-        cmd = [clang, '--target=wasm32-wasip1', f'--sysroot={sysroot}', f'-fuse-ld={ld}']
+        cmd = [clang, f'--target={self.triple}', f'--sysroot={sysroot}', f'-fuse-ld={ld}']
         if resource:
             cmd += ['-resource-dir', resource]
         return cmd
@@ -123,6 +207,30 @@ class Wasm(Target):
                   "WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{wasi_snapshot_preview1:w.wasiImport})"
                   ".then(({instance})=>{process.exitCode=w.start(instance);});")
         return subprocess.run([node, '--no-warnings', '-e', script, binary] + args).returncode
+
+
+class WasmThreads(Wasm):
+    """WebAssembly with threads (wasm32-wasip1-threads, shared memory): `parallel` really runs
+    in parallel. Runs under Node or in a browser Worker through the host ternc generates
+    (compiler/jsgen.py), which starts threads on a pool of Web Workers."""
+    name = 'wasm-threads'
+    triple = 'wasm32-wasip1-threads'
+
+    def cflags(self, kind):
+        from .jsgen import SHARED_INITIAL_PAGES, SHARED_MAX_PAGES
+        mem = (f'-Wl,--import-memory,--export-memory,--shared-memory,'
+               f'--initial-memory={SHARED_INITIAL_PAGES * 65536},--max-memory={SHARED_MAX_PAGES * 65536}')
+        return ['-pthread', mem] + super().cflags(kind)
+
+    def libs(self, uses_sqlite, kind='exe'):
+        return super().libs(uses_sqlite, kind) + ['-lpthread']
+
+    def run(self, binary, args):
+        node = shutil.which('node')
+        if not node:
+            raise TargetError("running threaded wasm needs Node.js 18+")
+        from .jsgen import write_runner
+        return subprocess.run([node, '--no-warnings', write_runner(binary)] + args).returncode
 
 
 class Ios(Target):
@@ -178,8 +286,10 @@ class IosSim(Ios):
 class Android(Target):
     name = 'android'
     portable = True
-    features = {'http', 'threads'}
+    features = {'http', 'threads', 'async'}
     api = 24
+    triple = 'aarch64-linux-android'
+
 
     def ndk(self):
         ndk = os.environ.get('ANDROID_NDK_HOME') or os.environ.get('ANDROID_NDK_ROOT')
@@ -194,7 +304,7 @@ class Android(Target):
     def cc(self):
         host = 'darwin-x86_64' if sys.platform == 'darwin' else 'linux-x86_64'
         clang = os.path.join(self.ndk(), 'toolchains', 'llvm', 'prebuilt', host, 'bin', 'clang')
-        return [clang, f'--target=aarch64-linux-android{self.api}']
+        return [clang, f'--target={self.triple}{self.api}']
 
     def cflags(self, kind):
         return []
@@ -240,8 +350,16 @@ class Android(Target):
         return rc
 
 
-TARGETS = {'native': Target, 'wasm': Wasm, 'ios': Ios, 'ios-sim': IosSim,
-           'android': Android, 'android-arm64': Android}
+class AndroidX86(Android):
+    """x86-64 Android: emulators on Intel machines, Chromebooks."""
+    name = 'android-x86_64'
+    triple = 'x86_64-linux-android'
+
+
+TARGETS = {'native': Target, 'macos-x86_64': MacX86, 'linux': Linux, 'linux-arm64': Linux,
+           'linux-x86_64': LinuxX86, 'linux-static': LinuxStatic, 'linux-static-x86_64': LinuxStaticX86,
+           'wasm': Wasm, 'wasm-threads': WasmThreads, 'ios': Ios, 'ios-sim': IosSim,
+           'android': Android, 'android-arm64': Android, 'android-x86_64': AndroidX86}
 
 
 def get(name):

@@ -1,2 +1,47 @@
-# time: clocks and sleeping.
-#   time.now() float (seconds since 1970)    time.now_ms() int    time.sleep(ms)
+# time: clocks, sleeping, formatting and parsing, calendar fields, durations.
+# A time is a float: seconds since 1970-01-01 00:00 UTC (the Unix epoch), like time.now().
+#
+#   time.now() float                  wall clock        time.now_ms() int
+#   time.mono_ns() int  time.mono_ms() int     a monotonic clock for measuring intervals
+#                                     (never jumps when the wall clock is set)
+#   time.sleep(ms)                    (in a task, only the task waits)
+#
+#   time.rfc3339(t) str               "2026-09-28T06:45:12Z" ("...12.345Z" when t has milliseconds)
+#   time.rfc3339_local(t) str         "2026-09-28T08:45:12+02:00" (the system's time zone)
+#   time.parse_rfc3339(s) float       accepts Z or +hh:mm offsets and any fraction of a second
+#   time.format(t, layout) str        strftime layouts in UTC: "%Y-%m-%d %H:%M:%S", plus %L
+#   time.format_local(t, layout) str  (milliseconds) and %f (microseconds)
+#   time.parse(s, layout) float       strptime layouts, read as UTC   time.parse_local(s, layout) float
+#   time.error() str                  why the last parse failed ("" after a success; a failed
+#                                     parse returns 0.0)
+#
+#   time.utc(t) Date   time.local(t) Date    calendar fields (see struct Date)
+#   time.date(year, month, day, hour, minute, second) float     a UTC time from fields
+#                                     (months and days out of range carry over, like timegm)
+#   time.offset(t) int                the local zone's offset from UTC at t, in seconds
+#
+#   time.duration(seconds float) str  "1h2m3.5s", "250ms", "12us" (Go's style)
+#   time.parse_duration(s) float      "1h30m", "2.5s", "300ms", "-1m" -> seconds
+#
+#   start = time.mono_ns()
+#   work()
+#   print("took", time.duration(float(time.mono_ns() - start) / 1e9))
+#   d = time.utc(time.parse_rfc3339("2026-02-28T23:30:00-05:00"))    # d.day == 1, d.month == 3
+
+struct Date:
+    year: int
+    month: int                  # 1..12
+    day: int                    # 1..31
+    hour: int
+    minute: int
+    second: int
+    nano: int                   # nanoseconds within the second
+    weekday: int                # 0 = Sunday .. 6 = Saturday
+    yday: int                   # 1..366
+    offset: int                 # seconds east of UTC (0 for utc())
+
+fn utc(t: float) Date:
+    return _fields(t, false)
+
+fn local(t: float) Date:
+    return _fields(t, true)

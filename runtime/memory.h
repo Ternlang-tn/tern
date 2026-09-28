@@ -91,7 +91,17 @@ static inline uint32_t tern_enc(const void *p) { return (uint32_t)((uint64_t)((c
 // above tern_base (32-bit offsets always fit), and fresh pages are zero, like fresh
 // mmap pages. malloc grows memory too; a chunk simply starts wherever memory ends.
 static char *tern_wcur, *tern_wend;
+static int tern_wlock;                   // wasm threads share the linear memory
+static inline void tern_lock(int *l);
+static inline void tern_unlock(int *l);
+static void *tern_grow_locked(size_t bytes);
 static void *tern_grow(size_t bytes) {
+    tern_lock(&tern_wlock);
+    void *p = tern_grow_locked(bytes);
+    tern_unlock(&tern_wlock);
+    return p;
+}
+static void *tern_grow_locked(size_t bytes) {
     bytes = (bytes + 15) & ~(size_t)15;
     if ((size_t)(tern_wend - tern_wcur) < bytes) {
         size_t pages = (bytes + 65535) >> 16;
@@ -109,15 +119,17 @@ static void *tern_grow(size_t bytes) {
 static void *tern_region_take(size_t bytes) { return tern_grow(bytes); }
 // grow the block ending at `end` in place, if nothing was allocated after it
 static bool tern_region_extend(char *end, size_t extra) {
-    if (end != tern_wcur) return false;
-    if ((size_t)(tern_wend - tern_wcur) < extra) {
-        if ((char *)(__builtin_wasm_memory_size(0) << 16) != tern_wend) return false;   // malloc grew memory since
+    tern_lock(&tern_wlock);
+    bool ok = end == tern_wcur;
+    if (ok && (size_t)(tern_wend - tern_wcur) < extra) {
         size_t pages = (extra - (size_t)(tern_wend - tern_wcur) + 65535) >> 16;
-        if (__builtin_wasm_memory_grow(0, pages) == (size_t)-1) return false;
-        tern_wend += pages << 16;
+        ok = (char *)(__builtin_wasm_memory_size(0) << 16) == tern_wend &&       // nothing grew memory since
+             __builtin_wasm_memory_grow(0, pages) != (size_t)-1;
+        if (ok) tern_wend += pages << 16;
     }
-    tern_wcur += extra;
-    return true;
+    if (ok) tern_wcur += extra;
+    tern_unlock(&tern_wlock);
+    return ok;
 }
 static char *tern_slab_take(void) { return (char *)tern_grow(TERN_SLAB); }
 static void tern_region_init(void) {
@@ -171,17 +183,26 @@ static void tern_region_init(void) {
 }
 #endif
 
-// Big blocks (> 512 bytes) come from power-of-two buckets shared by all threads.
-// Freed big blocks give their pages back to the OS and are reused by later requests.
-#define TERN_BUCKETS 36
+// Big blocks (> 512 bytes) come from buckets shared by all threads, four sizes per
+// power of two (1, 1.25, 1.5, and 1.75 times it), so at most a fifth of a block is
+// slack rather than up to half. Freed big blocks give their pages back to the OS and
+// are reused by later requests.
+#define TERN_BUCKETS (36 * 4)
 static void *tern_big_free[TERN_BUCKETS];
 static int tern_big_lock;
 static inline void tern_lock(int *l);
 static inline void tern_unlock(int *l);
 
+static inline size_t tern_bucket_size(uint32_t b) { return (size_t)(4 + (b & 3)) << ((b >> 2) - 2); }
+// the smallest bucket holding `bytes`
+static inline uint32_t tern_bucket_for(size_t bytes) {
+    if (bytes <= 1024) return 40;
+    uint32_t e = 63 - (uint32_t)__builtin_clzll(bytes - 1);     // 2^e < bytes <= 2^(e+1)
+    return e * 4 + (uint32_t)(((bytes - 1) >> (e - 2)) & 3) + 1;
+}
+
 static void *tern_big_alloc(size_t bytes, uint32_t *bucket, bool *fresh) {
-    uint32_t b = 10;
-    while (((size_t)1 << b) < bytes) b++;
+    uint32_t b = tern_bucket_for(bytes);
     if (b >= TERN_BUCKETS) tern_oom();
     *bucket = b;
     tern_lock(&tern_big_lock);
@@ -189,13 +210,23 @@ static void *tern_big_alloc(size_t bytes, uint32_t *bucket, bool *fresh) {
     if (p) tern_big_free[b] = *(void **)p;
     tern_unlock(&tern_big_lock);
     *fresh = p == NULL;              // never-used region memory is already zero
-    return p ? p : tern_region_take((size_t)1 << b);
+    return p ? p : tern_region_take(tern_bucket_size(b));
 }
 
 static void tern_big_release(void *p, uint32_t b) {
-    size_t sz = (size_t)1 << b;
-#ifdef MADV_FREE
-    if (sz >= 65536) madvise((char *)p + 16384, sz - 16384, MADV_FREE);
+    size_t sz = tern_bucket_size(b);
+#if defined(MADV_FREE) && !defined(__wasm__)
+    if (sz >= 65536) {               // whole pages past the first 16KB (blocks aren't page-aligned)
+        uintptr_t lo = ((uintptr_t)p + 16384 + 16383) & ~(uintptr_t)16383, hi = ((uintptr_t)p + sz) & ~(uintptr_t)16383;
+        // MADV_FREE lets the OS take the pages back only under memory pressure; until
+        // then (always, on macOS) they count as resident. So an array that grew by
+        // doubling would keep every size it outgrew. From 1MB up, map fresh zero pages
+        // over them instead: they're gone at once (about 40us per MB; such frees are rare).
+        if (hi > lo && sz >= ((size_t)1 << 20))
+            mmap((void *)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_NORESERVE, -1, 0);
+        else if (hi > lo)
+            madvise((void *)lo, hi - lo, MADV_FREE);
+    }
 #endif
     tern_lock(&tern_big_lock);
     *(void **)p = tern_big_free[b];

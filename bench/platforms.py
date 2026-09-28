@@ -8,6 +8,8 @@ wasm:  the five benchmarks from bench/tern and bench/rust, compiled to wasm32-wa
        run with wasmtime (time includes wasmtime's startup and compilation of the module).
 ffi:   calling C from each language (tern_call.tn / rust_call), and calling each language
        from C (host.c linked against a Tern or a Rust static library).
+closures: map / filter / sort_by and a hot closure-call loop (closures/closures.tn vs
+       idiomatic Rust iterators and sort_by_key).
 Needs: wasmtime, the wasm toolchain (see `ternc --target wasm`), cargo with the
 wasm32-wasip1 target (`rustup target add wasm32-wasip1`)."""
 import os
@@ -31,10 +33,11 @@ def sh(cmd, cwd=None):
     return r.stdout
 
 
-def measure(cmd):
-    subprocess.run(cmd, capture_output=True)    # warm-up: wasmtime compiles and caches the module
+def measure(cmd, runs=None, warm=True):
+    if warm:
+        subprocess.run(cmd, capture_output=True)    # warm-up: wasmtime compiles and caches the module
     times, peak, out = [], 0, ''
-    for _ in range(RUNS):
+    for _ in range(runs or RUNS):
         t0 = time.perf_counter()
         r = subprocess.run(['/usr/bin/time', '-l'] + cmd, capture_output=True, text=True)
         times.append(time.perf_counter() - t0)
@@ -69,18 +72,65 @@ def norm(out):
     return ' '.join(words)
 
 
+def wasm_cargo(target):
+    """cargo build for a wasm target, with the wasm C toolchain for mimalloc (a C library)"""
+    sys.path.insert(0, os.path.join(HERE, '..'))
+    from compiler.targets import Wasm
+    clang, sysroot, resource, _ = Wasm().toolchain()
+    t = target.replace('-', '_')
+    flags = f'--sysroot={sysroot}' + (f' -resource-dir {resource}' if resource else '')
+    env = dict(os.environ, **{f'CC_{t}': clang, f'AR_{t}': os.path.join(os.path.dirname(clang), 'llvm-ar'),
+                              f'CFLAGS_{t}': flags})
+    r = subprocess.run(['cargo', 'build', '--release', '--offline', '-q', '--target', target],
+                       cwd=os.path.join(HERE, 'rust_wasm'), env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"cargo build --target {target} failed:\n{r.stderr}")
+
+
 def wasm():
     print("building wasm...", file=sys.stderr, flush=True)
-    sh(['cargo', 'build', '--release', '--offline', '-q', '--target', 'wasm32-wasip1'], cwd=os.path.join(HERE, 'rust_wasm'))
+    wasm_cargo('wasm32-wasip1')
     rows = []
-    for b in WASM_BENCHES:
+    for b, rb in [(b, b) for b in WASM_BENCHES] + [('trees', 'trees_mimalloc')]:
         tw = os.path.join(OUT, f'tern_{b}.wasm')
         sh([sys.executable, TERNC, 'build', os.path.join(HERE, 'tern', b + '.tn'), '--target', 'wasm', '-o', tw])
-        rw = os.path.join(HERE, 'rust_wasm', 'target', 'wasm32-wasip1', 'release', b + '.wasm')
+        rw = os.path.join(HERE, 'rust_wasm', 'target', 'wasm32-wasip1', 'release', rb + '.wasm')
         t = measure(['wasmtime', 'run', tw])
         r = measure(['wasmtime', 'run', rw])
-        rows.append((b, (t[0], t[1], os.path.getsize(tw), t[2]), (r[0], r[1], os.path.getsize(rw), r[2])))
+        label = b + (' (Rust + mimalloc)' if rb != b else ' (Rust default allocator)' if b == 'trees' else '')
+        rows.append((label, (t[0], t[1], os.path.getsize(tw), t[2]), (r[0], r[1], os.path.getsize(rw), r[2])))
     table("WebAssembly (wasm32-wasip1, wasmtime)", rows)
+
+
+def wasm_threads():
+    """Threaded wasm under Node, both through Tern's JS host (compiler/jsgen.py), which runs
+    any WASI-threads module: Tern's parallel blocks vs Rust's rayon (RAYON_NUM_THREADS = cores)."""
+    print("building threaded wasm...", file=sys.stderr, flush=True)
+    sys.path.insert(0, os.path.join(HERE, '..'))
+    from compiler.jsgen import write_runner
+    wasm_cargo('wasm32-wasip1-threads')
+    cores = str(os.cpu_count())
+    os.environ['RAYON_NUM_THREADS'] = os.environ['TERN_THREADS'] = cores
+    rows = []
+    # binary-trees twice for Rust: with mimalloc (per-thread heaps, the fair comparison) and
+    # with the default allocator (wasi-libc's dlmalloc behind one global lock: ~300x slower)
+    for b, rb, label in (('fib', 'fib', 'fib'), ('tasks', 'tasks', 'tasks'),
+                         ('trees', 'trees_mimalloc', 'trees (Rust + mimalloc)'),
+                         ('trees', 'trees', 'trees (Rust default allocator: one lock)')):
+        tw = os.path.join(OUT, f'tern_threads_{b}.wasm')
+        if not os.path.exists(tw):
+            sh([sys.executable, TERNC, 'build', os.path.join(HERE, 'tern', b + '.tn'), '--target', 'wasm-threads', '-o', tw])
+        rw = os.path.join(OUT, f'rust_threads_{rb}.wasm')
+        with open(os.path.join(HERE, 'rust_wasm', 'target', 'wasm32-wasip1-threads', 'release', rb + '.wasm'), 'rb') as src, \
+                open(rw, 'wb') as dst:
+            dst.write(src.read())
+        # these runs are short and noisy (Node starts 14 workers each time): take more of them.
+        # The default-allocator trees takes minutes a run: RUNS runs, no warm-up
+        slow = rb == 'trees'
+        t = measure(['node', '--no-warnings', write_runner(tw)], runs=max(RUNS, 9))
+        r = measure(['node', '--no-warnings', write_runner(rw)], runs=RUNS if slow else max(RUNS, 9), warm=not slow)
+        rows.append((label, (t[0], t[1], os.path.getsize(tw), t[2]), (r[0], r[1], os.path.getsize(rw), r[2])))
+    table(f"Threaded WebAssembly (wasm32-wasip1-threads, Node, {cores} threads)", rows)
 
 
 def ffi():
@@ -103,9 +153,24 @@ def ffi():
     table("The C boundary (native)", rows)
 
 
+def closures():
+    print("building closures...", file=sys.stderr, flush=True)
+    d = os.path.join(HERE, 'closures')
+    sh(['cargo', 'build', '--release', '--offline', '-q'], cwd=os.path.join(d, 'rust'))
+    tb = os.path.join(OUT, 'tern_closures')
+    sh([sys.executable, TERNC, 'build', os.path.join(d, 'closures.tn'), '-o', tb])
+    t, r = measure([tb]), measure([os.path.join(d, 'rust', 'target', 'release', 'closures')])
+    table("Closures: map / filter / sort_by over 2M structs + 50M closure calls (native)",
+          [("closures", (t[0], t[1], 0, t[2]), (r[0], r[1], 0, r[2]))])
+
+
 if __name__ == '__main__':
-    what = sys.argv[1:] or ['wasm', 'ffi']
+    what = sys.argv[1:] or ['wasm', 'wasm_threads', 'ffi', 'closures']
     if 'wasm' in what:
         wasm()
+    if 'wasm_threads' in what:
+        wasm_threads()
     if 'ffi' in what:
         ffi()
+    if 'closures' in what:
+        closures()

@@ -1,0 +1,43 @@
+import task
+
+fn send_later(ch: chan[str], ms: int, v: str):
+    task.sleep(ms)
+    ch.send(v)
+
+fn main():
+    fast: chan[str] = task.channel(0)
+    slow: chan[str] = task.channel(0)
+    quit: chan[str] = task.channel(0)
+    task.spawn(fn() send_later(slow, 60, "slow"))
+    task.spawn(fn() send_later(fast, 10, "fast"))
+    msg = ""
+    got = task.select([fast, slow, quit], &msg, -1)
+    print(got, msg)
+    got = task.select([fast, slow, quit], &msg, -1)
+    print(got, msg)
+    # nothing ready: time out
+    print(task.select([fast, slow, quit], &msg, 20), msg)
+    # a value already waiting is taken at once
+    fast.send("ready")
+    print(task.select([quit, fast], &msg, 0), msg)
+    # a closed channel is skipped; all closed: -2
+    quit.close()
+    task.spawn(fn() send_later(slow, 5, "after close"))
+    print(task.select([quit, slow], &msg, 1000), msg)
+    fast.close()
+    slow.close()
+    print(task.select([quit, fast, slow], &msg, 1000))
+    # many producers, one select loop
+    a: chan[int] = task.channel(4)
+    b: chan[int] = task.channel(4)
+    fn pump(ch: chan[int], n: int):
+        for i in 0..n:
+            ch.send(1)
+        ch.close()
+    task.spawn(fn() pump(a, 1000))
+    task.spawn(fn() pump(b, 2000))
+    n = 0
+    x = 0
+    while task.select([a, b], &x, -1) >= 0:
+        n += x
+    print(n)

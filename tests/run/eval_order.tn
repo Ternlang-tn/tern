@@ -1,0 +1,39 @@
+# Evaluation order: calls run in order, compound assignments evaluate their target once,
+# and library calls with side effects (files, random, the database) run in order too.
+import fs
+import db
+
+struct Cell:
+    hits: [int]
+
+fn pick(i: int, calls: mut int) int:
+    calls += 1
+    return i
+
+fn key(s: str) str:
+    return s.upper()
+
+fn main():
+    p = "/tmp/tern_eval_order.txt"
+    print(fs.write(p, "hi"), fs.read(p), fs.remove(p), fs.exists(p))
+
+    xs = [0, 0, 0]
+    c = 0
+    xs[pick(1, &c)] += 5
+    xs[pick(2, &c)] -= 1
+    print(xs, c)
+    m = {"A": 1}
+    m[key("a")] += 10
+    print(m)
+    grid = [Cell([0, 0]), Cell([0, 0])]
+    grid[pick(1, &c)].hits[pick(0, &c)] += 7
+    print(grid, c)
+    b = [false, false]
+    b[pick(1, &c)] = not b[pick(1, &c)]         # written out twice: two calls, as written
+    print(b, c)
+
+    print("99999999999999999999".to_int(-1), "-9223372036854775808".to_int(0), "9223372036854775807".to_int(0))
+
+    d = db.open(":memory:")
+    d.exec("CREATE TABLE a (x INTEGER); CREATE TABLE b (y INTEGER); INSERT INTO b VALUES (7);", [])
+    print(d.query("SELECT y FROM b", []), d.query("SELECT count(*) AS n FROM a", []))

@@ -1,0 +1,49 @@
+# Hints for habits from other languages (compiler/diag/hints.tn). Each case in
+# hint_cases.tn is a small program with one mistake people and LLMs new to Tern commonly
+# make; `tern check --json` must reject it, and its hint (or, where the checker's own
+# message already says it, the message) must contain the expected text.
+import fs
+import json
+from common import Ctx, Res, par, res, tern
+from hint_cases import HintCase, hint_cases
+
+struct JErr:
+    file: str
+    line: int
+    message: str
+    hint: str
+    source: str
+
+struct JOut:
+    ok: bool
+    errors: [JErr]
+
+fn hint_case(c: Ctx, n: int, hc: HintCase) Res:
+    path = f"{c.tmp}/h{n}.tn"
+    fs.write(path, hc.src)
+    r = tern(c, c.tmp, ["check", "--json", path])
+    got = JOut(true, [])
+    if not json.decode(r.out, &got):
+        return res(false, "not JSON: " + r.out + r.err, "")
+    found = false
+    for e in got.errors:
+        if hc.want == "" or (e.hint + " | " + e.message).contains(hc.want):
+            found = true
+    ok = not got.ok and found
+    return res(ok, json.encode(got.errors), "")
+
+fn hints_suite(c: Ctx) int:
+    cases = hint_cases()
+    fn one(i: int) Res:
+        return hint_case(c, i, cases[i])
+    results = par(len(cases), one)
+    failed = 0
+    for i, r in results:
+        if not r.ok:
+            failed += 1
+            ls = cases[i].src.trim().split("\n")
+            print(f"FAIL {json.encode(ls[len(ls) - 1].trim())}: want hint with {json.encode(cases[i].want)}\n     got {r.why}")
+    print(f"{len(cases) - failed}/{len(cases)} hint cases pass")
+    if failed > 0:
+        return 1
+    return 0

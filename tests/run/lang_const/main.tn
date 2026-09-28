@@ -1,0 +1,48 @@
+# top-level constants: computed when compiling, usable anywhere a value is
+import config
+from config import HOST
+
+const MAX_USERS = 100
+const NAME = "tern"
+const BANNER = NAME + " v" + "2"
+const RATE: float = 0.25 * 3.0
+const DEBUG = false
+const MASK = (1 << 12) - 1
+const LIMIT = MAX_USERS * 2 if not DEBUG else 1
+const NEG = -9223372036854775807 - 1
+const WRAP = NEG - 1
+const HALF = -7 / 2
+const REM = -7 % 3
+const BIG_HASH = 0xcbf2_9ce4_8422_2325 >>> 60
+const PORTS = config.PORT + 1
+const HAS_T = "t" in NAME and NAME < "zebra"
+const REPEAT = "ab" * 3
+
+fn kind(n: int) str:
+    match n:
+        MAX_USERS:
+            return "full"
+        config.PORT:
+            return "port"
+        _:
+            return "ok"
+
+fn greet(who: str) str:
+    match who:
+        NAME:
+            return "that's me"
+        _:
+            return "hi " + who
+
+fn main():
+    print(MAX_USERS, NAME, BANNER, RATE, DEBUG, MASK, LIMIT)
+    print(NEG, WRAP, HALF, REM, BIG_HASH, PORTS, HAS_T, REPEAT)
+    print(config.PORT, HOST, config.TIMEOUT_MS, kind(100), kind(8080), kind(3))
+    print(greet("tern"), greet("ada"))
+    xs = [0] * MAX_USERS
+    total = 0
+    parallel for i in 0..len(xs):
+        xs[i] = i % MAX_USERS
+    for x in xs:
+        total += x
+    print(total, f"{NAME}:{MAX_USERS}", [MASK, LIMIT].map(fn(v) v + MAX_USERS))

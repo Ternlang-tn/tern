@@ -1,0 +1,79 @@
+{
+  "name": "tern-lang",
+  "displayName": "Tern",
+  "description": "Syntax highlighting, editing rules, and language server support for the Tern language",
+  "version": "0.1.0",
+  "publisher": "tern-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:tern",
+    "onCommand:tern.restartServer"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tern",
+        "aliases": [
+          "Tern",
+          "tern"
+        ],
+        "extensions": [
+          ".tn"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tern",
+        "scopeName": "source.tern",
+        "path": "./syntaxes/tern.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Tern",
+      "properties": {
+        "tern.path": {
+          "type": "string",
+          "default": "tern",
+          "description": "Path to the `tern` command used to start the language server."
+        },
+        "tern.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the Tern language server (`tern lsp`) for diagnostics and other features."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[tern]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.formatOnSave": false,
+        "editor.defaultFormatter": "tern-lang.tern-lang"
+      }
+    },
+    "commands": [
+      {
+        "command": "tern.restartServer",
+        "title": "Tern: Restart Language Server"
+      }
+    ]
+  },
+  "scripts": {
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0"
+  }
+}

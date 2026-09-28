@@ -52,8 +52,12 @@ class UniquenessMixin:
             elif k == 'bin':
                 walk(e.l)
                 walk(e.r)
-            elif k in ('neg', 'not'):
+            elif k in ('neg', 'not', 'bnot'):
                 walk(e.e)
+            elif k == 'ifexpr':
+                walk(e.cond)
+                walk(e.then)
+                walk(e.els)
             elif k == 'array':
                 for x in e.items:
                     walk(x)
@@ -270,8 +274,12 @@ class UniquenessMixin:
             elif k == 'bin':
                 walk(e.l)
                 walk(e.r)
-            elif k in ('neg', 'not'):
+            elif k in ('neg', 'not', 'bnot'):
                 walk(e.e)
+            elif k == 'ifexpr':
+                walk(e.cond)
+                walk(e.then)
+                walk(e.els)
             elif k == 'array':
                 for x in e.items:
                     walk(x)

@@ -1,5 +1,8 @@
-# The Rust benchmarks built for WebAssembly (wasm32-wasip1): same sources as ../rust,
-# without mimalloc (a C library). rayon runs on the calling thread when wasm has no threads.
+# The Rust benchmarks built for WebAssembly (wasm32-wasip1): same sources as ../rust.
+# rayon runs on the calling thread when wasm has no threads. mimalloc (a C library) is
+# compiled with the wasm C toolchain (platforms.py sets CC_wasm32_wasip1*): with threads,
+# wasi-libc's default malloc (dlmalloc) is one global lock, and binary-trees on 14 threads
+# spends nearly all its time waiting for it.
 [package]
 name = "bench_wasm"
 version = "0.1.0"
@@ -7,6 +10,7 @@ edition = "2021"
 
 [dependencies]
 rayon = "1.10"
+mimalloc = { version = "0.1", default-features = false }
 
 [[bin]]
 name = "fib"
@@ -23,6 +27,9 @@ path = "../rust/src/bin/tasks.rs"
 [[bin]]
 name = "trees"
 path = "../rust/src/bin/trees.rs"
+[[bin]]
+name = "trees_mimalloc"
+path = "../rust/src/bin/trees_mimalloc.rs"
 
 [profile.release]
 opt-level = 3

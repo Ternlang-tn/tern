@@ -1,0 +1,16 @@
+# a file comment
+import fmt   # aligned comment
+import os    # stays aligned
+
+fn f(x: int) int:     # returns x
+    # before the body
+    y = x   # short
+    y += 1                       # long gap kept
+    return y
+    # trailing comment in the block
+
+# a comment at the top level
+fn main():
+    call(1,
+         2)   # continuation lines keep their offset
+    print(f(1))

@@ -3,6 +3,7 @@ import copy
 
 from .errors import CompileError
 from .lexer import lex
+from .types import HANDLES
 
 # ============================================================== parser
 
@@ -18,7 +19,9 @@ MODES = {'mut': 'inout', 'take': 'sink'}
 
 
 class Parser:
-    BINOPS = [('or',), ('and',), ('==', '!=', '<', '<=', '>', '>=', 'in'), ('+', '-'), ('*', '/', '%')]
+    BINOPS = [('or',), ('and',), ('==', '!=', '<', '<=', '>', '>=', 'in'), ('|',), ('^',), ('&',), ('<<', '>>', '>>>'),
+              ('+', '-'), ('*', '/', '%')]
+    COMPOUND = ('+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '>>>=')
 
     def __init__(self, toks, known_structs=()):
         self.t, self.i = toks, 0
@@ -58,6 +61,7 @@ class Parser:
     def program(self):
         structs, fns = {}, {}
         self.imports = []          # (line, module, alias or None, [names] or None)
+        self.consts = {}           # const NAME = value (folded by the module loader)
         while not self.at_kind('eof'):
             if self.at_kind('newline'):
                 self.i += 1
@@ -77,12 +81,19 @@ class Parser:
                 self.eat(kind='newline')
             elif self.at('struct'):
                 st = self.struct()
+                if st.name in structs:
+                    raise CompileError(st.line, f"`{st.name}` is defined twice")
                 structs[st.name] = st
             elif self.at('enum'):
                 en = self.enum()
                 if en.name in structs:
                     raise CompileError(en.line, f"`{en.name}` is defined twice")
                 structs[en.name] = en
+            elif self.at('const'):             # const MAX_USERS = 100
+                c = self.const()
+                if c.name in structs or c.name in fns or c.name in self.consts:
+                    raise CompileError(c.line, f"`{c.name}` is defined twice")
+                self.consts[c.name] = c
             elif self.at('fn'):
                 self.add_fn(fns, self.fn())
             elif self.at('export'):            # export fn f(...): callable from C (and JS, on wasm)
@@ -93,11 +104,30 @@ class Parser:
                 f.export = True
                 self.add_fn(fns, f)
             elif self.at('extern'):
-                for f in self.extern():
-                    self.add_fn(fns, f)
+                for item in self.extern():
+                    if item.kind == 'struct':
+                        if item.name in structs:
+                            raise CompileError(item.line, f"`{item.name}` is defined twice")
+                        structs[item.name] = item
+                    else:
+                        self.add_fn(fns, item)
             else:
-                raise CompileError(self.peek().line, "expected `fn`, `struct`, `enum`, or `extern` at the top level")
+                raise CompileError(self.peek().line, "expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level")
+        for name in self.consts:
+            if name in structs or name in fns:
+                raise CompileError(self.consts[name].line, f"`{name}` is defined twice")
         return structs, fns
+
+    def const(self):
+        line = self.eat('const').line
+        name = self.eat(kind='name').val
+        annot = None
+        if self.accept(':'):
+            annot = self.type()
+        self.eat('=')
+        e = self.expr()
+        self.eat(kind='newline')
+        return N('const', line, name=name, annot=annot, expr=e)
 
     def add_fn(self, fns, f):
         if f.name in fns:
@@ -126,10 +156,15 @@ class Parser:
                 if self.at_kind('newline'):
                     self.i += 1
                 continue
+            if self.at('struct'):                 # struct Rect = "SDL_Rect":  a C struct, by fields
+                fns.append(self.extern_struct(ext))
+                continue
             if not self.at('fn'):
-                raise CompileError(self.peek().line, "an `extern` block holds `fn` signatures (no bodies)")
+                raise CompileError(self.peek().line, "an `extern` block holds `fn` signatures (no bodies) and `struct`s")
             fline, name, params = self.fn_head()
-            ret = 'void'
+            ret, owned = 'void', False
+            if self.accept('take'):          # fn strdup(s: str) take str: Tern frees the C string
+                owned = True
             if not self.at_kind('newline') and not self.at('='):
                 ret = self.type()
             cname = name
@@ -138,10 +173,40 @@ class Parser:
                     raise CompileError(self.peek().line, 'after `=`, write the C function name in quotes: `= "c_name"`')
                 cname = self.eat().val
             self.eat(kind='newline')
-            fns.append(N('fn', fline, name=name, params=params, ret=ret, body=None, extern=ext, cname=cname))
+            fns.append(N('fn', fline, name=name, params=params, ret=ret, body=None, extern=ext, cname=cname,
+                         ret_owned=owned))
         self.eat(kind='dedent')
         ext.fns = fns
         return fns
+
+    def extern_struct(self, ext):
+        """struct Rect = "SDL_Rect":  then fields. A Tern struct that crosses to C as the C struct
+        (the name in quotes, default: the same name); fields convert one by one, so with a header
+        a Tern `int` field fills a C `int`, `float` a C `float`, and so on."""
+        line = self.eat('struct').line
+        name = self.eat(kind='name').val
+        cname = name
+        if self.accept('='):
+            if not self.at_kind('str'):
+                raise CompileError(self.peek().line, 'after `=`, write the C struct type in quotes: `= "SDL_Rect"`')
+            cname = self.eat().val
+        self.eat(':')
+        self.eat(kind='newline')
+        self.eat(kind='indent')
+        fields = []
+        while not self.at_kind('dedent'):
+            if self.at_kind('newline'):
+                self.i += 1
+                continue
+            names = [self.eat(kind='name').val]
+            while self.accept(','):
+                names.append(self.eat(kind='name').val)
+            self.eat(':')
+            t = self.type()
+            fields.extend((nm, t) for nm in names)
+            self.eat(kind='newline')
+        self.eat(kind='dedent')
+        return N('struct', line, name=name, fields=fields, cstruct=cname, extern=ext)
 
     def type(self):
         if self.at('fn'):                      # fn(int, mut Point) bool   /   fn(str)
@@ -174,6 +239,11 @@ class Parser:
         name = self.eat(kind='name').val
         if self.accept('.'):                   # http.Request
             name += '.' + self.eat(kind='name').val
+        elif name in HANDLES and self.at('['):  # chan[int], task[str], shared[App]
+            self.eat('[')
+            inner = self.type()
+            self.eat(']')
+            return name + '[' + inner + ']'
         return name
 
     def struct(self):
@@ -330,6 +400,8 @@ class Parser:
         if self.at('do'):
             self.i += 1
             return N('do', tk.line, body=self.block())
+        if self.at('const'):
+            raise CompileError(tk.line, "`const` goes at the top level of a file; inside a function, write `x = 5`")
         nxt = self.peek(1)
         if self.at('fn') and nxt.kind == 'name':             # a nested function: a closure
             return N('fndecl', tk.line, fn=self.fn())
@@ -370,10 +442,10 @@ class Parser:
         if self.accept('='):
             self.check_target(e, tk.line)
             return N('assign', tk.line, target=e, expr=self.expr())
-        for op in ('+=', '-=', '*=', '/=', '%='):
+        for op in self.COMPOUND:
             if self.accept(op):
                 self.check_target(e, tk.line)
-                rhs = N('bin', tk.line, op=op[0], l=copy.deepcopy(e), r=self.expr())
+                rhs = N('bin', tk.line, op=op[:-1], l=copy.deepcopy(e), r=self.expr())
                 return N('assign', tk.line, target=e, expr=rhs)
         return N('exprstmt', tk.line, expr=e)
 
@@ -392,13 +464,35 @@ class Parser:
             els = self.block()
         return N('if', line, cond=cond, then=then, els=els)
 
-    def expr(self, lvl=0):
+    def expr(self):
+        """An expression: binary operators, then an optional `if cond else other` (Python's order)."""
+        e = self.binary(0)
+        if self.at('if'):
+            self.eat('if')
+            cond = self.binary(0)
+            if not self.at('else'):
+                raise CompileError(self.peek().line, f"`a if cond` needs `else b`: write `a if cond else b`")
+            self.eat('else')
+            return N('ifexpr', e.line, cond=cond, then=e, els=self.expr())
+        return e
+
+    def expr_list(self):
+        """`a, b` after `return` or `=`: a tuple without parentheses."""
+        e = self.expr()
+        if not self.at(','):
+            return e
+        items = [e]
+        while self.accept(','):
+            items.append(self.expr())
+        return N('tuple', e.line, items=items)
+
+    def binary(self, lvl):
         if lvl == len(self.BINOPS):
             return self.unary()
-        left = self.expr(lvl + 1)
+        left = self.binary(lvl + 1)
         while self.peek().kind in ('sym', 'kw') and self.peek().val in self.BINOPS[lvl]:
             op = self.eat().val
-            right = self.expr(lvl + 1)
+            right = self.binary(lvl + 1)
             if op == '*' and left.kind == 'array' and len(left.items) == 1:
                 left = N('fill', left.line, v=left.items[0], n=right)     # [value] * count
             else:
@@ -411,6 +505,8 @@ class Parser:
             return N('neg', tk.line, e=self.unary())
         if self.accept('not'):
             return N('not', tk.line, e=self.unary())
+        if self.accept('~'):
+            return N('bnot', tk.line, e=self.unary())
         if self.accept('&'):
             e = self.postfix()
             if e.kind not in ('name', 'field', 'index'):
@@ -566,4 +662,6 @@ class Parser:
             e = self.expr()
             self.eat(')')
             return e
+        if tk.kind == 'indent':
+            raise CompileError(tk.line, "unexpected indentation: this line is indented more than the block it is in")
         raise CompileError(tk.line, f"unexpected {self.describe(tk)}")

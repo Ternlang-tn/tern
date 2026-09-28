@@ -1,0 +1,1 @@
+runtime error (line 7): a shared value was used inside its own update (the update holds it until it returns)

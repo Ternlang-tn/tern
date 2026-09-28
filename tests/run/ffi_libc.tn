@@ -16,7 +16,7 @@ extern:                                       # no header: ternc declares it, so
     fn pow(x: float, y: float) float
 
 fn main():
-    print(cbrt(27.0), hypot(3.0, 4.0), c_floor(2.7), pow(2.0, 10.0))
+    print(c_floor(cbrt(27.0) * 1000.0 + 0.5), hypot(3.0, 4.0), c_floor(2.7), pow(2.0, 10.0))   # C math libraries round cbrt differently
     print(strlen("hello"), strlen(""), llabs(-42), atoi("123abc"))
     print(getenv("TERN_SURELY_UNSET_VAR") == "", len(getenv("TERN_SURELY_UNSET_VAR")))
     p = null

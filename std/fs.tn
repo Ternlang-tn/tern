@@ -1,5 +1,58 @@
 # fs: files and directories.
-#   fs.read(path) str        ("" if it can't be read; check fs.exists first)
+#   fs.read(path) str        ("" if it can't be read; fs.error() says why)
 #   fs.write(path, text) bool    fs.append(path, text) bool
-#   fs.exists(path) bool     fs.remove(path) bool
+#   fs.exists(path) bool     fs.remove(path) bool    fs.rename(from, to) bool
 #   fs.list(dir) [str]       fs.mkdir(path) bool
+#   fs.stat(path) Info       Info fields: exists, is_dir, size (bytes), modified (seconds since
+#                            1970, like time.now()); exists is false if it can't be read
+#   fs.error() str           why the last fs call on this thread failed, e.g.
+#                            "can't read notes.txt: No such file or directory" ("" after a success)
+# Reading or writing a piece at a time (big files, logs):
+#   f = fs.open(path) File   for reading       f = fs.create(path) File   for writing (emptied)
+#   f = fs.open_append(path) File              check f.ok(); fs.error() says why not
+#   f.read_line() str        the next line with its "\n" ("" at the end of the file)
+#   f.read_some(max) str     up to max bytes ("" at the end)
+#   f.put(text) bool         write text        f.close() bool   (the program's end closes the rest)
+#
+#   f = fs.open("big.log")
+#   line = f.read_line()
+#   while line != "":
+#       handle(line.trim())
+#       line = f.read_line()
+#   f.close()
+#
+# In a task, file calls run on the task's thread (a big read holds up that core's other
+# tasks briefly; for very large files use task.blocking).
+
+struct Info:
+    exists: bool
+    is_dir: bool
+    size: int
+    modified: float
+
+struct File:
+    h: int
+
+fn open(path: str) File:
+    return File(_open(path, 0))
+
+fn create(path: str) File:
+    return File(_open(path, 1))
+
+fn open_append(path: str) File:
+    return File(_open(path, 2))
+
+fn ok(f: File) bool:
+    return f.h >= 0
+
+fn read_line(f: File) str:
+    return _read_line(f.h)
+
+fn read_some(f: File, max: int) str:
+    return _read(f.h, max)
+
+fn put(f: File, text: str) bool:
+    return _write(f.h, text)
+
+fn close(f: File) bool:
+    return _close(f.h)

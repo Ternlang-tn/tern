@@ -1,0 +1,2 @@
+1: error: `const RATE` is declared as float but the value is int
+1 error(s); not compiled.

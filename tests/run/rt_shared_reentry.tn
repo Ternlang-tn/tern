@@ -1,0 +1,10 @@
+# using a shared value inside its own update would wait forever: a runtime error instead
+import task
+
+fn main():
+    s = task.shared(1)
+    fn bump(n: mut int):
+        n += s.get()
+    print("updating")
+    s.update(bump)
+    print(s.get())

@@ -1,0 +1,22 @@
+fn bump(n: mut int) int:
+    n += 1
+    return n
+
+fn main():
+    x = 0
+    print(x, bump(&x), x)
+    y = bump(&x) + x
+    z = x + bump(&x)
+    s = f"{x} {bump(&x)}"
+    ok = x > 0 and bump(&x) > 0
+    names: [str] = []
+    name = "ada"
+    names.push(name)
+    print(name, y, z, s, ok)
+    f = float(2.5)
+    t = "a".find(1)
+    ns = [1]
+    ns.push("b")
+    m = {"a": 1}
+    for k, v in m:
+        m["b"] = 2

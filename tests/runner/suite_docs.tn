@@ -1,0 +1,176 @@
+# Checks that the documentation's examples are true. Every ```tern block in docs/**/*.md,
+# README.md, and AGENTS.md is a complete program: it must compile and run without leaks,
+# and if an ```output block follows it, the program's stdout must match that block
+# exactly. ```text blocks are not checked. Two variants:
+#
+#     ```tern check      compile only (servers, programs that read files or arguments)
+#     ```tern error      must fail to compile; an ```error block after it must equal the
+#                        compiler's messages as `LINE: error: ...` / `LINE: hint: ...` lines
+#
+# It also checks that llms-full.txt is current (tools/llms.tn). With --update, the
+# ```output / ```error blocks that differ are rewritten (review the diff).
+import fs
+from common import Ctx, Res, lines, last_line, leaked, par, rel, res, sh, strip_file, tern, walk, q
+
+struct Fence:
+    info: str                  # "tern", "tern check", "output", ...
+    line: int                  # the line of the opening ```
+    body: str
+    start: int                 # the body's byte range in the file
+    end: int
+    after: int                 # just past the closing ```
+
+struct Block:
+    doc: str
+    line: int
+    mode: str                  # run | check | error
+    src: str
+    want: str
+    has_want: bool
+    start: int                 # the expected block's byte range, for --update
+    end: int
+
+fn is_word(b: int) bool:
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+
+fn closes(line: str) bool:     # "```" and only whitespace after it
+    return line.starts_with("```") and line[3..].trim() == ""
+
+fn fences(text: str) [Fence]:
+    out: [Fence] = []
+    ls = text.split("\n")
+    offs: [int] = []           # each line's byte offset
+    o = 0
+    for l in ls:
+        offs.push(o)
+        o += len(l) + 1
+    i = 0
+    while i < len(ls):
+        l = ls[i]
+        if l.starts_with("```") and len(l) > 3 and is_word(l.byte(3)):
+            j = i + 1
+            while j < len(ls) and not closes(ls[j]):
+                j += 1
+            if j < len(ls):
+                s = offs[i + 1]
+                e = offs[j]
+                out.push(Fence(l[3..].trim(), i + 1, text[s..e], s, e, offs[j] + len(ls[j])))
+                i = j + 1
+                continue
+        i += 1
+    return out
+
+fn blocks(doc: str) [Block]:
+    text = fs.read(doc)
+    fs_ = fences(text)
+    out: [Block] = []
+    for i, f in fs_:
+        w = f.info.split(" ")
+        if w[0] != "tern":
+            continue
+        mode = "run"
+        if len(w) > 1:
+            mode = w[1]
+        follow = ""
+        if mode == "run":
+            follow = "output"
+        elif mode == "error":
+            follow = "error"
+        b = Block(doc, f.line, mode, f.body, "", false, 0, 0)
+        if follow != "" and i + 1 < len(fs_) and fs_[i + 1].info == follow:
+            gap = text[f.after..]
+            k = gap.find("```")
+            if k >= 0 and gap[..k].trim() == "":
+                b.want = fs_[i + 1].body
+                b.has_want = true
+                b.start = fs_[i + 1].start
+                b.end = fs_[i + 1].end
+        out.push(b)
+    return out
+
+fn check_block(c: Ctx, n: int, b: Block) Res:
+    prog = f"{c.tmp}/doc{n}.tn"
+    fs.write(prog, b.src)
+    cmd = "check"
+    if b.mode == "run":
+        cmd = "run"
+    args = [cmd, prog]
+    for f in c.flags:
+        args.push(f)
+    r = tern(c, c.tmp, args)
+    if b.mode == "error":
+        got = ""
+        for l in lines(r.err):
+            if l.contains(": error: ") or l.contains(": hint: "):
+                got += strip_file(l) + "\n"
+        ok = r.status != 0 and (not b.has_want or got == b.want)
+        why = f"errors differ.\n--- expected\n{b.want}--- got\n{got}"
+        if r.status == 0:
+            why = "compiled, but it should not"
+        return res(ok, why, got)
+    lk = leaked(last_line(r.err))
+    ok = r.status == 0 and (lk == -1 or lk == 0)
+    why = ""
+    if not ok:
+        why = f"exit {r.status}\n{r.err.trim()}"
+    if ok and b.mode == "run" and b.has_want and r.out != b.want:
+        ok = false
+        why = f"output differs.\n--- expected\n{b.want}--- got\n{r.out}"
+    return res(ok, why, r.out)
+
+struct Edit:
+    start: int
+    end: int
+    text: str
+
+fn docs_suite(c: Ctx) int:
+    docs = walk(c.root + "/docs", ".md")
+    for f in ["README.md", "AGENTS.md"]:
+        if fs.exists(c.root + "/" + f):
+            docs.push(c.root + "/" + f)
+    if len(c.only) > 0:
+        picked: [str] = []
+        for d in docs:
+            for o in c.only:
+                if d == o or d.ends_with("/" + o):
+                    picked.push(d)
+        docs = picked
+    jobs: [Block] = []
+    for d in docs:
+        for b in blocks(d):
+            jobs.push(b)
+    fn one(i: int) Res:
+        return check_block(c, i, jobs[i])
+    results = par(len(jobs), one)
+    failed = 0
+    edits: {str: [Edit]} = {}
+    for i, r in results:
+        b = jobs[i]
+        where = f"{rel(c, b.doc)}:{b.line}"
+        if c.update and not r.ok and b.has_want and (r.why.starts_with("output differs") or r.why.starts_with("errors differ")):
+            if not (b.doc in edits):
+                edits[b.doc] = []
+            edits[b.doc].push(Edit(b.start, b.end, r.out))
+            print("updated " + where)
+            continue
+        if r.ok:
+            print("ok   " + where)
+            if c.verbose:
+                print(r.out)
+        else:
+            failed += 1
+            print(f"FAIL {where}\n{r.why}")
+    for doc, es in edits:
+        text = fs.read(doc)
+        for e in es.sort_by(fn(e) -e.start):
+            text = text[..e.start] + e.text + text[e.end..]
+        fs.write(doc, text)
+    print(f"{len(jobs) - failed}/{len(jobs)} documentation examples pass")
+    if len(c.only) == 0:
+        stale = sh(f"cd {q(c.root)} && {q(c.tern)} run tools/llms.tn -- --check")
+        if stale.status != 0:
+            print(stale.out.trim() + stale.err.trim())
+            failed += 1
+    if failed > 0:
+        return 1
+    return 0

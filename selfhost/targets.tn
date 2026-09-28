@@ -1,0 +1,545 @@
+# Targets: where the generated C is compiled for, and how the result is run (a port of
+# compiler/targets.py). Every target but `native` uses the portable runtime (heap found
+# through thread-local storage, heap region placed wherever the OS allows).
+#
+#   native        this machine (the fast runtime: heaps at the bottom of aligned stacks)
+#   macos-x86_64  Intel Macs (runs under Rosetta 2 on Apple silicon)
+#   linux         Linux arm64 (linux-x86_64 too), built and run in Docker from a Mac
+#   linux-static  a fully static Linux executable (musl), for any distribution
+#   wasm          WebAssembly + WASI (Node, browsers, wasmtime); one thread, no SQLite / web server
+#   wasm-threads  WebAssembly with shared memory: `parallel` runs on Web Workers (Node, browsers)
+#   ios           iPhone / iPad (arm64); ios-sim: the iOS Simulator on this Mac
+#   android       Android arm64 (NDK); no SQLite
+#
+# A problem with a target's toolchain (not installed, no device) is reported as
+# `tern: <message>` with exit status 1.
+import fs
+import os
+from diag import eprint
+
+struct Target:
+    name: str
+    kind: str                  # native | mac-x86 | linux | wasm | ios | android
+    portable: bool
+    features: [str]            # sqlite, http, threads, async
+    exe_ext: str
+    platform: str              # linux: the Docker platform
+    dockerfile: str            # linux: tests/<dockerfile>
+    triple: str                # wasm / ios / android
+    sdk: str                   # ios: iphoneos | iphonesimulator
+    musl: bool                 # linux-static
+    threads: bool              # wasm-threads
+
+fn all_features() [str]:
+    return ["sqlite", "http", "threads", "async"]
+
+fn target_names() [str]:
+    return ["native", "macos-x86_64", "linux", "linux-arm64", "linux-x86_64", "linux-static",
+            "linux-static-x86_64", "wasm", "wasm-threads", "ios", "ios-sim", "android",
+            "android-arm64", "android-x86_64"]
+
+fn base(name: str, kind: str) Target:
+    return Target(name=name, kind=kind, portable=kind != "native" and kind != "mac-x86" and kind != "linux",
+                  features=all_features(), exe_ext="", platform="", dockerfile="", triple="", sdk="",
+                  musl=false, threads=false)
+
+fn get_target(name: str) Target:
+    if name == "native":
+        return base(name, "native")
+    if name == "macos-x86_64":
+        return base(name, "mac-x86")
+    if name.starts_with("linux"):
+        t = base(name, "linux")
+        t.platform = "linux/arm64"
+        if name.ends_with("x86_64"):
+            t.platform = "linux/amd64"
+        t.dockerfile = "linux"
+        if name.starts_with("linux-static"):
+            t.dockerfile = "linux-musl"
+            t.musl = true
+        return t
+    if name == "wasm" or name == "wasm-threads":
+        t = base(name, "wasm")
+        t.features = []
+        t.exe_ext = ".wasm"
+        t.triple = "wasm32-wasip1"
+        if name == "wasm-threads":
+            t.triple = "wasm32-wasip1-threads"
+            t.threads = true
+        return t
+    if name == "ios" or name == "ios-sim":
+        t = base(name, "ios")
+        t.sdk = "iphoneos"
+        t.triple = "arm64-apple-ios15.0"
+        if name == "ios-sim":
+            t.sdk = "iphonesimulator"
+            t.triple = "arm64-apple-ios15.0-simulator"
+        return t
+    if name.starts_with("android"):
+        t = base(name, "android")
+        t.features = ["http", "threads", "async"]
+        t.triple = "aarch64-linux-android"
+        if name == "android-x86_64":
+            t.triple = "x86_64-linux-android"
+        return t
+    target_error(f"unknown target `{name}` (targets: {", ".join(target_names())})")
+    return base(name, "native")
+
+fn target_error(msg: str):
+    eprint("tern: " + msg)
+    os.exit(1)
+
+fn target_modes(t: Target) [str]:
+    if t.portable:
+        return ["TERN_PORTABLE"]
+    return []
+
+fn is_wasm(t: Target) bool:
+    return t.kind == "wasm"
+
+# ---------------------------------------------------------------- the host
+
+fn shell(cmd: str) os.Output:
+    return os.run("sh", ["-c", cmd])
+
+fn which(prog: str) str:           # the program's path on $PATH, or ""
+    r = shell("command -v " + sh_quote(prog))
+    if r.status != 0:
+        return ""
+    return r.out.trim()
+
+fn sh_quote(s: str) str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+fn host_is_mac() bool:
+    return shell("uname -s").out.trim() == "Darwin"
+
+fn host_is_arm() bool:
+    m = shell("uname -m").out.trim()
+    return m == "arm64" or m == "aarch64"
+
+fn is_dir(p: str) bool:
+    return fs.stat(p).is_dir
+
+fn brew_prefix(formula: str) str:
+    for b in ["/opt/homebrew/opt", "/usr/local/opt"]:
+        p = b + "/" + formula
+        if is_dir(p):
+            return p
+    return ""
+
+fn home() str:
+    return os.env("HOME", "")
+
+# ---------------------------------------------------------------- compiler, flags, libraries
+
+# The C compiler command (a list of words) for the target.
+fn target_cc(t: Target, root: str) [str]:
+    cc = os.env("CC", "clang")
+    if t.kind == "mac-x86":
+        return [cc, "-arch", "x86_64"]
+    if t.kind == "linux":
+        out = docker(t, root, false)
+        out.push("clang")
+        return out
+    if t.kind == "wasm":
+        tc = wasm_toolchain()
+        out = [tc[0], "--target=" + t.triple, "--sysroot=" + tc[1], "-fuse-ld=" + tc[3]]
+        if tc[2] != "":
+            out.push("-resource-dir")
+            out.push(tc[2])
+        return out
+    if t.kind == "ios":
+        if which("xcrun") == "":
+            target_error("the iOS targets need Xcode (xcrun)")
+        return ["xcrun", "--sdk", t.sdk, "clang", "-target", t.triple]
+    if t.kind == "android":
+        return [ndk_bin(t, "clang"), f"--target={t.triple}24"]
+    return [cc]
+
+# Flags that depend on the target (native builds choose their CPU flags in ternc.tn).
+fn target_cflags(t: Target, kind: str) [str]:
+    if t.kind == "linux" and t.musl and kind == "exe":
+        return ["-static", "-s"]
+    if t.kind != "wasm":
+        return []
+    # Tern code runs on the wasm stack (no threads to give it a big one): make it 8MB. The
+    # wasm cost model is conservative about unrolling; small fixed-length loops (n-body's 5
+    # bodies) only get unrolled with a higher budget, as they do natively.
+    flags = ["-Wl,-z,stack-size=8388608", "-mllvm", "-unroll-threshold=1000"]
+    if kind != "exe":
+        # a library for JavaScript: a reactor module; a runtime error in an exported call
+        # unwinds with wasm exception handling (setjmp/longjmp), so the module keeps working
+        for f in ["-mexec-model=reactor", "-DTERN_WASM_SJLJ", "-mllvm", "-wasm-enable-sjlj"]:
+            flags.push(f)
+    if t.threads:
+        mem = f"-Wl,--import-memory,--export-memory,--shared-memory,--initial-memory={shared_initial_pages() * 65536},--max-memory={shared_max_pages() * 65536}"
+        out = ["-pthread", mem]
+        for f in flags:
+            out.push(f)
+        return out
+    return flags
+
+fn target_libs(t: Target, uses_sqlite: bool, kind: str) [str]:
+    if t.kind == "wasm":
+        out = ["-lm"]
+        if kind != "exe":
+            out.push("-lsetjmp")
+        if t.threads:
+            out.push("-lpthread")
+        return out
+    if t.kind == "ios":
+        if uses_sqlite:
+            return ["-lm", "-lsqlite3"]
+        return ["-lm"]
+    if t.kind == "android":
+        return ["-lm"]
+    out = ["-lm", "-lpthread"]
+    if uses_sqlite:
+        out.push("-lsqlite3")
+    return out
+
+fn target_ar(t: Target, root: str) [str]:
+    if t.kind == "linux":
+        out = docker(t, root, false)
+        out.push("ar")
+        return out
+    if t.kind == "android":
+        return [ndk_bin(t, "llvm-ar")]
+    return ["ar"]
+
+fn shared_ext(t: Target) str:
+    if t.kind == "linux" or t.kind == "android":
+        return ".so"
+    if t.kind == "ios" or t.kind == "mac-x86":
+        return ".dylib"
+    if host_is_mac():
+        return ".dylib"
+    return ".so"
+
+# page counts for the shared memory of threaded wasm modules (jsgen.tn uses them too)
+fn shared_initial_pages() int:
+    return 512                 # 32MB
+
+fn shared_max_pages() int:
+    return 32768               # 2GB
+
+# ---------------------------------------------------------------- toolchains
+
+# [clang, sysroot, resource dir or "", wasm-ld]: a wasi-sdk install (WASI_SDK_PATH) or
+# Homebrew's llvm + lld + wasi-libc + wasi-runtimes.
+fn wasm_toolchain() [str]:
+    sdk = os.env("WASI_SDK_PATH", "")
+    if sdk == "" and fs.exists("/opt/wasi-sdk"):
+        sdk = "/opt/wasi-sdk"
+    if sdk != "" and fs.exists(sdk + "/bin/clang"):
+        return [sdk + "/bin/clang", sdk + "/share/wasi-sysroot", "", sdk + "/bin/wasm-ld"]
+    llvm = brew_prefix("llvm")
+    lld = brew_prefix("lld")
+    libc = brew_prefix("wasi-libc")
+    rt = brew_prefix("wasi-runtimes")
+    if llvm == "" or lld == "" or libc == "" or rt == "":
+        target_error("the wasm target needs a WebAssembly C toolchain: `brew install llvm lld wasi-libc wasi-runtimes` (or set WASI_SDK_PATH to a wasi-sdk)")
+    return [llvm + "/bin/clang", libc + "/share/wasi-sysroot", rt + "/share/wasi-runtimes", lld + "/bin/wasm-ld"]
+
+fn android_sdk() str:
+    return os.env("ANDROID_HOME", home() + "/Library/Android/sdk")
+
+fn ndk() str:
+    n = os.env("ANDROID_NDK_HOME", os.env("ANDROID_NDK_ROOT", ""))
+    if n == "":
+        d = android_sdk() + "/ndk"
+        found = fs.list(d).sort_by(fn(x) x)
+        if len(found) > 0:
+            n = d + "/" + found[len(found) - 1]
+    if n == "":
+        target_error("the android target needs the Android NDK (set ANDROID_NDK_HOME)")
+    return n
+
+fn ndk_bin(t: Target, prog: str) str:
+    h = "linux-x86_64"
+    if host_is_mac():
+        h = "darwin-x86_64"
+    return ndk() + "/toolchains/llvm/prebuilt/" + h + "/bin/" + prog
+
+# Desktop / server Linux, built and run in a Docker container (a Mac has no Linux
+# toolchain): arm64 natively, x86-64 through Docker's emulation. The container sees the
+# same paths as the host (Docker Desktop shares /Users, /private, /var/folders).
+fn docker_image(t: Target, root: str) str:
+    tag = "tern-" + t.dockerfile + "-" + t.platform.split("/")[1]
+    if which("docker") == "":
+        target_error(f"the {t.name} target builds in Docker; install Docker Desktop")
+    if os.run("docker", ["image", "inspect", tag]).status != 0:
+        eprint(f"ternc: building the {tag} image (once)...")
+        r = os.run("docker", ["build", "--platform", t.platform, "-t", tag, root + "/tests/" + t.dockerfile])
+        if r.status != 0:
+            e = r.err
+            if len(e) > 800:
+                e = e[len(e) - 800..]
+            target_error("couldn't build the Linux image (is Docker running?)\n" + e)
+    return tag
+
+# `docker run ...` up to the image; with pass_env, the TERN_* and DBPATH variables go in
+# (as a shell expansion, so the result must be run by a shell).
+fn docker(t: Target, root: str, pass_env: bool) [str]:
+    out = ["docker", "run", "--rm", "-i", "--platform", t.platform, "-w", os.env("PWD", ".")]
+    for m in ["/Users", "/private", "/var/folders", "/tmp"]:
+        if is_dir(m):
+            out.push("-v")
+            out.push(m + ":" + m)
+    if pass_env:
+        out.push("$(env | grep -o '^TERN_[A-Za-z0-9_]*\\|^DBPATH' | sed 's/^/-e /')")
+    out.push(docker_image(t, root))
+    return out
+
+# ---------------------------------------------------------------- running
+
+# A command line: each word quoted for the shell, except the $(...) expansions docker() adds.
+fn command_line(words: [str]) str:
+    parts: [str] = []
+    for w in words:
+        if w.starts_with("$("):
+            parts.push(w)
+        else:
+            parts.push(sh_quote(w))
+    return " ".join(parts)
+
+extern "stdlib.h":
+    fn t_system(cmd: str) int = "system"
+
+fn system_status(cmd: str) int:        # system()'s status -> the shell's convention
+    s = t_system(cmd)
+    if s % 256 != 0:
+        return 128 + s % 128
+    return s / 256
+
+# Runs the built program with its stdin/stdout/stderr; its exit status.
+fn target_run(t: Target, root: str, binary: str, args: [str]) int:
+    words: [str] = [binary]
+    if t.kind == "linux":
+        words = docker(t, root, true)
+        words.push(binary)
+    elif t.kind == "wasm":
+        words = wasm_runner(t, binary)
+    elif t.kind == "ios":
+        return ios_run(t, binary, args)
+    elif t.kind == "android":
+        return android_run(binary, args)
+    for a in args:
+        words.push(a)
+    return system_status(command_line(words))
+
+fn wasm_runner(t: Target, binary: str) [str]:
+    node = which("node")
+    if t.threads:
+        if node == "":
+            target_error("running threaded wasm needs Node.js 18+")
+        return [node, "--no-warnings", write_runner_file(binary)]
+    wasmtime = which("wasmtime")
+    if wasmtime != "":
+        return [wasmtime, "run", "--dir=.", "--dir=/tmp", "-S", "inherit-env=y", binary]
+    if node == "":
+        target_error("running wasm needs Node.js 18+ or wasmtime")
+    script = "const {WASI}=require('node:wasi');const fs=require('fs');const w=new WASI({version:'preview1',args:process.argv.slice(1),env:process.env,preopens:{'.':'.','/tmp':'/tmp'},returnOnExit:true});WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{wasi_snapshot_preview1:w.wasiImport}).then(({instance})=>{process.exitCode=w.start(instance);});"
+    return [node, "--no-warnings", "-e", script, binary]
+
+# set by ternc.tn before running a threaded wasm program (write_runner needs the Tern root)
+fn write_runner_file(binary: str) str:
+    return write_runner(os.env("TERN_ROOT", "."), binary)
+
+fn ios_run(t: Target, binary: str, args: [str]) int:
+    if t.sdk == "iphoneos":
+        target_error("programs built for an iPhone can't run here; use --target ios-sim, or `ternc build --lib --target ios` and link the library into an Xcode app")
+    booted = os.run("xcrun", ["simctl", "list", "devices", "booted"]).out
+    if not booted.contains("(Booted)"):
+        dev = os.env("TERN_IOS_DEVICE", "")
+        if dev == "":
+            dev = pick_device()
+        os.run("xcrun", ["simctl", "boot", dev])
+        os.run("xcrun", ["simctl", "bootstatus", dev])
+    # simctl passes SIMCTL_CHILD_X to the program as X
+    words = ["xcrun", "simctl", "spawn", "booted", binary]
+    for a in args:
+        words.push(a)
+    pass_env = "for k in $(env | grep -o '^TERN_[A-Za-z0-9_]*\\|^DBPATH'); do export \"SIMCTL_CHILD_$k=$(printenv \"$k\")\"; done; "
+    return system_status(pass_env + command_line(words))
+
+struct SimDevice:
+    name: str
+    udid: str
+
+fn pick_device() str:
+    out = os.run("xcrun", ["simctl", "list", "devices", "available"]).out
+    phones: [SimDevice] = []
+    others: [SimDevice] = []
+    ios = false
+    for line in out.split("\n"):           # "-- iOS 18.0 --", then "    iPhone 16 (UDID) (Shutdown)"
+        if line.starts_with("--"):
+            ios = line.contains("iOS")
+            continue
+        l = line.trim()
+        k = l.find(" (")
+        if not ios or k < 0:
+            continue
+        rest = l[k + 2..]
+        e = rest.find(")")
+        if e < 0:
+            continue
+        d = SimDevice(l[..k], rest[..e])
+        if d.name.contains("iPhone"):
+            phones.push(d)
+        else:
+            others.push(d)
+    if len(phones) == 0:
+        phones = others
+    if len(phones) == 0:
+        target_error("no iOS simulator found (Xcode > Settings > Components)")
+    return phones[len(phones) - 1].udid
+
+fn adb() str:
+    a = which("adb")
+    if a == "" and fs.exists(android_sdk() + "/platform-tools/adb"):
+        a = android_sdk() + "/platform-tools/adb"
+    if a == "":
+        target_error("running on Android needs adb (Android SDK platform-tools)")
+    return a
+
+fn android_run(binary: str, args: [str]) int:
+    a = adb()
+    lines = os.run(a, ["devices"]).out.trim().split("\n")
+    connected = false
+    for k, line in lines:
+        if k > 0 and line.trim().ends_with("device"):
+            connected = true
+    if not connected:
+        target_error("no Android device or emulator is connected (start one, e.g. `emulator -avd Pixel_9a -no-window &`, then `adb wait-for-device`)")
+    remote = f"/data/local/tmp/tern_{os.env("PPID", "0")}_{basename_of(binary)}"
+    if os.run(a, ["push", binary, remote]).status != 0:
+        target_error("adb push failed")
+    env = shell("env | grep '^TERN_\\|^DBPATH=' | tr '\\n' ' '").out
+    q: [str] = []
+    for x in args:
+        q.push(sh_quote(x))
+    r = os.run(a, ["shell", f"cd /data/local/tmp && chmod 755 {remote} && {env} {remote} {" ".join(q)}; echo \"__tern_rc=$?\" >&2; rm -f {remote}"])
+    if r.out.ends_with("\n"):
+        print(r.out[..len(r.out) - 1])
+    elif r.out != "":
+        print(r.out)
+    rc = 1
+    for line in r.err.split("\n"):
+        if line.starts_with("__tern_rc="):
+            rc = line[10..].trim().to_int(1)
+        elif line != "":
+            eprint(line)
+    return rc
+
+fn basename_of(p: str) str:
+    k = len(p) - 1
+    while k >= 0 and p.byte(k) != 47:
+        k -= 1
+    return p[k + 1..]
+
+# ---------------------------------------------------------------- JavaScript hosts for wasm
+#
+# `tern build --lib --target wasm lib.tn -o lib.wasm` also writes lib.mjs, an ES module that
+# loads lib.wasm (in browsers, Node, Deno, Bun) and exposes each `export fn` as a plain
+# JavaScript function, plus lib.d.ts with their types. `run --target wasm-threads` runs the
+# program through the same host (a pool of Web Workers for `parallel`). The JavaScript
+# lives in runtime/js/.
+
+fn js_host(root: str) str:
+    return "\n" + fs.read(root + "/runtime/js/host.js").replace("__INITIAL__", str(shared_initial_pages())).replace("__MAXIMUM__", str(shared_max_pages()))
+
+fn strip_ext(p: str) str:
+    b = basename_of(p)
+    k = b.find(".")
+    if k <= 0:
+        return p
+    return p[..len(p) - len(b) + k]
+
+fn write_runner(root: str, wasm_path: str) str:
+    b = strip_ext(wasm_path)
+    text = fs.read(root + "/runtime/js/run.mjs").replace("__HOST__", js_host(root)).replace("__NAME__", basename_of(b))
+    fs.write(b + ".mjs", text)
+    return b + ".mjs"
+
+struct JsFn:                   # an `export fn`, as the loader sees it
+    name: str
+    params: [str]              # parameter names
+    types: [str]               # their types
+    ret: str
+    can_fail: bool
+
+fn js_type(t: str) str:
+    if t == "int":
+        return "bigint"
+    if t == "float" or t == "ptr":
+        return "number"
+    if t == "bool":
+        return "boolean"
+    if t == "str":
+        return "string"
+    return "void"
+
+fn js_arg_type(t: str) str:
+    if t == "int":
+        return "bigint | number"
+    return js_type(t)
+
+fn example_arg(t: str) str:
+    if t == "int":
+        return "42n"
+    if t == "float":
+        return "1.5"
+    if t == "bool":
+        return "true"
+    if t == "str":
+        return "'hi'"
+    return "0"
+
+fn jq(s: str) str:
+    return "\"" + s + "\""
+
+# {"name": [["int", "str"], "int", false], ...}: the signatures, as JSON
+fn js_sigs(fns: [JsFn]) str:
+    items: [str] = []
+    for f in fns:
+        ps: [str] = []
+        for t in f.types:
+            ps.push(jq(t))
+        fails = "false"
+        if f.can_fail:
+            fails = "true"
+        items.push(f"{jq(f.name)}: [[{", ".join(ps)}], {jq(f.ret)}, {fails}]")
+    return "{" + ", ".join(items) + "}"
+
+fn write_loader(root: str, fns: [JsFn], wasm_path: str):
+    b = strip_ext(wasm_path)
+    name = basename_of(b)
+    example = "(no `export fn` in this library)"
+    if len(fns) > 0:
+        xs: [str] = []
+        for t in fns[0].types:
+            xs.push(example_arg(t))
+        example = f"{fns[0].name}({", ".join(xs)})"
+    text = fs.read(root + "/runtime/js/lib.mjs").replace("__HOST__", js_host(root)).replace("__SIGS__", js_sigs(fns))
+    fs.write(b + ".mjs", text.replace("__EXAMPLE__", example).replace("__NAME__", name))
+    lines = [f"// {name}.d.ts: generated by ternc (types for {name}.mjs)",
+             "export class TernError extends Error {}",
+             "export interface Library {"]
+    for f in fns:
+        ps: [str] = []
+        for i, p in f.params:
+            ps.push(p + ": " + js_arg_type(f.types[i]))
+        lines.push(f"  {f.name}({", ".join(ps)}): {js_type(f.ret)};")
+    for l in ["  memory: WebAssembly.Memory;",
+              "  close(): void;          // stops the worker threads of a threaded module", "}",
+              "export interface LoadOptions {",
+              "  write?: (fd: 1 | 2, text: string) => void;   // where printed output goes",
+              "  threads?: number;                           // threaded modules: how many (default: cores)",
+              "  env?: Record<string, string>;",
+              "}",
+              "export function load(source?: string | URL | ArrayBuffer | ArrayBufferView | Response | Promise<Response>, options?: LoadOptions): Promise<Library>;",
+              ""]:
+        lines.push(l)
+    fs.write(b + ".d.ts", "\n".join(lines))

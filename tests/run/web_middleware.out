@@ -1,0 +1,21 @@
+early 200 trail b>a> <a <b
+late 200 trail 
+divide 4 200 25
+divide 0 500 internal server error
+divide 5 200 20
+crash 0 500 internal server error
+crash 2 200 50
+slow 10 200 finally
+slow 400 503 request timed out
+id 36 true true true
+id given abc-123 abc-123
+plain 5000 
+gzip true gzip Accept-Encoding 31 139
+preflight 204 https://app.example content-type Origin
+other origin 404 []
+our origin 404 https://app.example
+admin anon 401 unauthorized
+admin 200 secret stats
+locked 401 Bearer
+token 200 token ok
+bad token 401 unauthorized

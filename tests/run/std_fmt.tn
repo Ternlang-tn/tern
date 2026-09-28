@@ -1,0 +1,7 @@
+import fmt
+
+fn main():
+    print(fmt.fixed(3.14159, 2), fmt.fixed(2.0, 3), fmt.fixed(-0.005, 2), fmt.fixed(-1.25, 1), fmt.fixed(7.6, 0))
+    print(fmt.pad_left("7", 3, "0"), fmt.pad_right("ab", 4, "."), fmt.zero_pad(5, 2), fmt.zero_pad(-5, 3))
+    print(fmt.thousands(1234567), fmt.thousands(-1000), fmt.thousands(12), fmt.cents(1205), fmt.cents(-5), fmt.cents(0))
+    print("$" + fmt.cents(8500))

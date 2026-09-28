@@ -1,0 +1,59 @@
+# fmt: formatting numbers and padding text (f-strings have no format specs; use these).
+#   fmt.fixed(x: float, digits: int) str     fixed(3.14159, 2) == "3.14", fixed(2.0, 3) == "2.000"
+#   fmt.pad_left(s: str, width: int, fill: str) str     pad_left("7", 3, "0") == "007"
+#   fmt.pad_right(s: str, width: int, fill: str) str    pad_right("ab", 4, ".") == "ab.."
+#   fmt.zero_pad(n: int, width: int) str     zero_pad(5, 2) == "05", zero_pad(-5, 3) == "-05"
+#   fmt.thousands(n: int) str                thousands(1234567) == "1,234,567"
+#   fmt.cents(n: int) str                    cents(1205) == "12.05", cents(-5) == "-0.05"
+# `fill` is one character; text already `width` bytes or longer is returned unchanged.
+
+import math
+
+fn pad_left(s: str, width: int, fill: str) str:
+    if len(s) >= width:
+        return s
+    return fill.repeat(width - len(s)) + s
+
+fn pad_right(s: str, width: int, fill: str) str:
+    if len(s) >= width:
+        return s
+    return s + fill.repeat(width - len(s))
+
+fn zero_pad(n: int, width: int) str:
+    if n < 0:
+        return "-" + pad_left(str(-n), width - 1, "0")
+    return pad_left(str(n), width, "0")
+
+fn thousands(n: int) str:
+    digits = str(abs(n))
+    out = ""
+    for i in 0..len(digits):
+        if i > 0 and (len(digits) - i) % 3 == 0:
+            out += ","
+        out += digits[i]
+    if n < 0:
+        return "-" + out
+    return out
+
+fn _scaled(n: int, digits: int) str:
+    # n is x * 10^digits, rounded; put the decimal point back in
+    sign = ""
+    v = n
+    if v < 0:
+        sign = "-"
+        v = -v
+    if digits <= 0:
+        return sign + str(v)
+    unit = 1
+    for i in 0..digits:
+        unit *= 10
+    return sign + str(v / unit) + "." + pad_left(str(v % unit), digits, "0")
+
+fn fixed(x: float, digits: int) str:
+    scale = 1.0
+    for i in 0..digits:
+        scale *= 10.0
+    return _scaled(int(math.round(x * scale)), digits)
+
+fn cents(n: int) str:
+    return _scaled(n, 2)

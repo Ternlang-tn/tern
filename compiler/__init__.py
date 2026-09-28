@@ -12,5 +12,7 @@
         typedefs.py      array / map / struct layouts and their helpers
         uniqueness.py    static uniqueness analysis (removes copy-on-write checks)
         stdlib.py        JSON codecs, SQLite row readers, HTTP server glue
-    driver.py        command line: check / emit / build / run
+    hints.py         hints for compile errors (habits from other languages, close spellings)
+    driver.py        command line: check / emit / build / run / test / fmt / get / lsp / guide
+    tools.py         build cache, `tern test`, `tern get`
 """

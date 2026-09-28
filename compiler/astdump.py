@@ -84,7 +84,7 @@ def _expr(e):
         return f"(new {L} {e.struct} {exprs(e.pos)} {kws(e.fields)})"
     if k == 'bin':
         return f"(bin {L} {e.op} {expr(e.l)} {expr(e.r)})"
-    if k in ('neg', 'not'):
+    if k in ('neg', 'not', 'bnot'):
         return f"({k} {L} {expr(e.e)})"
     if k == 'ref':
         return f"(ref {L} {expr(e.place)})"
@@ -92,6 +92,10 @@ def _expr(e):
         return f"(array {L}" + ''.join(' ' + expr(x) for x in e.items) + ')'
     if k == 'map':
         return f"(map {L}" + ''.join(f" ({expr(a)} {expr(b)})" for a, b in e.items) + ')'
+    if k == 'ifexpr':
+        return f"(ifexpr {L} {expr(e.cond)} {expr(e.then)} {expr(e.els)})"
+    if k == 'tuple':
+        return f"(tuple {L}" + ''.join(' ' + expr(x) for x in e.items) + ')'
     if k == 'fill':
         return f"(fill {L} {expr(e.v)} {expr(e.n)})"
     if k == 'lambda':
@@ -128,6 +132,9 @@ def stmt(s):
         return f"(decl {L} {s.name} {s.annot or '-'} {expr(s.expr)}{extra})"
     if k == 'assign':
         return f"(assign {L} {expr(s.target)} {expr(s.expr)})"
+    if k == 'unpack':
+        extra = ' (new ' + ' '.join(x.name for x, n in zip(s.targets, getattr(s, 'new', [])) if n) + ')' if TYPED else ''
+        return f"(unpack {L} {exprs(s.targets)} {expr(s.expr)}{extra})"
     if k == 'exprstmt':
         return f"(expr {L} {expr(s.expr)})"
     if k == 'return':
@@ -181,6 +188,8 @@ def dump(src):
     out = []
     for line, mod, alias, names in p.imports:
         out.append(f"(import {line} {mod} {alias or '-'} (" + ' '.join(names or []) + '))')
+    for c in p.consts.values():
+        out.append(f"(const {c.line} {c.name} {c.annot or '-'} {expr(c.expr)})")
     for st in structs.values():
         if st.kind == 'enum':
             out.append(f"(enum {st.line} {st.name}" + ''.join(f" ({v} {fields(fs)})" for v, fs in st.variants) + ')')
@@ -212,6 +221,8 @@ def typed_dump(path, check=True):
     errors = Checker(structs, fns).check() if check else []
     out = []
     for st in structs.values():
+        if getattr(st, 'tuple', False):
+            continue
         if st.kind == 'enum':
             boxed = ' (boxed ' + ' '.join(sorted(f"{v}.{f}" for v, f in st.boxed)) + ')' if check else ''
             out.append(f"(enum {st.line} {st.name}" + ''.join(f" ({v} {fields(fs)})" for v, fs in st.variants) + boxed + ')')

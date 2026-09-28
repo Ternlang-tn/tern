@@ -1,0 +1,38 @@
+# conditional expressions: a if cond else b
+struct P:
+    name: str
+    tags: [str]
+
+fn label(n: int) str:
+    return "neg" if n < 0 else "zero" if n == 0 else "pos"
+
+fn pick(a: P, b: P, first: bool) P:
+    return a if first else b
+
+fn calls(log: mut [str], s: str) str:
+    log.push(s)
+    return s
+
+fn main():
+    print(label(-2), label(0), label(7))
+    n = 4
+    x = n * 2 if n > 3 else n
+    y = 1.5 if n > 10 else 2.5
+    print(x, y, "even" if n % 2 == 0 else "odd")
+    xs = [] if n > 3 else [1, 2]
+    ys = [9] if n > 3 else []
+    print(xs, ys)
+    m = {"a": 1} if n > 0 else {}
+    print(m)
+    a = P("a", ["x"])
+    b = P("b", [])
+    c = pick(a, b, false)
+    c.tags.push("new")
+    print(c, a, b)
+    log: [str] = []
+    s = calls(&log, "left") if n > 3 else calls(&log, "right")
+    print(s, log)
+    words = ["pear", "fig", "kiwi"]
+    print(words.map(fn(w) w.upper() if len(w) > 3 else w))
+    t = f"{n} is {"big" if n > 3 else "small"}" if true else ""
+    print(t)

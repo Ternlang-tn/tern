@@ -1,6 +1,8 @@
 # Part of ternc, the Tern compiler. See compiler/__init__.py for the layout.
+import copy
 import os
 
+from .. import astdump
 from ..ast import N
 from ..errors import CompileError
 from ..types import *  # noqa: F401,F403
@@ -10,8 +12,24 @@ from .uniqueness import UniquenessMixin
 from .stdlib import StdlibMixin
 from .ffi import FfiMixin
 from .closures import ClosuresMixin
+from .asyncgen import AsyncMixin
+from .webgen import WebMixin
 
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+def untyped(e):
+    """An expression as the parser's S-expression, without types (for comparing two trees)."""
+    typed, astdump.TYPED = astdump.TYPED, False
+    try:
+        return astdump.expr(e)
+    finally:
+        astdump.TYPED = typed
+
+
+def makes_call(e):
+    d = untyped(e)
+    return '(call ' in d or '(callv ' in d or '(method ' in d
+
 
 def inline_runtime(path):
     """The runtime with its `#include "x.h"` files inlined, so the output is one C file."""
@@ -24,7 +42,7 @@ def inline_runtime(path):
     return '\n'.join(out)
 
 
-class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin):
+class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin, AsyncMixin, WebMixin):
     """Functions, statements, expressions, ownership (retain/release), and program assembly."""
 
     def __init__(self, structs, fns, array_types, map_types=()):
@@ -42,6 +60,11 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         self.db_rows = set()       # types filled by db.query_into
         self.uses_db_query = False
         self.uses_http = False
+        self.uses_async = False      # tasks / channels / sockets (runtime/async.h)
+        self.uses_web = False        # import web (runtime/web.h, codegen/webgen.py)
+        self.handle_types = set()    # chan[T], task[T], shared[T] (set by the driver)
+        self.ty_descs = set()        # types the async runtime moves around (tern_ty)
+        self.run_thunks = {}         # task entry points, per closure type
         self.fn_types = set()        # function types in the program (set by the driver)
         self.closure_defs = []       # lifted closure bodies and their environments
         self.closure_protos = []
@@ -49,6 +72,10 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         self.n_closures = 0
         self.modes = []            # runtime build modes (TERN_PORTABLE, ...), set by the driver
         self.lib = False           # a library (exported functions, no main), set by the driver
+        self.file_ix = {}          # source file -> its index in tern_srcfiles
+        self.cur_fidx = 0
+        self.closure_names = []    # (C name of a lifted closure, the function it is in)
+        self.std_mods = set()      # standard-library modules used (TERN_STD_<M> guards optional runtime headers)
 
     def tmp(self, prefix='_t'):
         self.tmp_n += 1
@@ -61,6 +88,8 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
     def ctype(self, t):
         if is_fn(t):
             return 'tern_fnv*'
+        if is_handle(t):
+            return self.handle_ctype(t)
         return {'int': 'int64_t', 'float': 'double', 'bool': 'bool', 'str': 'Str_t*', 'ptr': 'void*'}.get(t) or \
             (mangle(t) + '_t*' if is_arr(t) or is_map(t) else mangle(t) + '_t')
 
@@ -120,7 +149,45 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         ret = 'void' if f.ret == 'void' else self.ctype(f.ret)
         return f"static {ret} {cfn(f.name)}{'_u' if u else ''}({', '.join(params) or 'void'})"
 
+    def line_mark(self, line):
+        """`#line` for debuggers and sanitizers (only with -g: the TERN_DEBUG mode)."""
+        if 'TERN_DEBUG' not in self.modes:
+            return None
+        esc = self.cur_file.replace('\\', '\\\\').replace('"', '\\"')
+        return f'#line {line} "{esc}"'
+
+    def ln(self, line):
+        """A source line as the runtime gets it: the line, plus the file's index in
+        tern_srcfiles times 2^20 (the main file is 0, so its lines are unchanged)."""
+        return line | (self.cur_fidx << 20)
+
+    def src_files(self):
+        """Source files in order: the main file first, then modules as they were loaded.
+        Each is named relative to the main file's directory (std modules as std/x.tn)."""
+        files = []
+        for node in list(self.fns.values()) + list(self.structs.values()):
+            fl = getattr(node, 'file', None)
+            if fl and fl not in files:
+                files.append(fl)
+        main = [getattr(f, 'file', None) for n, f in self.fns.items() if '.' not in n and getattr(f, 'file', None)]
+        if main and main[0] in files:
+            files.remove(main[0])
+            files.insert(0, main[0])
+        return files
+
+    def src_name(self, path, main_dir):
+        std = os.path.join(HERE, 'std') + os.sep
+        a = os.path.abspath(path)
+        if a.startswith(std):
+            return 'std/' + a[len(std):]
+        if a.startswith(main_dir + os.sep):
+            return a[len(main_dir) + 1:]
+        return os.path.basename(a)
+
     def gen_fn(self, f, u=False):
+        self.cur_file = os.path.abspath(getattr(f, 'file', None) or getattr(self, 'main_path', None) or '')
+        self.cur_fidx = self.file_ix.get(getattr(f, 'file', None), 0)
+        self.cur_fn_name = f.name
         self.cur_assigned = self.assigned_names(f.body)
         fx = FnCtx(self)
         fixed = {p.name for p in self.len_params(f)} if u else set()
@@ -138,7 +205,8 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         self.release_scope(fx.scopes[0], lines, 1)
         if f.ret != 'void':
             lines.append("    __builtin_unreachable();")
-        return self.fn_sig(f, u) + " {\n" + '\n'.join(lines) + "\n}\n"
+        mark = self.line_mark(f.line)
+        return (mark + '\n' if mark else '') + self.fn_sig(f, u) + " {\n" + '\n'.join(lines) + "\n}\n"
 
     def release_scope(self, scope, lines, ind):
         for v in reversed(scope):
@@ -147,14 +215,84 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
 
     def block(self, stmts, fx, lines, ind, pre_decls=()):
         fx.scopes.append([])
-        for name, ty, lv in pre_decls:
-            fx.declare(name, ty, lv, False)
+        for name, ty, lv, *owned in pre_decls:
+            fx.declare(name, ty, lv, bool(owned and owned[0]))
         self.stmts(stmts, fx, lines, ind)
         self.release_scope(fx.scopes.pop(), lines, ind)
 
     def stmts(self, stmts, fx, lines, ind):
         for st in stmts:
+            mark = self.line_mark(st.line)
+            if mark:
+                lines.append(mark)
             self.stmt(st, fx, lines, ind)
+
+    def index_once(self, st, cx):
+        """`xs[f()] += 1` is parsed as `xs[f()] = xs[f()] + 1`. When an index in the target makes a
+        call, compute it once, before the right side, and use that value to read and to write."""
+        if st.expr.kind != 'bin' or untyped(st.expr.l) != untyped(st.target):
+            return st
+        chain, e = [], st.target
+        while e.kind in ('field', 'index'):
+            chain.append(e)
+            e = e.obj
+        chain.reverse()                      # from the variable outward: the order they're evaluated in
+        if not any(x.kind == 'index' and makes_call(x.idx) for x in chain):
+            return st
+        temps = []
+        for x in chain:
+            if x.kind == 'index' and makes_call(x.idx):
+                code, owned = self.expr(x.idx, cx)
+                t = self.tmp('_i')
+                cx.pre.append(f"{self.ctype(x.idx.ty)} {t} = {code};")
+                if owned and self.is_rc(x.idx.ty):
+                    cx.post.append(f"rl_{mangle(x.idx.ty)}({t});")
+                cx.fx.declare('$' + t, x.idx.ty, t, False)    # `$`: no Tern name can clash with it
+                temps.append(t)
+            else:
+                temps.append(None)
+
+        def rebuild(place):
+            parts, e = [], place
+            while e.kind in ('field', 'index'):
+                parts.append(e)
+                e = e.obj
+            for x, t in zip(reversed(parts), temps):
+                y = copy.copy(x)
+                y.obj = e
+                if t:
+                    y.idx = N('name', x.idx.line, name='$' + t)
+                    y.idx.ty = x.idx.ty
+                e = y
+            return e
+        st = copy.copy(st)
+        st.target = rebuild(st.target)
+        st.expr = copy.copy(st.expr)
+        st.expr.l = rebuild(st.expr.l)
+        return st
+
+    def str_appends(self, r, cx):
+        """The statements for `\x01 += r` on a string. A slice or an f-string appends its
+        pieces directly, without building the substring or the formatted string first."""
+        if r.kind == 'slice' and r.ty == 'str':
+            c = self.borrow(cx, *self.expr(r.obj, cx), 'str')
+            lo = self.expr(r.lo, cx)[0] if r.lo is not None else 'INT64_C(0)'
+            hi = self.expr(r.hi, cx)[0] if r.hi is not None else 'INT64_MAX'
+            return [f"str_append_slice(&\x01, {c}, {lo}, {hi}, {self.ln(r.line)});"]
+        if r.kind == 'fstr':
+            out = []
+            for kind, part in r.parts:
+                if kind == 'lit':
+                    lit, n = c_bytes(part)
+                    out.append(f"str_append_raw(&\x01, {lit}, {n});")
+                else:
+                    c = self.borrow(cx, *self.expr(part, cx), part.ty)
+                    fn = {'str': 'str_append', 'int': 'str_append_int', 'float': 'str_append_float',
+                          'bool': 'str_append_bool'}[part.ty]
+                    out.append(f"{fn}(&\x01, {c});")
+            return out
+        c = self.borrow(cx, *self.expr(r, cx), 'str')
+        return [f"str_append(&\x01, {c});"]
 
     def emit(self, lines, ind, cx, body):
         pad = '    ' * ind
@@ -175,6 +313,8 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         pad = '    ' * ind
         k = st.kind
         cx = StmtCtx(fx)
+        if k == 'assign':
+            st = self.index_once(st, cx)
         if k == 'decl':
             cname = self.uniq(st.name)
             code = self.own(cx, *self.expr(st.expr, cx), st.ty)
@@ -206,14 +346,26 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         elif k == 'assign' and st.target.kind == 'index' and self.place_ty(st.target.obj, fx) == '[bool]':
             code = self.expr(st.expr, cx)[0]
             arr, idx, ln = self.bool_elem_place(st.target, cx)
-            self.emit(lines, ind, cx, [f"Ab_setn({arr}, {idx}, {ln}, {code}, {st.line});" if ln
-                                       else f"Ab_set({arr}, {idx}, {code}, {st.line});"])
+            self.emit(lines, ind, cx, [f"Ab_setn({arr}, {idx}, {ln}, {code}, {self.ln(st.line)});" if ln
+                                       else f"Ab_set({arr}, {idx}, {code}, {self.ln(st.line)});"])
         elif (k == 'assign' and st.target.kind == 'name' and st.expr.kind == 'bin' and st.expr.op == '+'
               and st.expr.ty == 'str' and st.expr.l.kind == 'name' and st.expr.l.name == st.target.name
               and st.target.name not in self.names_in(st.expr.r)):
             # s += x on a string: append in place when s isn't shared (amortized O(1))
-            c = self.borrow(cx, *self.expr(st.expr.r, cx), 'str')
-            self.emit(lines, ind, cx, [f"str_append(&{fx.lookup(st.target.name).lv}, {c});"])
+            body = self.str_appends(st.expr.r, cx)
+            lv = fx.lookup(st.target.name).lv
+            self.emit(lines, ind, cx, [b.replace('\x01', lv) for b in body])
+        elif (k == 'assign' and st.target.kind in ('field', 'index') and st.expr.kind == 'bin' and st.expr.op == '+'
+              and st.expr.ty == 'str' and self.same_place(st.expr.l, st.target)
+              and not (self.names_in(st.target) & self.names_in(st.expr.r))):
+            # s.f += x / xs[i] += x on a string: append in place too (the slot owns its string)
+            body = self.str_appends(st.expr.r, cx)
+            lv = self.place_lv(st.target, cx)
+            if self.compressed(st.target, fx):
+                self.emit(lines, ind, cx, [f"{{ uint32_t* _p = &{lv}; Str_t* _s = (Str_t*)tern_dec(*_p); "
+                                           + " ".join(b.replace('\x01', '_s') for b in body) + " *_p = tern_enc(_s); }"])
+            else:
+                self.emit(lines, ind, cx, [b.replace('\x01', lv) for b in body])
         elif k == 'assign':
             tt = self.place_ty(st.target, fx)
             code = self.own(cx, *self.expr(st.expr, cx), tt)
@@ -312,6 +464,8 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             lines.extend(body_l)
             lines.append(pad + '    }')
             lines.append(pad + '}')
+        elif k == 'foreach' and st.iter.ty.startswith('chan['):
+            self.foreach_chan(st, fx, cx, lines, ind)
         elif k == 'foreach':
             code, owned = self.expr(st.iter, cx)
             t = st.iter.ty
@@ -402,7 +556,7 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
                 for b, (f, ft) in zip(binds, dict(node.variants)[vname]):
                     if b == '_':
                         continue
-                    stored = f"{m}.u.{vname}.{f}"
+                    stored = f"{m}.u.{cf(vname)}.{cf(f)}"
                     if (vname, f) in node.boxed:
                         val = self.dec(f"(({self.ctype('[' + ft + ']')})tern_dec({stored}))->data[0]", ft)
                     else:
@@ -432,7 +586,7 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             fx.declare(v.name, v.ty, cname, self.is_rc(v.ty))
         sc = self.tmp('_sc')
         lines.append(pad + '{')
-        lines.append(pad + f"    tern_scope {sc} = {{ 0, tern_catch != NULL, 0, NULL }};")
+        lines.append(pad + f"    tern_scope {sc} = {{ 0, tern_catch != NULL, 0, NULL }}; TERN_SCOPE_ENTER();")
         # arrays written element-wise by `spawn for` are made unique once, up front,
         # so the parallel iterations never race on copy-on-write
         for t in st.tasks:
@@ -482,7 +636,7 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
                 j = self.tmp('_j')
                 lines.append(pad + f"    tern_job {j};")
                 lines.append(pad + f"    tern_spawn(&{sc}, &{j}, {tname}, &{ev}, 0, 0);")
-        lines.append(pad + f"    tern_wait(&{sc});")
+        lines.append(pad + f"    tern_wait(&{sc}); TERN_SCOPE_EXIT();")
         lines.append(pad + '}')
 
     # ---- places
@@ -502,20 +656,35 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             return cx.fx.lookup(e.name).lv
         base = self.place_lv(e.obj, cx)
         if e.kind == 'field':
-            return f"({base}).{e.name}"
+            return f"({base}).{cf(e.name)}"
         t = self.place_ty(e.obj, cx.fx)
         if is_map(t):
             key = self.borrow(cx, *self.expr(e.idx, cx), e.idx.ty)
             uq = f"{mangle(t)}_unique_c" if self.compressed(e.obj, cx.fx) else f"{mangle(t)}_unique"
-            return f"(*{mangle(t)}_slotw({uq}(&{base}), {key}, {e.line}))"
+            return f"(*{mangle(t)}_slotw({uq}(&{base}), {key}, {self.ln(e.line)}))"
         idx = self.expr(e.idx, cx)[0]
         if e.obj.kind == 'name' and cx.fx.lookup(e.obj.name) in cx.fx.unique:
             ln = self.fixed_len_of(e.obj, cx)
             if ln:
-                return f"(*{mangle(t)}_atn({base}, {idx}, {ln}, {e.line}))"
-            return f"(*{mangle(t)}_at({base}, {idx}, {e.line}))"
+                return f"(*{mangle(t)}_atn({base}, {idx}, {ln}, {self.ln(e.line)}))"
+            return f"(*{mangle(t)}_at({base}, {idx}, {self.ln(e.line)}))"
         uq = f"{mangle(t)}_unique_c" if self.compressed(e.obj, cx.fx) else f"{mangle(t)}_unique"
-        return f"(*{mangle(t)}_at({uq}(&{base}), {idx}, {e.line}))"
+        return f"(*{mangle(t)}_at({uq}(&{base}), {idx}, {self.ln(e.line)}))"
+
+    def same_place(self, a, b):
+        """a and b name the same field / element, through plain names and fields (an index
+        must be a variable or a literal, so evaluating it twice changes nothing)."""
+        if a.kind != b.kind:
+            return False
+        if a.kind == 'name':
+            return a.name == b.name
+        if a.kind == 'field':
+            return a.name == b.name and self.same_place(a.obj, b.obj)
+        if a.kind == 'index':
+            same_idx = (a.idx.kind == b.idx.kind == 'name' and a.idx.name == b.idx.name) or \
+                       (a.idx.kind == b.idx.kind == 'lit' and a.idx.v == b.idx.v)
+            return same_idx and self.same_place(a.obj, b.obj)
+        return False
 
     def names_in(self, node):
         out = set()
@@ -569,7 +738,7 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         k = e.kind
         if k == 'lit':
             if e.lk == 'int':
-                return f"INT64_C({e.v})", False
+                return ("INT64_MIN" if e.v == -2 ** 63 else f"INT64_C({e.v})"), False
             if e.lk == 'float':
                 return repr(float(e.v)), False
             if e.lk == 'bool':
@@ -590,16 +759,16 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             return self.call_value(e, cx)
         if k == 'field':
             c = self.borrow(cx, *self.expr(e.obj, cx), e.obj.ty)
-            return self.dec(f"({c}).{e.name}", e.ty), False
+            return self.dec(f"({c}).{cf(e.name)}", e.ty), False
         if k == 'index' and e.obj.ty == 'str':
             c = self.borrow(cx, *self.expr(e.obj, cx), 'str')
-            return f"str_at({c}, {self.expr(e.idx, cx)[0]}, {e.line})", False
+            return f"str_at({c}, {self.expr(e.idx, cx)[0]}, {self.ln(e.line)})", False
         if k == 'slice':
             c = self.borrow(cx, *self.expr(e.obj, cx), e.obj.ty)
             lo = self.expr(e.lo, cx)[0] if e.lo is not None else 'INT64_C(0)'
             hi = self.expr(e.hi, cx)[0] if e.hi is not None else 'INT64_MAX'
             fn = 'str_slice' if e.ty == 'str' else f"{mangle(e.ty)}_slice"
-            return f"{fn}({c}, {lo}, {hi}, {e.line})", True
+            return f"{fn}({c}, {lo}, {hi}, {self.ln(e.line)})", True
         if k == 'fstr':
             tmp = self.tmp()
             cx.pre.append(f"Str_t* {tmp} = TERN_EMPTY_STR;")
@@ -622,16 +791,16 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         if k == 'index' and is_map(e.obj.ty):
             c = self.borrow(cx, *self.expr(e.obj, cx), e.obj.ty)
             key = self.borrow(cx, *self.expr(e.idx, cx), e.idx.ty)
-            return self.dec(f"(*{mangle(e.obj.ty)}_at({c}, {key}, {e.line}))", e.ty), False
+            return self.dec(f"(*{mangle(e.obj.ty)}_at({c}, {key}, {self.ln(e.line)}))", e.ty), False
         if k == 'index':
             c = self.borrow(cx, *self.expr(e.obj, cx), e.obj.ty)
             i = self.expr(e.idx, cx)[0]
             ln = self.fixed_len_of(e.obj, cx)
             if e.obj.ty == '[bool]':
-                return (f"Ab_getn({c}, {i}, {ln}, {e.line})" if ln else f"Ab_get({c}, {i}, {e.line})"), False
+                return (f"Ab_getn({c}, {i}, {ln}, {self.ln(e.line)})" if ln else f"Ab_get({c}, {i}, {self.ln(e.line)})"), False
             if ln:
-                return self.dec(f"(*{mangle(e.obj.ty)}_atn({c}, {i}, {ln}, {e.line}))", e.ty), False
-            return self.dec(f"(*{mangle(e.obj.ty)}_at({c}, {i}, {e.line}))", e.ty), False
+                return self.dec(f"(*{mangle(e.obj.ty)}_atn({c}, {i}, {ln}, {self.ln(e.line)}))", e.ty), False
+            return self.dec(f"(*{mangle(e.obj.ty)}_at({c}, {i}, {self.ln(e.line)}))", e.ty), False
         if k == 'neg':
             c = self.expr(e.e, cx)[0]
             if e.ty == 'int':
@@ -639,6 +808,8 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             return f"(-({c}))", False
         if k == 'not':
             return f"(!({self.expr(e.e, cx)[0]}))", False
+        if k == 'bnot':
+            return f"(~({self.expr(e.e, cx)[0]}))", False
         if k == 'bin':
             return self.binop(e, cx), False
         if k == 'array':
@@ -668,6 +839,8 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
                 vc = self.own(cx, *self.expr(val, cx), vt)
                 cx.pre.append(f"{m}_put(&{tmp}, {kc}, {vc});")
             return tmp, True
+        if k == 'ifexpr':
+            return self.if_expr(e, cx)
         if k == 'fill':
             n = self.expr(e.n, cx)[0]
             v = self.borrow(cx, *self.expr(e.v, cx), e.v.ty)
@@ -679,7 +852,7 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             parts = []
             for f, ft in st.fields:
                 c = self.own(cx, *self.expr(e.fields[f], cx), ft)
-                parts.append(f".{f} = {self.enc(c, ft)}")
+                parts.append(f".{cf(f)} = {self.enc(c, ft)}")
             return f"(({self.ctype(e.struct)}){{ {', '.join(parts)} }})", True
         if k == 'call':
             return self.call(e, cx)
@@ -695,13 +868,33 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
                     tmp = self.tmp()
                     cx.pre.append(f"{self.ctype(bt)} {tmp} = {mangle(bt)}_new(1); "
                                   f"{tmp}->data[0] = {self.enc(c, ft)}; {tmp}->len = 1;")
-                    parts.append(f".{f} = tern_enc({tmp})")
+                    parts.append(f".{cf(f)} = tern_enc({tmp})")
                 else:
-                    parts.append(f".{f} = {self.enc(c, ft)}")
+                    parts.append(f".{cf(f)} = {self.enc(c, ft)}")
             if parts:
-                return f"(({ct}){{ .tag = {idx}, .u.{e.name} = {{ {', '.join(parts)} }} }})", self.is_rc(e.enum)
+                return f"(({ct}){{ .tag = {idx}, .u.{cf(e.name)} = {{ {', '.join(parts)} }} }})", self.is_rc(e.enum)
             return f"(({ct}){{ .tag = {idx} }})", False
         raise CompileError(e.line, f"codegen: unexpected {k}")
+
+    def if_expr(self, e, cx):
+        """`a if c else b`: a C `?:` when neither side needs statements or owns a value;
+        otherwise an `if` that fills a temporary (owned, for refcounted values)."""
+        c = self.expr(e.cond, cx)[0]
+        sides = []
+        for x in (e.then, e.els):
+            sub = StmtCtx(cx.fx)
+            code, owned = self.expr(x, sub)
+            sides.append((sub, code, owned))
+        rc = self.is_rc(e.ty)
+        if not rc and not any(sub.pre or sub.post for sub, _, _ in sides):
+            return f"({c} ? {sides[0][1]} : {sides[1][1]})", False
+        tmp = self.tmp()
+        parts = []
+        for sub, code, owned in sides:
+            val = self.own(sub, code, owned, e.ty) if rc else code
+            parts.append(' '.join(sub.pre + [f"{tmp} = {val};"] + sub.post))
+        cx.pre.append(f"{self.ctype(e.ty)} {tmp}; if ({c}) {{ {parts[0]} }} else {{ {parts[1]} }}")
+        return tmp, rc
 
     def binop(self, e, cx):
         op = e.op
@@ -737,10 +930,18 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         b = self.expr(e.r, cx)[0]
         if e.l.ty == 'int' and op in ('+', '-', '*'):
             return f"((int64_t)((uint64_t)({a}) {op} (uint64_t)({b})))"
+        if op in ('<<', '>>', '>>>'):
+            n = e.r.v if e.r.kind == 'lit' else None             # a count written as a number: 0 to 63 (checked)
+            if n is None:
+                fn = {'<<': 'tern_shl', '>>': 'tern_shr', '>>>': 'tern_ushr'}[op]
+                return f"{fn}({a}, {b}, {self.ln(e.line)})"
+            if op == '>>':
+                return f"(({a}) >> {n})"
+            return f"((int64_t)((uint64_t)({a}) {op[:2]} {n}))"
         if e.l.ty == 'int' and op == '/':
-            return f"tern_div({a}, {b}, {e.line})"
+            return f"tern_div({a}, {b}, {self.ln(e.line)})"
         if op == '%':
-            return f"tern_mod({a}, {b}, {e.line})"
+            return f"tern_mod({a}, {b}, {self.ln(e.line)})"
         return f"(({a}) {op} ({b}))"
 
     def call(self, e, cx):
@@ -783,9 +984,9 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             if mode == 'inout' and a.place.kind == 'index' and self.place_ty(a.place.obj, cx.fx) == '[bool]':
                 arr, idx, _ = self.bool_elem_place(a.place, cx)
                 b = self.tmp('_b')
-                cx.pre.append(f"bool {b} = Ab_get({arr}, {idx}, {a.line});")
+                cx.pre.append(f"bool {b} = Ab_get({arr}, {idx}, {self.ln(a.line)});")
                 args.append('&' + b)
-                writeback.append(f"Ab_set({arr}, {idx}, {b}, {a.line});")
+                writeback.append(f"Ab_set({arr}, {idx}, {b}, {self.ln(a.line)});")
             elif mode == 'inout' and self.compressed(a.place, cx.fx):
                 sv, cv = self.tmp('_s'), self.tmp('_c')
                 cx.pre.append(f"uint32_t* {sv} = &{self.place_lv(a.place, cx)}; "
@@ -813,6 +1014,8 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
 
     def builtin(self, e, cx):
         f = e.fn
+        if f in TASK_FNS:
+            return self.task_builtin(e, cx)
         if f == 'print':
             parts = []
             for n, a in enumerate(e.args):
@@ -835,16 +1038,16 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             if self.compressed(e.args[0].place, cx.fx):
                 sv, cv = self.tmp('_s'), self.tmp('_c')
                 cx.pre.append(f"uint32_t* {sv} = &{p}; {self.ctype(t)} {cv} = {self.dec('*' + sv, t)}; "
-                              f"{self.ctype(elem(t))} {tmp} = {mangle(t)}_pop(&{cv}, {e.line}); *{sv} = tern_enc({cv});")
+                              f"{self.ctype(elem(t))} {tmp} = {mangle(t)}_pop(&{cv}, {self.ln(e.line)}); *{sv} = tern_enc({cv});")
             else:
-                cx.pre.append(f"{self.ctype(elem(t))} {tmp} = {mangle(t)}_pop(&{p}, {e.line});")
+                cx.pre.append(f"{self.ctype(elem(t))} {tmp} = {mangle(t)}_pop(&{p}, {self.ln(e.line)});")
             return tmp, self.is_rc(elem(t))
         if f in ('map', 'filter', 'sort_by'):
             return self.hof(e, cx)
         if f == 'is_null':
             return f"({self.expr(e.args[0], cx)[0]} == NULL)", False
         if f == 'chr':
-            return f"tern_chars[(unsigned char)({self.expr(e.args[0], cx)[0]})]", False
+            return f"tern_chr({self.expr(e.args[0], cx)[0]}, {self.ln(e.line)})", False
         if f == 'push':
             t = e.args[0].ty
             p = self.place_lv(e.args[0].place, cx)
@@ -871,15 +1074,23 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             return self.gen_serve(e, cx)
         if f in STD_FNS:
             want, ret, tmpl = STD_FNS[f]
+            self.std_mods.add(f.split('.')[0])
             if f.startswith('db.'):
                 self.uses_sqlite = True
             if f == 'db.query':
                 self.uses_db_query = True
+            if f.startswith('net.') or f.startswith('tls.'):
+                self.uses_async = True
             a = [self.borrow(cx, *self.expr(x, cx), x.ty) for x in e.args]
-            call = tmpl.format(*a)
+            call = tmpl.format(*a, line=self.ln(e.line))
             if ret == 'void':
                 cx.pre.append(call + ';')
                 return '((void)0)', False
+            if not f.startswith('math.'):
+                # files, the clock, random numbers, the database: run it now, in order with the calls around it
+                tmp = self.tmp()
+                cx.pre.append(f"{self.ctype(ret)} {tmp} = {call};")
+                return tmp, self.is_rc(ret)
             return call, self.is_rc(ret)
         if f == 'json.encode':
             t = e.args[0].ty
@@ -962,7 +1173,7 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
                 'replace': lambda: f"str_replace({a[0]}, {a[1]}, {a[2]})", 'trim': lambda: f"str_trim({a[0]})",
                 'upper': lambda: f"str_case({a[0]}, true)", 'lower': lambda: f"str_case({a[0]}, false)",
                 'to_int': lambda: f"str_to_int({a[0]}, {a[1]})", 'to_float': lambda: f"str_to_float({a[0]}, {a[1]})",
-                'byte': lambda: f"str_byte({a[0]}, {a[1]}, {e.line})", 'repeat': lambda: f"str_repeat({a[0]}, {a[1]})",
+                'byte': lambda: f"str_byte({a[0]}, {a[1]}, {self.ln(e.line)})", 'repeat': lambda: f"str_repeat({a[0]}, {a[1]})",
                 'split': lambda: f"((As_t*)str_split({a[0]}, {a[1]}))",
                 'join': lambda: f"str_join({a[0]}, (StrArr_t*){a[1]})",
                 'url_decode': lambda: f"str_url_decode({a[0]})", 'json_quote': lambda: f"str_json_quote({a[0]})",
@@ -972,7 +1183,7 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         if f == 'float':
             return f"((double)({c}))", False
         if f == 'int':
-            return f"((int64_t)({c}))", False
+            return (f"tern_f2i({c}, {self.ln(e.line)})" if e.args[0].ty == 'float' else f"((int64_t)({c}))"), False
         if f == 'sqrt':
             return f"sqrt({c})", False
         if f == 'abs':
@@ -984,20 +1195,34 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
         return [f for f in self.fns.values() if f.body is not None]
 
     def program(self):
+        self.srcfiles = self.src_files()
+        self.file_ix = {f: i for i, f in enumerate(self.srcfiles)}
         self.analyze_uniqueness()
         for f in self.bodies():
             self.static_unique_locals(f)
         fn_code = [self.gen_fn(f) for f in self.bodies()]
         fn_code += [self.gen_fn(f, u=True) for f in self.bodies() if f.name in self.u_variant]
+        self.std_mods |= {n.split('.')[0] for n in list(self.fns) + list(self.structs) if '.' in n}
         wrappers = [self.extern_wrapper(f) for f in self.externs()]
         rt = inline_runtime(os.path.join(HERE, 'runtime', 'tern_rt.h'))
+        if self.handle_types:
+            self.uses_async = True
+        self.uses_web = 'web.Request' in self.structs      # import web: runtime/web.h + glue (webgen.py)
+        if self.uses_web:
+            self.uses_async = True
+            self.task_defs.append(self.web_glue())
         return '\n'.join([
             "// generated by ternc", "#define TERN_WITH_STATS 1" if os.environ.get('TERN_STATS') else "",
             "#define TERN_WITH_SQLITE 1" if self.uses_sqlite else "",
             "#define TERN_WITH_HTTP 1" if self.uses_http else "",
+            "#define TERN_WITH_ASYNC 1" if self.uses_async else "",
+            "#define TERN_WITH_WEB 1" if self.uses_web else "",
+            *[f"#define TERN_STD_{m.upper()} 1" for m in sorted(self.std_mods) if m.isidentifier()],
             *[f"#define {m} 1" for m in self.modes], rt,
             "// ---- C libraries (extern)", *self.extern_decls(),
+            "// ---- task handles", *self.handle_decls(),
             "// ---- types", self.gen_types(),
+            "// ---- task value types", *self.ty_desc_defs(), *self.run_thunks.values(),
             "// ---- string literals (immortal, created at startup)",
             *[f"static Str_t* {name};" for name in self.lits.values()],
             "// ---- prototypes", *[self.fn_sig(f) + ';' for f in self.fns.values()],
@@ -1017,6 +1242,24 @@ class CGen(TypedefsMixin, UniquenessMixin, StdlibMixin, FfiMixin, ClosuresMixin)
             *(self.lib_entry_points() if self.lib else self.main_entry_points()),
         ])
 
+    def debug_tables(self):
+        """The source files and Tern functions, for runtime errors' file names and call stacks."""
+        main_dir = os.path.dirname(os.path.abspath(self.srcfiles[0])) if self.srcfiles else ''
+        names = ', '.join(c_bytes(self.src_name(f, main_dir))[0] for f in self.srcfiles) or '""'
+        fns = [(cfn(f.name), f.name) for f in self.bodies()]
+        fns += [(cfn(f.name) + '_u', f.name) for f in self.bodies() if f.name in self.u_variant]
+        fns += [(code, f"<fn in {name}>") for code, name in self.closure_names]
+        fns.append(('tern_main_thread', 'main'))
+        tab = ', '.join(f"{{(void*){c}, {c_bytes(n)[0]}}}" for c, n in fns)
+        return ["static void* tern_main_thread(void* arg);",
+                f"static const char *const tern_srcfiles_[] = {{{names}}};",
+                f"static const tern_fninfo tern_fntab_[] = {{{tab}}};"], \
+            (f"tern_srcfiles = tern_srcfiles_; tern_nsrcfiles = {max(1, len(self.srcfiles))}; "
+             f"tern_fntab = tern_fntab_; tern_nfntab = {len(fns)}; ")
+
     def main_entry_points(self):
-        return ["static void* tern_main_thread(void* arg) { (void)arg; tern_init_chars(); tern_init_lits(); tn_main(); return NULL; }",
-                "int main(int argc, char** argv) { tern_argc = argc; tern_argv = argv; tern_init(); tern_run_main(tern_main_thread); tern_finish(); return 0; }"]
+        tables, init = self.debug_tables()
+        run = "tern_async_main(tn_main)" if self.uses_async else "tn_main()"    # with tasks, main() runs as one
+        return tables + [
+            f"static void* tern_main_thread(void* arg) {{ (void)arg; tern_init_chars(); tern_init_lits(); {run}; return NULL; }}",
+            f"int main(int argc, char** argv) {{ tern_argc = argc; tern_argv = argv; {init}tern_init(); tern_run_main(tern_main_thread); tern_finish(); return 0; }}"]

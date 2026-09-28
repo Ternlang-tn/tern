@@ -16,9 +16,16 @@ class FfiMixin:
     def externs(self):
         return [f for f in self.fns.values() if f.body is None]
 
+    def cstructs(self):
+        return [st for st in self.structs.values() if getattr(st, 'cstruct', None) is not None]
+
+    def is_cstruct(self, t):
+        st = self.structs.get(t)
+        return st is not None and getattr(st, 'cstruct', None) is not None
+
     def extern_blocks(self):
         seen, out = set(), []
-        for f in self.externs():
+        for f in self.externs() + self.cstructs():
             if id(f.extern) not in seen:
                 seen.add(id(f.extern))
                 out.append(f.extern)
@@ -49,16 +56,41 @@ class FfiMixin:
                 headers.append(ext.header)
         for h in headers:
             out.append(f'#include <{h[1:-1]}>' if h.startswith('<') else f'#include "{h}"')
+        for st in self.cstructs():
+            if st.extern.header is None:
+                # no header: the C struct is laid out from the Tern fields (int64_t, double, ...)
+                fields = ' '.join(f"{self.cstruct_ctype(ft)} {fn};" for fn, ft in st.fields)
+                out.append(f"typedef struct {{ {fields} }} {st.cstruct};")
         for f in self.externs():
             if f.extern.header is None:
                 # no header: declare it under a private name bound to the C symbol, so it
                 # can't clash with a declaration some other header already made
                 params = ', '.join(self.c_decl_param(p) for p in f.params) or 'void'
-                out.append(f'extern {c_return_type(f.ret)} tx_{cfn(f.name)[3:]}({params}) '
+                cret = self.structs[f.ret].cstruct if self.is_cstruct(f.ret) else c_return_type(f.ret)
+                out.append(f'extern {cret} tx_{cfn(f.name)[3:]}({params}) '
                            f'__asm__(TERN_SYM("{f.cname}"));')
         return out
 
+    def cstruct_ctype(self, t):
+        return self.structs[t].cstruct if self.is_cstruct(t) else C_SCALARS[t]
+
+    def to_c(self, code, t):
+        """C struct value from a Tern struct value (field by field: C converts each one)."""
+        st = self.structs[t]
+        parts = [f".{fn} = {self.to_c(f'({code}).{cf(fn)}', ft) if self.is_cstruct(ft) else f'({code}).{cf(fn)}'}"
+                 for fn, ft in st.fields]
+        return f"(({st.cstruct}){{ {', '.join(parts)} }})"
+
+    def from_c(self, code, t):
+        """Tern struct value from a C struct value."""
+        st = self.structs[t]
+        parts = [f".{cf(fn)} = {self.from_c(f'({code}).{fn}', ft) if self.is_cstruct(ft) else f'({C_SCALARS[ft]})({code}).{fn}'}"
+                 for fn, ft in st.fields]
+        return f"(({self.ctype(t)}){{ {', '.join(parts)} }})"
+
     def c_decl_param(self, p):
+        if self.is_cstruct(p.pty):
+            return self.structs[p.pty].cstruct + ('*' if p.mode == 'inout' else '')
         if c_callback_ok(p.pty):
             _, types, ret = fn_parts(p.pty)
             cb = f"{c_return_type(ret)} (*{p.name})({', '.join(['void*'] + [C_SCALARS[x] for x in types])})"
@@ -83,7 +115,14 @@ class FfiMixin:
         pre, args, post = [], [], []
         for p in f.params:
             v = f"{p.name}_p"
-            if c_callback_ok(p.pty):
+            if self.is_cstruct(p.pty) and p.mode == 'inout':
+                c = f"{p.name}_c"                  # copy in, let C change it, copy back
+                pre.append(f"{self.structs[p.pty].cstruct} {c} = {self.to_c('*' + v, p.pty)};")
+                post.append(f"*{v} = {self.from_c(c, p.pty)};")
+                args.append('&' + c)
+            elif self.is_cstruct(p.pty):
+                args.append(self.to_c(v, p.pty))
+            elif c_callback_ok(p.pty):
                 args += [self.trampoline(p.pty), f"(void*){v}"]
             elif p.mode == 'inout' and p.pty in C_BUFFERS:
                 # the C side writes the elements: make the array unique first (copy-on-write)
@@ -103,9 +142,12 @@ class FfiMixin:
         body = pre[:]
         if f.ret == 'void':
             body += [call + ';'] + post
+        elif self.is_cstruct(f.ret):
+            body += [f"{self.structs[f.ret].cstruct} _r = {call};"] + post + [f"return {self.from_c('_r', f.ret)};"]
         elif f.ret == 'str':
+            keep = ["free((void*)_r);"] if getattr(f, 'ret_owned', False) else []   # `take str`: ours to free
             body += [f"const char* _r = {call};"] + post + \
-                    ["return _r ? str_from(_r, (int64_t)strlen(_r)) : TERN_EMPTY_STR;"]
+                    ["Str_t* _s = _r ? str_from(_r, (int64_t)strlen(_r)) : TERN_EMPTY_STR;"] + keep + ["return _s;"]
         else:
             body += [f"{self.ctype(f.ret)} _r = ({self.ctype(f.ret)})({call});"] + post + ["return _r;"]
         return self.fn_sig(f) + " {\n" + '\n'.join('    ' + b for b in body) + "\n}"

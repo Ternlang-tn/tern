@@ -1,0 +1,19 @@
+connected true
+acked 5
+batch true
+11 job0 job1 job2 b2
+redelivered job0 2
+timed out job0 3
+dead letter job0
+dead letter from a batch x1
+delayed tick true
+fetched p0,p1 p2
+roll segments 3
+true true
+["jobs","jobs.dlq","bdl","bdl.dlq","later","pull","roll"]
+long poll, nothing 0 true
+long poll wake true
+attempts before restart 3
+after restart p2
+redelivered after restart false
+dead-lettered after restart retry

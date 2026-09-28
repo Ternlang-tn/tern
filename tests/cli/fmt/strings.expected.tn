@@ -1,0 +1,6 @@
+fn main():
+    names = ["a", "b"]
+    s = f"{" ".join(names)}: {len(names)+1} {{literal}}"
+    t = "has # no comment,  and   spaces"
+    u = f"{"#"}x"  # real comment
+    print(s, t, u, "a\"b" + "c\\")

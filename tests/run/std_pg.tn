@@ -1,0 +1,99 @@
+# std/pg against a PostgreSQL server: $TERN_PG_URL, or the scratch cluster the stdlib tests
+# use (postgres://postgres:tern@127.0.0.1:55432/postgres). Skipped when there's no server.
+import json
+import os
+import pg
+import task
+
+struct World:
+    id: int
+    randomNumber: int
+
+struct Person:
+    id: int
+    name: str
+    score: float
+    active: bool
+    nick: str                   # NULL in the database: stays ""
+
+fn count_rows(db: pg.Pool) str:
+    return db.query("SELECT count(*) AS n FROM tern_log", [])[0]["n"]
+
+# a transaction that waits in the middle: nobody else sees its rows or uses its connection
+fn in_tx(db: pg.Pool, started: chan[int], go: chan[int]) str:
+    db.begin()
+    db.exec("INSERT INTO tern_log (msg) VALUES ($1)", ["inside"])
+    mine = count_rows(db)                         # sees its own insert
+    started.send(1)
+    go.recv()
+    db.rollback()
+    return mine
+
+fn lookups(db: pg.Pool, first: int) int:
+    total = 0
+    for i in 0..20:
+        w = World(0, 0)
+        json.decode(db.query_row_json("SELECT id, randomnumber AS \"randomNumber\" FROM tern_world WHERE id = $1", [str(first + i)]), &w)
+        total += w.randomNumber
+    return total
+
+fn main():
+    url = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    db = pg.pool(url, 4)
+    if not db.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    db.exec("DROP TABLE IF EXISTS tern_world, tern_people, tern_log", [])
+    db.exec("CREATE TABLE tern_world (id int PRIMARY KEY, randomnumber int NOT NULL)", [])
+    print(db.exec("INSERT INTO tern_world SELECT i, i * 7 FROM generate_series(1, 1000) i", []))
+    db.exec("CREATE TABLE tern_people (id serial PRIMARY KEY, name text, score float8, active bool, nick text)", [])
+    db.exec("CREATE TABLE tern_log (id serial, msg text)", [])
+
+    # parameters, typed rows, NULL
+    print(db.exec("INSERT INTO tern_people (name, score, active) VALUES ($1, $2, $3), ($4, $5, $6)",
+                  ["Ada \"the first\"", "99.5", "true", "Grace\nHopper", "88", "false"]))
+    people: [Person] = []
+    json.decode(db.query_json("SELECT * FROM tern_people ORDER BY id", []), &people)
+    print(people)
+    print(db.query("SELECT name, nick FROM tern_people WHERE id = $1", ["1"]))
+    none = World(-1, -1)
+    print(db.query_row_json("SELECT id FROM tern_world WHERE id = $1", ["0"]), json.decode("null", &none), none)
+    print(db.query_json("SELECT 1::int8 AS a, 2.5::numeric AS b, 'NaN'::float8 AS c, true AS d, NULL::int AS e, '{\"k\":1}'::jsonb AS f", []))
+
+    # server errors come back as values
+    print(db.exec("INSERT INTO tern_world VALUES ($1, $2)", ["1", "1"]), pg.error())
+    print(db.query("SELECT nope FROM tern_world", []), pg.error())
+    print(db.exec("SELECT 1", []), pg.error() == "")     # fine again afterwards
+
+    # transactions belong to the task that started them
+    started: chan[int] = task.channel(1)
+    go: chan[int] = task.channel(1)
+    t = task.spawn(fn() in_tx(db, started, go))
+    started.recv()
+    print("outside sees", count_rows(db))
+    go.send(1)
+    print("inside saw", t.join(), "after rollback", count_rows(db))
+    db.exec("BEGIN", [])                            # a plain BEGIN binds the connection too
+    db.exec("INSERT INTO tern_log (msg) VALUES ('kept')", [])
+    db.exec("COMMIT", [])
+    print("committed", count_rows(db))
+
+    # many tasks share 4 connections
+    hs: [task[int]] = []
+    for k in 0..50:
+        hs.push(task.spawn(fn() lookups(db, k * 20 + 1)))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print("50 tasks x 20 lookups:", total)
+
+    # a connection the server drops is replaced
+    db.exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'tern' AND pid <> pg_backend_pid()", [])
+    for i in 0..6:
+        db.exec("SELECT 1", [])
+    print(db.query("SELECT 7 AS seven", []))
+
+    bad = pg.connect(url.replace("127.0.0.1", "127.0.0.1:1") + "x")
+    print(bad.ok())
+    db.exec("DROP TABLE tern_world, tern_people, tern_log", [])
+    db.close()

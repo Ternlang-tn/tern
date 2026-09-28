@@ -1,0 +1,23 @@
+import testing
+
+fn add(a: int, b: int) int:
+    return a + b
+
+fn test_add():
+    testing.eq_int(add(2, 2), 4)
+    testing.eq_str("a" + "b", "ab")
+    testing.eq_ints([1, 2], [1, 2])
+
+fn test_print_passes():
+    print("quiet unless -v")
+
+fn test_wrong():
+    print("before the check")
+    testing.eq_int(add(2, 2), 5)
+
+fn test_runtime_error():
+    xs = [1]
+    print(xs[3])
+
+fn helper_not_a_test():
+    pass

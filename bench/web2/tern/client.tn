@@ -1,0 +1,35 @@
+# bench/web2: HTTP client throughput in Tern (web.get): C tasks share the keep-alive
+# pool and send GETs to a fixed server for D seconds.
+import web
+import os
+import task
+import time
+
+fn worker(url: str, deadline: int) int:
+    n = 0
+    while time.now_ms() < deadline:
+        res = web.get(url)
+        if len(res.body) == 13:
+            n += 1
+    return n
+
+fn main():
+    args = os.args()
+    url = "http://127.0.0.1:8092/plaintext"
+    conc = 64
+    secs = 5
+    if len(args) > 1:
+        url = args[1]
+    if len(args) > 2:
+        conc = args[2].to_int(64)
+    if len(args) > 3:
+        secs = args[3].to_int(5)
+    t0 = time.now_ms()
+    deadline = t0 + secs * 1000
+    hs: [task[int]] = []
+    for i in 0..conc:
+        hs.push(task.spawn(fn() worker(url, deadline)))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print(f"{total * 1000 / (time.now_ms() - t0)} req/s")

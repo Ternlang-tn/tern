@@ -51,27 +51,73 @@ static inline uint64_t tern_key_float(double d) {
     if (d == 0) b = 0;                                   // -0.0 sorts with 0.0
     return (b >> 63) ? ~b : b | 0x8000000000000000ull;
 }
-static uint32_t *tern_radix_order(uint64_t *keys, int64_t n) {
-    uint32_t *idx = malloc(sizeof(uint32_t) * (size_t)(n + 1)), *idx2 = malloc(sizeof(uint32_t) * (size_t)(n + 1));
-    uint64_t *keys2 = malloc(sizeof(uint64_t) * (size_t)(n + 1)), *scratch = keys2;
-    if (!idx || !idx2 || !keys2) tern_oom();
-    for (int64_t i = 0; i < n; i++) idx[i] = (uint32_t)i;
-    uint64_t same = ~(uint64_t)0, first = n ? keys[0] : 0;
-    for (int64_t i = 1; i < n; i++) same &= ~(keys[i] ^ first);    // bits equal in every key
-    for (int shift = 0; shift < 64; shift += 8) {
+// sort scratch memory goes straight back to the OS when freed (the C allocator may keep
+// large freed blocks around, which would count against the program's memory)
+static void *tern_tmp_alloc(size_t bytes) {
+#ifndef __wasm__
+    if (bytes >= ((size_t)1 << 20)) {
+        void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) tern_oom();
+        return p;
+    }
+#endif
+    void *p = malloc(bytes ? bytes : 1);
+    if (!p) tern_oom();
+    return p;
+}
+static void tern_tmp_free(void *p, size_t bytes) {
+#ifndef __wasm__
+    if (bytes >= ((size_t)1 << 20)) { munmap(p, bytes); return; }
+#endif
+    free(p);
+}
+
+// LSD radix passes over bytes [lo, hi) of 64-bit words, carrying a parallel index array
+// (idx may be NULL when the index is packed into the words themselves).
+static void tern_radix_passes(uint64_t **keys, uint64_t **scratch, uint32_t **idx, uint32_t **idx2,
+                              int64_t n, uint64_t same, int lo, int hi) {
+    for (int shift = lo; shift < hi; shift += 8) {
         if (((same >> shift) & 0xff) == 0xff) continue;               // this byte never differs
         size_t count[257] = {0};
-        for (int64_t i = 0; i < n; i++) count[((keys[i] >> shift) & 0xff) + 1]++;
+        uint64_t *k = *keys, *k2 = *scratch;
+        for (int64_t i = 0; i < n; i++) count[((k[i] >> shift) & 0xff) + 1]++;
         for (int b = 0; b < 256; b++) count[b + 1] += count[b];
-        for (int64_t i = 0; i < n; i++) {
-            size_t at = count[(keys[i] >> shift) & 0xff]++;
-            keys2[at] = keys[i];
-            idx2[at] = idx[i];
+        if (idx) {
+            uint32_t *x = *idx, *x2 = *idx2;
+            for (int64_t i = 0; i < n; i++) { size_t at = count[(k[i] >> shift) & 0xff]++; k2[at] = k[i]; x2[at] = x[i]; }
+            *idx = x2; *idx2 = x;
+        } else {
+            for (int64_t i = 0; i < n; i++) k2[count[(k[i] >> shift) & 0xff]++] = k[i];
         }
-        uint64_t *tk = keys; keys = keys2; keys2 = tk;
-        uint32_t *ti = idx; idx = idx2; idx2 = ti;
+        *keys = k2; *scratch = k;
     }
-    free(scratch);       // the caller frees the keys array it passed in
-    free(idx2);
-    return idx;
+}
+
+// The stable sorted order of n keys; takes ownership of keys (a tern_tmp_alloc'd array).
+// When every key differs from the others only within some 32 bits (the usual case:
+// scores, ids, timestamps within a range), key and index share one word: half the memory.
+static uint32_t *tern_sort_order(uint64_t *keys, int64_t n) {
+    size_t kb = sizeof(uint64_t) * (size_t)(n + 1), ib = sizeof(uint32_t) * (size_t)(n + 1);
+    uint64_t same = ~(uint64_t)0, first = n ? keys[0] : 0;
+    for (int64_t i = 1; i < n; i++) same &= ~(keys[i] ^ first);    // bits equal in every key
+    uint64_t diff = ~same;
+    int lo = diff ? __builtin_ctzll(diff) : 0, hi = diff ? 63 - __builtin_clzll(diff) : 0;
+    uint64_t *scratch = tern_tmp_alloc(kb), *k0 = keys, *s0 = scratch;
+    uint32_t *order;
+    if (hi - lo < 32) {
+        for (int64_t i = 0; i < n; i++) keys[i] = (((keys[i] >> lo) & 0xffffffffull) << 32) | (uint64_t)i;
+        uint64_t packed_same = ~(((diff >> lo) & 0xffffffffull) << 32);
+        tern_radix_passes(&keys, &scratch, NULL, NULL, n, packed_same, 32, 64);
+        order = tern_tmp_alloc(ib);
+        for (int64_t i = 0; i < n; i++) order[i] = (uint32_t)keys[i];
+    } else {
+        uint32_t *idx = tern_tmp_alloc(ib), *idx2 = tern_tmp_alloc(ib), *i0 = idx;
+        for (int64_t i = 0; i < n; i++) idx[i] = (uint32_t)i;
+        tern_radix_passes(&keys, &scratch, &idx, &idx2, n, same, 0, 64);
+        order = idx;
+        tern_tmp_free(idx == i0 ? idx2 : i0, ib);
+    }
+    tern_tmp_free(k0, kb);
+    tern_tmp_free(s0, kb);
+    return order;
 }

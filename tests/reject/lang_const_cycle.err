@@ -1,0 +1,2 @@
+1: error: `const A` depends on itself
+1 error(s); not compiled.

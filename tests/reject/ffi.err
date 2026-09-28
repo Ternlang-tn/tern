@@ -1,10 +1,12 @@
 6: error: `P` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values)
 7: error: `[bool]` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values)
 8: error: `takes_owned` is a C function; `take` doesn't mean anything to C (drop it)
-9: error: `gives_array` returns [int], which can't cross the C boundary (C functions return int, float, bool, str, or ptr)
+9: error: `gives_array` returns [int], which can't cross the C boundary (C functions return int, float, bool, str, ptr, or an extern struct)
 11: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], or [float])
 15: error: `fill2` would see the same value twice: `&xs` can be changed, but `xs` is also passed (argument 2)
 17: error: `+` with mismatched types ptr and int (use float()/int() to convert)
 17: error: `+` needs numbers, not ptr
 18: error: `<` needs numbers or strings, not ptr
-9 error(s); not compiled.
+22: error: field `name` of C struct `Named` is str; C struct fields can be int, float, bool, ptr, or another extern struct
+22: error: field `ids` of C struct `Named` is [int]; C struct fields can be int, float, bool, ptr, or another extern struct
+11 error(s); not compiled.

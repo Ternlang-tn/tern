@@ -1,0 +1,56 @@
+# log: leveled, structured logging to stderr, one line per call.
+#
+#   import log
+#   log.info("server started")
+#   log.info_with("user logged in", {"user": name, "id": str(id)})
+#   log.warn("slow query")      log.error_with("payment failed", {"order": oid, "err": msg})
+#   log.debug("cache miss")     (hidden unless the level is debug)
+#
+# Output (logfmt, the default):
+#   time=2026-09-28T06:45:12.345Z level=info msg="user logged in" user=ada id=7
+# log.set_format("json"):
+#   {"time":"2026-09-28T06:45:12.345Z","level":"info","msg":"user logged in","user":"ada","id":"7"}
+# log.set_format("text"), for people:
+#   2026-09-28 06:45:12.345 INFO  user logged in user=ada id=7
+#
+#   log.debug(msg str)  log.info(msg str)  log.warn(msg str)  log.error(msg str)
+#   log.debug_with(msg str, fields {str: str})  ... info_with, warn_with, error_with
+#   log.set_level(name str) bool      "debug", "info" (default), "warn", "error", "off"
+#   log.set_format(name str) bool     "logfmt" (default), "json", "text"
+#   Or set them from the environment: TERN_LOG_LEVEL=debug, TERN_LOG_FORMAT=json.
+#
+# Times are UTC. Each line is one write(2), so lines from different threads never mix;
+# a call below the level costs almost nothing (the fields aren't formatted).
+
+fn _log(level: int, msg: str, fields: {str: str}):
+    if not _enabled(level):
+        return
+    kv: [str] = []
+    for k, v in fields:
+        kv.push(k)
+        kv.push(v)
+    _write(level, msg, kv)
+
+fn debug(msg: str):
+    _log(0, msg, {})
+
+fn info(msg: str):
+    _log(1, msg, {})
+
+fn warn(msg: str):
+    _log(2, msg, {})
+
+fn error(msg: str):
+    _log(3, msg, {})
+
+fn debug_with(msg: str, fields: {str: str}):
+    _log(0, msg, fields)
+
+fn info_with(msg: str, fields: {str: str}):
+    _log(1, msg, fields)
+
+fn warn_with(msg: str, fields: {str: str}):
+    _log(2, msg, fields)
+
+fn error_with(msg: str, fields: {str: str}):
+    _log(3, msg, fields)

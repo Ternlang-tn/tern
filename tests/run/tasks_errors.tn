@@ -1,0 +1,40 @@
+import task
+
+fn boom(n: int) int:
+    return 100 / (3 - n)          # n == 3: division by zero
+
+fn guarded(h: task[int]) int:
+    return h.join() + 1
+
+fn main():
+    ok = task.spawn(fn() boom(1))
+    bad = task.spawn(fn() boom(3))
+    print(ok.join())
+    # a runtime error in a task is raised again where it's joined
+    relay = task.spawn(fn() guarded(bad))
+    task.sleep(5)
+    print(relay.done())
+    # the program keeps running: other tasks are unaffected
+    more: [task[int]] = []
+    for i in 0..3:
+        more.push(task.spawn(fn() boom(i)))
+    total = 0
+    for h in more:
+        total += h.join()
+    print(total)
+    counter = task.shared(0)
+    fn add_bad(n: mut int):
+        n += 1
+        n = n / (n - n)
+    t = task.spawn(fn() counter.update(add_bad))
+    task.sleep(5)
+    print(t.done())
+    # the lock was released by the failing update (and its change kept)
+    fn add(n: mut int):
+        n += 10
+    counter.update(add)
+    print(counter.get())
+    # a failed task nobody joins ends the program with status 2 once main returns;
+    # cancelling it says its error was expected
+    relay.cancel()
+    t.cancel()

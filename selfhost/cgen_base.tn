@@ -7,7 +7,7 @@
 # *borrowed* (no refcount traffic): exclusivity guarantees nobody can mutate or
 # free the value during the call, which is the job lifetimes do in Rust.
 from ast import Field, Func, Param, Program, TypeDecl
-from types import elem, fn_parts, is_arr, is_fn, is_heap, is_map, map_kv
+from types import elem, fn_parts, handle_parts, is_arr, is_fn, is_handle, is_heap, is_map, map_kv
 
 struct VarC:                # a variable visible in the C function being generated
     name: str
@@ -85,10 +85,23 @@ struct Gen:
     fixed: {str: bool}      # "fn|line:name" -> ... and its length never changes
     fxs: [FnCtx]            # the contexts being generated, innermost last
     last_code: str          # the lifted C function of the closure generated last
+    uses_async: bool        # tasks / channels / sockets (runtime/async.h)
+    uses_web: bool          # import web (runtime/web.h)
+    handle_types: {str: bool}   # chan[T], task[T], shared[T] (from the checker)
+    ty_descs: {str: bool}   # types the async runtime moves around (tern_ty)
+    run_thunk_names: [str]  # task entry points, per closure type, in order of first use
+    run_thunks: {str: str}
+    std_mods: {str: bool}   # standard-library modules used (TERN_STD_<M> guards optional runtime headers)
+    cur_file: str           # the source file of the function being generated (for `#line`)
+    cur_fidx: int           # ... and its index in tern_srcfiles (runtime errors name the file)
+    file_ix: {str: int}     # source file -> index in tern_srcfiles
+    srcfiles: [str]         # the main file first, then modules as loaded
+    closure_codes: [str]    # lifted closures (tn_lamN), in order
+    closure_owners: [str]   # ... and the function each one is in
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
     g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
-            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "")
+            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [])
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):
@@ -142,7 +155,29 @@ fn mangle(t: str) str:
         if p.ret != "void":
             r = mangle(p.ret)
         return out + "R" + r + "_"
+    if is_handle(t):                      # chan[int] -> Hci_, task[void] -> Htv_
+        h = handle_parts(t)
+        inner = "v"
+        if h.v != "void":
+            inner = mangle(h.v)
+        return "H" + h.k[..1] + inner + "_"
     return "S" + t.replace(".", "__")
+
+fn c_reserved() {str: bool}:
+    out: {str: bool} = {}
+    words = "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false asm typeof errno stdin stdout stderr assert offsetof NULL EOF _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local"
+    for w in words.split(" "):
+        out[w] = true
+    return out
+
+# C name of a struct field, enum variant, or captured variable: Tern names that are C
+# keywords or reserved identifiers (`static`, `default`, `__x`) get a trailing `_`
+fn cf(name: str) str:
+    if name in c_reserved() or name.starts_with("__"):
+        return name + "_"
+    if len(name) > 1 and name.byte(0) == 95 and name.byte(1) >= 65 and name.byte(1) <= 90:
+        return name + "_"
+    return name
 
 fn cfn(name: str) str:                  # C name of a Tern function (module names use `.`)
     return "tn_" + name.replace(".", "__")
@@ -165,6 +200,8 @@ fn c_lit(text: str) str:                # a C string literal for the bytes of te
 fn ctype(t: str) str:
     if is_fn(t):
         return "tern_fnv*"
+    if is_handle(t):
+        return "tern_" + handle_parts(t).k + "*"
     if t == "int":
         return "int64_t"
     if t == "float":

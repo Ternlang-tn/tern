@@ -1,0 +1,23 @@
+# 8 producers send 1M messages each into one channel; one consumer sums them
+import task
+
+fn produce(ch: chan[int], n: int):
+    for i in 0..n:
+        ch.send(i)
+
+fn main():
+    ch: chan[int] = task.channel(1024)
+    hs: [task[void]] = []
+    for p in 0..8:
+        hs.push(task.spawn(fn() produce(ch, 1000000)))
+    closer = task.spawn(fn() close_after(hs, ch))
+    total = 0
+    for x in ch:
+        total += x
+    closer.join()
+    print(total)
+
+fn close_after(hs: [task[void]], ch: chan[int]):
+    for h in hs:
+        h.join()
+    ch.close()

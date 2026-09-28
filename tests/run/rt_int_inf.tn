@@ -1,0 +1,8 @@
+# int(x) of a float that has no int value: a runtime error, not undefined behavior
+fn main():
+    print(int(2.9), int(-2.9), int(1_000_000.0))
+    big = 1_000_000.0
+    for i in 0..10:
+        big = big * big
+    print(big)
+    print(int(big))

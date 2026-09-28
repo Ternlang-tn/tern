@@ -1,0 +1,5 @@
+const A = B + 1
+const B = A * 2
+
+fn main():
+    print(A)

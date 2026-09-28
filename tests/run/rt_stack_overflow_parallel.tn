@@ -1,0 +1,14 @@
+# native only: unbounded recursion inside `parallel:` (on a worker thread): the same runtime error
+fn depth(n: int) int:
+    if n == 0:
+        return 0
+    if n % 3 == 0:
+        return depth(n - 1) * 7 % 1000003
+    return depth(n - 1) + n
+
+fn main():
+    parallel:
+        a = depth(10)
+        b = depth(100000000)
+        c = depth(100000000)
+    print(a + b + c)

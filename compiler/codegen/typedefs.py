@@ -34,11 +34,11 @@ class TypedefsMixin:
                 arms = []
                 for v, fs in node.variants:
                     if fs:
-                        inner = ' '.join(f"{self.stype('[' + ft + ']' if (v, f) in node.boxed else ft)} {f};" for f, ft in fs)
-                        arms.append(f"struct {{ {inner} }} {v};")
+                        inner = ' '.join(f"{self.stype('[' + ft + ']' if (v, f) in node.boxed else ft)} {cf(f)};" for f, ft in fs)
+                        arms.append(f"struct {{ {inner} }} {cf(v)};")
                 out.append(f"typedef struct {{ uint32_t tag; union {{ char _none; {' '.join(arms)} }} u; }} {mangle(n)}_t;")
                 continue
-            fields = ' '.join(f"{self.stype(ft)} {fname};" for fname, ft in self.structs[n].fields)
+            fields = ' '.join(f"{self.stype(ft)} {cf(fname)};" for fname, ft in self.structs[n].fields)
             out.append(f"typedef struct {{ {fields} }} {mangle(n)}_t;")
         for t in sorted(self.array_types):
             m = mangle(t)
@@ -76,13 +76,13 @@ class TypedefsMixin:
             if self.is_rc(n):
                 rcf = [(f, ft) for f, ft in self.structs[n].fields if self.is_rc(ft)]
                 out.append(f"static inline void rt_{m}({ct} v) {{ " +
-                           ' '.join(f"rt_{mangle(ft)}({self.dec('v.' + f, ft)});" for f, ft in rcf) + " }")
+                           ' '.join(f"rt_{mangle(ft)}({self.dec('v.' + cf(f), ft)});" for f, ft in rcf) + " }")
                 out.append(f"static inline void rl_{m}({ct} v) {{ " +
-                           ' '.join(f"rl_{mangle(ft)}({self.dec('v.' + f, ft)});" for f, ft in rcf) + " }")
+                           ' '.join(f"rl_{mangle(ft)}({self.dec('v.' + cf(f), ft)});" for f, ft in rcf) + " }")
             parts = [f'fputs("{n}{{", stdout);']
             for k, (f, ft) in enumerate(self.structs[n].fields):
                 sep = ', ' if k else ''
-                parts.append(f'fputs("{sep}{f}: ", stdout); pr_{mangle(ft)}({self.dec("v." + f, ft)}, true);')
+                parts.append(f'fputs("{sep}{f}: ", stdout); pr_{mangle(ft)}({self.dec("v." + cf(f), ft)}, true);')
             parts.append('fputs("}", stdout);')
             out.append(f"static void pr_{m}({ct} v, bool nested) {{ (void)nested; {' '.join(parts)} }}")
         out.append('static void pr_i(int64_t v, bool nested) { (void)nested; printf("%lld", (long long)v); }')
@@ -102,14 +102,14 @@ class TypedefsMixin:
             stored = [(f, '[' + ft + ']' if (v, f) in node.boxed else ft) for f, ft in fs]
             rc = [(f, st) for f, st in stored if self.is_rc(st)]
             if rc:
-                cases_rt.append(f"case {i}: " + ' '.join(f"rt_{mangle(st)}({self.dec(f'v.u.{v}.{f}', st)});" for f, st in rc) + " break;")
-                cases_rl.append(f"case {i}: " + ' '.join(f"rl_{mangle(st)}({self.dec(f'v.u.{v}.{f}', st)});" for f, st in rc) + " break;")
+                cases_rt.append(f"case {i}: " + ' '.join(f"rt_{mangle(st)}({self.dec(f'v.u.{cf(v)}.{cf(f)}', st)});" for f, st in rc) + " break;")
+                cases_rl.append(f"case {i}: " + ' '.join(f"rl_{mangle(st)}({self.dec(f'v.u.{cf(v)}.{cf(f)}', st)});" for f, st in rc) + " break;")
             shown = [f'fputs("{n}.{v}", stdout);']
             if fs:
                 shown.append('putchar(\'(\');')
                 for k, (f, ft) in enumerate(fs):
-                    val = (self.dec(f"(({self.ctype('[' + ft + ']')})tern_dec(v.u.{v}.{f}))->data[0]", ft)
-                           if (v, f) in node.boxed else self.dec(f"v.u.{v}.{f}", ft))
+                    val = (self.dec(f"(({self.ctype('[' + ft + ']')})tern_dec(v.u.{cf(v)}.{cf(f)}))->data[0]", ft)
+                           if (v, f) in node.boxed else self.dec(f"v.u.{cf(v)}.{cf(f)}", ft))
                     shown.append(f'fputs("{", " if k else ""}{f}: ", stdout); pr_{mangle(ft)}({val}, true);')
                 shown.append('putchar(\')\');')
             cases_pr.append(f"case {i}: {' '.join(shown)} break;")

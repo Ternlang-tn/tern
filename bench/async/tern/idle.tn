@@ -1,0 +1,15 @@
+# 100k tasks all waiting at once (each sleeps 1s): the memory a waiting task costs
+import task
+
+fn nap(i: int) int:
+    task.sleep(1000)
+    return 1
+
+fn main():
+    hs: [task[int]] = []
+    for i in 0..100000:
+        hs.push(task.spawn(fn() nap(i)))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print(total)

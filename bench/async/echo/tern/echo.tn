@@ -1,0 +1,19 @@
+# TCP echo server: a task per connection
+import net
+import task
+import os
+
+fn serve(c: net.Conn):
+    while true:
+        s = c.read(65536)
+        if s == "":
+            break
+        if not c.write(s):
+            break
+    c.close()
+
+fn main():
+    l = net.listen(os.env("PORT", "9100").to_int(9100))
+    while true:
+        c = l.accept()
+        task.spawn(fn() serve(c))

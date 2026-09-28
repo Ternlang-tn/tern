@@ -1,0 +1,7 @@
+struct P:
+    x: int
+struct P:
+    y: int
+
+fn main():
+    pass

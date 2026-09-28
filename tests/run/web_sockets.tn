@@ -1,0 +1,102 @@
+# web: WebSockets (echo, binary, fragments of big messages, ping, close, a broadcast
+# hub) and server-sent events (events, named events, comments, fan-out over channels)
+import web
+import task
+
+fn echo(req: web.Request, ws: web.Socket):
+    msg = ""
+    while ws.next(&msg):
+        if ws.is_binary():
+            ws.send_binary(msg)
+        elif msg == "bye":
+            ws.send("see you, " + req.query("name"))
+            ws.close()
+        else:
+            ws.send("echo: " + msg)
+
+fn events(req: web.Request, out: web.Stream):
+    out.comment("hello")
+    for i in 0..3:
+        out.send(f"tick {i}")
+    out.event("done", "line one\nline two")
+
+fn subscriber(req: web.Request, out: web.Stream, hub: shared[[chan[str]]]):
+    ch: chan[str] = task.channel(16)
+    hub.update(fn(xs: mut [chan[str]]) xs.push(ch))
+    out.forward(ch)
+
+fn publish(hub: shared[[chan[str]]], msg: str) int:
+    subs = hub.get()
+    for ch in subs:
+        ch.send(msg)
+    return len(subs)
+
+fn close_all(hub: shared[[chan[str]]]):
+    for ch in hub.get():
+        ch.close()
+
+fn waiting(hub: shared[[chan[str]]]) int:
+    return len(hub.get())
+
+fn main():
+    none: [chan[str]] = []
+    hub = task.shared(none)
+    r = web.router()
+    r.ws("/echo", echo)
+    r.sse("/events", events)
+    r.sse("/feed", fn(req, out) subscriber(req, out, hub))
+    s = web.start(r, 0)
+    base = f"127.0.0.1:{s.port}"
+
+    ws = web.ws_connect(f"ws://{base}/echo?name=ada")
+    print("connected", ws.ok())
+    ws.send("hello")
+    print(ws.recv())
+    ws.send("")
+    print("[" + ws.recv() + "]")
+    ws.send_binary("\0" + chr(1) + chr(255))
+    got = ws.recv()
+    print("binary", ws.is_binary(), len(got), got.byte(1))
+    big = "x" * 100_000
+    ws.send(big)
+    print("big", len(ws.recv()) == len("echo: ") + len(big))
+    mid = "y" * 300
+    ws.send(mid)
+    print("mid", len(ws.recv()))
+    print("ping", ws.ping("are you there"))
+    ws.send("bye")
+    print(ws.recv())
+    msg = ""
+    print("after close", ws.next(&msg), ws.is_open())
+    ws.close()
+    print("send after close", ws.send("x"))
+
+    bad = web.ws_connect(f"ws://{base}/nowhere")
+    print("bad", bad.ok(), web.error())
+    res = web.get(f"http://{base}/echo")
+    print("plain get", res.status)
+
+    res = web.get(f"http://{base}/events")
+    print(res.status, res.content_type, res.get_header("cache-control"))
+    print(res.body)
+
+    # fan-out: three subscribers on one hub
+    hs: [task[str]] = []
+    for i in 0..3:
+        hs.push(task.spawn(fn() web.get(f"http://{base}/feed").body))
+    while waiting(hub) < 3:
+        task.sleep(2)
+    n = 0
+    for i in 0..5:
+        n += publish(hub, f"news {i}")
+    close_all(hub)
+    same = true
+    first = ""
+    for i, h in hs:
+        body = h.join()
+        if i == 0:
+            first = body
+        elif body != first:
+            same = false
+    print("delivered", n, "same", same, "events", len(first.split("data: ")) - 1)
+    s.stop()

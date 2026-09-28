@@ -1,0 +1,11 @@
+fn nothing():
+    pass
+
+fn main():
+    n = 3
+    a = 1 if n > 2 else "one"
+    b = 2 if n else 3
+    c = nothing() if n > 2 else nothing()
+    d = [] if n > 2 else []
+    xs = [1]
+    e = xs if n > 1 else 5

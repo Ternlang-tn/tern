@@ -1,0 +1,155 @@
+# A small web app on std/web.tn: a todo API backed by SQLite, a live feed of changes over
+# server-sent events, and a WebSocket chat room, behind logging / CORS / request-id
+# middleware, with writes guarded by a bearer token.
+#
+#   tern run examples/web2/app.tn            (or: tern build examples/web2/app.tn -o app)
+#   open http://localhost:8080/              a page using all of it
+#
+#   curl localhost:8080/api/todos
+#   curl -X POST -H 'Authorization: Bearer dev-token' -d '{"title":"write docs"}' localhost:8080/api/todos
+#   curl -X PATCH -H 'Authorization: Bearer dev-token' -d '{"done":true}' localhost:8080/api/todos/1
+#   curl -N localhost:8080/events            (the live feed)
+#
+# Environment: PORT (8080), TOKEN (dev-token), DB (todos.db).
+import web
+import db
+import json
+import os
+import task
+
+struct Todo:
+    id: int
+    title: str
+    done: bool
+
+struct NewTodo:
+    title: str
+
+struct Change:
+    done: bool
+
+# App state: the database handle, the feed's subscribers, and the chat room. Handlers
+# capture it; the shared cells are what several tasks change.
+struct App:
+    d: db.Db
+    feed: shared[{int: chan[str]}]
+    room: shared[{int: web.Socket}]
+    ids: shared[int]
+
+fn bump(n: mut int) int:
+    n += 1
+    return n
+
+fn broadcast(app: App, event: str):
+    for id, ch in app.feed.get():
+        ch.send(event)
+
+# ---- the REST API
+
+fn list_todos(app: App) web.Response:
+    todos: [Todo] = []
+    app.d.query_into("SELECT id, title, done FROM todos ORDER BY id", [], &todos)
+    return web.json(json.encode(todos))
+
+fn get_todo(app: App, req: web.Request) web.Response:
+    t = Todo(0, "", false)
+    if app.d.query_into("SELECT id, title, done FROM todos WHERE id = ?", [req.param("id")], &t) == 0:
+        return web.status(404, "no todo " + req.param("id"))
+    return web.json(json.encode(t))
+
+fn create_todo(app: App, req: web.Request) web.Response:
+    nt = NewTodo("")
+    if not req.json(&nt) or nt.title.trim() == "":
+        return web.status(422, "send {\"title\": \"...\"}")
+    id = app.d.exec("INSERT INTO todos (title, done) VALUES (?, 0)", [nt.title.trim()])
+    t = Todo(id, nt.title.trim(), false)
+    broadcast(app, "created " + json.encode(t))
+    res = web.json(json.encode(t))
+    res.status = 201
+    res.set_header("Location", f"/api/todos/{id}")
+    return res
+
+fn update_todo(app: App, req: web.Request) web.Response:
+    ch = Change(false)
+    if not req.json(&ch):
+        return web.status(422, "send {\"done\": true}")
+    done = "0"
+    if ch.done:
+        done = "1"
+    app.d.exec("UPDATE todos SET done = ? WHERE id = ?", [done, req.param("id")])
+    broadcast(app, "updated " + req.param("id"))
+    return get_todo(app, req)
+
+fn delete_todo(app: App, req: web.Request) web.Response:
+    app.d.exec("DELETE FROM todos WHERE id = ?", [req.param("id")])
+    broadcast(app, "deleted " + req.param("id"))
+    return web.no_content()
+
+# ---- live feed (server-sent events)
+
+fn add_sub(m: mut {int: chan[str]}, id: int, ch: chan[str]):
+    m[id] = ch
+
+fn feed(app: App, out: web.Stream):
+    ch: chan[str] = task.channel(256)
+    id = app.ids.update(bump)
+    app.feed.update(fn(m: mut {int: chan[str]}) add_sub(&m, id, ch))
+    out.comment("connected")
+    out.forward(ch)                          # until the client goes away
+    app.feed.update(fn(m: mut {int: chan[str]}) m.remove(id))
+
+# ---- chat (WebSocket): every message goes to everyone in the room
+
+fn add_member(m: mut {int: web.Socket}, id: int, ws: web.Socket):
+    m[id] = ws
+
+fn say(app: App, text: str):
+    for id, member in app.room.get():
+        member.send(text)
+
+fn chat(app: App, req: web.Request, ws: web.Socket):
+    name = req.query("name")
+    if name == "":
+        name = "anonymous"
+    id = app.ids.update(bump)
+    app.room.update(fn(m: mut {int: web.Socket}) add_member(&m, id, ws))
+    say(app, name + " joined")
+    msg = ""
+    while ws.next(&msg):
+        say(app, name + ": " + msg)
+    app.room.update(fn(m: mut {int: web.Socket}) m.remove(id))
+    say(app, name + " left")
+
+fn page() str:
+    return "<!doctype html><meta charset=utf-8><title>tern web</title><h1>todos</h1><ul id=t></ul><input id=n placeholder='new todo'><button onclick=add()>add</button><h2>feed</h2><pre id=f></pre><h2>chat</h2><pre id=c></pre><input id=m placeholder=say><script>const tok='Bearer dev-token';async function load(){const r=await fetch('/api/todos');t.innerHTML=(await r.json()).map(x=>'<li>'+(x.done?'<s>':'')+x.title+(x.done?'</s>':'')).join('')}async function add(){await fetch('/api/todos',{method:'POST',headers:{Authorization:tok},body:JSON.stringify({title:n.value})});n.value=''}new EventSource('/events').onmessage=e=>{f.textContent+=e.data+'\\n';load()};const ws=new WebSocket('ws://'+location.host+'/chat?name=guest');ws.onmessage=e=>c.textContent+=e.data+'\\n';m.onkeydown=e=>{if(e.key=='Enter'){ws.send(m.value);m.value=''}};load()</script>"
+
+fn main():
+    d = db.open(os.env("DB", "todos.db"))
+    d.exec("CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)", [])
+    subs: {int: chan[str]} = {}
+    members: {int: web.Socket} = {}
+    app = App(d, task.shared(subs), task.shared(members), task.shared(0))
+
+    writes = web.router()
+    writes.post("/todos", fn(req) create_todo(app, req))
+    writes.patch("/todos/{id}", fn(req) update_todo(app, req))
+    writes.delete("/todos/{id}", fn(req) delete_todo(app, req))
+    writes.layer(web.bearer_auth(os.env("TOKEN", "dev-token")))
+
+    api = web.router()
+    api.get("/todos", fn(req) list_todos(app))
+    api.get("/todos/{id}", fn(req) get_todo(app, req))
+    api.nest("/", writes)
+    api.layer(web.timeout(5000))
+
+    r = web.router()
+    r.get("/", fn(req) web.html(page()))
+    r.get("/health", fn(req) web.text("ok"))
+    r.nest("/api", api)
+    r.sse("/events", fn(req, out) feed(app, out))
+    r.ws("/chat", fn(req, ws) chat(app, req, ws))
+    r.layer(web.gzip())
+    r.wrap(web.request_id())
+    r.wrap(web.cors("*"))
+    r.wrap(web.logger())
+    web.serve(r, os.env("PORT", "8080").to_int(8080))

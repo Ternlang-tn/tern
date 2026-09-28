@@ -1,0 +1,4 @@
+waiter got SIGHUP
+serve returned
+client got: slow done
+after shutdown: 0

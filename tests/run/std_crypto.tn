@@ -1,0 +1,79 @@
+# std/crypto: test vectors from FIPS 180-4, RFC 4231 (HMAC), RFC 7914 (PBKDF2-SHA256),
+# RFC 9106 / the argon2 reference CLI (Argon2id), RFC 4648 (base64).
+import crypto
+
+fn check(name: str, got: str, want: str):
+    if got == want:
+        print("ok", name)
+    else:
+        print("FAIL", name, got, want)
+
+fn main():
+    check("sha256 empty", crypto.hex(crypto.sha256("")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    check("sha256 abc", crypto.hex(crypto.sha256("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    check("sha256 448 bits", crypto.hex(crypto.sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+    check("sha256 million a", crypto.hex(crypto.sha256("a".repeat(1000000))),
+          "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+    check("sha512 abc", crypto.hex(crypto.sha512("abc")),
+          "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+    key = crypto.unhex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    check("hmac_sha256 rfc4231 #1", crypto.hex(crypto.hmac_sha256(key, "Hi There")),
+          "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+    check("hmac_sha256 rfc4231 #2", crypto.hex(crypto.hmac_sha256("Jefe", "what do ya want for nothing?")),
+          "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+    long_key = crypto.unhex("aa".repeat(131))
+    check("hmac_sha256 rfc4231 #6", crypto.hex(crypto.hmac_sha256(long_key, "Test Using Larger Than Block-Size Key - Hash Key First")),
+          "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+    check("hmac_sha512 rfc4231 #2", crypto.hex(crypto.hmac_sha512("Jefe", "what do ya want for nothing?")),
+          "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")
+    check("pbkdf2 rfc7914", crypto.hex(crypto.pbkdf2_sha256("passwd", "salt", 1, 64)),
+          "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783")
+    check("pbkdf2 4096", crypto.hex(crypto.pbkdf2_sha256("password", "salt", 4096, 32)),
+          "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a")
+    check("argon2id t2 m64MiB p1", crypto.hex(crypto.argon2id("password", "somesalt", 2, 65536, 1, 32)),
+          "09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7")
+    check("argon2id t3 m4MiB p4", crypto.hex(crypto.argon2id("password", "somesalt", 3, 4096, 4, 32)),
+          "a6813fd21d9c8dbbfe5253c381154e1eac25982018a392c5e6578caef42a56b2")
+
+    h = crypto.hash_password("correct horse")
+    print(h.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), len(h))
+    print(crypto.verify_password("correct horse", h), crypto.verify_password("wrong horse", h))
+    print(crypto.hash_password("correct horse") != h)        # a fresh salt each time
+    # a hash made by the argon2 reference implementation (argon2 CLI)
+    ref = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc"
+    print(crypto.verify_password("password", ref), crypto.verify_password("password", "$argon2id$garbage"))
+
+    # base64 (RFC 4648 section 10)
+    for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"]:
+        e = crypto.base64(s)
+        print(f"[{e}]", crypto.base64_decode(e) == s, crypto.base64url(s), crypto.base64url_decode(crypto.base64url(s)) == s)
+    bin = crypto.unhex("fbff00fe")
+    print(crypto.base64(bin), crypto.base64url(bin), crypto.hex(crypto.base64url_decode("-_8A_g")))
+    print(crypto.base64_decode("Zm9v!") == "", crypto.error())
+    print(crypto.base64_decode("Zm9v\nYmFy") == "foobar", crypto.error() == "")
+    print(crypto.unhex("abc") == "", crypto.error())
+    print(crypto.unhex("zz") == "", crypto.error())
+    print(crypto.hex(crypto.unhex("DEADbeef")))
+
+    # constant-time comparison
+    print(crypto.equal("secret", "secret"), crypto.equal("secret", "secreT"), crypto.equal("a", "ab"))
+
+    # random numbers
+    r = crypto.random_bytes(32)
+    print(len(r), r != crypto.random_bytes(32), len(crypto.random_bytes(0)))
+    seen: {int: bool} = {}
+    for i in 0..2000:
+        n = crypto.random_int(1, 6)
+        if n < 1 or n > 6:
+            print("FAIL random_int", n)
+        seen[n] = true
+    print(len(seen))
+    print(crypto.random_int(7, 7))
+
+    # UUIDs
+    u = crypto.uuid4()
+    print(len(u), u[14], "89ab".contains(u[19]), u != crypto.uuid4())
+    a = crypto.uuid7()
+    b = crypto.uuid7()
+    print(len(a), a[14], "89ab".contains(a[19]), a < b)

@@ -1,0 +1,9 @@
+4: error: `&` works on ints, not bool (for true/false logic, use `and`)
+5: error: `|` works on ints, not bool (for true/false logic, use `or`)
+6: error: `^` works on ints, not float
+7: error: `~` works on an int, not str
+8: error: can't shift by 64: the count must be 0 to 63
+9: error: can't shift by -1: the count must be 0 to 63
+10: error: `<<` works on ints, not str
+12: error: `&` works on ints, not float
+8 error(s); not compiled.

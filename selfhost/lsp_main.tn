@@ -1,0 +1,7 @@
+# The Tern language server as a program of its own (`tern lsp` runs the same code).
+# $TERN_LSP_CHECK is the command that checks a file; $TERN_ROOT finds std/ for definitions.
+import os
+from lsp import lsp_serve
+
+fn main():
+    os.exit(lsp_serve(os.env("TERN_LSP_CHECK", "tern check --json")))

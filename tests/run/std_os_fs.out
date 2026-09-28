@@ -1,0 +1,21 @@
+true true
+true 
+true ["one", "two", "three"] true
+true false 13 true
+false 0
+true false true
+false true
+line 0
+line 1
+line 2
+more
+
+line  0
+
+false true
+true false
+3 out err
+-1
+ADA
+GRACE
+EDSGER

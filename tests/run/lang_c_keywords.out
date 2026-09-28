@@ -1,0 +1,4 @@
+T{static: true, default: ["a", "b"], __x: 1, errno: "e"} true 6 E.Case(switch: 1, union: "u") E.default
+{"static":true,"default":["a","b"],"__x":1,"errno":"e"}
+true T{static: true, default: ["a", "b"], __x: 1, errno: "e"}
+2 w

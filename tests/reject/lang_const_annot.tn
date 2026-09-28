@@ -1,0 +1,4 @@
+const RATE: float = 1
+
+fn main():
+    print(RATE)

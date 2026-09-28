@@ -1,0 +1,8 @@
+neg zero pos
+8 2.5 even
+[] [9]
+{"a": 1}
+P{name: "b", tags: ["new"]} P{name: "a", tags: ["x"]} P{name: "b", tags: []}
+left ["left"]
+["PEAR", "fig", "KIWI"]
+4 is big

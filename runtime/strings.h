@@ -127,6 +127,11 @@ static Str_t *str_slice(const Str_t *s, int64_t lo, int64_t hi, int line) {
     if (lo == 0 && hi == s->len) { Str_t *r = (Str_t *)s; rt_s(r); return r; }
     return str_from(s->data + lo, hi - lo);
 }
+// s += x[lo..hi], without building the substring
+static void str_append_slice(Str_t **p, const Str_t *x, int64_t lo, int64_t hi, int line) {
+    tern_range(&lo, &hi, x->len, line);
+    str_append_raw(p, x->data + lo, hi - lo);
+}
 static int64_t str_find(const Str_t *s, const Str_t *sub) {
     if (sub->len == 0) return 0;
     if (sub->len > s->len) return -1;
@@ -176,15 +181,17 @@ static Str_t *str_repeat(const Str_t *s, int64_t n) {
     return out;
 }
 static int64_t str_to_int(const Str_t *s, int64_t dflt) {
-    uint32_t i = 0; bool neg = false; int64_t v = 0;
+    uint32_t i = 0; bool neg = false;
     if (i < s->len && (s->data[i] == '-' || s->data[i] == '+')) neg = s->data[i++] == '-';
     if (i == s->len) return dflt;
+    uint64_t limit = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX, u = 0;
     for (; i < s->len; i++) {
         char c = s->data[i];
         if (c < '0' || c > '9') return dflt;
-        v = v * 10 + (c - '0');
+        if (u > (limit - (uint64_t)(c - '0')) / 10) return dflt;      // doesn't fit in an int
+        u = u * 10 + (uint64_t)(c - '0');
     }
-    return neg ? -v : v;
+    return neg ? (int64_t)(0 - u) : (int64_t)u;
 }
 static double str_to_float(const Str_t *s, double dflt) {
     char b[64];
@@ -284,7 +291,12 @@ static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
     return out;
 }
 static Str_t *str_join(const Str_t *sep, const StrArr_t *xs) {
-    Str_t *out = TERN_EMPTY_STR;
+    if (xs->len == 1) { Str_t *r = (Str_t *)tern_dec(xs->data[0]); rt_s(r); return r; }
+    int64_t n = xs->len ? (int64_t)sep->len * (xs->len - 1) : 0;
+    for (uint32_t i = 0; i < xs->len; i++) n += ((Str_t *)tern_dec(xs->data[i]))->len;
+    if (n == 0) return TERN_EMPTY_STR;
+    if (TERN_UNLIKELY(n > (int64_t)UINT32_MAX)) tern_panic(0, "string too long (over 4GB)");
+    Str_t *out = str_new(n);          // one allocation of exactly the result's size
     for (uint32_t i = 0; i < xs->len; i++) {
         if (i) str_append(&out, sep);
         str_append(&out, (Str_t *)tern_dec(xs->data[i]));

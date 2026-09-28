@@ -1,0 +1,63 @@
+# tls: encrypted connections (TLS 1.2 / 1.3, OpenSSL linked statically into programs that
+# import tls; nothing is linked otherwise). Importing tls also turns on https:// in
+# web.get / web.fetch and HTTPS serving with web.serve_tls.
+#
+#   import net
+#   import tls
+#   c = tls.connect("example.com", 443)       # verifies the certificate and the host name
+#   if not c.ok():
+#       print(tls.error())                    # e.g. "tls handshake: certificate verify failed: ..."
+#   c.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+#   print(c.read_line())                      # every net function works on a TLS connection
+#
+# The result is an ordinary net.Conn: c.read / read_line / read_exact / write / close all
+# encrypt and decrypt. Reads and handshakes wait like any socket wait (only the task).
+#
+#   tls.connect(host str, port int) net.Conn          check c.ok(); tls.error() says why not
+#   tls.connect_insecure(host str, port int) net.Conn  no certificate check (tests, self-signed)
+#   tls.upgrade(c net.Conn, host str) bool              start TLS on a connected socket (STARTTLS,
+#                                                       PostgreSQL's SSLRequest); false: see error()
+#   tls.server(cert str, key str) Server                a certificate chain and key (PEM files);
+#                                                       a runtime error if they can't be loaded
+#   tls.accept(c net.Conn, s Server) bool               the server side of the handshake
+#   tls.version(c net.Conn) str                         "TLSv1.3" ("" for a plain connection)
+#   tls.trust(ca_file str) bool                         also trust the CAs in this PEM file, for
+#                                                       every verified connection (a private CA)
+#   tls.error() str                                     why the last connect / upgrade / accept failed
+#
+# Certificates are checked against $SSL_CERT_FILE / $SSL_CERT_DIR if set, else the system's
+# CA bundle (/etc/ssl/cert.pem on macOS; /etc/ssl/certs/ca-certificates.crt and the like on
+# Linux). Not available on wasm.
+
+import net
+
+struct Server:
+    ctx: int
+
+fn upgrade(c: net.Conn, host: str) bool:
+    return _client(c.fd, host, true, 30000)
+
+fn _connect(host: str, port: int, verify: bool) net.Conn:
+    c = net.connect(host, port)
+    if c.ok() and not _client(c.fd, host, verify, 30000):
+        c.close()
+        return net.Conn(-1)
+    return c
+
+fn connect(host: str, port: int) net.Conn:
+    return _connect(host, port, true)
+
+fn connect_insecure(host: str, port: int) net.Conn:
+    return _connect(host, port, false)
+
+fn server(cert: str, key: str) Server:
+    return Server(_server_ctx(cert, key))
+
+fn accept(c: net.Conn, s: Server) bool:
+    return _accept(c.fd, s.ctx, 10000)
+
+fn version(c: net.Conn) str:
+    return _version(c.fd)
+
+fn error() str:
+    return net.error()

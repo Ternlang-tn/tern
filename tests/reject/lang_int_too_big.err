@@ -1,0 +1,2 @@
+2: error: integer literal 99999999999999999999 is too big for an int (the largest is 9223372036854775807)
+1 error(s); not compiled.

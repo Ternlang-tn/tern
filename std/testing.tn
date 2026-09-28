@@ -1,0 +1,67 @@
+# testing: checks for `tern test` (see docs/cli.md, "Testing").
+#
+#   import testing
+#   fn test_add():
+#       testing.eq_int(add(2, 2), 4)
+#
+# Each check that fails prints `FAIL: <what> <details>` and ends the test (exit
+# status 1); `tern test` reports it with the test's output. A runtime error fails a test too.
+#
+#   testing.eq_int(got: int, want: int)         testing.eq_str(got: str, want: str)
+#   testing.eq_float(got: float, want: float)   testing.eq_bool(got: bool, want: bool)
+#   testing.near(got: float, want: float, tolerance: float)
+#   testing.eq_ints(got: [int], want: [int])    testing.eq_strs(got: [str], want: [str])
+#   testing.is_true(cond: bool, what: str)      testing.is_false(cond: bool, what: str)
+#   testing.includes(s: str, sub: str)
+#   testing.fail(msg: str)                      (always fails)
+import os
+
+fn fail(msg: str):
+    print("FAIL: " + msg)
+    os.exit(1)
+
+fn eq_int(got: int, want: int):
+    if got != want:
+        fail(f"eq_int: got {got}, want {want}")
+
+fn eq_str(got: str, want: str):
+    if got != want:
+        fail(f"eq_str: got {json_quote(got)}, want {json_quote(want)}")
+
+fn eq_float(got: float, want: float):
+    if got != want:
+        fail(f"eq_float: got {got}, want {want}")
+
+fn near(got: float, want: float, tolerance: float):
+    if abs(got - want) > tolerance:
+        fail(f"near: got {got}, want {want} (within {tolerance})")
+
+fn eq_bool(got: bool, want: bool):
+    if got != want:
+        fail(f"eq_bool: got {got}, want {want}")
+
+fn eq_ints(got: [int], want: [int]):
+    if len(got) != len(want):
+        fail(f"eq_ints: got {len(got)} values, want {len(want)}")
+    for i, g in got:
+        if g != want[i]:
+            fail(f"eq_ints: [{i}] is {g}, want {want[i]}")
+
+fn eq_strs(got: [str], want: [str]):
+    if len(got) != len(want):
+        fail(f"eq_strs: got {len(got)} values, want {len(want)}")
+    for i, g in got:
+        if g != want[i]:
+            fail(f"eq_strs: [{i}] is {json_quote(g)}, want {json_quote(want[i])}")
+
+fn is_true(cond: bool, what: str):
+    if not cond:
+        fail(f"is_true: {what}")
+
+fn is_false(cond: bool, what: str):
+    if cond:
+        fail(f"is_false: {what}")
+
+fn includes(s: str, sub: str):
+    if not s.contains(sub):
+        fail(f"includes: {json_quote(s)} doesn't contain {json_quote(sub)}")

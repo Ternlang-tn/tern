@@ -61,7 +61,7 @@ class StdlibMixin:
                 parts = ['str_append_raw(o, "{", 1);']
                 for i, (f, ft) in enumerate(self.structs[t].fields):
                     lit, n = c_bytes(('' if i == 0 else ',') + '"' + f + '":')
-                    parts.append(f'str_append_raw(o, {lit}, {n}); je_{mangle(ft)}(o, {self.dec("v." + f, ft)});')
+                    parts.append(f'str_append_raw(o, {lit}, {n}); je_{mangle(ft)}(o, {self.dec("v." + cf(f), ft)});')
                 parts.append('str_append_raw(o, "}", 1);')
                 body = ' '.join(parts)
             defs.append(f"static void je_{m}(Str_t** o, {ct} v) {{ {body} }}")
@@ -108,10 +108,10 @@ class StdlibMixin:
                     lit, n = c_bytes(f)
                     fm = mangle(ft)
                     if is_heap(ft):
-                        target = (f"{{ {self.ctype(ft)} cur = {self.dec('out->' + f, ft)}; ok = jd_{fm}(j, &cur); "
-                                  f"out->{f} = tern_enc(cur); }}")
+                        target = (f"{{ {self.ctype(ft)} cur = {self.dec('out->' + cf(f), ft)}; ok = jd_{fm}(j, &cur); "
+                                  f"out->{cf(f)} = tern_enc(cur); }}")
                     else:
-                        target = f"ok = jd_{fm}(j, &out->{f});"
+                        target = f"ok = jd_{fm}(j, &out->{cf(f)});"
                     arms.append(f"else if (str_eq_lit(k, {lit}, {n})) {target}")
                 body = ("if (!jp_eat(j, '{')) return false; if (jp_eat(j, '}')) return true; "
                         "do { Str_t* k; if (!jp_str(j, &k)) return false; if (!jp_eat(j, ':')) { rl_s(k); return false; } "
@@ -153,9 +153,9 @@ class StdlibMixin:
             get = {'int': f'sqlite3_column_int64(st, col[{i}])', 'float': f'sqlite3_column_double(st, col[{i}])',
                    'bool': f'sqlite3_column_int64(st, col[{i}]) != 0',
                    'str': f'tern_enc(str_from((const char*)sqlite3_column_text(st, col[{i}]), sqlite3_column_bytes(st, col[{i}])))'}[ft]
-            reads.append(f"if (col[{i}] >= 0) v.{f} = {get};")
+            reads.append(f"if (col[{i}] >= 0) v.{cf(f)} = {get};")
         # filling an existing struct: a replaced string field releases its old value
-        single = [r.replace("v.", "{ rl_s((Str_t*)tern_dec(v." + f + ")); v.", 1) + " }" if ft == 'str' else r
+        single = [r.replace("v.", "{ rl_s((Str_t*)tern_dec(v." + cf(f) + ")); v.", 1) + " }" if ft == 'str' else r
                   for r, (f, ft) in zip(reads, fields)]
         head = f"""static int64_t tern_dbq_{mangle(t)}(int64_t h, const Str_t* sql, const StrArr_t* params, {self.ctype(t)}* out) {{
     sqlite3_stmt* st = tern_db_prepare(h, sql, params);

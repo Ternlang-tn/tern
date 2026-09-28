@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tern threads in the browser</title>
+<style>
+  :root { --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a66; --line: #e3e0d8; --accent: #2f6f5e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --fg: #ecebe6; --muted: #9a9892; --line: #2c2b28; --accent: #7cc4ad; } }
+  body { background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 32px 16px; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  p { color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  td, th { text-align: left; padding: 8px 4px; border-top: 1px solid var(--line); }
+  td.n { text-align: right; font-family: ui-monospace, monospace; color: var(--accent); }
+  #err { font-family: ui-monospace, monospace; color: var(--accent); overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tern threads in the browser</h1>
+  <p>Counting primes below 3,000,000 with a <code>parallel for</code>, compiled to threaded
+     WebAssembly. Cross-origin isolated: <b id="iso"></b>.</p>
+  <table><thead><tr><th>threads</th><th style="text-align:right">primes</th><th style="text-align:right">time</th></tr></thead><tbody id="rows"></tbody></table>
+  <p>A runtime error inside a parallel task: <span id="err">…</span></p>
+</main>
+<script type="module">
+  document.getElementById('iso').textContent = String(self.crossOriginIsolated);
+  const w = new Worker('./worker.mjs', { type: 'module' });
+  w.onerror = (e) => { document.getElementById('err').textContent = 'worker failed: ' + (e.message || e); };
+  const counts = [1, 2, 4, navigator.hardwareConcurrency || 8];
+  w.onmessage = ({ data }) => {
+    document.getElementById('rows').insertAdjacentHTML('beforeend',
+      `<tr><td>${data.threads}</td><td class="n">${Number(data.n).toLocaleString()}</td><td class="n">${data.ms.toFixed(0)} ms</td></tr>`);
+    document.getElementById('err').textContent = data.error;
+    const next = counts.shift();
+    if (next) w.postMessage({ limit: 3_000_000, threads: next });
+  };
+  w.postMessage({ limit: 3_000_000, threads: counts.shift() });
+</script>
+</body>
+</html>

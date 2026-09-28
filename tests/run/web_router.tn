@@ -1,0 +1,101 @@
+# web: routing, extractors, responses, 404 / 405 / HEAD, nest, fallback (client and
+# server in one program, on a free port)
+import web
+import json
+
+struct Item:
+    id: int
+    name: str
+    tags: [str]
+
+fn show(res: web.Response):
+    ct = res.get_header("content-type")
+    print(res.status, ct, res.body)
+
+fn item(req: web.Request) web.Response:
+    it = Item(0, "", [])
+    if not req.json(&it):
+        return web.status(400, "bad json")
+    it.id = req.param_int("id", -1)
+    res = web.json(json.encode(it))
+    res.status = 201
+    return res
+
+fn whoami(req: web.Request) web.Response:
+    res = web.text("hi " + req.cookie("user") + " via " + req.header("X-Client"))
+    res.set_header("X-Answer", "42")
+    res.set_cookie("seen", "yes")
+    return res
+
+fn main():
+    api = web.router()
+    api.get("/", fn(req) web.text("api root"))
+    api.get("/users/{id}", fn(req) web.text("user " + req.param("id")))
+    api.put("/items/{id}", item)
+    api.fallback(fn(req) web.status(404, "no such api: " + req.path))
+
+    r = web.router()
+    r.get("/", fn(req) web.html("<h1>home</h1>"))
+    r.get("/users/me", fn(req) web.text("static wins"))
+    r.get("/users/{id}", fn(req) web.text("user " + req.param("id")))
+    r.get("/users/{id}/posts/{post}", fn(req) web.text(req.param("id") + "/" + req.param("post")))
+    r.delete("/users/{id}", fn(req) web.no_content())
+    r.get("/files/{*rest}", fn(req) web.text("file " + req.param("rest")))
+    r.get("/search", fn(req) web.text("q=" + req.query("q") + " page=" + req.query("page") + " n=" + str(len(req.queries()))))
+    r.post("/form", fn(req) web.text("name=" + req.form("name") + " city=" + req.form("city")))
+    r.get("/whoami", whoami)
+    r.get("/old", fn(req) web.redirect("/new"))
+    r.get("/new", fn(req) web.text("moved here"))
+    r.route("PATCH", "/thing", fn(req) web.text("patched " + req.body))
+    r.get("/params/{a}/{b}", fn(req) web.json(json.encode(req.params())))
+    r.nest("/api", api)
+
+    s = web.start(r, 0)
+    base = f"http://127.0.0.1:{s.port}"
+    show(web.get(base + "/"))
+    show(web.get(base + "/users/me"))
+    show(web.get(base + "/users/7"))
+    show(web.get(base + "/users/a%20b"))
+    show(web.get(base + "/users/7/posts/99"))
+    show(web.get(base + "/files/a/b/c.txt"))
+    show(web.get(base + "/search?q=tern+lang&page=2"))
+    show(web.post(base + "/form", "name=Ada%20L&city=London", "application/x-www-form-urlencoded"))
+    show(web.get(base + "/params/x/y"))
+    show(web.get(base + "/nope"))
+    show(web.get(base + "/users"))
+
+    res = web.post(base + "/users/7", "", "text/plain")
+    print(res.status, res.get_header("allow"))
+    res = web.fetch(web.request("DELETE", base + "/users/7"))
+    print(res.status, len(res.body))
+    res = web.fetch(web.request("HEAD", base + "/users/7"))
+    print(res.status, res.get_header("content-length"), len(res.body))
+    patch = web.request("PATCH", base + "/thing")
+    patch.body = "x"
+    res = web.fetch(patch)
+    print(res.status, res.body)
+
+    cr = web.request("GET", base + "/whoami")
+    cr.headers = web.header_line("Cookie", "user=ada; theme=dark") + web.header_line("X-Client", "test")
+    res = web.fetch(cr)
+    print(res.status, res.body, res.get_header("x-answer"), res.get_header("set-cookie"))
+
+    show(web.get(base + "/old"))
+    nofollow = web.request("GET", base + "/old")
+    nofollow.redirects = 0
+    res = web.fetch(nofollow)
+    print(res.status, res.get_header("location"))
+
+    show(web.get(base + "/api"))
+    show(web.get(base + "/api/users/5"))
+    show(web.get(base + "/api/missing/thing"))
+    put = web.request("PUT", base + "/api/items/12")
+    put.body = json.encode(Item(0, "widget", ["a", "b"]))
+    show(web.fetch(put))
+    put.body = "{broken"
+    show(web.fetch(put))
+
+    bad = web.get("http://127.0.0.1:1/")
+    print(web.failed(bad), bad.body.starts_with("connect"))
+    print(web.get("https://example.com").body)
+    s.stop()

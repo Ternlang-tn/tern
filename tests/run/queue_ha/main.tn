@@ -1,0 +1,109 @@
+# ternq high availability: a token-protected primary with --replicas 1 (publishes are
+# acked only once the follower has them), a client with a failover list that moves to
+# the follower when the primary goes, and fencing: the old primary, restarted, learns
+# of the newer epoch from the promoted follower and shuts itself down for good.
+import broker
+import queue
+import task
+import time
+import fs
+import net
+
+fn wipe(dir: str):
+    if not fs.exists(dir):
+        return
+    for q in fs.list(dir):
+        if fs.exists(dir + "/" + q + "/acks.log"):
+            for f in fs.list(dir + "/" + q):
+                fs.remove(dir + "/" + q + "/" + f)
+        fs.remove(dir + "/" + q)
+    fs.remove(dir)
+
+fn free_port() int:
+    l = net.listen_on("127.0.0.1", 0)
+    p = l.port()
+    l.stop()
+    return p
+
+fn config(dir: str, port: int) broker.Config:
+    cfg = broker.defaults(dir)
+    cfg.port = port
+    cfg.token = "s3cret"
+    cfg.replicas = 1
+    cfg.promote_ms = 300
+    return cfg
+
+fn stop_broker(port: int):
+    c = net.connect("127.0.0.1", port)
+    c.write("I 0 s3cret\nX\n")
+    time.sleep(300)
+    c.close()
+
+fn grab(c: queue.Client, s: queue.Sub, n: int) [str]:
+    out: [str] = []
+    m = queue.empty_msg()
+    for i in 0..n:
+        if not s.next_timeout(&m, 3000):
+            print("timed out after", len(out))
+            break
+        c.ack(m)
+        out.push(m.body)
+    return out
+
+fn main():
+    pdir = "/tmp/tern_queue_ha_primary"
+    fdir = "/tmp/tern_queue_ha_follower"
+    wipe(pdir)
+    wipe(fdir)
+    pp = free_port()
+    fp = free_port()
+    started: chan[int] = task.channel(0)
+    task.spawn(fn() broker.serve(config(pdir, pp), started))
+    started.recv()
+
+    # without the token, nothing but a refusal
+    raw = net.connect("127.0.0.1", pp)
+    raw.write("L 1\n")
+    print(raw.read_line().trim())
+    raw.close()
+
+    # with --replicas 1 and no follower yet, a publish is on disk but not acked
+    c = queue.connect_auth([f"127.0.0.1:{pp},127.0.0.1:{fp}"], "s3cret")
+    first = c.publish_async("orders", "o0")
+    ok = false
+    print("acked with no follower", first.recv_timeout(&ok, 300))
+    fstarted: chan[int] = task.channel(0)
+    fcfg = config(fdir, fp)
+    fcfg.replicas = 0                              # once promoted, it has no follower of its own
+    task.spawn(fn() broker.follow(fcfg, "127.0.0.1", pp, fstarted))
+    print("acked once the follower has it", first.recv())
+    for i in 1..5:
+        c.publish("orders", f"o{i}")
+
+    # the primary goes; the follower promotes itself (epoch 2) and the client follows
+    stop_broker(pp)
+    print("follower serving", fstarted.recv() == fp)
+    print("publish after failover", c.publish("orders", "o5"))
+    s = c.subscribe("orders", "billing", 10)
+    print(grab(c, s, 6))
+    print("follower epoch", fs.read(fdir + "/epoch").trim())
+
+    # the old primary comes back from its data: the new primary tells it about epoch 2
+    # and it stops, and it refuses to start again as a primary
+    again: chan[int] = task.channel(0)
+    task.spawn(fn() broker.serve(config(pdir, pp), again))
+    again.recv()
+    for i in 0..40:
+        if fs.exists(pdir + "/fenced"):
+            break
+        time.sleep(100)
+    print("old primary fenced", fs.exists(pdir + "/fenced"))
+    time.sleep(300)
+    third: chan[int] = task.channel(0)
+    task.spawn(fn() broker.serve(config(pdir, pp), third))
+    print("restart refused", third.recv() == -1)
+
+    c.close()
+    stop_broker(fp)
+    wipe(pdir)
+    wipe(fdir)

@@ -2,7 +2,7 @@
 # layouts and their helper functions (a port of compiler/codegen/typedefs.py).
 from ast import Field, TypeDecl
 from types import elem, fn_parts, is_arr, is_heap, is_map, map_kv
-from cgen_base import Gen, ctype, dec, enc, fields_of, is_rc, mangle, prims_set, sorted_keys, stype
+from cgen_base import Gen, cf, ctype, dec, enc, fields_of, is_rc, mangle, prims_set, sorted_keys, stype
 
 fn visit_struct(g: Gen, n: str, done: mut {str: bool}, order: mut [str]):
     if n in done:
@@ -37,13 +37,13 @@ fn gen_types(g: Gen) str:
                 if len(v.fields) > 0:
                     inner: [str] = []
                     for f in v.fields:
-                        inner.push(f"{stype(boxed_ty(node, v.name, f))} {f.name};")
-                    arms.push("struct { " + " ".join(inner) + " } " + v.name + ";")
+                        inner.push(f"{stype(boxed_ty(node, v.name, f))} {cf(f.name)};")
+                    arms.push("struct { " + " ".join(inner) + " } " + cf(v.name) + ";")
             out.push("typedef struct { uint32_t tag; union { char _none; " + " ".join(arms) + " } u; } " + mangle(n) + "_t;")
             continue
         fs: [str] = []
         for f in node.fields:
-            fs.push(f"{stype(f.ty)} {f.name};")
+            fs.push(f"{stype(f.ty)} {cf(f.name)};")
         out.push("typedef struct { " + " ".join(fs) + " } " + mangle(n) + "_t;")
     for t in sorted_keys(g.array_types):
         m = mangle(t)
@@ -104,8 +104,8 @@ fn gen_types(g: Gen) str:
             rls: [str] = []
             for f in node.fields:
                 if is_rc(g, f.ty):
-                    rts.push(f"rt_{mangle(f.ty)}({dec("v." + f.name, f.ty)});")
-                    rls.push(f"rl_{mangle(f.ty)}({dec("v." + f.name, f.ty)});")
+                    rts.push(f"rt_{mangle(f.ty)}({dec("v." + cf(f.name), f.ty)});")
+                    rls.push(f"rl_{mangle(f.ty)}({dec("v." + cf(f.name), f.ty)});")
             out.push(f"static inline void rt_{m}({ct} v) {{ " + " ".join(rts) + " }")
             out.push(f"static inline void rl_{m}({ct} v) {{ " + " ".join(rls) + " }")
         parts: [str] = [f"fputs(\"{n}{{\", stdout);"]
@@ -114,7 +114,7 @@ fn gen_types(g: Gen) str:
             sep = ""
             if k > 0:
                 sep = ", "
-            parts.push(f"fputs(\"{sep}{f.name}: \", stdout); pr_{mangle(f.ty)}({dec("v." + f.name, f.ty)}, true);")
+            parts.push(f"fputs(\"{sep}{f.name}: \", stdout); pr_{mangle(f.ty)}({dec("v." + cf(f.name), f.ty)}, true);")
         parts.push("fputs(\"}\", stdout);")
         out.push(f"static void pr_{m}({ct} v, bool nested) {{ (void)nested; {" ".join(parts)} }}")
     out.push("static void pr_i(int64_t v, bool nested) { (void)nested; printf(\"%lld\", (long long)v); }")
@@ -138,8 +138,8 @@ fn enum_helpers(g: Gen, node: TypeDecl) [str]:
         for f in v.fields:
             st = boxed_ty(node, v.name, f)
             if is_rc(g, st):
-                rts.push(f"rt_{mangle(st)}({dec("v.u." + v.name + "." + f.name, st)});")
-                rls.push(f"rl_{mangle(st)}({dec("v.u." + v.name + "." + f.name, st)});")
+                rts.push(f"rt_{mangle(st)}({dec("v.u." + cf(v.name) + "." + cf(f.name), st)});")
+                rls.push(f"rl_{mangle(st)}({dec("v.u." + cf(v.name) + "." + cf(f.name), st)});")
         if len(rts) > 0:
             cases_rt.push(f"case {i}: " + " ".join(rts) + " break;")
             cases_rl.push(f"case {i}: " + " ".join(rls) + " break;")
@@ -148,9 +148,9 @@ fn enum_helpers(g: Gen, node: TypeDecl) [str]:
             shown.push("putchar('(');")
             for k in 0..len(v.fields):
                 f = v.fields[k]
-                val = dec("v.u." + v.name + "." + f.name, f.ty)
+                val = dec("v.u." + cf(v.name) + "." + cf(f.name), f.ty)
                 if (v.name + "." + f.name) in node.boxed:
-                    val = dec("((" + ctype("[" + f.ty + "]") + ")tern_dec(v.u." + v.name + "." + f.name + "))->data[0]", f.ty)
+                    val = dec("((" + ctype("[" + f.ty + "]") + ")tern_dec(v.u." + cf(v.name) + "." + cf(f.name) + "))->data[0]", f.ty)
                 sep = ""
                 if k > 0:
                     sep = ", "

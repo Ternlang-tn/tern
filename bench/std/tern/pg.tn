@@ -1,0 +1,54 @@
+# PostgreSQL client benchmark (TechEmpower-style database tests, without HTTP): 256 tasks share
+# a pool of 16 connections; one client thread (TERN_ASYNC_THREADS=1).
+#   single: one SELECT by random id; queries20: 20 of them; updates20: 20 SELECTs + 20 UPDATEs
+import json
+import os
+import pg
+import random
+import task
+import time
+
+struct World:
+    id: int
+    randomNumber: int
+
+fn fetch_world(db: pg.Pool, id: int) World:
+    w = World(0, 0)
+    json.decode(db.query_row_json("SELECT id, randomnumber AS \"randomNumber\" FROM world WHERE id = $1", [str(id)]), &w)
+    return w
+
+fn one_request(db: pg.Pool, kind: int) int:
+    if kind == 0:
+        return fetch_world(db, random.int(1, 10000)).randomNumber
+    total = 0
+    for i in 0..20:
+        w = fetch_world(db, random.int(1, 10000))
+        if kind == 2:
+            db.exec("UPDATE world SET randomnumber = $1 WHERE id = $2", [str(random.int(1, 10000)), str(w.id)])
+        total += w.randomNumber
+    return total
+
+fn worker(db: pg.Pool, kind: int, n: int) int:
+    t = 0
+    for i in 0..n:
+        t += one_request(db, kind)
+    return t
+
+fn run(db: pg.Pool, kind: int, per_task: int) int:
+    hs: [task[int]] = []
+    t0 = time.now()
+    for i in 0..256:
+        hs.push(task.spawn(fn() worker(db, kind, per_task)))
+    for h in hs:
+        h.join()
+    return int(float(256 * per_task) / (time.now() - t0))
+
+fn main():
+    db = pg.pool(os.args()[1], 16)
+    if not db.ok():
+        print("FAIL", pg.error())
+        os.exit(1)
+    run(db, 0, 20)                                   # warm up: every connection prepares its statements
+    print(f"single_rps {run(db, 0, 200)}")
+    print(f"queries20_rps {run(db, 1, 20)}")
+    print(f"updates20_rps {run(db, 2, 5)}")

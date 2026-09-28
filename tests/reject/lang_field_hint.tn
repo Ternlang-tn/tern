@@ -1,0 +1,8 @@
+struct Build:
+    target: str
+    arch: str
+
+fn main():
+    must = 1
+    b = Build("x", "arm")
+    print(b.musl, b.tagret, must)

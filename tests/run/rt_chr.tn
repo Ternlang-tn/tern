@@ -1,0 +1,5 @@
+# chr(n) outside 0..255: a runtime error, not a silently wrapped byte
+fn main():
+    print(chr(65), len(chr(255)))
+    n = 300
+    print(chr(n))

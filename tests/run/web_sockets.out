@@ -1,0 +1,27 @@
+connected true
+echo: hello
+[echo: ]
+binary true 3 1
+big true
+mid 306
+ping true
+see you, ada
+after close false false
+send after close false
+bad false websocket handshake failed: HTTP 404
+plain get 426
+200 text/event-stream no-cache
+: hello
+
+data: tick 0
+
+data: tick 1
+
+data: tick 2
+
+event: done
+data: line one
+data: line two
+
+
+delivered 15 same true events 5

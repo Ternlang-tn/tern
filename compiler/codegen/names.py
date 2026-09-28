@@ -23,7 +23,24 @@ def mangle(t):
         letter = {'let': 'l', 'inout': 'm', 'sink': 't'}
         return 'F' + ''.join(letter[m] + mangle(x) + '_' for m, x in zip(modes, types)) + \
             'R' + ('v' if ret == 'void' else mangle(ret)) + '_'
+    if is_handle(t):                      # chan[int] -> Hci_, task[void] -> Htv_
+        k, inner = handle_parts(t)
+        return 'H' + k[0] + ('v' if inner == 'void' else mangle(inner)) + '_'
     return 'S' + t.replace('.', '__')
+
+
+C_RESERVED = set('''auto break case char const continue default do double else enum extern float for goto if
+inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void
+volatile while bool true false asm typeof errno stdin stdout stderr assert offsetof NULL EOF
+_Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local'''.split())
+
+
+def cf(name):
+    """C name of a struct field, enum variant, or captured variable: Tern names that are C
+    keywords or reserved identifiers (`static`, `default`, `__x`) get a trailing `_`."""
+    if name in C_RESERVED or name.startswith('__') or (name[:1] == '_' and name[1:2].isupper()):
+        return name + '_'
+    return name
 
 
 def cfn(name):

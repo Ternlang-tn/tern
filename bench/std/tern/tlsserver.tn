@@ -1,0 +1,9 @@
+# The HTTPS server for the TLS benchmarks: "hello" on every path.
+import os
+import tls
+import web
+
+fn main():
+    r = web.router()
+    r.get("/", fn(req) web.text("hello"))
+    web.serve_tls(r, os.args()[1].to_int(18443), "cert.pem", "key.pem")

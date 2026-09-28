@@ -1,0 +1,16 @@
+import os
+struct A:
+    x: int
+
+fn one():
+    pass
+
+fn two():
+    pass
+
+# attached to three
+fn three():
+    x = 1
+
+    y = 2
+    print(x, y)

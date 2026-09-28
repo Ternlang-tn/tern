@@ -38,10 +38,12 @@ enum Expr:
     Bin(line: int, ty: str, op: str, l: Expr, r: Expr)
     Neg(line: int, ty: str, e: Expr)
     Not(line: int, ty: str, e: Expr)
+    BitNot(line: int, ty: str, e: Expr)                    # ~x
     Ref(line: int, ty: str, place: Expr)
     Array(line: int, ty: str, items: [Expr])
     Map(line: int, ty: str, keys: [Expr], vals: [Expr])
     Fill(line: int, ty: str, v: Expr, n: Expr)             # [v] * n
+    IfExpr(line: int, ty: str, cond: Expr, a: Expr, b: Expr)     # a if cond else b
     Lambda(line: int, ty: str, params: [LParam], body: Expr, captures: [Capture], ret: str)
     CallV(line: int, ty: str, callee: Expr, args: [Expr], modes: [str], fnty: str)
 
@@ -96,6 +98,8 @@ struct TypeDecl:            # a struct or an enum
     variants: [Variant]
     file: str
     boxed: [str]            # "Variant.field" of recursive enum fields stored boxed
+    cstruct: str            # an extern struct: the C struct it crosses to C as ("" if not one)
+    cheader: [str]          # ... and its extern block's header (0 or 1 item)
 
 struct Param:
     line: int
@@ -117,6 +121,7 @@ struct Func:
     sources: [str]
     links: [str]
     file: str
+    ret_owned: bool         # extern `take str` result: Tern frees the C string
 
 struct Import:
     line: int
@@ -157,6 +162,8 @@ fn expr_line(e: Expr) int:
             return line
         Not(line, t, x):
             return line
+        BitNot(line, t, x):
+            return line
         Ref(line, t, x):
             return line
         Array(line, t, xs):
@@ -164,6 +171,8 @@ fn expr_line(e: Expr) int:
         Map(line, t, ks, vs):
             return line
         Fill(line, t, v, n):
+            return line
+        IfExpr(line, t, c, a, b):
             return line
         Lambda(line, t, ps, b, c, r):
             return line
@@ -198,6 +207,8 @@ fn expr_ty(e: Expr) str:
             return ty
         Not(l, ty, x):
             return ty
+        BitNot(l, ty, x):
+            return ty
         Ref(l, ty, x):
             return ty
         Array(l, ty, xs):
@@ -205,6 +216,8 @@ fn expr_ty(e: Expr) str:
         Map(l, ty, ks, vs):
             return ty
         Fill(l, ty, v, n):
+            return ty
+        IfExpr(l, ty, c, a, b):
             return ty
         Lambda(l, ty, ps, b, c, r):
             return ty

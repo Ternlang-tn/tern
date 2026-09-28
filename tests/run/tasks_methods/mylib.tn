@@ -1,0 +1,21 @@
+import task
+import net
+
+struct Cursor:
+    pos: int
+
+fn next(c: mut Cursor) int:
+    c.pos += 1
+    return c.pos
+
+fn close(c: Cursor) int:
+    return c.pos
+
+fn drain(ch: chan[int]) int:
+    x = 0
+    total = 0
+    while ch.next(&x):          # chan's next, not this module's
+        total += x
+    cur = Cursor(0)
+    cur.next()                  # this module's next
+    return total + cur.pos + cur.close()

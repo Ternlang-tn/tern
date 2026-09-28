@@ -1,0 +1,86 @@
+# web: the HTTP client: keep-alive pooling under many tasks, timeouts, redirects, and
+# chunked / close-delimited bodies from a hand-written server
+import web
+import net
+import task
+
+fn raw_server(l: net.Listener):
+    while true:
+        c = l.accept()
+        head = ""
+        while true:
+            line = c.read_line()
+            if line == "" or line == "\r\n":
+                break
+            head += line
+        if head.starts_with("GET /chunked"):
+            c.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n")
+        elif head.starts_with("GET /close"):
+            c.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the end")
+        elif head.starts_with("GET /quit"):
+            c.write("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbye")
+            c.close()
+            break
+        c.close()
+
+fn hammer(base: str, id: int, n: int) int:
+    ok = 0
+    for i in 0..n:
+        res = web.get(f"{base}/add/{id}/{i}")
+        if res.status == 200 and res.body == str(id + i):
+            ok += 1
+    return ok
+
+fn main():
+    r = web.router()
+    r.get("/add/{a}/{b}", fn(req) web.text(str(req.param_int("a", 0) + req.param_int("b", 0))))
+    r.get("/slow", fn(req) slow())
+    r.get("/hop/{n}", fn(req) hop(req.param_int("n", 0)))
+    r.post("/len", fn(req) web.text(str(len(req.body))))
+    s = web.start(r, 0)
+    base = f"http://127.0.0.1:{s.port}"
+
+    hs: [task[int]] = []
+    for id in 0..40:
+        hs.push(task.spawn(fn() hammer(base, id, 25)))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print("ok responses", total)
+
+    quick = web.request("GET", base + "/slow")
+    quick.timeout_ms = 50
+    res = web.fetch(quick)
+    print("timeout", web.failed(res), res.body)
+    print("after timeout", web.get(base + "/add/1/2").body)
+
+    res = web.get(base + "/hop/3")
+    print("redirects", res.status, res.body)
+    few = web.request("GET", base + "/hop/9")
+    few.redirects = 2
+    res = web.fetch(few)
+    print("too many", res.status, res.get_header("location"))
+
+    big = "z" * 3_000_000
+    print("big post", web.post(base + "/len", big, "text/plain").body)
+
+    l = net.listen_on("127.0.0.1", 0)
+    raw = f"http://127.0.0.1:{l.port()}"
+    srv = task.spawn(fn() raw_server(l))
+    res = web.get(raw + "/chunked")
+    print("chunked", res.status, res.body, res.content_type)
+    res = web.get(raw + "/close")
+    print("close-delimited", res.status, res.body)
+    print(web.get(raw + "/quit").body)
+    srv.join()
+    l.stop()
+    s.stop()
+
+fn slow() web.Response:
+    task.sleep(300)
+    return web.text("late")
+
+fn hop(n: int) web.Response:
+    if n == 0:
+        return web.text("landed")
+    return web.redirect(f"/hop/{n - 1}")

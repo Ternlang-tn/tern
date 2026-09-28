@@ -1,0 +1,10 @@
+# a task fails and nobody joins it: reported, and the program ends with status 2
+import task
+
+fn boom(n: int) int:
+    return 10 / n
+
+fn main():
+    task.spawn(fn() boom(0))
+    task.sleep(20)
+    print("main done")

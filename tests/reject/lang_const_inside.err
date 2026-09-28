@@ -1,0 +1,2 @@
+2: error: `const` goes at the top level of a file; inside a function, write `x = 5`
+1 error(s); not compiled.

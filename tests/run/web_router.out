@@ -1,0 +1,25 @@
+200 text/html; charset=utf-8 <h1>home</h1>
+200 text/plain; charset=utf-8 static wins
+200 text/plain; charset=utf-8 user 7
+200 text/plain; charset=utf-8 user a b
+200 text/plain; charset=utf-8 7/99
+200 text/plain; charset=utf-8 file a/b/c.txt
+200 text/plain; charset=utf-8 q=tern lang page=2 n=2
+200 text/plain; charset=utf-8 name=Ada L city=London
+200 application/json {"a":"x","b":"y"}
+404 text/plain; charset=utf-8 not found
+404 text/plain; charset=utf-8 not found
+405 GET, HEAD, DELETE
+204 0
+200 6 0
+200 patched x
+200 hi ada via test 42 seen=yes; Path=/; HttpOnly; SameSite=Lax
+200 text/plain; charset=utf-8 moved here
+302 /new
+200 text/plain; charset=utf-8 api root
+200 text/plain; charset=utf-8 user 5
+404 text/plain; charset=utf-8 no such api: /api/missing/thing
+201 application/json {"id":12,"name":"widget","tags":["a","b"]}
+400 text/plain; charset=utf-8 bad json
+true true
+https:// needs `import tls` (TLS is linked only into programs that import it)

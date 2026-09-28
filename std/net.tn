@@ -1,0 +1,33 @@
+# net: TCP connections for tasks. Reads and writes look blocking, but only the task
+# waits (the other tasks keep running). Also works outside tasks (the thread waits).
+#
+#   import net
+#   import task
+#   fn serve_one(c: net.Conn):
+#       line = c.read_line()                  # "hello\n"; "" when the peer closes
+#       c.write("echo: " + line)
+#       c.close()
+#   fn main():
+#       l = net.listen(9000)                  # every address; net.listen_on("127.0.0.1", 9000)
+#       while true:
+#           c = l.accept()
+#           task.spawn(fn() serve_one(c))
+#
+#   c = net.connect("example.com", 80)        # check c.ok(); net.error() says why it failed
+#
+# net.listen(port int) Listener               net.listen_on(host str, port int) Listener
+# net.port(l Listener) int  (after listen(0))  net.accept(l Listener) Conn   net.stop(l Listener)
+# net.connect(host str, port int) Conn        net.ok(c Conn) bool           net.error() str
+# net.read(c Conn, max int) str   ("" at end) net.read_line(c Conn) str  (with its "\n"; "" at end)
+# net.read_exact(c Conn, n int) str           net.write(c Conn, data str) bool (false: peer gone)
+# net.close(c Conn)                           net.peer(c Conn) str  ("1.2.3.4:5678")
+#
+# A Conn is its socket: copies refer to the same connection, and close() closes it for
+# all of them (close it when you're done; the program's end closes the rest).
+# Not available on wasm.
+
+struct Conn:
+    fd: int
+
+struct Listener:
+    fd: int

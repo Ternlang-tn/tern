@@ -1,0 +1,30 @@
+1772339400.25 true
+2026-03-01T04:30:00.250Z 2026-09-28T06:45:00Z
+2026/03/01 04:30:00.250 (Sunday, day 060) 250000
+time.Date{year: 2026, month: 3, day: 1, hour: 4, minute: 30, second: 0, nano: 250000000, weekday: 0, yday: 60, offset: 0}
+1790577912.0 1790576112.5
+0.0 not an RFC 3339 time: yesterday
+0.0 not an RFC 3339 time: no time zone (Z or +hh:mm)
+0.0 not an RFC 3339 time: 2026-13-01T00:00:00Z
+0.0 not an RFC 3339 time: extra text
+1790577900.0 true
+0.0 "28/09/2026" doesn't match the layout "%Y-%m-%d"
+true
+1709208000.0 29
+-1.0 time.Date{year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 58, nano: 500000000, weekday: 3, yday: 365, offset: 0}
+1h2m3.5s
+250ms
+12us
+0ns
+0s
+-1m30s
+24h0m0s
+1h30m 5400.0 
+300ms 0.3 
+1.5h 5400.0 
+-2m3s -123.0 
+45us 4.5e-05 
+7 0.0 not a duration: "7" (write e.g. "1h30m", "2.5s", "300ms")
+true true
+true
+true false true false

@@ -1,0 +1,21 @@
+# a receiver that takes one value and then waits for something else must let a blocked
+# sender go on (there's room now), even though the channel is still almost full
+import task
+
+fn producer(ch: chan[int], done: chan[int]):
+    for i in 0..9:
+        ch.send(i)
+    done.send(1)
+
+fn main():
+    ch: chan[int] = task.channel(8)
+    done: chan[int] = task.channel(1)
+    p = task.spawn(fn() producer(ch, done))
+    task.sleep(20)
+    print(ch.recv())
+    print(done.recv())
+    p.join()
+    total = 0
+    for i in 0..8:
+        total += ch.recv()
+    print(total)

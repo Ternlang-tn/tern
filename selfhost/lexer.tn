@@ -5,7 +5,7 @@
 # (ignored inside brackets). tests/selfhost.py checks it produces exactly the same
 # tokens as the Python lexer for every .tn file in the repository.
 
-import os
+from diag import fail_at
 
 struct Token:
     kind: str       # kw name sym int float str fstr newline indent dedent eof
@@ -14,12 +14,13 @@ struct Token:
 
 fn keywords() [str]:
     return ["struct", "fn", "if", "elif", "else", "while", "for", "in", "return", "parallel", "do",
-            "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from", "extern", "export", "null", "enum"]
+            "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from", "extern", "export", "null", "enum", "const"]
 
 fn symbols() [str]:
     # longest first, so "==" wins over "="
-    return ["->", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "(", ")", "[", "]", "{", "}",
-            ",", ":", ".", "=", "+", "-", "*", "/", "%", "<", ">", "&"]
+    return [">>>=", ">>>", "<<=", ">>=", "<<", ">>", "->", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=",
+            "%=", "&=", "|=", "^=", "&&", "||", "(", ")", "[", "]", "{", "}", ",", ":", ".", "=", "+", "-", "*", "/", "%", "<",
+            ">", "&", "|", "^", "~"]
 
 fn is_digit(c: int) bool:
     return c >= 48 and c <= 57
@@ -28,8 +29,13 @@ fn is_alpha(c: int) bool:             # letters and underscore
     return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
 
 fn fail(line: int, msg: str):
-    print(f"{line}: error: {msg}")
-    os.exit(3)
+    fail_at("", line, msg)
+
+fn py_repr(s: str) str:            # Python's repr() of a str, as the Python compiler's messages show it
+    e = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    if s.contains("'") and not s.contains("\""):
+        return "\"" + e + "\""
+    return "'" + e.replace("'", "\\'") + "'"
 
 fn last_kind(toks: [Token]) str:
     if len(toks) == 0:
@@ -50,6 +56,96 @@ fn escape_char(c: int) str:
     if c == 92:             # backslash
         return "\\"
     return "\\" + chr(c)
+
+struct Num:                 # a number literal: its token kind and value, and where it ends
+    kind: str
+    val: str
+    end: int
+
+fn digit_value(b: int) int:         # 0-9, a-f, A-F; 99 for anything else
+    if is_digit(b):
+        return b - 48
+    if b >= 97 and b <= 102:
+        return b - 87
+    if b >= 65 and b <= 70:
+        return b - 55
+    return 99
+
+fn is_alnum(b: int) bool:
+    return is_alpha(b) or is_digit(b)
+
+# A number literal at src[i]. Decimal ints must fit in an int; hex, octal, and binary ones
+# may use all 64 bits (above the largest int they are negative). compiler/lexer.py: number
+fn number(src: str, i: int, line: int, after_minus: bool) Num:
+    n = len(src)
+    r = 0
+    if src.byte(i) == 48 and i + 1 < n:
+        x = src.byte(i + 1)
+        if x == 120 or x == 88:
+            r = 16
+        elif x == 111 or x == 79:
+            r = 8
+        elif x == 98 or x == 66:
+            r = 2
+    if r > 0:
+        what = "hex"
+        if r == 8:
+            what = "octal"
+        elif r == 2:
+            what = "binary"
+        j = i + 2
+        while j < n and (digit_value(src.byte(j)) < r or src.byte(j) == 95):
+            j += 1
+        text = src[i..j]
+        digits = text[2..].replace("_", "")
+        if j < n and (is_alnum(src.byte(j)) or src.byte(j) == 95):
+            fail(line, f"`{src[j..j + 1]}` isn't a {what} digit (in `{src[i..j + 1]}`)")
+        if digits == "":
+            fail(line, f"`{text}` needs {what} digits after it")
+        k = 0
+        while k < len(digits) - 1 and digits.byte(k) == 48:
+            k += 1
+        sig = digits[k..]
+        too_big = (r == 16 and len(sig) > 16) or (r == 2 and len(sig) > 64)
+        too_big = too_big or (r == 8 and (len(sig) > 22 or (len(sig) == 22 and sig.byte(0) > 49)))
+        if too_big:
+            fail(line, f"{what} literal `{text}` doesn't fit in 64 bits")
+        v = 0
+        for d in 0..len(sig):
+            v = v * r + digit_value(sig.byte(d))          # wraps: the top bit makes it negative
+        return Num("int", str(v), j)
+    j = i
+    while j < n and (is_digit(src.byte(j)) or src.byte(j) == 95):
+        j += 1
+    is_float = false
+    if j + 1 < n and src.byte(j) == 46 and is_digit(src.byte(j + 1)):
+        is_float = true
+        j += 1
+        while j < n and is_digit(src.byte(j)):
+            j += 1
+    if j < n and (src.byte(j) == 101 or src.byte(j) == 69):        # 1e9, 2.5e-3, 6.02E+23
+        k = j + 1
+        if k < n and (src.byte(k) == 43 or src.byte(k) == 45):
+            k += 1
+        if k < n and is_digit(src.byte(k)):
+            is_float = true
+            j = k
+            while j < n and is_digit(src.byte(j)):
+                j += 1
+    text = src[i..j].replace("_", "")
+    if is_float:
+        return Num("float", str(text.to_float(0.0)), j)
+    k = 0
+    while k < len(text) - 1 and text.byte(k) == 48:
+        k += 1
+    sig = text[k..]
+    big = len(sig) > 19 or (len(sig) == 19 and sig > "9223372036854775807")
+    if big and not (after_minus and sig == "9223372036854775808"):
+        fail(line, f"integer literal {src[i..j]} is too big for an int (the largest is 9223372036854775807)")
+    v = 0
+    for d in 0..len(sig):
+        v = v * 10 + (sig.byte(d) - 48)
+    return Num("int", str(v), j)
 
 fn lex(src: str) [Token]:
     toks: [Token] = []
@@ -110,17 +206,10 @@ fn lex(src: str) [Token]:
             i += 2
             line += 1
         elif is_digit(c):
-            j = i
-            while j < n and (is_digit(src.byte(j)) or src.byte(j) == 95):
-                j += 1
-            if j + 1 < n and src.byte(j) == 46 and is_digit(src.byte(j + 1)):
-                j += 1
-                while j < n and is_digit(src.byte(j)):
-                    j += 1
-                toks.push(Token("float", str(src[i..j].replace("_", "").to_float(0.0)), line))
-            else:
-                toks.push(Token("int", str(src[i..j].replace("_", "").to_int(0)), line))
-            i = j
+            after_minus = len(toks) > 0 and toks[len(toks) - 1].kind == "sym" and toks[len(toks) - 1].val == "-"
+            num = number(src, i, line, after_minus)
+            toks.push(Token(num.kind, num.val, line))
+            i = num.end
         elif is_alpha(c) and not (c == 102 and i + 1 < n and src.byte(i + 1) == 34):
             j = i
             while j < n and (is_alpha(src.byte(j)) or is_digit(src.byte(j))):
@@ -175,7 +264,15 @@ fn lex(src: str) [Token]:
                     matched = s
                     break
             if matched == "":
-                fail(line, f"unexpected character {src[i..i + 1]}")
+                b = src.byte(i)
+                w = 1
+                if b >= 240:
+                    w = 4
+                elif b >= 224:
+                    w = 3
+                elif b >= 192:
+                    w = 2
+                fail(line, f"unexpected character {py_repr(src[i..min(i + w, len(src))])}")
             if matched == "(" or matched == "[" or matched == "{":
                 depth += 1
             elif matched == ")" or matched == "]" or matched == "}":

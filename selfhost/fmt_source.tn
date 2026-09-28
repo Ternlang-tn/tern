@@ -1,0 +1,479 @@
+# `tern fmt`: the canonical layout of Tern source. Token-based, so comments survive and only
+# whitespace changes: 4-space indentation, one space around binary operators and after `,`
+# and `:`, none inside brackets, at most one blank line in a row, one blank line before a
+# top-level definition that follows a block, no trailing whitespace. Idempotent.
+#
+#   format_source(src) str        the formatted text (src unchanged if it doesn't lex)
+#   fmt_command(args) int         `tern fmt [--check] [paths...]`; returns the exit status
+import fs
+
+extern "fmt_io.h" source "fmt_io.c":
+    fn is_dir(path: str) bool = "tern_fmt_is_dir"
+    fn eprint(s: str) = "tern_fmt_eprint"
+
+struct Tok:
+    kind: str           # name kw num str sym comment cont
+    text: str
+    col: int
+
+struct PLine:
+    indent: int         # width of the original indentation (a tab counts 4)
+    toks: [Tok]
+    role: str           # blank comment start cont
+    level: int          # block level (start lines and standalone comments)
+    out_indent: int
+
+struct St:              # what the spacing rules need to know about the tokens before
+    pk: str
+    pt: str
+    ppk: str
+    ppt: str
+    val_end: bool       # the previous token ends an operand
+    unary: bool         # ... is a unary `-` or `&`
+    sig_close: bool     # ... is the `)` closing a function signature
+    kwarg: bool         # ... is the `=` of a keyword argument
+    stack: [str]        # open brackets; "sig" for a signature's `(`
+
+struct Formatted:
+    ok: bool
+    text: str
+    err: str
+
+fn keywords() [str]:
+    return ["struct", "fn", "if", "elif", "else", "while", "for", "in", "return", "parallel", "do",
+            "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from",
+            "extern", "export", "null", "enum"]
+
+fn symbols() [str]:
+    return ["->", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "(", ")", "[", "]", "{", "}",
+            ",", ":", ".", "=", "+", "-", "*", "/", "%", "<", ">", "&"]
+
+fn is_digit(c: int) bool:
+    return c >= 48 and c <= 57
+
+fn is_alpha(c: int) bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+# ---------------------------------------------------------------- tokens of one line
+
+fn str_end(s: str, i: int) int:        # end of the string literal at i, or -1
+    n = len(s)
+    fmt = s.byte(i) == 102
+    j = i + 1
+    if fmt:
+        j = i + 2
+    fdepth = 0                          # inside {...} of an f-string, quotes nest
+    while j < n and (s.byte(j) != 34 or fdepth > 0):
+        b = s.byte(j)
+        if fmt and b == 123:
+            if fdepth == 0 and j + 1 < n and s.byte(j + 1) == 123:
+                j += 2
+                continue
+            fdepth += 1
+        elif fmt and b == 125 and fdepth > 0:
+            fdepth -= 1
+        elif fmt and b == 34 and fdepth > 0:
+            k = s[j + 1..].find("\"")
+            if k < 0:
+                return -1
+            j = j + k + 2
+            continue
+        if b == 92 and j + 1 < n and fdepth == 0:
+            j += 2
+        else:
+            j += 1
+    if j >= n:
+        return -1
+    return j + 1
+
+fn lex_line(s: str, err: mut str) PLine:
+    n = len(s)
+    i = 0
+    width = 0
+    while i < n and (s.byte(i) == 32 or s.byte(i) == 9):
+        if s.byte(i) == 9:
+            width += 4
+        else:
+            width += 1
+        i += 1
+    toks: [Tok] = []
+    kws = keywords()
+    while i < n:
+        c = s.byte(i)
+        j = i + 1
+        kind = "sym"
+        if c == 32 or c == 9 or c == 13:
+            i += 1
+            continue
+        if c == 35:
+            toks.push(Tok("comment", s[i..].trim(), i))
+            break
+        if c == 92:
+            kind = "cont"
+        elif is_digit(c):
+            kind = "num"
+            while j < n and (is_digit(s.byte(j)) or s.byte(j) == 95):
+                j += 1
+            if j + 1 < n and s.byte(j) == 46 and is_digit(s.byte(j + 1)):
+                j += 1
+                while j < n and is_digit(s.byte(j)):
+                    j += 1
+        elif c == 34 or (c == 102 and i + 1 < n and s.byte(i + 1) == 34):
+            kind = "str"
+            j = str_end(s, i)
+            if j < 0:
+                err = "unterminated string"
+                return PLine(width, toks, "", 0, 0)
+        elif is_alpha(c):
+            kind = "name"
+            while j < n and (is_alpha(s.byte(j)) or is_digit(s.byte(j))):
+                j += 1
+            if s[i..j] in kws:
+                kind = "kw"
+        else:
+            j = i
+            for sym in symbols():
+                if s[i..i + len(sym)] == sym:
+                    j = i + len(sym)
+                    break
+            if j == i:
+                err = f"unexpected character {s[i..i + 1]}"
+                return PLine(width, toks, "", 0, 0)
+        toks.push(Tok(kind, s[i..j], i))
+        i = j
+    return PLine(width, toks, "", 0, 0)
+
+fn has_code(ln: PLine) bool:
+    for t in ln.toks:
+        if t.kind != "comment":
+            return true
+    return false
+
+fn is_open(t: Tok) bool:
+    return t.kind == "sym" and (t.text == "(" or t.text == "[" or t.text == "{")
+
+fn is_close(t: Tok) bool:
+    return t.kind == "sym" and (t.text == ")" or t.text == "]" or t.text == "}")
+
+fn depth_change(ln: PLine) int:
+    d = 0
+    for t in ln.toks:
+        if is_open(t):
+            d += 1
+        elif is_close(t):
+            d -= 1
+    return d
+
+fn ends_with_cont(ln: PLine) bool:
+    k = len(ln.toks) - 1
+    if k >= 0 and ln.toks[k].kind == "comment":
+        k -= 1
+    return k >= 0 and ln.toks[k].kind == "cont"
+
+# ---------------------------------------------------------------- block structure
+
+fn comment_level(width: int, old: [int], next_w: int, next_level: int) int:
+    for k, w in old:
+        if w == width:
+            return k
+    if width > old[len(old) - 1] and width > next_w:
+        return -1                       # hanging below an inline comment: stays where it is
+    return next_level
+
+fn place_comment(ln: mut PLine, level: int):
+    ln.level = level
+    ln.out_indent = 4 * level
+    if level < 0:
+        ln.level = 0
+        ln.out_indent = ln.indent
+
+# Sets each line's role and new indentation. Standalone comments take the level of the block
+# whose indentation they match, else that of the next code line.
+fn layout(lines: mut [PLine], err: mut str, err_line: mut int):
+    stack = [0]
+    depth = 0
+    cont = false
+    pending: [int] = []
+    base_orig = 0
+    base_new = 0
+    last_level = 0
+    for i in 0..len(lines):
+        w = lines[i].indent
+        if depth > 0 or cont:
+            lines[i].role = "cont"
+            if len(lines[i].toks) == 0:
+                lines[i].role = "blank"
+            lines[i].out_indent = max(base_new, w - base_orig + base_new)
+        elif len(lines[i].toks) == 0:
+            lines[i].role = "blank"
+        elif not has_code(lines[i]):
+            lines[i].role = "comment"
+            pending.push(i)
+        else:
+            old = copy(stack)
+            if w > stack[len(stack) - 1]:
+                stack.push(w)
+            else:
+                while w < stack[len(stack) - 1]:
+                    stack.pop()
+                if w != stack[len(stack) - 1]:
+                    err = "this line's indentation doesn't match any enclosing block"
+                    err_line = i + 1
+                    return
+            level = len(stack) - 1
+            for p in pending:
+                place_comment(&lines[p], comment_level(lines[p].indent, old, w, level))
+            pending = []
+            lines[i].role = "start"
+            lines[i].level = level
+            base_orig = w
+            base_new = 4 * level
+            lines[i].out_indent = base_new
+            last_level = level
+        depth += depth_change(lines[i])
+        if depth < 0:
+            err = "unmatched closing bracket"
+            err_line = i + 1
+            return
+        cont = ends_with_cont(lines[i])
+    for p in pending:
+        place_comment(&lines[p], comment_level(lines[p].indent, stack, -1, last_level))
+    if depth > 0:
+        err = "unclosed bracket at the end of the file"
+        err_line = len(lines)
+
+# ---------------------------------------------------------------- spacing
+
+fn new_st() St:
+    return St("", "", "", "", false, false, false, false, [])
+
+fn is_kwarg(st: St) bool:              # `=` right after `(name` or `, name` inside a call
+    n = len(st.stack)
+    return (n > 0 and st.stack[n - 1] == "(" and st.pk == "name" and st.ppk == "sym" and
+            (st.ppt == "(" or st.ppt == ","))
+
+fn space_before(st: St, t: Tok) bool:
+    x = t.text
+    if t.kind == "sym" and (x == ")" or x == "]" or x == "}" or x == "," or x == "." or x == ".." or x == ":"):
+        return false
+    if st.pk == "sym" and (st.pt == "(" or st.pt == "[" or st.pt == "{" or st.pt == "." or st.pt == ".."):
+        return false
+    if st.unary or st.kwarg:
+        return false
+    if t.kind == "sym" and x == "=" and is_kwarg(st):
+        return false
+    if t.kind == "sym" and (x == "(" or x == "["):
+        if st.pk == "kw" and st.pt == "fn":
+            return false
+        return not st.val_end or st.sig_close
+    return true
+
+fn ends_operand(t: Tok) bool:
+    if t.kind == "name" or t.kind == "num" or t.kind == "str":
+        return true
+    if t.kind == "kw":
+        return t.text == "true" or t.text == "false" or t.text == "null"
+    return is_close(t)
+
+fn advance(st: mut St, t: Tok):
+    x = t.text
+    unary = false
+    kwarg = false
+    sig_close = false
+    if t.kind == "sym":
+        if x == "-":
+            unary = not st.val_end or st.sig_close
+        elif x == "&":
+            unary = true
+        elif x == "=":
+            kwarg = is_kwarg(st)
+        elif x == "(":
+            if (st.pk == "kw" and st.pt == "fn") or (st.pk == "name" and st.ppk == "kw" and st.ppt == "fn"):
+                st.stack.push("sig")
+            else:
+                st.stack.push("(")
+        elif x == "[" or x == "{":
+            st.stack.push(copy(x))
+        elif is_close(t) and len(st.stack) > 0:
+            sig_close = st.stack.pop() == "sig"
+    st.ppk = st.pk
+    st.ppt = st.pt
+    st.pk = t.kind
+    st.pt = x
+    st.val_end = ends_operand(t)
+    st.unary = unary
+    st.kwarg = kwarg
+    st.sig_close = sig_close
+
+fn format_line(st: mut St, ln: PLine) str:
+    code = " " * ln.out_indent
+    comment = ""
+    ccol = 0
+    first = true
+    for t in ln.toks:
+        if t.kind == "comment":
+            comment = t.text
+            ccol = t.col
+            continue
+        if not first and space_before(st, t):
+            code += " "
+        code += t.text
+        advance(&st, t)
+        first = false
+    if comment == "":
+        return code
+    if first:
+        return code + comment
+    c = ccol + ln.out_indent - ln.indent
+    if c >= len(code) + 2:
+        return code + " " * (c - len(code)) + comment
+    return code + "  " + comment
+
+fn opens_block(st: St, ln: PLine) bool:      # the line ends its statement with a `:`
+    k = len(ln.toks) - 1
+    if k >= 0 and ln.toks[k].kind == "comment":
+        k -= 1
+    return k >= 0 and len(st.stack) == 0 and ln.toks[k].kind == "sym" and ln.toks[k].text == ":"
+
+fn is_def(ln: PLine) bool:
+    if ln.role != "start" or ln.level != 0:
+        return false
+    t = ln.toks[0]
+    return t.kind == "kw" and (t.text == "fn" or t.text == "struct" or t.text == "enum" or
+                               t.text == "extern" or t.text == "export")
+
+# ---------------------------------------------------------------- the whole file
+
+fn emit(lines: [PLine]) str:
+    out: [str] = []
+    st = new_st()
+    blank = false             # blank lines seen since the last line written
+    after_colon = false       # the last line written opens a block
+    since_code_blank = false  # a blank line was written since the last code line
+    comments_from = -1        # where the comment lines directly above begin in out
+    prev_level = 0
+    for ln in lines:
+        if ln.role == "blank":
+            blank = true
+            comments_from = -1
+            continue
+        if blank and len(out) > 0 and not after_colon:
+            out.push("")
+            since_code_blank = true
+        blank = false
+        if is_def(ln) and prev_level > 0 and not since_code_blank:
+            at = comments_from
+            if at < 0:
+                at = len(out)
+            out = insert_blank(out, at)
+        if ln.role == "comment":
+            if ln.level > 0 or ln.out_indent > 0:
+                comments_from = -1
+            elif comments_from < 0:
+                comments_from = len(out)
+            out.push(format_line(&st, ln))
+            after_colon = false
+            continue
+        comments_from = -1
+        if ln.role == "start":
+            st = new_st()
+            prev_level = ln.level
+        out.push(format_line(&st, ln))
+        after_colon = opens_block(st, ln) and not ends_with_cont(ln)
+        since_code_blank = false
+    if len(out) == 0:
+        return ""
+    return "\n".join(out) + "\n"
+
+fn insert_blank(xs: [str], at: int) [str]:
+    out: [str] = []
+    for i, x in xs:
+        if i == at:
+            out.push("")
+        out.push(x)
+    if at >= len(xs):
+        out.push("")
+    return out
+
+fn format_result(src: str) Formatted:
+    lines: [PLine] = []
+    err = ""
+    for i, s in src.split("\n"):
+        ln = lex_line(s, &err)
+        if err != "":
+            return Formatted(false, src, f"{i + 1}: error: {err}")
+        lines.push(ln)
+    err_line = 0
+    layout(&lines, &err, &err_line)
+    if err != "":
+        return Formatted(false, src, f"{err_line}: error: {err}")
+    return Formatted(true, emit(lines), "")
+
+fn format_source(src: str) str:
+    return format_result(src).text
+
+# ---------------------------------------------------------------- the command
+
+fn tn_files(dir: str, out: mut [str]):
+    for name in sort_by(fs.list(dir), fn(x) x):
+        if name.starts_with("."):
+            continue
+        p = dir + "/" + name
+        if dir == ".":
+            p = name
+        if is_dir(p):
+            if name != "deps" and name != "build":
+                tn_files(p, &out)
+        elif name.ends_with(".tn"):
+            out.push(p)
+
+fn fmt_command(args: [str]) int:
+    check = false
+    paths: [str] = []
+    for a in args:
+        if a == "--check":
+            check = true
+        elif a.starts_with("-") and a != "-":
+            eprint(f"tern: unknown flag `{a}` for fmt")
+            return 1
+        else:
+            paths.push(a)
+    if len(paths) == 1 and paths[0] == "-":
+        r = format_result(fs.read("/dev/stdin"))
+        if not r.ok:
+            eprint(f"<stdin>:{r.err}")
+            return 1
+        write_stdout(r.text)
+        return 0
+    if len(paths) == 0:
+        paths.push(".")
+    files: [str] = []
+    for p in paths:
+        if not fs.exists(p):
+            eprint(f"tern: can't open {p}")
+            return 66
+        if is_dir(p):
+            tn_files(p, &files)
+        else:
+            files.push(p)
+    status = 0
+    for f in files:
+        src = fs.read(f)
+        r = format_result(src)
+        if not r.ok:
+            eprint(f"{f}:{r.err}")
+            status = 1
+        elif r.text != src:
+            if check:
+                print(f)
+                status = 1
+            else:
+                fs.write(f, r.text)
+                print(f"formatted {f}")
+    return status
+
+fn write_stdout(s: str):
+    if s.ends_with("\n"):
+        print(s[..len(s) - 1])
+    elif s != "":
+        print(s)

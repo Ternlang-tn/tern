@@ -14,8 +14,8 @@
 #ifndef TERN_PORTABLE
 #define TERN_PORTABLE 1
 #endif
-#ifndef TERN_NO_THREADS
-#define TERN_NO_THREADS 1
+#if !defined(TERN_NO_THREADS) && !defined(__wasm_atomics__)
+#define TERN_NO_THREADS 1    // plain wasm32-wasip1; wasm32-wasip1-threads (shared memory) has threads
 #endif
 #if !defined(TERN_NO_SJLJ) && !defined(TERN_WASM_SJLJ)
 #define TERN_NO_SJLJ 1       // wasm libraries (TERN_WASM_SJLJ) unwind with wasm exceptions instead
@@ -76,6 +76,7 @@ typedef jmp_buf tern_jmp_buf;
 #endif
 static __thread tern_jmp_buf *tern_catch;         // set while a web request (or an exported call) runs
 static __thread char tern_panic_msg[256];
+static int tern_exit_status;                       // main returning ends the program with this (a task failed unseen: 2)
 __attribute__((noreturn, cold)) static void tern_fail(void);
 __attribute__((noreturn, cold)) static void tern_panic(int line, const char *msg);
 __attribute__((noreturn, cold)) static void tern_oob(int64_t i, int64_t n, int line);

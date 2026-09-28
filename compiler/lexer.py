@@ -8,9 +8,59 @@ from .errors import CompileError
 
 KEYWORDS = {'struct', 'fn', 'if', 'elif', 'else', 'while', 'for', 'in', 'return', 'parallel', 'do',
             'mut', 'take', 'true', 'false', 'and', 'or', 'not', 'break', 'continue', 'pass', 'import', 'from',
-            'extern', 'export', 'null', 'enum'}
-SYMBOLS = ['->', '==', '!=', '<=', '>=', '..', '+=', '-=', '*=', '/=', '%=', '(', ')', '[', ']', '{', '}',
-           ',', ':', '.', '=', '+', '-', '*', '/', '%', '<', '>', '&']
+            'extern', 'export', 'null', 'enum', 'const'}
+SYMBOLS = ['>>>=', '>>>', '<<=', '>>=', '<<', '>>', '->', '==', '!=', '<=', '>=', '..', '+=', '-=', '*=', '/=',
+           '%=', '&=', '|=', '^=', '&&', '||', '(', ')', '[', ']', '{', '}', ',', ':', '.', '=', '+', '-', '*', '/', '%', '<',
+           '>', '&', '|', '^', '~']
+RADIX = {'x': (16, 'hex', '0123456789abcdefABCDEF'), 'o': (8, 'octal', '01234567'), 'b': (2, 'binary', '01')}
+INT_MAX = 2 ** 63 - 1
+
+
+def number(src, i, line, toks):
+    """A number literal at src[i]: (token kind, value, end). Decimal ints must fit in an int;
+    hex, octal, and binary ones may use all 64 bits (above INT_MAX they are negative)."""
+    n = len(src)
+    if src[i] == '0' and i + 1 < n and src[i + 1].lower() in RADIX:
+        base, what, ok = RADIX[src[i + 1].lower()]
+        j = i + 2
+        while j < n and (src[j] in ok or src[j] == '_'):
+            j += 1
+        text = src[i:j]
+        digits = text[2:].replace('_', '')
+        if j < n and (src[j].isalnum() or src[j] == '_'):
+            raise CompileError(line, f"`{src[j]}` isn't a {what} digit (in `{src[i:j + 1]}`)")
+        if not digits:
+            raise CompileError(line, f"`{text}` needs {what} digits after it")
+        v = int(digits, base)
+        if v >= 2 ** 64:
+            raise CompileError(line, f"{what} literal `{text}` doesn't fit in 64 bits")
+        return 'int', v - 2 ** 64 if v > INT_MAX else v, j
+    j = i
+    while j < n and (src[j].isdigit() or src[j] == '_'):
+        j += 1
+    is_float = False
+    if j + 1 < n and src[j] == '.' and src[j + 1].isdigit():
+        is_float = True
+        j += 1
+        while j < n and src[j].isdigit():
+            j += 1
+    if j < n and src[j] in 'eE':                     # 1e9, 2.5e-3, 6.02E+23
+        k = j + 1
+        if k < n and src[k] in '+-':
+            k += 1
+        if k < n and src[k].isdigit():
+            is_float = True
+            j = k
+            while j < n and src[j].isdigit():
+                j += 1
+    text = src[i:j].replace('_', '')
+    if is_float:
+        return 'float', float(text), j
+    v = int(text)
+    after_minus = toks and toks[-1].kind == 'sym' and toks[-1].val == '-'
+    if v > INT_MAX and not (v == INT_MAX + 1 and after_minus):
+        raise CompileError(line, f"integer literal {src[i:j]} is too big for an int (the largest is {INT_MAX})")
+    return 'int', v - 2 ** 64 if v > INT_MAX else v, j
 
 
 class Tok:
@@ -71,17 +121,8 @@ def lex(src, path=None):
             i += 2
             line += 1
         elif c.isdigit():
-            j = i
-            while j < n and (src[j].isdigit() or src[j] == '_'):
-                j += 1
-            if j + 1 < n and src[j] == '.' and src[j + 1].isdigit():
-                j += 1
-                while j < n and src[j].isdigit():
-                    j += 1
-                add('float', float(src[i:j].replace('_', '')))
-            else:
-                add('int', int(src[i:j].replace('_', '')))
-            i = j
+            kind, v, i = number(src, i, line, toks)
+            add(kind, v)
         elif (c.isalpha() or c == '_') and not (c == 'f' and src[i + 1:i + 2] == '"'):
             j = i
             while j < n and (src[j].isalnum() or src[j] == '_'):

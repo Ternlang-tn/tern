@@ -1,0 +1,45 @@
+# web static files: r.files(prefix, dir). Content types, index.html, 404s for "..", dot
+# files and missing files, ETag / If-None-Match (304), byte ranges (206 / 416), a big file
+# streamed from disk (over plain HTTP and TLS), HEAD. Paths are relative to tests/.
+import fs
+import tls
+import web
+
+fn show(base: str, path: str):
+    res = web.get(base + path)
+    print(path, res.status, res.content_type, len(res.body))
+
+fn main():
+    dir = "run/std_web_files/www"
+    big = "0123456789abcdef".repeat(40000)                # 640 KB: streamed, not buffered
+    fs.write("/tmp/tern_web_files_big.bin", big)
+    r = web.router()
+    r.files("/static", dir)
+    r.files("/tmp", "/tmp")
+    srv = web.start(r, 0)
+    base = f"http://127.0.0.1:{srv.port}"
+    for p in ["/static", "/static/", "/static/sub/app.css", "/static/.env", "/static/sub/../../main.tn",
+              "/static/%2e%2e/main.tn", "/static/missing.js", "/static/sub"]:
+        show(base, p)
+    b = web.get(base + "/tmp/tern_web_files_big.bin")
+    print(b.status, len(b.body), b.body == big, b.get_header("accept-ranges"))
+    etag = web.get(base + "/static/sub/app.css").get_header("etag")
+    cr = web.request("GET", base + "/static/sub/app.css")
+    cr.headers = web.header_line("If-None-Match", etag)
+    nm = web.fetch(cr)
+    print(nm.status, len(nm.body))
+    for range in ["bytes=16-31", "bytes=-4", "bytes=639990-", "bytes=999999-"]:
+        cr2 = web.request("GET", base + "/tmp/tern_web_files_big.bin")
+        cr2.headers = web.header_line("Range", range)
+        rr = web.fetch(cr2)
+        print(range, rr.status, rr.body, rr.get_header("content-range"))
+    head = web.fetch(web.ClientRequest("HEAD", base + "/tmp/tern_web_files_big.bin", "", "", 5000, 0))
+    print(head.status, len(head.body))
+    srv.stop()
+
+    s2 = web.start_tls(r, "127.0.0.1", 0, "run/std_tls/cert.pem", "run/std_tls/key.pem")
+    tls.trust("run/std_tls/ca.pem")
+    t = web.get(f"https://localhost:{s2.port}/tmp/tern_web_files_big.bin")
+    print("tls", t.status, t.body == big)
+    s2.stop()
+    fs.remove("/tmp/tern_web_files_big.bin")
