@@ -53,9 +53,9 @@ CLIENTS = [
 
 
 def build():
-    ternc = os.path.join(ROOT, 'ternc.py')
+    tern = os.path.join(ROOT, 'bin', 'tern')     # built by ./install.sh
     for src, out in (('server.tn', 'bin_tern_server'), ('client.tn', 'bin_tern_client')):
-        subprocess.run([sys.executable, ternc, 'build', os.path.join(HERE, 'tern', src), '-o', os.path.join(HERE, out)], check=True)
+        subprocess.run([tern, 'build', os.path.join(HERE, 'tern', src), '-o', os.path.join(HERE, out)], check=True)
     env = dict(os.environ, GOFLAGS='-mod=mod', GOPROXY='off')
     subprocess.run(['go', 'build', '-o', '../bin_go_server', './server'], cwd=os.path.join(HERE, 'go'), check=True, env=env)
     subprocess.run(['go', 'build', '-o', '../bin_go_client', './client'], cwd=os.path.join(HERE, 'go'), check=True, env=env)

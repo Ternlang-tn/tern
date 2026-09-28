@@ -1,38 +1,38 @@
-Server threads: 4; load generator: 8 procs, 128 connections, 3s per run, 3 interleaved rounds. Load average during the runs: min 7, median 19, max 30 (14-core machine, shared).
+Server threads: 1; load generator: 8 procs, 128 connections, 1s per run, 1 interleaved rounds. Load average during the runs: min 8, median 8, max 9 (14-core machine, shared).
 
 Each cell: best / median (median p99). Higher is better.
 
 | scenario | Tern web | Rust axum | Go net/http |
 |---|---:|---:|---:|
-| plaintext | **166,962 / 164,798 req/s (903µs)** | 163,276 / 163,014 req/s (1.13ms) | 161,313 / 159,897 req/s (1.69ms) |
-| json | **168,507 / 164,288 req/s (1.03ms)** | 163,230 / 163,222 req/s (976µs) | 160,811 / 159,648 req/s (1.67ms) |
-| users/{id} | **166,765 / 164,297 req/s (935µs)** | 163,458 / 161,583 req/s (1.04ms) | 160,668 / 158,526 req/s (1.72ms) |
-| middleware | **166,904 / 164,951 req/s (972µs)** | 163,108 / 156,342 req/s (1.96ms) | 160,084 / 153,992 req/s (2.23ms) |
-| POST /echo | **168,575 / 165,527 req/s (1.00ms)** | 164,446 / 161,487 req/s (1.04ms) | 159,183 / 155,043 req/s (2.02ms) |
-| ws echo | **165,172 / 164,934 msg/s (928µs)** | 162,913 / 159,692 msg/s (1.02ms) | 173,235 / 159,616 msg/s (1.26ms) |
-| sse fan-out | **13,643,418 / 13,338,770 events/s** | 12,803,685 / 12,066,855 events/s | 358,759 / 356,290 events/s |
+| plaintext | **159,357 / 159,357 req/s (1.35ms)** | 140,383 / 140,383 req/s (1.41ms) | 102,873 / 102,873 req/s (2.46ms) |
+| json | **162,902 / 162,902 req/s (908µs)** | 143,453 / 143,453 req/s (1.01ms) | 103,627 / 103,627 req/s (2.15ms) |
+| users/{id} | **156,966 / 156,966 req/s (1.05ms)** | 137,924 / 137,924 req/s (1.04ms) | 107,213 / 107,213 req/s (1.89ms) |
+| middleware | **151,704 / 151,704 req/s (952µs)** | 94,888 / 94,888 req/s (1.61ms) | 95,692 / 95,692 req/s (2.14ms) |
+| POST /echo | **154,660 / 154,660 req/s (929µs)** | 126,058 / 126,058 req/s (1.58ms) | 94,351 / 94,351 req/s (2.16ms) |
+| ws echo | **163,805 / 163,805 msg/s (1.10ms)** | 136,510 / 136,510 msg/s (1.27ms) | 147,909 / 147,909 msg/s (1.47ms) |
+| sse fan-out | **15,222,144 / 15,222,144 events/s** | 3,593,896 / 3,593,896 events/s | 373,264 / 373,264 events/s |
 
 Server CPU time per request (user + system, median µs; lower is better). This is the efficiency measure when the load generator, not the server, is the limit.
 
 | scenario | Tern web | Rust axum | Go net/http |
 |---|---:|---:|---:|
-| plaintext | **18.0** | 20.6 | 23.1 |
-| json | **18.3** | 21.0 | 23.6 |
-| users/{id} | **18.3** | 21.3 | 23.6 |
-| middleware | 18.6 | **18.4** | 24.6 |
-| POST /echo | **17.6** | 22.4 | 24.2 |
-| ws echo | **18.2** | 21.0 | 21.2 |
+| plaintext | **6.1** | 7.0 | 9.5 |
+| json | **6.1** | 7.0 | 9.5 |
+| users/{id} | **6.3** | 7.3 | 9.3 |
+| middleware | **6.5** | 15.7 | 10.5 |
+| POST /echo | **6.4** | 7.8 | 10.6 |
+| ws echo | **5.9** | 7.3 | 6.8 |
 
 | server | idle RSS | peak RSS under load | binary |
 |---|---:|---:|---:|
-| Tern web | 2.9 MB | 38.8 MB | 192 KB |
-| Rust axum | 10.3 MB | 41.7 MB | 1.3 MB |
-| Go net/http | 10.8 MB | 99.5 MB | 8.1 MB |
+| Tern web | 3.0 MB | 45.3 MB | 319 KB |
+| Rust axum | 10.3 MB | 50.6 MB | 1.3 MB |
+| Go net/http | 10.7 MB | 85.5 MB | 8.1 MB |
 
-HTTP client: 64 concurrent tasks/goroutines, keep-alive pool, GET /plaintext on the Rust server (6 threads); client runtimes on 4 threads.
+HTTP client: 64 concurrent tasks/goroutines, keep-alive pool, GET /plaintext on the Rust server (6 threads); client runtimes on 1 threads.
 
 | client | best / median | CPU per request (median) | max RSS |
 |---|---:|---:|---:|
-| Tern web.get | 172,931 / 170,766 req/s | 19.2 µs | 9.4 MB |
-| Rust reqwest | 165,102 / 157,841 req/s | 22.7 µs | 8.5 MB |
-| Go net/http | 164,063 / 155,637 req/s | 23.5 µs | 19.6 MB |
+| Tern web.get | 97,383 / 97,383 req/s | 6.8 µs | 3.9 MB |
+| Rust reqwest | 79,726 / 79,726 req/s | 10.5 µs | 7.7 MB |
+| Go net/http | 48,216 / 48,216 req/s | 14.3 µs | 17.4 MB |

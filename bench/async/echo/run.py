@@ -29,7 +29,7 @@ SERVERS = [
 
 
 def build():
-    subprocess.run([sys.executable, os.path.join(HERE, '..', '..', '..', 'ternc.py'), 'build',
+    subprocess.run([os.path.join(HERE, '..', '..', '..', 'bin', 'tern'), 'build',
                     os.path.join(HERE, 'tern', 'echo.tn'), '-o', os.path.join(HERE, 'bin_tern')], check=True)
     subprocess.run(['go', 'build', '-o', '../bin_go', '.'], cwd=os.path.join(HERE, 'go'), check=True)
     subprocess.run(['go', 'build', '-o', '../bin_load', '.'], cwd=os.path.join(HERE, 'load'), check=True)

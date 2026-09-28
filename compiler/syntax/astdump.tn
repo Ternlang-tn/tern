@@ -1,4 +1,4 @@
-# Prints the AST of a Tern file as S-expressions (the same format as compiler/astdump.py).
+# Prints the AST of a Tern file as S-expressions (for tests and for looking at the parser's output).
 import fs
 import os
 
@@ -76,6 +76,8 @@ fn expr(e: Expr) str:
             return f"(fill {line} {expr(v)} {expr(n)})"
         IfExpr(line, t0, c, a, b):
             return f"(ifexpr {line} {expr(c)} {expr(a)} {expr(b)})"
+        Tuple(line, t0, items):
+            return f"(tuple {line}{items_of(items)})"
         Lambda(line, t0, params, b, cps, rt):
             ps = []
             for x in params:
@@ -145,6 +147,14 @@ fn stmt(st: Stmt) str:
             return out + ")"
         FnDecl(line, f, cps, t0):
             return f"(fndecl {line} {func(f)})"
+        Unpack(line, targets, e, nw):
+            return f"(unpack {line} ({items_of(targets).trim()}) {expr(e)})"
+
+fn items_of(xs: [Expr]) str:
+    out = ""
+    for x in xs:
+        out += " " + expr(x)
+    return out
 
 fn fields(fs_: [Field]) str:
     parts = []

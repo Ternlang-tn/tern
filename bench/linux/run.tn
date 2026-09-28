@@ -1,0 +1,39 @@
+# The benchmarks on Linux (epoll), in a Docker container: compute (bench/run.tn), tasks and
+# channels (bench/async), the web servers at 1 thread (bench/web2/run.tn) and latency under
+# load (bench/web2/latency.tn), for Tern, Rust and Go, with the toolchains in ./Dockerfile.
+#
+#   bin/tern run bench/linux/run.tn [-- compute async web2 latency]      (default: all four)
+#   env: RUNS (7), CPUS (4)
+#
+# The repo is mounted read-only and copied inside the container (copy.sh: the macOS binaries
+# and target/ directories are untouched; bin/tern is built there from bootstrap/ternc.c);
+# crates and Go modules are cached in two Docker volumes. Output goes to bench/linux/out/*.md.
+# On macOS, Docker runs Linux in a VM (Docker Desktop): the numbers exercise the epoll code
+# paths but carry the VM's overhead. CPUS pins the container to that many of the VM's CPUs
+# (--cpuset-cpus, not a CFS quota, which would add throttling stalls to the latency numbers);
+# the web load generator gets CPUS - 1 of them.
+import benchkit
+import fs
+import os
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench/linux"
+    what: [str] = []
+    args = os.args()
+    for i in 1..len(args):
+        what.push(args[i])
+    if len(what) == 0:
+        what = ["compute", "async", "web2", "latency"]
+    fs.mkdir(here + "/out")
+    benchkit.must(f"docker build -q -t tern-bench-linux {benchkit.q(here)}", "docker build")
+    cpus = benchkit.env_int("CPUS", 4)
+    dargs = ["run", "--rm", "--name", "tern-bench-linux-run", f"--cpuset-cpus=0-{cpus - 1}",
+             "-e", "RUNS=" + os.env("RUNS", "7"), "-e", f"LOADPROCS={max(1, cpus - 1)}",
+             "-v", root + ":/src:ro", "-v", here + "/out:/out",
+             "-v", "tern-bench-cargo:/usr/local/cargo/registry", "-v", "tern-bench-gomod:/root/go/pkg/mod",
+             "tern-bench-linux", "bash", "/src/bench/linux/inside.sh"]
+    for w in what:
+        dargs.push(w)
+    p = os.spawn_with("docker", dargs, os.ProcOpts("", [], "inherit", "inherit"))
+    os.exit(p.wait())

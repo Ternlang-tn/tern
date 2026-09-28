@@ -1,6 +1,6 @@
 # TLS: an HTTPS server and client on this machine (a test CA in this directory), a raw
 # tls.connect / tls.accept echo, certificate checks, and plain-HTTP interop.
-# Paths are relative to tests/ (where tests/run.py runs programs).
+# Paths are relative to tests/ (where the test runner runs programs).
 import net
 import tls
 import task

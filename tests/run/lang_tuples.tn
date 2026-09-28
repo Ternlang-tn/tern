@@ -1,0 +1,73 @@
+# tuples and multiple return values
+struct Range:
+    bounds: (int, int)
+    label: str
+
+fn divmod(a: int, b: int) (int, int):
+    return a / b, a % b
+
+fn split_name(full: str) (str, str):
+    parts = full.split(" ")
+    return (parts[0], parts[len(parts) - 1])
+
+fn min_max(xs: [int]) (int, int, bool):
+    if len(xs) == 0:
+        return 0, 0, false
+    lo = xs[0]
+    hi = xs[0]
+    for x in xs:
+        lo = min(lo, x)
+        hi = max(hi, x)
+    return lo, hi, true
+
+fn tag(words: [str]) (int, [str]):
+    out: [str] = []
+    for w in words:
+        out.push(w.upper())
+    return len(out), out
+
+fn apply(f: fn(int) (int, int), x: int) (int, int):
+    return f(x)
+
+fn main():
+    q, r = divmod(17, 5)
+    print(q, r)
+    first, last = split_name("Ada King Lovelace")
+    print(first, last)
+    lo, hi, ok = min_max([4, -2, 9])
+    print(lo, hi, ok, min_max([]))
+    t = divmod(9, 2)
+    print(t, t.0, t.1)
+    n, words = tag(["a", "b"])
+    words.push("C")
+    print(n, words)
+    a = 1
+    b = 2
+    a, b = b, a
+    print(a, b)
+    _, rem = divmod(7, 3)
+    print(rem)
+    pairs: [(str, int)] = [("x", 1), ("y", 2)]
+    pairs.push(("z", 3))
+    total = 0
+    for p in pairs:
+        total += p.1
+    print(pairs, total, pairs[2].0)
+    m: {str: (int, [str])} = {}
+    m["k"] = (1, [])
+    m["k"].1.push("v")
+    m["k"].0 += 10
+    print(m)
+    nested = ((1, 2), ("s", [3.5]))
+    print(nested, nested.1.1, nested.0.1)
+    rg = Range((1, 10), "ten")
+    rg.bounds.1 = 20
+    print(rg)
+    xs = [5, 6]
+    ys, cnt = (xs, len(xs))
+    ys.push(7)
+    print(xs, ys, cnt)
+    print(apply(fn(x: int) (x, x * x), 4))
+    grid = [(0, 0)] * 3
+    grid[1] = (4, 5)
+    print(grid)

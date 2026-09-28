@@ -1,0 +1,66 @@
+# library/auth: JWT HS256 (encode, verify, expiry, tampering, algorithm confusion), the
+# require_jwt middleware, and signed-cookie sessions.
+import auth
+import crypto
+import web
+
+fn whoami(req: web.Request) web.Response:
+    return web.text("you are " + req.ctx_value("jwt.sub"))
+
+fn login(req: web.Request) web.Response:
+    res = web.text("logged in")
+    auth.set_session(&res, "s3cret", {"user": req.query("user"), "role": "admin"})
+    return res
+
+fn me(req: web.Request) web.Response:
+    s = auth.session(req, "s3cret")
+    if not ("user" in s):
+        return web.status(401, "no session")
+    return web.text(s["user"] + " (" + s["role"] + ")")
+
+fn main():
+    secret = "k3y-with-enough-entropy"
+    tok = auth.jwt_for("user-7", secret, 60)
+    t = auth.jwt_verify(tok, secret)
+    print(t.ok, t.subject, t.error == "", len(tok.split(".")))
+    print(auth.jwt_verify(tok, "other").error)
+    parts = tok.split(".")
+    forged = parts[0] + "." + crypto.base64url("{\"sub\":\"admin\",\"exp\":9999999999}") + "." + parts[2]
+    print(auth.jwt_verify(forged, secret).error)
+    none_alg = crypto.base64url("{\"alg\":\"none\"}") + "." + parts[1] + "."
+    print(auth.jwt_verify(none_alg, secret).ok)
+    old = auth.jwt_encode("{\"sub\":\"x\",\"exp\":1000}", secret)
+    print(auth.jwt_verify(old, secret).error, auth.jwt_verify("a.b", secret).error)
+    # a token made by another library: jwt.io's HS256 example (secret "your-256-bit-secret")
+    ex = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    e = auth.jwt_verify(ex, "your-256-bit-secret")
+    print(e.ok, e.subject, e.payload)
+
+    r = web.router()
+    api = web.router()
+    api.get("/whoami", whoami)
+    api.layer(auth.require_jwt(secret))
+    r.nest("/api", api)
+    r.get("/login", login)
+    r.get("/me", me)
+    srv = web.start(r, 0)
+    base = f"http://127.0.0.1:{srv.port}"
+    print(web.get(base + "/api/whoami").status)
+    cr = web.request("GET", base + "/api/whoami")
+    cr.headers = web.header_line("Authorization", "Bearer " + tok)
+    print(web.fetch(cr).body)
+    cr.headers = web.header_line("Authorization", "Bearer " + forged)
+    res = web.fetch(cr)
+    print(res.status, res.body)
+
+    li = web.get(base + "/login?user=ada")
+    cookie = li.get_header("set-cookie")
+    print(cookie.contains("HttpOnly"), cookie.contains("Max-Age=2592000"))
+    value = cookie[..cookie.find(";")]
+    m = web.request("GET", base + "/me")
+    m.headers = web.header_line("Cookie", value)
+    print(web.fetch(m).body)
+    tampered = value.replace(".", "x.")
+    m.headers = web.header_line("Cookie", tampered)
+    print(web.fetch(m).status)
+    srv.stop()

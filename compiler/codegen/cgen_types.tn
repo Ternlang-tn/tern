@@ -1,5 +1,5 @@
-# C type definitions (self-hosted compiler, stage 4): array, map, struct and enum
-# layouts and their helper functions (a port of compiler/codegen/typedefs.py).
+# C type definitions: array, map, struct, tuple, and enum layouts and their helper
+# functions (refcounting, printing).
 from syntax import Field, TypeDecl
 from checker import elem, fn_parts, is_arr, is_heap, is_map, map_kv
 
@@ -107,17 +107,26 @@ fn gen_types(g: Gen) str:
                     rls.push(f"rl_{mangle(f.ty)}({dec("v." + cf(f.name), f.ty)});")
             out.push(f"static inline void rt_{m}({ct} v) {{ " + " ".join(rts) + " }")
             out.push(f"static inline void rl_{m}({ct} v) {{ " + " ".join(rls) + " }")
+        tup = n.starts_with("(")                 # a tuple prints as (1, "a")
         parts: [str] = [f"fputs(\"{n}{{\", stdout);"]
+        if tup:
+            parts = ["putchar('(');"]
         for k in 0..len(node.fields):
             f = node.fields[k]
             sep = ""
             if k > 0:
                 sep = ", "
-            parts.push(f"fputs(\"{sep}{f.name}: \", stdout); pr_{mangle(f.ty)}({dec("v." + cf(f.name), f.ty)}, true);")
-        parts.push("fputs(\"}\", stdout);")
+            label = sep + f.name + ": "
+            if tup:
+                label = sep
+            parts.push(f"fputs(\"{label}\", stdout); pr_{mangle(f.ty)}({dec("v." + cf(f.name), f.ty)}, true);")
+        if tup:
+            parts.push("putchar(')');")
+        else:
+            parts.push("fputs(\"}\", stdout);")
         out.push(f"static void pr_{m}({ct} v, bool nested) {{ (void)nested; {" ".join(parts)} }}")
     out.push("static void pr_i(int64_t v, bool nested) { (void)nested; printf(\"%lld\", (long long)v); }")
-    out.push("static void pr_f(double v, bool nested) { (void)nested; char b[40]; for (int p = 15; p <= 17; p++) { snprintf(b, sizeof b, \"%.*g\", p, v); if (strtod(b, 0) == v) break; } if (!strpbrk(b, \".eni\")) strcat(b, \".0\"); fputs(b, stdout); }")
+    out.push("static void pr_f(double v, bool nested) { (void)nested; char b[40]; tern_fmt_float(b, sizeof b, v); fputs(b, stdout); }")
     out.push("static void pr_b(bool v, bool nested) { (void)nested; fputs(v ? \"true\" : \"false\", stdout); }")
     out.push("static void pr_p(void* v, bool nested) { (void)nested; if (v) printf(\"ptr(%p)\", v); else fputs(\"null\", stdout); }")
     return "\n".join(out)

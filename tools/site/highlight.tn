@@ -1,0 +1,156 @@
+# Syntax highlighting for code blocks on the docs site: Tern source and shell commands.
+# Tokens get <span class="k|t|f|s|n|c|o"> (keyword, type, call, string, number, comment, operator).
+from textutil import escape, is_digit, is_alpha, is_space, is_word_at, is_word_before, cp_len
+
+fn keywords() {str: bool}:
+    m: {str: bool} = {}
+    for w in ["and", "break", "continue", "do", "elif", "else", "enum", "export", "extern", "false", "fn",
+              "for", "from", "if", "import", "in", "mut", "not", "null", "or", "parallel", "pass", "return",
+              "struct", "take", "true", "while", "match"]:
+        m[w] = true
+    return m
+
+fn types() {str: bool}:
+    m: {str: bool} = {}
+    for w in ["int", "float", "bool", "str", "ptr", "void"]:
+        m[w] = true
+    return m
+
+fn span(cls: str, text: str) str:
+    return f"<span class=\"{cls}\">{escape(text, false)}</span>"
+
+# the end of a number starting at i (\b\d[\d_]*(?:\.\d+)?\b), or -1
+fn number_end(s: str, i: int) int:
+    n = len(s)
+    j = i + 1
+    while j < n and (is_digit(s.byte(j)) or s.byte(j) == 95):
+        j += 1
+    if j + 1 < n and s.byte(j) == 46 and is_digit(s.byte(j + 1)):
+        m = j + 2
+        while m < n and is_digit(s.byte(m)):
+            m += 1
+        if not is_word_at(s, m):
+            return m
+    if not is_word_at(s, j):
+        return j
+    return -1
+
+fn op_len(s: str, i: int) int:
+    if i + 1 < len(s):
+        two = s[i..i + 2]
+        if two == "->" or two == "==" or two == "!=" or two == "<=" or two == ">=" or two == "..":
+            return 2
+    if "-+*/%<>=&".find(s[i]) >= 0:
+        return 1
+    return 0
+
+fn tern(code: str) str:
+    kw = keywords()
+    ty = types()
+    out = ""
+    n = len(code)
+    i = 0
+    while i < n:
+        b = code.byte(i)
+        if b == 35:                                        # comment
+            j = i
+            while j < n and code.byte(j) != 10:
+                j += 1
+            out += span("c", code[i..j])
+            i = j
+            continue
+        if b == 34 or (b == 102 and i + 1 < n and code.byte(i + 1) == 34):
+            j = i + 1 if b == 34 else i + 2                # string, maybe unterminated
+            while j < n:
+                c = code.byte(j)
+                if c == 92:
+                    if j + 1 >= n:
+                        break
+                    j += 1 + cp_len(code.byte(j + 1))
+                    continue
+                if c == 34 or c == 10:
+                    break
+                j += 1
+            if j < n and code.byte(j) == 34:
+                j += 1
+            out += span("s", code[i..j])
+            i = j
+            continue
+        if is_digit(b) and not is_word_before(code, i):
+            e = number_end(code, i)
+            if e > 0:
+                out += span("n", code[i..e])
+                i = e
+                continue
+        if is_alpha(b) or b == 95:
+            j = i + 1
+            while is_word_at(code, j):
+                j += cp_len(code.byte(j))
+            name = code[i..j]
+            if name in kw:
+                out += span("k", name)
+            elif name in ty or (b >= 65 and b <= 90):
+                out += span("t", name)
+            elif j < n and code.byte(j) == 40:
+                out += span("f", name)
+            else:
+                out += name
+            i = j
+            continue
+        k = op_len(code, i)
+        if k > 0:
+            out += span("o", code[i..i + k])
+            i += k
+            continue
+        out += escape(code[i], false)
+        i += 1
+    return out
+
+# a command name at the start of a shell line: python3, ./prog, curl, ...
+fn command_len(s: str) int:
+    if s.starts_with("./"):
+        j = 2
+        while is_word_at(s, j):
+            j += cp_len(s.byte(j))
+        if j > 2:
+            return j
+    for w in ["python3", "curl", "brew", "xcode-select", "wasmtime", "node", "clang", "cc"]:
+        if s.starts_with(w) and not is_word_at(s, len(w)):
+            return len(w)
+    return 0
+
+fn shell(code: str) str:
+    lines: [str] = []
+    for line in code.split("\n"):
+        n = len(line)
+        a = 0
+        while a < n and is_space(line.byte(a)):
+            a += 1
+        e = n
+        h = line[a..].find("#")
+        if h >= 0:
+            e = a + h
+            while e > a and is_space(line.byte(e - 1)):
+                e -= 1
+        body = escape(line[a..e], false)
+        k = command_len(body)
+        if k > 0:
+            body = f"<span class=\"k\">{body[..k]}</span>{body[k..]}"
+        comment = ""
+        if e < n:
+            comment = span("c", line[e..])
+        lines.push(line[..a] + body + comment)
+    return "\n".join(lines)
+
+# does a ```text block start with a shell command? (\s*(python3|\./|curl|brew)\b)
+fn looks_like_shell(code: str) bool:
+    a = 0
+    while a < len(code) and is_space(code.byte(a)):
+        a += 1
+    s = code[a..]
+    if s.starts_with("./"):
+        return is_word_at(s, 2)
+    for w in ["python3", "curl", "brew"]:
+        if s.starts_with(w) and not is_word_at(s, len(w)):
+            return true
+    return false

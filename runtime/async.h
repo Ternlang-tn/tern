@@ -1939,9 +1939,8 @@ static pthread_mutex_t tern_bmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t tern_bcv = PTHREAD_COND_INITIALIZER;
 static tern_bjob *tern_bh, *tern_btl;
 static int tern_bthreads, tern_bidle, tern_bmax;
-static void *tern_bthread(void *arg) {
+static void *tern_bthread(void *arg) {         // (started by tern_thread_create: its guard zone is set)
     (void)arg;
-    tern_thread_guard();
     for (;;) {
         pthread_mutex_lock(&tern_bmu);
         tern_bidle++;
@@ -1993,8 +1992,16 @@ static void tern_blocking(tern_fnv *f, void (*run)(tern_fnv *, void *), void *ou
         pthread_attr_setstack(&attr, q + TERN_STACK_GUARD, TERN_STACK - TERN_STACK_GUARD);
 #endif
         pthread_t th;
-        pthread_create(&th, &attr, tern_bthread, NULL);
-        pthread_detach(th);
+        int rc = tern_thread_create(&th, &attr, tern_bthread, NULL);
+        pthread_attr_destroy(&attr);
+        if (rc == 0) {
+            pthread_detach(th);
+        } else {
+            pthread_mutex_lock(&tern_bmu);
+            bool none = --tern_bthreads == 0;          // (with other pool threads, one of them takes the job)
+            pthread_mutex_unlock(&tern_bmu);
+            if (none) tern_thread_failed(rc);
+        }
     }
     tern_waiter_wait(me, wt, NULL, -1);
     tern_waiter_end(me, wt);
@@ -2081,9 +2088,13 @@ static void tern_worker_start(tern_aw *w) {
     __atomic_store_n(&tern_starting, 1, __ATOMIC_RELEASE);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)128 << 10);    // only the boot frame and signal setup run here
+    // only the boot frame and signal setup run on this stack, but glibc also carves the
+    // program's thread-local storage out of it: 1MB of address space, few pages touched
+    pthread_attr_setstacksize(&attr, (size_t)1 << 20);
     pthread_t th;
-    pthread_create(&th, &attr, tern_aw_thread, w);
+    int rc = pthread_create(&th, &attr, tern_aw_thread, w);
+    pthread_attr_destroy(&attr);
+    if (rc) tern_thread_failed(rc);
     pthread_detach(th);
 }
 // main() as a task: it keeps the program's own stack, and worker 0's scheduler gets a

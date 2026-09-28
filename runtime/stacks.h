@@ -126,7 +126,15 @@ static int tern_thread_create(pthread_t *th, pthread_attr_t *attr, void *(*fn)(v
     tern_thread_start *s = (tern_thread_start *)malloc(sizeof *s);
     if (!s) tern_oom();
     s->fn = fn; s->arg = arg;
-    return pthread_create(th, attr, tern_thread_tramp, s);
+    int rc = pthread_create(th, attr, tern_thread_tramp, s);
+    if (rc) free(s);
+    return rc;
+}
+// pthread_create failed (rc: its error): a runtime error, not a crash on the handle
+__attribute__((noreturn, cold)) static void tern_thread_failed(int rc) {
+    char m[160];
+    snprintf(m, sizeof m, "can't start a thread: %s", strerror(rc));
+    tern_panic(0, m);
 }
 
 #ifdef TERN_NO_THREADS
@@ -144,7 +152,9 @@ static void tern_start(void) {
         pthread_attr_t attr;
         tern_stack_attr(&attr);
         pthread_t th;
-        tern_thread_create(&th, &attr, tern_worker, (void *)(intptr_t)i);
+        int rc = tern_thread_create(&th, &attr, tern_worker, (void *)(intptr_t)i);
+        pthread_attr_destroy(&attr);
+        if (rc) tern_thread_failed(rc);
         pthread_detach(th);
     }
 }
@@ -156,7 +166,9 @@ static void tern_run_main(void *(*fn)(void *)) {
     pthread_attr_t attr;
     tern_stack_attr(&attr);
     pthread_t th;
-    tern_thread_create(&th, &attr, fn, NULL);
+    int rc = tern_thread_create(&th, &attr, fn, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc) tern_thread_failed(rc);
     pthread_join(th, NULL);
 }
 #endif

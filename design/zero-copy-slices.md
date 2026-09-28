@@ -11,7 +11,7 @@ this cost ternq 16% on batch publish and 56% more memory after recovery.
 
 ## What was done instead (no new type)
 
-1. **Append fusions in the compiler** (`core.py` and `selfhost/cgen.tn`,
+1. **Append fusions in the compiler** (`compiler/codegen/cgen.tn`,
    `str_appends`):
    - `s += x[a..b]` compiles to `str_append_slice(&s, x, a, b)`, one `memcpy` with no
      temporary string. Bounds work exactly like the slice's (clamped `hi`, and a `lo`

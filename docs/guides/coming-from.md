@@ -516,19 +516,21 @@ fn main():
 3: hint: for concurrency, use a `parallel:` block (each line is a task) or `parallel for i in 0..n:`
 ```
 
-Returning two values:
+Returning two values works as in Go, with a tuple type:
 
-```tern error
+```tern
 fn divide(a: int, b: int) (int, bool):
+    if b == 0:
+        return 0, false
     return a / b, true
 
 fn main():
-    print(divide(7, 2))
+    q, ok = divide(7, 2)
+    print(q, ok)
 ```
 
-```error
-1: error: expected a name, found '('
-1: hint: return several values in a struct, or through `mut` parameters
+```output
+3 true
 ```
 
 Adding to a shared total from a parallel loop (a race Go would compile):
@@ -788,7 +790,7 @@ fn main():
 
 ```error
 1: error: expected `,`, found '<'
-1: hint: array types are `[int]`, map types `{str: int}`; there are no tuple, set, Option, or generic types
+1: hint: array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types
 ```
 
 Writing `&mut` in the parameter type:

@@ -1,0 +1,34 @@
+# pg.error() belongs to the task whose call failed: many tasks on the same threads, some
+# failing and some succeeding at the same time, each see their own result.
+# Skipped when there's no PostgreSQL server (see std_pg.tn).
+import os
+import pg
+import task
+
+fn worker(db: pg.Pool, id: int) int:
+    wrong = 0
+    for i in 0..40:
+        if id % 3 == 0:
+            n = db.exec("SELECT 1", [])
+            if n != 1 or pg.error() != "":
+                wrong += 1
+        else:
+            n = db.exec(f"SELECT * FROM no_such_table_{id}", [])
+            if n != -1 or not pg.error().contains(f"no_such_table_{id}"):
+                wrong += 1
+    return wrong
+
+fn main():
+    url = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    db = pg.pool(url, 4)
+    if not db.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    hs: [task[int]] = []
+    for id in 0..12:
+        hs.push(task.spawn(fn() worker(db, id)))
+    wrong = 0
+    for h in hs:
+        wrong += h.join()
+    print("calls whose error() wasn't their own:", wrong)
+    db.close()

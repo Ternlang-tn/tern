@@ -1,8 +1,4 @@
-# The Tern parser, written in Tern (self-hosting, stage 2).
-#
-# A port of compiler/parser.py: tokens -> an AST made of enums. tests/selfhost.py prints
-# this AST (selfhost/astdump.tn) and the Python one (compiler/astdump.py) and checks they
-# are identical for every .tn file in the repository.
+# The Tern parser: tokens -> an AST made of enums (ast.tn). astdump.tn prints it.
 from diag import fail_at
 
 # ---------------------------------------------------------------- the parser
@@ -261,9 +257,17 @@ fn parse_extern_struct(p: mut Parser, cheader: [str]) TypeDecl:
 
 fn starts_type(p: Parser) bool:
     t = p.toks[p.i]
-    return t.kind == "name" or at(p, "[") or at(p, "{") or (at(p, "fn") and peek(p, 1).val == "(")
+    return t.kind == "name" or at(p, "[") or at(p, "{") or at(p, "(") or (at(p, "fn") and peek(p, 1).val == "(")
 
 fn parse_type(p: mut Parser) str:
+    if accept(&p, "("):                          # (int, str): a tuple
+        parts = [parse_type(&p)]
+        while accept(&p, ","):
+            parts.push(parse_type(&p))
+        eat(&p, ")")
+        if len(parts) < 2:
+            fail(p.toks[p.i].line, "a tuple type has two or more types: `(int, str)`")
+        return "(" + ",".join(parts) + ")"
     if at(p, "fn"):                              # fn(int, mut Point) bool   /   fn(str)
         eat(&p, "fn")
         eat(&p, "(")
@@ -500,7 +504,7 @@ fn parse_simple(p: mut Parser) Stmt:
     if accept(&p, "return"):
         if at_kind(p, "newline"):
             return Stmt.Return(t.line, [])
-        return Stmt.Return(t.line, [parse_expr(&p, 0)])
+        return Stmt.Return(t.line, [parse_expr_list(&p)])
     if accept(&p, "break"):
         return Stmt.Break(t.line)
     if accept(&p, "continue"):
@@ -514,15 +518,41 @@ fn parse_simple(p: mut Parser) Stmt:
         eat(&p, "=")
         return Stmt.Decl(t.line, t.val, annot, parse_expr(&p, 0), "")
     e = parse_expr(&p, 0)
+    if at(p, ","):                              # a, b = f()  /  a, b = b, a
+        targets = [e]
+        while accept(&p, ","):
+            targets.push(parse_expr(&p, 0))
+        eat(&p, "=")
+        for x in targets:
+            if not is_blank(x):
+                check_target(x, t.line)
+        return Stmt.Unpack(t.line, targets, parse_expr_list(&p), [])
     if accept(&p, "="):
         check_target(e, t.line)
-        return Stmt.Assign(t.line, e, parse_expr(&p, 0))
+        return Stmt.Assign(t.line, e, parse_expr_list(&p))
     for op in ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]:
         if accept(&p, op):
             check_target(e, t.line)
             rhs = Expr.Bin(t.line, "", op[..len(op) - 1], e, parse_expr(&p, 0))
             return Stmt.Assign(t.line, e, rhs)
     return Stmt.ExprStmt(t.line, e)
+
+fn is_blank(e: Expr) bool:              # `_` in `_, b = f()`
+    match e:
+        Name(l, t, n, q):
+            return n == "_"
+        _:
+            return false
+
+# `a, b` after `return` or `=`: a tuple without parentheses
+fn parse_expr_list(p: mut Parser) Expr:
+    e = parse_expr(&p, 0)
+    if not at(p, ","):
+        return e
+    items = [e]
+    while accept(&p, ","):
+        items.push(parse_expr(&p, 0))
+    return Expr.Tuple(expr_line(e), "", items)
 
 fn check_target(e: Expr, line: int):
     if not is_place(e):
@@ -672,6 +702,10 @@ fn parse_postfix(p: mut Parser) Expr:
     e = parse_primary(&p)
     while true:
         if accept(&p, "."):
+            if at_kind(p, "int") or at_kind(p, "float"):       # t.0, and t.0.1 (lexed as a float)
+                for part in next_tok(&p).val.split("."):
+                    e = Expr.Field(expr_line(e), "", e, part)
+                continue
             name = eat_kind(&p, "name").val
             if at(p, "("):
                 a = parse_args(&p)
@@ -751,6 +785,14 @@ fn parse_primary(p: mut Parser) Expr:
         return Expr.Array(t.line, "", items)
     if t.kind == "sym" and t.val == "(":
         e = parse_expr(&p, 0)
+        if at(p, ","):                          # (a, b): a tuple
+            items = [e]
+            while accept(&p, ","):
+                if at(p, ")"):
+                    break
+                items.push(parse_expr(&p, 0))
+            eat(&p, ")")
+            return Expr.Tuple(t.line, "", items)
         eat(&p, ")")
         return e
     if t.kind == "indent":

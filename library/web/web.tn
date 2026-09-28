@@ -48,9 +48,15 @@
 #     req.next_part(&p) bool        multipart: the next part's name / filename / content_type
 #     req.read_part(max) str        that part's bytes, a piece at a time   req.save_part(path) int
 #   r.max_connections(n)            at most n connections at once (then accepting waits)
+#   r.metrics(path)                 GET path: Prometheus metrics (requests, latency by route, ...)
+#   web.metric_add(name, labels, v)  web.metric_set(name, labels, v)   your own counters / gauges
+#                                   (labels: "" or `kind="x",zone="eu"`)
+# Validation: web.check() Check; v.required / min_len / max_len / between / one_of / email /
+#   fail(field, message); v.valid() bool; v.problems() Response (422 with every problem)
 #   r.files(prefix, dir)            static files: GET prefix/a/b.css serves dir/a/b.css (ETag, 304,
 #                                   ranges, content types; ".." and dot files are refused)
-#   web.file_response(path, req) Response    one file as a response (with the same headers)
+#   web.file_response(path, req) Response    one file as a response (with the same headers; the
+#                                   path is relative to the working directory, and ".." is refused)
 #   r.layer(mw)                     wraps the routes added so far (and the fallback)
 #   r.wrap(mw)                      wraps everything, including 404s and 405s
 #   Paths: "/users/{id}" (one segment), "/files/{*rest}" (the rest of the path).
@@ -76,6 +82,8 @@
 #   req.params() {str: str}         every path parameter
 #   req.add_header(name, value)     (middleware) add a request header for inner handlers
 #   req.set_ctx(key, value)  req.ctx_value(key) str    values middleware passes inward
+#   req.peer() str                  "1.2.3.4:5678", the connection's address
+#   req.client_ip() str             the client's IP (see web.trust_proxies(n) behind a proxy)
 #
 # Responses (fields: status, content_type, body, headers, upgrade):
 #   web.text(s)  web.html(s)  web.json(s)  web.status(code, body)  web.not_found()
@@ -85,6 +93,8 @@
 #
 # Middleware is a closure fn(req: web.Request, next: fn(web.Request) web.Response) web.Response:
 #   web.logger()                    "GET /path 200 1.2ms" per request, to stderr (buffered)
+#   web.rate_limit(per_second, burst)   429 + Retry-After past a token bucket per client IP
+#   web.rate_limit_by(per_second, burst, key)   ... per key(req) (fn(web.Request) str)
 #   web.cors(origins)               "*" or "https://a.com, https://b.com"; answers preflights
 #   web.request_id()                x-request-id on the request (if missing) and the response
 #   web.timeout(ms)                 runs the handler in a task; 503 when it takes too long
@@ -131,6 +141,7 @@ struct Request:
     body: str
     params: str                 # path parameters, packed (see param)
     ctx: {str: str}             # values middleware passes to inner handlers (see set_ctx)
+    conn: int                   # the connection's socket (see peer and client_ip)
 
 struct Response:
     status: int
@@ -365,6 +376,17 @@ fn _not_found_handler(req: Request) Response:
 fn router() Router:
     return Router([], [], [], _not_found_handler, 0, false, 0)
 
+# GET path answers with Prometheus metrics (text format 0.0.4): tern_http_requests_total and
+# tern_http_request_duration_seconds by route, method and status (counted from now on, for
+# every server in the program), tern_http_connections, process CPU / memory / uptime, and the
+# program's own web.metric_add / web.metric_set values.
+fn metrics(r: mut Router, path: str):
+    _metrics_enable()
+    route(&r, "GET", path, _metrics_page)
+
+fn _metrics_page(req: Request) Response:
+    return Response(200, "text/plain; version=0.0.4; charset=utf-8", _metrics_text(), "", 0)
+
 # At most n connections at once (0: no limit, the default; TERN_WEB_MAX_CONNS sets it too).
 # Past the limit the server stops accepting until a connection closes; new clients wait in
 # the kernel's queue rather than being refused.
@@ -437,9 +459,73 @@ fn files(r: mut Router, prefix: str, dir: str):
     route(&r, "GET", p + "/{*path}", h)
     if p != "":
         route(&r, "GET", p, h)
+    else:
+        route(&r, "GET", "/", h)
 
 fn file_response(path: str, req: Request) Response:
     return _static("", path, req.head)
+
+# Validating input: collect every problem, then answer 422 with all of them at once.
+#   v = web.check()
+#   v.required("name", u.name)
+#   v.max_len("name", u.name, 100)
+#   v.email("email", u.email)
+#   v.between("age", u.age, 0, 150)
+#   if not v.valid():
+#       return v.problems()        # 422 {"errors": {"name": "is required", ...}}
+# Each field keeps its first problem.
+struct Check:
+    errors: {str: str}
+
+fn check() Check:
+    return Check({})
+
+fn valid(v: Check) bool:
+    return len(v.errors) == 0
+
+fn fail(v: mut Check, field: str, message: str):
+    if not (field in v.errors):
+        v.errors[field] = message
+
+fn required(v: mut Check, field: str, value: str):
+    if value.trim() == "":
+        fail(&v, field, "is required")
+
+fn min_len(v: mut Check, field: str, value: str, n: int):
+    if len(value) < n:
+        fail(&v, field, f"must be at least {n} characters")
+
+fn max_len(v: mut Check, field: str, value: str, n: int):
+    if len(value) > n:
+        fail(&v, field, f"must be at most {n} characters")
+
+fn between(v: mut Check, field: str, value: int, lo: int, hi: int):
+    if value < lo or value > hi:
+        fail(&v, field, f"must be between {lo} and {hi}")
+
+fn one_of(v: mut Check, field: str, value: str, options: [str]):
+    if not (value in options):
+        fail(&v, field, "must be one of " + ", ".join(options))
+
+# a plausible address: one @, something before it, a dot in the domain, no spaces
+fn email(v: mut Check, field: str, value: str):
+    at = value.find("@")
+    domain = ""
+    if at > 0:
+        domain = value[at + 1..]
+    if at <= 0 or domain.find("@") >= 0 or domain.find(".") <= 0 or domain.ends_with(".") or value.contains(" "):
+        fail(&v, field, "must be an email address")
+
+# 422 Unprocessable Content with {"errors": {field: message, ...}}
+fn problems(v: Check) Response:
+    body = "{\"errors\":{"
+    first = true
+    for k, m in v.errors:
+        if not first:
+            body += ","
+        first = false
+        body += k.json_quote() + ":" + m.json_quote()
+    return Response(422, "application/json", body + "}}", "", 0)
 
 fn _ws_upgrade(req: Request) Response:
     if _header(req.head, "upgrade").lower() != "websocket":
@@ -583,6 +669,35 @@ fn _log_mw(req: Request, inner: fn(Request) Response) Response:
 
 fn logger() fn(Request, fn(Request) Response) Response:
     return _log_mw
+
+# the address the request came from, "1.2.3.4:5678" ("" if unknown)
+fn peer(req: Request) str:
+    return _peer(req.conn)
+
+# the client's IP address: the connection's, or behind web.trust_proxies(n) proxies, the
+# X-Forwarded-For entry those proxies vouch for (counting from the right: the entries left of
+# it were written by the client and can say anything)
+fn client_ip(req: Request) str:
+    return _client_ip(req.conn, req.head)
+
+# Rate limiting: a token bucket per client IP (client_ip), refilled at per_second tokens a
+# second up to burst. A request that finds its bucket empty gets 429 Too Many Requests with
+# Retry-After. Buckets are shared by every thread; idle ones are forgotten.
+fn rate_limit(per_second: float, burst: int) fn(Request, fn(Request) Response) Response:
+    id = _rl_new(per_second, float(burst))
+    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, id, client_ip(req))
+
+# the same, with your own key (an API key, a user id from the session, ...)
+fn rate_limit_by(per_second: float, burst: int, key: fn(Request) str) fn(Request, fn(Request) Response) Response:
+    id = _rl_new(per_second, float(burst))
+    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, id, key(req))
+
+fn _limited(req: Request, inner: fn(Request) Response, id: int, key: str) Response:
+    wait = _rl_take(id, key)
+    if wait <= 0.0:
+        return inner(req)
+    secs = int(wait) + 1
+    return Response(429, "text/plain; charset=utf-8", "too many requests", "Retry-After: " + str(secs) + "\r\n", 0)
 
 fn _list_has(list: str, item: str) bool:
     for x in list.split(","):

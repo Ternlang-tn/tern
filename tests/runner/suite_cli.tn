@@ -1,0 +1,176 @@
+# Tests of the `tern` command itself: flags and commands, `tern test`, `tern fmt`, the
+# build cache, debug builds, `tern get`, the TLS link line, and the language server
+# (suite_lsp.tn).
+import fs
+import os
+from common import Ctx, files, lines, q, sh, words
+from suite_lsp import lsp_suite
+
+struct Check:
+    failed: int
+
+fn check(k: mut Check, name: str, cond: bool, detail: str):
+    if cond:
+        print("ok   " + name)
+    else:
+        print(f"FAIL {name}\n     {detail}")
+        k.failed += 1
+
+# Runs the compiler in dir, with env ("NAME=value" words) and stdin; stdout and stderr apart.
+fn tern_in(c: Ctx, dir: str, env: [str], args: [str], stdin: str) os.Output:
+    pre = ""
+    for e in env:
+        pre += e.split("=")[0] + "=" + q(e[e.find("=") + 1..]) + " "
+    return os.run_input("sh", ["-c", f"cd {q(dir)} && {pre}exec {q(c.tern)} {words(args)}"], stdin)
+
+fn run(c: Ctx, args: [str]) os.Output:
+    return tern_in(c, c.tmp, [], args, "")
+
+fn hygiene(c: Ctx, k: mut Check):
+    r = run(c, ["bulid", "x.tn"])
+    check(&k, "unknown command", r.status == 1 and r.err.contains("did you mean `build`"), r.err)
+    r = run(c, ["build", "x.tn", "--nativ"])
+    check(&k, "unknown flag", r.status == 1 and r.err.contains("did you mean `--native`"), r.err)
+    r = run(c, ["check", "x.tn", "-o"])
+    check(&k, "flag without value", r.status == 1 and r.err.contains("-o needs a value"), r.err)
+    r = run(c, ["version"])
+    check(&k, "version", r.status == 0 and r.out.starts_with("tern ") and r.out.contains("\nroot: "), r.out)
+    r = run(c, ["--help"])
+    all = true
+    for f in ["--target", "--native", "--debug", "--no-cache", "--filter", "--json", "--portable"]:
+        all = all and r.out.contains(f)
+    check(&k, "help lists every flag", r.status == 0 and all, r.out)
+    r = run(c, ["check", c.tmp + "/missing.tn"])
+    check(&k, "missing file", r.status == 66 and r.err.contains("can't open"), r.err)
+
+# "(12 ms)" -> "(T)"
+fn untime(line: str) str:
+    k = line.find("(")
+    e = line.find(" ms)")
+    if k >= 0 and e > k:
+        return line[..k] + "(T)" + line[e + 4..]
+    return line
+
+fn unit_tests(c: Ctx, k: mut Check):
+    here = c.root + "/tests/cli"
+    r = tern_in(c, here, [], ["test", "test/failing.tn"], "")
+    got: [str] = []
+    for l in lines(r.out):
+        got.push(untime(l))
+    want = ["PASS  test_add (T)", "PASS  test_print_passes (T)", "FAIL  test_wrong (T)",
+            "    before the check", "    FAIL: eq_int: got 4, want 5", "FAIL  test_runtime_error (T)",
+            "    runtime error (line 20): index 3 out of bounds (length 1)",
+            "      in test_runtime_error <- main",
+            "FAIL  test/failing.tn: 2 passed, 2 failed (T)"]
+    check(&k, "test reports failures", r.status == 1 and "\n".join(got) == "\n".join(want), "\n".join(got))
+    r = tern_in(c, here, [], ["test", "-v", "--filter", "print", "test/failing.tn"], "")
+    check(&k, "test --filter -v", r.status == 0 and r.out.contains("    quiet unless -v") and not r.out.contains("test_add"), r.out)
+    r = tern_in(c, here, [], ["test"], "")
+    check(&k, "test discovers *_test.tn", r.status == 0 and r.out.contains("pass_test.tn: 2 passed") and not r.out.contains("failing"), r.out + r.err)
+    left: [str] = []
+    for n in fs.list(here + "/test"):
+        if n.starts_with(".") and n.ends_with(".tn"):
+            left.push(n)
+    check(&k, "test cleans up its harness", len(left) == 0, ", ".join(left))
+
+fn formatter(c: Ctx, k: mut Check):
+    for src in files(c.root + "/tests/cli/fmt", ".tn"):
+        if src.ends_with(".expected.tn"):
+            continue
+        name = src.split("/")[len(src.split("/")) - 1]
+        name = name[..len(name) - 3]
+        want = fs.read(src[..len(src) - 3] + ".expected.tn")
+        r = tern_in(c, c.tmp, [], ["fmt", "-"], fs.read(src))
+        check(&k, "fmt " + name, r.out == want, r.out + r.err)
+        r = tern_in(c, c.tmp, [], ["fmt", "-"], want)
+        check(&k, f"fmt {name} is idempotent", r.out == want, r.out)
+    path = c.tmp + "/messy.tn"
+    fs.write(path, "fn main():\n  x=1+2\n  print( x )\n")
+    r = run(c, ["fmt", "--check", path])
+    check(&k, "fmt --check", r.status == 1 and r.out.contains(path), r.out + r.err)
+    r = run(c, ["fmt", path])
+    check(&k, "fmt rewrites", r.status == 0 and fs.read(path) == "fn main():\n    x = 1 + 2\n    print(x)\n", fs.read(path))
+
+fn cache_and_debug(c: Ctx, k: mut Check):
+    prog = c.tmp + "/hello.tn"
+    fs.write(prog, "fn square(n: int) int:\n    return n * n\n\nfn main():\n    print(square(7))\n")
+    cache = c.tmp + "/cache"
+    out = c.tmp + "/hello"
+    r1 = tern_in(c, c.tmp, ["TERN_CACHE=" + cache], ["build", prog, "-o", out], "")
+    entries = fs.list(cache)
+    fs.remove(out)
+    r2 = tern_in(c, c.tmp, ["TERN_CACHE=" + cache], ["build", prog, "-o", out], "")
+    ran = os.run(out, []).out
+    check(&k, "build cache stores and reuses", r1.status == 0 and r2.status == 0 and len(entries) == 1 and len(fs.list(cache)) == 1 and ran == "49\n", r1.err + r2.err)
+    r = tern_in(c, c.tmp, ["TERN_CACHE=" + c.tmp + "/unused"], ["build", "--no-cache", prog, "-o", out], "")
+    check(&k, "--no-cache", r.status == 0 and not fs.exists(c.tmp + "/unused"), r.err)
+    r = run(c, ["build", "-g", prog, "-o", out + "_g"])
+    cs = fs.read(out + "_g.tern.c")
+    check(&k, "-g keeps the C with #line directives", r.status == 0 and cs.contains(f"#line 2 \"{prog}\""), r.err)
+
+fn is_hex(s: str) bool:
+    for i in 0..len(s):
+        b = s.byte(i)
+        if not ((b >= 48 and b <= 57) or (b >= 97 and b <= 102)):
+            return false
+    return true
+
+fn packages(c: Ctx, k: mut Check):
+    pkg = c.tmp + "/pkg"
+    fs.mkdir(pkg)
+    fs.write(pkg + "/greet.tn", "fn hello(name: str) str:\n    return \"hello \" + name\n")
+    g = sh(f"cd {q(pkg)} && git init -q && git add . && git -c user.email=t@example.com -c user.name=t commit -qm v1 && git tag v1")
+    check(&k, "git available for the package tests", g.status == 0, g.err)
+    app = c.tmp + "/app"
+    fs.mkdir(app)
+    fs.write(app + "/main.tn", "import greet\n\nfn main():\n    print(greet.hello(\"deps\"))\n")
+    r = tern_in(c, app, [], ["get", "greet", f"file://{pkg}@v1"], "")
+    lock = fs.read(app + "/tern.lock")
+    w = lock.trim().split(" ")
+    lock_ok = len(w) == 4 and w[0] == "greet" and w[1].starts_with("file://") and w[2] == "v1" and len(w[3]) == 40 and is_hex(w[3]) and lock.ends_with("\n") and len(lines(lock)) == 1
+    check(&k, "get fetches and locks", r.status == 0 and lock_ok and fs.exists(app + "/deps/greet/greet.tn") and not fs.exists(app + "/deps/greet/.git"), r.out + r.err + lock)
+    r = tern_in(c, app, [], ["run", "main.tn"], "")
+    check(&k, "import from deps/", r.out == "hello deps\n", r.out + r.err)
+    r = tern_in(c, app, [], ["get"], "")
+    check(&k, "get again is a no-op", r.status == 0 and r.out.starts_with("greet v1 "), r.err)
+    fs.append(app + "/tern.mod", "broken line\n")
+    r = tern_in(c, app, [], ["get"], "")
+    check(&k, "bad tern.mod line", r.status == 1 and r.err.contains("tern.mod:2: expected `name = url@version`"), r.err)
+
+# The link line for `import tls`: OpenSSL linked statically, or with TERN_OPENSSL_DYNAMIC=1 as -lssl.
+fn tls_link(c: Ctx, k: mut Check):
+    logger = c.tmp + "/cc-log.sh"
+    fs.write(logger, "#!/bin/sh\nfor a in \"$@\"; do printf \"%s\\n\" \"$a\"; done > \"$CC_LOG\"\nexec clang \"$@\"\n")
+    sh("chmod 755 " + q(logger))
+    for dynamic in ["", "1"]:
+        log = c.tmp + "/cc" + dynamic + ".log"
+        r = tern_in(c, c.root, ["CC=" + logger, "CC_LOG=" + log, "TERN_OPENSSL_DYNAMIC=" + dynamic],
+                    ["build", "--no-cache", "tests/run/std_tls/main.tn", "-o", c.tmp + "/tls"], "")
+        args = fs.read(log)
+        what = "static"
+        if dynamic == "1":
+            what = "TERN_OPENSSL_DYNAMIC=1"
+        check(&k, f"builds std_tls ({what})", r.status == 0, r.err)
+        if dynamic == "1":
+            check(&k, "TERN_OPENSSL_DYNAMIC=1 links -lssl", args.contains("\n-lssl\n") and not args.contains("libssl.a"), args)
+        elif args.contains("libssl.a"):
+            print("ok   OpenSSL linked statically")
+        else:
+            print("ok   OpenSSL linked as -lssl (no static OpenSSL found)")
+
+fn cli_suite(c: Ctx) int:
+    k = Check(0)
+    hygiene(c, &k)
+    unit_tests(c, &k)
+    formatter(c, &k)
+    cache_and_debug(c, &k)
+    packages(c, &k)
+    tls_link(c, &k)
+    k.failed += lsp_suite(c)
+    status = "ok"
+    if k.failed > 0:
+        status = "FAIL"
+    print(f"{status}: {k.failed} failed")
+    if k.failed > 0:
+        return 1
+    return 0

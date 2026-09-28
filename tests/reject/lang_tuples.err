@@ -1,0 +1,10 @@
+5: error: `bad` returns (int,int), not (int,str)
+8: error: the value is a tuple of 2 values, but there are 3 names on the left
+9: error: `x, y = ...` needs a tuple of 2 values, not int
+11: error: (int,str) has no value `.2` (a tuple's values are .0 to .1)
+11: error: (int,str) has no value `.name` (a tuple's values are .0 to .1)
+14: error: can't assign int to `s` of type str
+14: error: can't assign str to `n` of type int
+15: error: a tuple has two or more values: `(a, b)`
+16: error: this expression has no value
+9 error(s); not compiled.

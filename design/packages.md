@@ -1,7 +1,7 @@
 # Packages, v0
 
-Status: `tern get` is implemented (both compilers); the module loader's `deps/` lookup is
-a spec for the LANGUAGE workstream (compiler/modules.py, selfhost/modules.tn).
+Status: implemented: `tern get` (compiler/main.tn) and the module loader's `deps/` lookup
+(compiler/resolve/modules.tn).
 
 **Goal:** use someone else's Tern code from a git repository, pinned to a version, with
 no registry, no version solver, and nothing new in the language. A package is a git
@@ -48,11 +48,12 @@ Prints `NAME VERSION COMMIT12` per package. Exit status 0, or 1 with a message
 
 ## Module lookup (loader change)
 
-`import NAME` searches, in order: `std/`, the main file's directory (as today), then
-`ROOT/deps/NAME.tn` and `ROOT/deps/NAME/` where ROOT is the nearest directory at or above
-the main file that contains `tern.mod`. Without a `tern.mod` nothing changes. When a module
+`import NAME` searches, in order: the standard library (`library/std/`), the first-party
+packages (`library/`), the main file's directory, then `ROOT/deps/NAME.tn` and
+`ROOT/deps/NAME/` where ROOT is the nearest directory at or above the main file that
+contains `tern.mod`. Without a `tern.mod` nothing changes. When a module
 isn't found and ROOT exists, the error says so:
-``can't find module `csv` (looked in std/, DIR, and ROOT/deps; add it to tern.mod and run `tern get`)``.
+``can't find module `csv` (looked in the standard library, DIR, and ROOT/deps; add it to tern.mod and run `tern get`)``.
 
 A package's own imports resolve the same way (its siblings are other packages in `deps/`).
 

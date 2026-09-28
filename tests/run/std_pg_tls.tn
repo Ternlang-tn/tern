@@ -1,0 +1,22 @@
+# pg over TLS (sslmode=require / verify-full, PostgreSQL's SSLRequest then a TLS handshake).
+# Needs a server with ssl=on and the test certificate in tests/run/std_tls (the stdlib tests'
+# scratch cluster has them); skipped otherwise. Paths are relative to tests/.
+import os
+import pg
+import tls
+
+fn main():
+    url = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    host_url = url.replace("127.0.0.1", "localhost")
+    probe = pg.connect(host_url + "?sslmode=require")
+    if not probe.ok():
+        os.eprint("error: pg: a PostgreSQL server with TLS is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    probe.close()
+    tls.trust("run/std_tls/ca.pem")
+    for mode in ["disable", "require", "verify-full"]:
+        db = pg.connect(host_url + "?sslmode=" + mode)
+        print(mode, db.ok(), db.query("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", []))
+        db.close()
+    wrong = pg.connect(url.replace("127.0.0.1", "127.0.0.1.nip.invalid") + "?sslmode=verify-full")
+    print(wrong.ok())

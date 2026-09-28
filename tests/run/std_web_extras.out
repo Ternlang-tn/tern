@@ -1,0 +1,19 @@
+200 welcome ada
+422 application/json
+  name is required
+  email must be an email address
+  age must be between 13 and 120
+  plan must be one of free, pro
+422 {"errors":{"name":"must be at most 10 characters"}}
+[200, 200, 200, 429, 429] 200
+429 1
+127.0.0.1
+true true
+10.1.2.3
+200 text/plain; version=0.0.4; charset=utf-8
+tern_http_requests_total{route="/hi/{name}",method="GET",status="200"} 3
+tern_http_requests_total{route="(unmatched)",method="GET",status="404"} 1
+tern_http_request_duration_seconds_bucket{route="/hi/{name}",method="GET",status="200",le="+Inf"} 3
+signups_total{plan="pro"} 1
+queue_depth 42
+true true

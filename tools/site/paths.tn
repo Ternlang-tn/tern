@@ -1,0 +1,65 @@
+# POSIX path helpers with Python's os.path semantics: normpath, join, dirname, relpath.
+import os
+
+fn normpath(p: str) str:
+    if p == "":
+        return "."
+    lead = ""
+    if p.starts_with("//") and not p.starts_with("///"):
+        lead = "//"
+    elif p.starts_with("/"):
+        lead = "/"
+    parts: [str] = []
+    for c in p.split("/"):
+        if c == "" or c == ".":
+            continue
+        if c != ".." or (lead == "" and len(parts) == 0) or (len(parts) > 0 and parts[len(parts) - 1] == ".."):
+            parts.push(c)
+        elif len(parts) > 0:
+            parts.pop()
+    out = lead + "/".join(parts)
+    if out == "":
+        return "."
+    return out
+
+fn path_join(a: str, b: str) str:
+    if b.starts_with("/"):
+        return b
+    if a == "" or a.ends_with("/"):
+        return a + b
+    return a + "/" + b
+
+fn dirname(p: str) str:
+    k = len(p) - 1
+    while k >= 0 and p.byte(k) != 47:
+        k -= 1
+    head = p[..k + 1]
+    if head != "" and head != "/" * len(head):
+        e = len(head)
+        while e > 0 and head.byte(e - 1) == 47:
+            e -= 1
+        head = head[..e]
+    return head
+
+fn abspath(p: str) str:
+    if p.starts_with("/"):
+        return normpath(p)
+    return normpath(path_join(os.cwd(), p))
+
+fn _parts(p: str) [str]:
+    return abspath(p).split("/").filter(fn(x) x != "")
+
+fn relpath(path: str, start: str) str:
+    a = _parts(start)
+    b = _parts(path)
+    i = 0
+    while i < len(a) and i < len(b) and a[i] == b[i]:
+        i += 1
+    out: [str] = []
+    for k in i..len(a):
+        out.push("..")
+    for k in i..len(b):
+        out.push(b[k])
+    if len(out) == 0:
+        return "."
+    return "/".join(out)

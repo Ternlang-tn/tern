@@ -1,0 +1,238 @@
+# Text helpers for the docs site that behave like Python's str: UTF-8 code points, `\w`
+# and `\s` as Python's `re` sees them, str.strip/lower, html.escape, and json.dumps.
+# The Unicode tables cover Latin, Greek, Cyrillic and CJK letters; that is all the docs use.
+
+fn is_space(b: int) bool:                 # \s, str.isspace (ASCII part)
+    return b == 32 or (b >= 9 and b <= 13) or (b >= 28 and b <= 31)
+
+fn is_digit(b: int) bool:
+    return b >= 48 and b <= 57
+
+fn is_alpha(b: int) bool:
+    return (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+fn cp_len(b: int) int:
+    if b < 0xc0:
+        return 1
+    if b < 0xe0:
+        return 2
+    if b < 0xf0:
+        return 3
+    return 4
+
+# the code point starting at byte i
+fn cp_at(s: str, i: int) int:
+    b = s.byte(i)
+    n = cp_len(b)
+    if n == 1 or i + n > len(s):
+        return b
+    c = b & (0x7f >> n)
+    for k in 1..n:
+        c = (c << 6) | (s.byte(i + k) & 0x3f)
+    return c
+
+# the code point that ends just before byte i
+fn cp_before(s: str, i: int) int:
+    k = i - 1
+    while k > 0 and (s.byte(k) & 0xc0) == 0x80 and i - k < 4:
+        k -= 1
+    return cp_at(s, k)
+
+fn encode_cp(c: int) str:
+    if c < 0x80:
+        return chr(c)
+    if c < 0x800:
+        return chr(0xc0 | (c >> 6)) + chr(0x80 | (c & 0x3f))
+    if c < 0x10000:
+        return chr(0xe0 | (c >> 12)) + chr(0x80 | ((c >> 6) & 0x3f)) + chr(0x80 | (c & 0x3f))
+    return chr(0xf0 | (c >> 18)) + chr(0x80 | ((c >> 12) & 0x3f)) + chr(0x80 | ((c >> 6) & 0x3f)) + chr(0x80 | (c & 0x3f))
+
+fn is_word_cp(c: int) bool:               # \w: str.isalnum() or "_"
+    if c < 0x80:
+        return is_alpha(c) or is_digit(c) or c == 95
+    if c == 0xaa or c == 0xb2 or c == 0xb3 or c == 0xb5 or c == 0xb9 or c == 0xba or (c >= 0xbc and c <= 0xbe):
+        return true
+    if c >= 0xc0 and c <= 0x2c1:
+        return c != 0xd7 and c != 0xf7
+    if c >= 0x370 and c <= 0x3ff:
+        return not (c == 0x375 or c == 0x37e or c == 0x384 or c == 0x385 or c == 0x387 or c == 0x3f6)
+    if c >= 0x400 and c <= 0x52f:
+        return c < 0x482 or c > 0x489
+    if c >= 0x1e00 and c <= 0x1fbc:
+        return true
+    if (c >= 0x5d0 and c <= 0x5ea) or (c >= 0x620 and c <= 0x64a) or (c >= 0x660 and c <= 0x669):
+        return true
+    if (c >= 0x3041 and c <= 0x9fff) or (c >= 0xac00 and c <= 0xd7a3):
+        return true
+    return false
+
+fn is_word_at(s: str, i: int) bool:       # is there a \w character at byte i?
+    return i >= 0 and i < len(s) and is_word_cp(cp_at(s, i))
+
+fn is_word_before(s: str, i: int) bool:   # ... just before byte i?
+    return i > 0 and i <= len(s) and is_word_cp(cp_before(s, i))
+
+fn is_space_at(s: str, i: int) bool:
+    return i >= 0 and i < len(s) and is_space(s.byte(i))
+
+fn lower_cp(c: int) int:
+    if (c >= 65 and c <= 90) or (c >= 0xc0 and c <= 0xde and c != 0xd7):
+        return c + 32
+    if (c >= 0x100 and c <= 0x137 and c != 0x130) or (c >= 0x14a and c <= 0x177):
+        return c | 1
+    if (c >= 0x139 and c <= 0x148) or (c >= 0x179 and c <= 0x17e):
+        return c + (c & 1)
+    if c == 0x178:
+        return 0xff
+    if (c >= 0x391 and c <= 0x3ab and c != 0x3a2) or (c >= 0x410 and c <= 0x42f):
+        return c + 32
+    if c >= 0x400 and c <= 0x40f:
+        return c + 80
+    if c == 0x386:
+        return 0x3ac
+    if c >= 0x388 and c <= 0x38a:
+        return c + 37
+    if c == 0x38c:
+        return 0x3cc
+    if c == 0x38e or c == 0x38f:
+        return c + 63
+    return c
+
+fn lower(s: str) str:
+    out = ""
+    i = 0
+    last = 0
+    while i < len(s):
+        b = s.byte(i)
+        if b < 0x80 and not (b >= 65 and b <= 90):
+            i += 1
+            continue
+        c = cp_at(s, i)
+        n = cp_len(b)
+        l = lower_cp(c)
+        if l != c:
+            out += s[last..i] + encode_cp(l)
+            last = i + n
+        i += n
+    return out + s[last..]
+
+fn strip(s: str) str:
+    a = 0
+    b = len(s)
+    while a < b and is_space(s.byte(a)):
+        a += 1
+    while b > a and is_space(s.byte(b - 1)):
+        b -= 1
+    return s[a..b]
+
+fn lstrip(s: str) str:
+    a = 0
+    while a < len(s) and is_space(s.byte(a)):
+        a += 1
+    return s[a..]
+
+fn indent_of(s: str) int:                 # len(s) - len(s.lstrip())
+    a = 0
+    while a < len(s) and is_space(s.byte(a)):
+        a += 1
+    return a
+
+# s[1:-1] in code points
+fn drop_ends(s: str) str:
+    if len(s) <= 1:
+        return ""
+    k = len(s) - 1
+    while k > 1 and (s.byte(k) & 0xc0) == 0x80:
+        k -= 1
+    return s[1..k]
+
+# the first n code points of s
+fn prefix_cps(s: str, n: int) str:
+    i = 0
+    k = 0
+    while i < len(s) and k < n:
+        i += cp_len(s.byte(i))
+        k += 1
+    return s[..i]
+
+fn find_from(s: str, sub: str, start: int) int:
+    m = len(sub)
+    i = start
+    while i + m <= len(s):
+        if s.byte(i) == sub.byte(0) and s[i..i + m] == sub:
+            return i
+        i += 1
+    return -1
+
+fn rfind_byte(s: str, b: int) int:
+    k = len(s) - 1
+    while k >= 0 and s.byte(k) != b:
+        k -= 1
+    return k
+
+# html.escape(s, quote)
+fn escape(s: str, quote: bool) str:
+    out = ""
+    last = 0
+    for i in 0..len(s):
+        b = s.byte(i)
+        rep = ""
+        if b == 38:
+            rep = "&amp;"
+        elif b == 60:
+            rep = "&lt;"
+        elif b == 62:
+            rep = "&gt;"
+        elif quote and b == 34:
+            rep = "&quot;"
+        elif quote and b == 39:
+            rep = "&#x27;"
+        else:
+            continue
+        out += s[last..i] + rep
+        last = i + 1
+    return out + s[last..]
+
+fn hex4(c: int) str:
+    digits = "0123456789abcdef"
+    return "\\u" + digits[(c >> 12) & 15] + digits[(c >> 8) & 15] + digits[(c >> 4) & 15] + digits[c & 15]
+
+# json.dumps(s) with ensure_ascii
+fn json_str(s: str) str:
+    out = "\""
+    i = 0
+    last = 0
+    while i < len(s):
+        b = s.byte(i)
+        if b >= 32 and b < 127 and b != 34 and b != 92:
+            i += 1
+            continue
+        out += s[last..i]
+        n = 1
+        if b == 34:
+            out += "\\\""
+        elif b == 92:
+            out += "\\\\"
+        elif b == 10:
+            out += "\\n"
+        elif b == 13:
+            out += "\\r"
+        elif b == 9:
+            out += "\\t"
+        elif b == 8:
+            out += "\\b"
+        elif b == 12:
+            out += "\\f"
+        elif b < 0x80:
+            out += hex4(b)
+        else:
+            n = cp_len(b)
+            c = cp_at(s, i)
+            if c >= 0x10000:
+                v = c - 0x10000
+                out += hex4(0xd800 | (v >> 10)) + hex4(0xdc00 | (v & 0x3ff))
+            else:
+                out += hex4(c)
+        i += n
+        last = i
+    return out + s[last..] + "\""

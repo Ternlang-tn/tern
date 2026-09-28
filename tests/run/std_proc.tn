@@ -1,0 +1,28 @@
+# os.spawn (pipes, env, dir, kill, wait_ms), os.cwd / chdir / setenv, fs.walk / copy / remove_all / temp_dir
+import fs
+import os
+
+fn main():
+    p = os.spawn("cat", [])
+    print(p.ok(), p.pid() > 0)
+    p.write("hello\nworld\n")
+    print(p.out_line().trim())
+    p.close_input()
+    print(p.out_all().trim())
+    print(p.wait())
+    q = os.spawn_with("sh", ["-c", "echo $FOO in $(pwd); echo oops >&2; exit 3"], os.ProcOpts("/", ["FOO=bar"], "pipe", "out"))
+    print(q.out_all().trim(), q.wait())
+    s = os.spawn("sleep", ["5"])
+    print(s.wait_ms(50), s.kill(15), s.wait())
+    bad = os.spawn("no-such-program-xyz", [])
+    print(bad.ok(), os.error())
+    d = fs.temp_dir("terntest")
+    fs.mkdir(d + "/a")
+    fs.write(d + "/a/x.txt", "x")
+    fs.write(d + "/y.txt", "y")
+    print(len(fs.walk(d)), fs.copy(d + "/y.txt", d + "/z.txt"), fs.read(d + "/z.txt"))
+    print(fs.remove_all(d), fs.exists(d))
+    here = os.cwd()
+    print(os.chdir("/tmp"), os.cwd().ends_with("tmp"), os.chdir(here))
+    os.setenv("TERN_X", "1")
+    print(os.env("TERN_X", "none"))

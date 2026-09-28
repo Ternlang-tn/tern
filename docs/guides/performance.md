@@ -18,7 +18,7 @@ TERN_STATS=1 tern run prog.tn                 # prints allocations, frees, leaks
 tern build prog.tn -o prog                    # a native binary to time
 time ./prog
 TERN_THREADS=1 ./prog                         # run parallel code on one core, for comparison
-tern emit prog.tn > prog.c                    # read the C that ternc generates
+tern emit prog.tn > prog.c                    # read the C that the compiler generates
 ```
 
 `TERN_STATS` must be set when the program is compiled; its counters aren't in normal
@@ -26,7 +26,7 @@ builds. The number to watch is **copy-on-write copies**: each one is a whole arr
 or map copied because it was written while shared. A count that grows with your input,
 like one copy per loop pass, is almost always a bug worth fixing.
 
-Time a built binary, not `ternc.py run`, which includes compile time.
+Time a built binary, not `tern run`, which includes compile time.
 
 ## Avoid hidden copies
 
@@ -305,7 +305,7 @@ fn main():
 2.0
 ```
 
-ternc emits two versions:
+The compiler emits two versions:
 
 ```c
 static void tn_scale(Af_t** xs_p, double k_p) {

@@ -10,7 +10,7 @@ Programs marked `(rejected on purpose)` show mistakes the compiler refuses.
 This is the complete reference for writing Tern programs. It is written so that a
 reader who has never seen Tern (a person or an LLM) can write correct code on the first
 try. Every ` ```tern ` block below is a complete program that the test suite
-(`python3 tests/docs.py`) compiles and runs; when an ` ```output ` block follows, the
+(`tern run tests/runner/main.tn -- docs`) compiles and runs; when an ` ```output ` block follows, the
 program's output must match it exactly. So the examples here are known to work.
 
 ## 0. The short version
@@ -28,8 +28,8 @@ The rules that differ most from Python:
 3. The top level of a file may only contain `import`, `from ... import`, `struct`, `enum`,
    `const`, `fn`, `extern`, and `export fn`. The program starts at `fn main():`.
 4. Types: `int` (64-bit), `float` (64-bit), `bool`, `str`, `[T]` (array), `{K: V}` (map,
-   keys `int` or `str`), structs, enums, `fn(int) str` (functions). No tuples, no generics,
-   no optional/nullable types.
+   keys `int` or `str`), structs, enums, tuples `(int, str)`, `fn(int) str` (functions). No
+   generics, no optional/nullable types.
 5. `true`, `false` (lowercase). Logic is `and`, `or`, `not`. Strings use double quotes only.
 6. No implicit conversions: `1 + 2.0` is an error. Write `float(1) + 2.0` or `1 + int(2.0)`.
    `str + int` is an error: write `"n=" + str(n)` or `f"n={n}"`.
@@ -194,7 +194,7 @@ fn main():
 tern v2 200 4095 full ok
 ```
 - Types can't change: `x = 1` then `x = "a"` is an error.
-- Type syntax: `int float bool str`, `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`,
+- Type syntax: `int float bool str`, `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
   `Point`, `http.Request` (a type from a module), `fn(int, str) bool`, `fn(str)` (returns nothing), `ptr` (C pointer).
 - Wrong type names from other languages are errors: `string`, `i32`, `i64`, `f64`,
   `list[int]`, `List<int>`, `dict`, `Vec<T>`. (`void` is accepted only as a return type,
@@ -358,7 +358,8 @@ hello ada
   - `mut`: the function may change it and the caller sees the change. The caller must write `&x`.
   - `take`: the value moves into the function (no copy). The caller can't use `x` afterwards
     (pass `copy(x)` to keep a copy).
-- To return several values, return a struct, or use `mut` parameters as above.
+- To return several values, return a tuple: `fn divmod(a: int, b: int) (int, int):` then
+  `return q, r`, and the caller writes `q, r = divmod(7, 2)` (§7, Tuples).
 - To report failure, return a `bool` and fill a `mut` parameter, or return a struct
   with an `ok` field. There are no exceptions and no `None`.
 - Method syntax: `x.f(a, b)` is the same call as `f(x, a, b)`. If the first parameter is
@@ -406,6 +407,48 @@ fn main():
 - A struct may contain an array of itself (`kids: [Node]`) but not itself directly.
   For graphs, store nodes in an array and refer to them by index.
 - `print` shows structs as `Name{field: value, ...}`.
+
+### Tuples
+
+A tuple is a fixed group of values of any types, written `(a, b)`; its type is written the
+same way, `(int, str)`. It is a value like a struct whose fields have no names: read them
+by position with `t.0`, `t.1`. Functions return several values as a tuple, and `a, b = ...`
+unpacks one (each name on the left is a new variable, an existing one, a field or element,
+or `_` to skip a value).
+
+```tern
+fn divmod(a: int, b: int) (int, int):
+    return a / b, a % b                   # parentheses are optional after `return` and `=`
+
+fn main():
+    q, r = divmod(17, 5)
+    print(q, r)
+    t = divmod(9, 2)
+    print(t, t.0, t.1)
+    a = 1
+    b = 2
+    a, b = b, a                           # swap
+    _, rest = divmod(7, 3)
+    scores: [(str, int)] = [("ada", 3), ("bob", 5)]
+    scores.push(("cy", 4))
+    for s in scores:
+        print(s.0, s.1)
+    print(a, b, rest, scores[1])
+```
+
+```output
+3 2
+(4, 1) 4 1
+ada 3
+bob 5
+cy 4
+2 1 1 ("bob", 5)
+```
+
+- A tuple has two or more values; there is no one-value tuple. `t.0 = 5` changes one value.
+- The number of names on the left of `a, b = ...` must match the tuple.
+- Tuples can go anywhere a type can: in arrays, maps, struct fields, and function types.
+- `print` shows `(1, "a")`. Tuples can't yet be compared with `==` or turned into JSON.
 
 ## 8. Arrays `[T]`
 
@@ -770,7 +813,7 @@ fn main():
 - The compiler rejects any task that writes a variable another task reads or writes.
 - `parallel` needs no threads, locks, or channels. For long-running concurrent work
   (tasks that outlive a block, channels between them, shared state behind a lock), use the
-  `task` module; its functions are listed at the top of `std/task.tn`.
+  `task` module; its functions are listed at the top of `library/std/task.tn`.
 
 Tasks (`import task`) are green threads, like Go's goroutines: code in a task looks
 blocking, but only the task waits (`ch.recv()`, `h.join()`, `time.sleep`, socket reads),
@@ -842,19 +885,21 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `math` | `sqrt floor ceil round log exp sin cos tan (x: float) float`, `pow(x: float, y: float) float`, `pi() float` |
 | `random` | `int(lo: int, hi: int) int` (inclusive), `float() float` in `[0, 1)` |
 | `time` | `now() float` (seconds since 1970), `now_ms() int`, `sleep(ms)`, `mono_ns() int`, `mono_ms() int`; `rfc3339(t) str`, `rfc3339_local(t) str`, `parse_rfc3339(s) float`; `format(t, layout) str` / `format_local` (strftime + `%L` ms, `%f` us); `parse(s, layout) float` / `parse_local`; `utc(t) Date`, `local(t) Date` (year month day hour minute second nano weekday yday offset); `date(y, mo, d, h, mi, s) float` (UTC; out-of-range values carry); `offset(t) int`; `duration(secs) str` ("1h2m3.5s"), `parse_duration(s) float`; `error() str` (a failed parse returns 0.0) |
-| `os` | `args() [str]` (`args()[0]` is the program), `env(name: str, default: str) str`, `exit(code: int)`, `eprint(s)`, `read_line() str`, `read_all() str`, `run(cmd, args) Output` / `run_input(cmd, args, input)` (status out err), `wait_signal() str` (waits, task-friendly, for SIGINT/SIGTERM/SIGHUP/SIGUSR1/SIGUSR2) |
-| `fs` | `read(path) str` (`""` if unreadable), `write(path, text) bool`, `append(path, text) bool`, `exists(path) bool`, `remove(path) bool`, `list(dir) [str]`, `mkdir(path) bool`, `rename(a, b) bool`, `stat(path) Info` (exists is_dir size modified), `error() str`; files: `open(path) File` / `create` / `open_append`, `f.ok()`, `f.read_line() str`, `f.read_some(max) str`, `f.put(s) bool`, `f.close() bool` |
+| `os` | `args() [str]` (`args()[0]` is the program), `env(name: str, default: str) str`, `exit(code: int)`, `eprint(s)`, `read_line() str`, `read_all() str`, `run(cmd, args) Output` / `run_input(cmd, args, input)` (status out err), `spawn(cmd, args) Process` / `spawn_with(cmd, args, ProcOpts{dir env out err})`: `p.ok() p.write(s) p.close_input() p.out_line() p.out_all() p.wait() p.wait_ms(ms) p.kill(sig) p.pid()`; `cwd() chdir(dir) setenv(k, v) error()`; `wait_signal() str` (waits, task-friendly, for SIGINT/SIGTERM/SIGHUP/SIGUSR1/SIGUSR2), `flush()`, `cpu_count() int`, `load_avg() float` (-1.0 where unavailable) |
+| `fs` | `read(path) str` (`""` if unreadable), `write(path, text) bool`, `append(path, text) bool`, `exists(path) bool`, `remove(path) bool`, `list(dir) [str]`, `mkdir(path) bool`, `rename(a, b) bool`, `stat(path) Info` (exists is_dir size modified), `walk(dir) [str]`, `copy(a, b) bool`, `remove_all(path) bool`, `temp_dir(prefix) str`, `error() str`; files: `open(path) File` / `create` / `open_append`, `f.ok()`, `f.read_line() str`, `f.read_some(max) str`, `f.put(s) bool`, `f.close() bool` |
 | `log` | leveled structured logs on stderr: `debug/info/warn/error(msg)`, `debug_with/info_with/warn_with/error_with(msg, fields: {str: str})`; `set_level(name) bool` ("debug" "info" "warn" "error" "off"), `set_format(name) bool` ("logfmt" "json" "text"); env `TERN_LOG_LEVEL`, `TERN_LOG_FORMAT` |
 | `json` | `encode(any value) str`, `decode(text: str, out: mut T) bool` (all-or-nothing: on `false`, `out` is unchanged) |
 | `db` | SQLite. `open(path) db.Db`; `d.exec(sql, params: [str]) int` (last insert id); `d.query(sql, params) [{str: str}]`; `d.query_into(sql, params, &structs_or_struct) int` (rows read) |
 | `task` | `spawn(f: fn() T) task[T]`; `h.join() T`, `h.done() bool`, `h.cancel()`; `channel(n) chan[T]` (give the variable its type; `n = 0`: unbounded); `ch.send(v)`, `ch.recv() T`, `for x in ch:`, `ch.next(&x) bool`, `ch.try_recv(&x) bool`, `ch.recv_timeout(&x, ms) bool`, `ch.close()`, `len(ch)`; `select(chans: [chan[T]], &x, ms) int` (index of the channel x came from; `-1` timed out, `-2` all closed); `shared(v) shared[T]`, `s.get() T`, `s.set(v)`, `s.update(f: fn(mut T) R) R`; `sleep(ms)`, `yield_now()`; `blocking(f: fn() T) T` (runs f on a pool thread: for blocking work like fsync or SQLite) |
 | `net` | TCP for tasks. `listen(port) Listener`, `listen_on(host, port) Listener`, `l.accept() Conn`, `l.port() int`, `l.stop()`; `connect(host, port) Conn` (`c.ok()`, else `net.error() str`); `c.read(max) str`, `c.read_line() str` (with its `"\n"`; `""` at the end), `c.read_exact(n) str`, `c.write(s) bool`, `c.close()`, `c.peer() str`; `connect` resolves names off the worker (cached, `TERN_DNS_TTL`=30s) |
-| `web` | axum-style framework on tasks. `router() Router`; `r.get/post/put/delete/patch(path, h)`, `r.route(method, path, h)`, `r.any`, `r.nest(prefix, sub)`, `r.fallback(h)`, `r.ws(path, fn(req, ws))`, `r.sse(path, fn(req, out))`, `r.layer(mw)`, `r.wrap(mw)`; `serve(r, port)`, `start(r, port) Server`; handlers `fn(web.Request) web.Response`; `req.param/param_int/query/header/cookie/form/json(&v)`; `text html json status not_found redirect`; middleware `logger cors request_id timeout bearer_auth auth gzip`; client `get(url) post(url, body, type) fetch(ClientRequest)`; `serve_tls(r, port, cert, key)`; SIGINT/SIGTERM make `serve` drain in-flight requests (`TERN_WEB_DRAIN_SEC`=10) and return. See `std/web.tn` |
+| `web` | axum-style framework on tasks. `router() Router`; `r.get/post/put/delete/patch(path, h)`, `r.route(method, path, h)`, `r.any`, `r.nest(prefix, sub)`, `r.fallback(h)`, `r.ws(path, fn(req, ws))`, `r.sse(path, fn(req, out))`, `r.layer(mw)`, `r.wrap(mw)`; `serve(r, port)`, `start(r, port) Server`; handlers `fn(web.Request) web.Response`; `req.param/param_int/query/header/cookie/form/json(&v)`; `text html json status not_found redirect`; middleware `logger cors request_id timeout bearer_auth auth gzip`; client `get(url) post(url, body, type) fetch(ClientRequest)`; `serve_tls(r, port, cert, key)`; `req.peer()`, `req.client_ip()`, `web.trust_proxies(n)`, `rate_limit(per_second, burst)`, `rate_limit_by(per_second, burst, key)`, `r.files(prefix, dir)`, `file_response(path, req)`, `req.parts()` / `req.part(name)`, `r.post_stream` / `r.put_stream` with `req.read_body(max)`, `save_body(path)`, `next_part(&p)`, `read_part(max)`, `save_part(path)`, `r.max_connections(n)`; `r.metrics(path)` (Prometheus), `metric_add/metric_set(name, labels, v)`; validation `check()` with `required/min_len/max_len/between/one_of/email/fail/valid/problems`; SIGINT/SIGTERM make `serve` drain in-flight requests (`TERN_WEB_DRAIN_SEC`=10) and return. See `library/web/web.tn` |
 | `crypto` | `sha256(s) str`, `sha512(s) str` (raw bytes), `hmac_sha256(key, msg) str`, `hmac_sha512`; `hash_password(pw) str` (Argon2id PHC string), `verify_password(pw, hash) bool`; `argon2id(pw, salt, t, m_kib, p, len) str`, `pbkdf2_sha256(pw, salt, iters, len) str`; `random_bytes(n) str`, `random_int(lo, hi) int` (OS secure random); `equal(a, b) bool` (constant time); `hex(s)`, `unhex(s)`, `base64(s)`, `base64_decode(s)`, `base64url(s)`, `base64url_decode(s)`; `uuid4() str`, `uuid7() str`; `error() str` (why a decode failed) |
 | `tls` | TLS (OpenSSL, linked only when imported); importing it also enables `https://` in `web.get/fetch` and `web.serve_tls(r, port, cert, key)` / `web.start_tls(r, host, port, cert, key) Server`. `connect(host, port) net.Conn` (verified; `c.ok()`, else `tls.error()`), `connect_insecure(host, port)`, `upgrade(c, host) bool` (STARTTLS), `server(cert, key) Server`, `accept(c, s) bool`, `version(c) str`, `trust(ca_file) bool` |
 | `testing` | `eq_int eq_float eq_str eq_bool (got, want)`, `eq_ints eq_strs`, `near(got, want, tol)`, `is_true(cond, what)`, `is_false`, `includes(s, sub)`, `fail(msg)`: checks for `tern test` ([cli.md](cli.md#testing)) |
-| `queue` | client for the `ternq` broker (`examples/queue/`): `connect(host, port) Client`, `connect_many(["h1:7070,h2:7071"])` (shards; each with failover addresses), `connect_auth(addrs, token)`, `c.publish(q, body) bool`, `c.publish_batch`, `c.subscribe(q, group, prefetch) Sub`, `s.next(&m) bool`, `c.ack(m)`, `c.nack(m)`, `c.fetch(s, max)`, `c.fetch_wait(s, max, ms)`, `c.stats(q)`. See `std/queue.tn` |
+| `queue` | client for the `ternq` broker (`examples/queue/`): `connect(host, port) Client`, `connect_many(["h1:7070,h2:7071"])` (shards; each with failover addresses), `connect_auth(addrs, token)`, `c.publish(q, body) bool`, `c.publish_batch`, `c.subscribe(q, group, prefetch) Sub`, `s.next(&m) bool`, `c.ack(m)`, `c.nack(m)`, `c.fetch(s, max)`, `c.fetch_wait(s, max, ms)`, `c.stats(q)`. See `library/queue/queue.tn` |
 | `pg` | PostgreSQL. `pool(url, size) Pool`, `connect(url) Pool`; `p.ok()`, `pg.error() str`; `p.exec(sql, params: [str]) int` (rows; -1 on error); `p.query(sql, params) [{str: str}]`; `p.query_json(sql, params) str` / `p.query_row_json(...)` (typed JSON for `json.decode(…, &structs)`); `p.begin()`, `p.commit()`, `p.rollback()` (transactions bound to the task); `p.close()`. Params are `$1, $2`; `?sslmode=require` needs `import tls` |
+| `redis` | Redis client (package). `connect(url) Client` / `pool(url, size)`; `c.ok()`, `redis.error()`; `c.get_str(k) str`, `c.set_str(k, v) bool`, `c.set_ex(k, v, secs)`, `c.set_nx(k, v)`, `c.del(k) int`, `c.exists(k) bool`, `c.incr(k) int`, `c.incr_by(k, n)`, `c.expire(k, secs)`, `c.ttl(k)`, `c.mget(keys) [str]`, `c.publish(ch, msg) int`; `c.cmd(args: [str]) Reply` (kind text num items), `c.pipeline([[str]]) [Reply]`; `c.subscribe(channels) Subscription`, `sub.next(&m) bool`, `sub.unsubscribe()`; `c.close()` |
+| `auth` | JWT HS256 and signed-cookie sessions (package). `jwt_for(subject, secret, ttl) str`, `jwt_encode(payload_json, secret) str`, `jwt_verify(token, secret) Token` (ok payload subject error), `require_jwt(secret)` middleware (ctx "jwt.sub"); `session(req, secret) {str: str}`, `set_session(&res, secret, data)`, `set_session_for(&res, secret, data, max_age, attrs)`, `clear_session(&res)` |
 | `http` | `serve(port, handler)` / `serve(port, handler, app)` / `serve(port, handler, &app)`; `Request{method, path, query, headers, body}`; `Response{status, content_type, body, headers}`; `text(s) html(s) json(s) status(code, s) not_found() redirect(url)`; `query_param(req, name) str`; `header(req, name) str`; `match(path, "/users/{id}", &params) bool` |
 
 Builtins (no import): `print len push pop copy abs min max sqrt float int str chr` and the
@@ -938,9 +983,9 @@ fn main():
 
 ## 17. Modules and packages
 
-Every `.tn` file is a module. `import models` looks for `std/models.tn`, `std/models/`,
-then `models.tn` or `models/` (a directory of `.tn` files forming one package) next to the
-main file. Use `models.User`, `models.load(...)`, or `from models import User, load`.
+Every `.tn` file is a module. `import models` looks in the standard library and the
+first-party packages (`web`, `queue`, `pg`), then for `models.tn` or `models/` (a directory of
+`.tn` files forming one package) next to the main file, then in `deps/`. Use `models.User`, `models.load(...)`, or `from models import User, load`.
 Names starting with `_` are private. Third-party packages are git repositories: list them in
 a `tern.mod` file next to your program and run `tern get`, which vendors them into `deps/`,
 where `import` finds them (see [cli.md](cli.md#packages)).
@@ -965,7 +1010,6 @@ where `import` finds them (see [cli.md](cli.md#packages)).
 | global variables | `const MAX_USERS = 100` for fixed values; pass a struct for state that changes |
 | `None`, `null`, `nil`, `Option<T>`, `T?` | an enum (`Some(v: int)` / `Nothing`), a `found: bool`, or a sentinel like `-1` |
 | exceptions, `try/except`, `Result`, `?`, `panic` | return a `bool` or a status enum; runtime errors end the program |
-| tuples, multiple return values | a struct, or `mut` parameters |
 | generics, templates, `any` | write the function per type (or use closures) |
 | `True`, `False` | `true`, `false` |
 | `&&`, `\|\|`, `!` | `and`, `or`, `not` |
@@ -1092,8 +1136,9 @@ fn main():
 
 # Tern grammar
 
-The exact syntax accepted by the compiler (`compiler/lexer.py`, `compiler/parser.py`), in
-EBNF. `{ x }` means zero or more, `[ x ]` optional, `|` alternatives, quoted text is literal.
+The exact syntax accepted by the compiler (`compiler/syntax/lexer.tn`,
+`compiler/syntax/parser.tn`), in EBNF. `{ x }` means zero or more, `[ x ]` optional, `|`
+alternatives, quoted text is literal.
 For what the constructs mean, see [reference.md](reference.md).
 
 ## Tokens
@@ -1144,6 +1189,7 @@ type        = "int" | "float" | "bool" | "str" | "ptr"
             | NAME [ "." NAME ]                    (a struct or enum, maybe from a module: http.Request)
             | "[" type "]"                         (array)
             | "{" type ":" type "}"                (map; the key type must be int or str)
+            | "(" type "," type { "," type } ")"   (tuple)
             | "fn" "(" [ fparam { "," fparam } ] ")" [ type ]    (function; no type = returns nothing)
 fparam      = [ "mut" | "take" ] type
 ```
@@ -1164,12 +1210,15 @@ match       = "match" expr ":" NEWLINE INDENT arm { arm } DEDENT
 arm         = pattern block
 pattern     = "_" | INT | FLOAT | STR | "-" INT | "true" | "false"
             | NAME { "." NAME } [ "(" [ NAME { "," NAME } ] ")" ]    (variant; "_" skips a value)
-simple      = "return" [ expr ] | "break" | "continue" | "pass"
+simple      = "return" [ exprs ] | "break" | "continue" | "pass"
             | NAME ":" type "=" expr                              (typed declaration)
-            | place "=" expr                                      (declaration or assignment)
+            | place "=" exprs                                     (declaration or assignment)
+            | target "," target { "," target } "=" exprs          (unpacks a tuple)
             | place ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" ) expr
             | expr                                                (a call, for its effect)
-place       = NAME { "." NAME | "[" expr "]" }
+place       = NAME { "." ( NAME | INT ) | "[" expr "]" }
+target      = place | "_"
+exprs       = expr { "," expr }                                   (two or more make a tuple)
 ```
 
 ## Expressions
@@ -1188,7 +1237,7 @@ shift       = sum { ( "<<" | ">>" | ">>>" ) sum }
 sum         = term { ( "+" | "-" ) term }
 term        = unary { ( "*" | "/" | "%" ) unary }
 unary       = "-" unary | "not" unary | "~" unary | "&" place | postfix
-postfix     = primary { "." NAME [ args ] | "[" index "]" | args }
+postfix     = primary { "." NAME [ args ] | "." INT | "[" index "]" | args }     (t.0: a tuple's value)
 index       = expr | expr ".." [ expr ] | ".." [ expr ]
 args        = "(" [ arg { "," arg } ] ")"
 arg         = expr | NAME "=" expr                               (named: only when building a struct/variant)
@@ -1196,7 +1245,7 @@ primary     = INT | FLOAT | STR | FSTR | "true" | "false" | "null"
             | NAME
             | "[" [ expr { "," expr } ] "]"                      ([v] * n repeats v n times)
             | "{" [ expr ":" expr { "," expr ":" expr } ] "}"
-            | "(" expr ")"
+            | "(" expr ")" | "(" expr "," expr { "," expr } [ "," ] ")"    (a tuple)
             | "fn" "(" [ lparam { "," lparam } ] ")" expr        (lambda: one expression)
 lparam      = NAME [ ":" [ "mut" | "take" ] type ]
 ```
@@ -1352,6 +1401,10 @@ fn cents(n: int) str:
 #   fs.list(dir) [str]       fs.mkdir(path) bool
 #   fs.stat(path) Info       Info fields: exists, is_dir, size (bytes), modified (seconds since
 #                            1970, like time.now()); exists is false if it can't be read
+#   fs.walk(dir) [str]       every file below dir (not the directories), as dir/sub/name, sorted
+#   fs.copy(from, to) bool   a file's bytes and permissions
+#   fs.remove_all(path) bool a file, or a directory with everything in it (true if it's gone)
+#   fs.temp_dir(prefix) str  a new empty directory in $TMPDIR (or /tmp), e.g. /tmp/prefixA1b2C3
 #   fs.error() str           why the last fs call on this thread failed, e.g.
 #                            "can't read notes.txt: No such file or directory" ("" after a success)
 # Reading or writing a piece at a time (big files, logs):
@@ -1403,6 +1456,19 @@ fn put(f: File, text: str) bool:
 
 fn close(f: File) bool:
     return _close(f.h)
+
+fn walk(dir: str) [str]:
+    out: [str] = []
+    _walk(dir, &out)
+    return out.sort_by(fn(x) x)
+
+fn _walk(dir: str, out: mut [str]):
+    for n in list(dir):
+        p = dir + "/" + n
+        if stat(p).is_dir:
+            _walk(p, &out)
+        else:
+            out.push(p)
 ```
 
 ## library/std/http.tn
@@ -1610,6 +1676,10 @@ struct Listener:
 #   os.env(name str, default str) str       os.args() [str]  (args()[0] is the program)
 #   os.exit(code int)                       (stdout is flushed first)
 #   os.eprint(s str)                        a line to stderr
+#   os.flush()                              write out buffered stdout now (print is buffered when
+#                                           stdout isn't a terminal)
+#   os.cpu_count() int                      the cores this process may use (Linux: its affinity mask)
+#   os.load_avg() float                     the 1-minute load average (-1.0 where there's none)
 #   os.read_line() str                      the next line of stdin, with its "\n" ("" at the end)
 #   os.read_all() str                       the rest of stdin
 #   os.run(cmd str, args [str]) Output      run a program (PATH is searched) and wait for it
@@ -1621,6 +1691,23 @@ struct Listener:
 #                                           events instead of ending the program. Each signal goes
 #                                           to one waiter. (web.serve drains and returns on
 #                                           SIGINT / SIGTERM by itself.)
+#   os.spawn(cmd str, args [str]) Process   start a program and keep going; its stdin and stdout
+#                                           are pipes, its stderr is ours
+#   os.spawn_with(cmd, args, ProcOpts) Process    ... with ProcOpts fields: dir (where it runs; ""
+#       here), env (["NAME=value", ...] added to ours), out ("pipe", "inherit", "null", or a
+#       file path), err ("inherit", "out" (into its stdout), "null", or a file path)
+#   p.ok() bool                             false if it couldn't be started (os.error() says why)
+#   p.write(text) bool   p.close_input()    to its stdin (false once it stopped reading)
+#   p.out_line() str                        the next line of its stdout, with its "\n" ("" at the end)
+#   p.out_bytes(n) str                      the next n bytes of its stdout (fewer at the end)
+#   p.out_all() str                         the rest of its stdout (waits for it to close it)
+#   p.wait() int                            its exit status (128+n if killed by signal n)
+#   p.wait_ms(ms) int                       ... or -1 if it's still running after ms milliseconds
+#   p.kill(sig) bool                        send signal sig (15 TERM, 9 KILL, 2 INT) to it and to
+#                                           the processes it started (it has its own process group)
+#   p.pid() int
+#   os.cwd() str   os.chdir(dir) bool   os.setenv(name, value)  (value "" removes it)
+#   os.error() str                          why the last spawn / chdir on this thread failed
 # Reading stdin or waiting for a subprocess or a signal parks only the task (in a task).
 #
 #   r = os.run("git", ["rev-parse", "HEAD"])
@@ -1628,6 +1715,12 @@ struct Listener:
 #       print(r.out.trim())
 #   else:
 #       os.eprint("git failed: " + r.err)
+#
+#   server = os.spawn("./server", ["--port", "8080"])
+#   line = server.out_line()                 # e.g. wait until it says it's listening
+#   ...
+#   server.kill(15)
+#   server.wait()
 
 struct Output:
     status: int
@@ -1636,6 +1729,51 @@ struct Output:
 
 fn run(cmd: str, args: [str]) Output:
     return run_input(cmd, args, "")
+
+struct Process:
+    h: int
+
+struct ProcOpts:
+    dir: str
+    env: [str]
+    out: str
+    err: str
+
+fn spawn(cmd: str, args: [str]) Process:
+    return spawn_with(cmd, args, ProcOpts("", [], "pipe", "inherit"))
+
+fn spawn_with(cmd: str, args: [str], o: ProcOpts) Process:
+    return Process(_spawn(cmd, args, o.dir, o.env, o.out, o.err))
+
+fn ok(p: Process) bool:
+    return p.h >= 0
+
+fn pid(p: Process) int:
+    return _pid(p.h)
+
+fn write(p: Process, text: str) bool:
+    return _write(p.h, text)
+
+fn close_input(p: Process):
+    _close_input(p.h)
+
+fn out_line(p: Process) str:
+    return _out_line(p.h)
+
+fn out_bytes(p: Process, n: int) str:
+    return _out_bytes(p.h, n)
+
+fn out_all(p: Process) str:
+    return _out_all(p.h)
+
+fn wait(p: Process) int:
+    return _wait_ms(p.h, -1)
+
+fn wait_ms(p: Process, ms: int) int:
+    return _wait_ms(p.h, ms)
+
+fn kill(p: Process, sig: int) bool:
+    return _kill(p.h, sig)
 ```
 
 ## library/std/random.tn
@@ -1884,6 +2022,148 @@ fn error() str:
 # First-party packages (library/)
 
 Imported by name like the standard library (`import web`).
+
+## library/auth/auth.tn
+
+```tern
+# auth: JSON Web Tokens (HS256) and signed-cookie sessions for web apps. A package of its
+# own, so plain web programs don't carry crypto. Password hashing is crypto.hash_password.
+#
+#   import auth
+#   import web
+#
+#   token = auth.jwt_for("user-7", secret, 3600)          # {"sub":"user-7","iat":...,"exp":...}
+#   t = auth.jwt_verify(token, secret)                    # t.ok, t.subject, t.payload, t.error
+#
+#   r.layer(auth.require_jwt(secret))                     # 401 unless "Authorization: Bearer <jwt>";
+#   ... req.ctx_value("jwt.sub")                          # handlers then find the subject here
+#
+#   s = auth.session(req, secret)                         # {str: str}; {} if none / tampered / expired
+#   res = web.text("hi")
+#   auth.set_session(&res, secret, {"user": "7"})         # Set-Cookie: session=...; HttpOnly; SameSite=Lax
+#   auth.clear_session(&res)
+#
+# JWTs:
+#   auth.jwt_encode(payload_json str, secret str) str     sign any JSON object
+#   auth.jwt_for(subject str, secret str, ttl_seconds int) str
+#   auth.jwt_verify(token str, secret str) Token          checks the signature (constant time),
+#       that alg is HS256, and exp / nbf when present. Token fields: ok, payload (the JSON; decode
+#       it into your struct with json.decode), subject ("sub"), error ("" when ok)
+#   auth.require_jwt(secret str) middleware               sets ctx "jwt.sub" and "jwt" (the payload)
+# Sessions: the data is in the cookie itself (JSON, base64url, HMAC-SHA256 signed; readable by
+# the user but not changeable), so keep it small (cookies hold ~4 KB) and never put secrets in it.
+#   auth.session(req web.Request, secret str) {str: str}
+#   auth.set_session(res mut web.Response, secret str, data {str: str})      30 days
+#   auth.set_session_for(res mut web.Response, secret str, data {str: str}, max_age_seconds int, attrs str)
+#       attrs: extra cookie attributes, e.g. "Secure" behind HTTPS
+#   auth.clear_session(res mut web.Response)
+# Use a long random secret (crypto.base64url(crypto.random_bytes(32))), kept out of the code.
+
+import crypto
+import json
+import time
+import web
+
+struct Token:
+    ok: bool
+    payload: str
+    subject: str
+    error: str
+
+struct _Claims:
+    sub: str
+    exp: int
+    nbf: int
+
+struct _Header:
+    alg: str
+    typ: str
+
+fn _sign(data: str, secret: str) str:
+    return crypto.base64url(crypto.hmac_sha256(secret, data))
+
+fn jwt_encode(payload_json: str, secret: str) str:
+    head = crypto.base64url("{\"alg\":\"HS256\",\"typ\":\"JWT\"}") + "." + crypto.base64url(payload_json)
+    return head + "." + _sign(head, secret)
+
+fn jwt_for(subject: str, secret: str, ttl_seconds: int) str:
+    now = int(time.now())
+    return jwt_encode("{\"sub\":" + subject.json_quote() + ",\"iat\":" + str(now) + ",\"exp\":" + str(now + ttl_seconds) + "}", secret)
+
+fn jwt_verify(token: str, secret: str) Token:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return Token(false, "", "", "malformed token")
+    head = parts[0] + "." + parts[1]
+    if not crypto.equal(_sign(head, secret), parts[2]):
+        return Token(false, "", "", "bad signature")
+    h = _Header("", "")
+    if not json.decode(crypto.base64url_decode(parts[0]), &h) or h.alg != "HS256":
+        return Token(false, "", "", "unsupported algorithm (only HS256)")
+    payload = crypto.base64url_decode(parts[1])
+    c = _Claims("", 0, 0)
+    if not json.decode(payload, &c):
+        return Token(false, "", "", "malformed payload")
+    now = int(time.now())
+    if c.exp != 0 and now >= c.exp:
+        return Token(false, payload, c.sub, "expired")
+    if c.nbf != 0 and now < c.nbf:
+        return Token(false, payload, c.sub, "not valid yet")
+    return Token(true, payload, c.sub, "")
+
+fn _require(req: web.Request, inner: fn(web.Request) web.Response, secret: str) web.Response:
+    h = req.header("authorization")
+    if not h.starts_with("Bearer "):
+        return _unauthorized("missing bearer token")
+    t = jwt_verify(h[7..].trim(), secret)
+    if not t.ok:
+        return _unauthorized(t.error)
+    r2 = req
+    r2.set_ctx("jwt.sub", t.subject)
+    r2.set_ctx("jwt", t.payload)
+    return inner(r2)
+
+fn _unauthorized(why: str) web.Response:
+    res = web.status(401, "unauthorized: " + why)
+    res.set_header("WWW-Authenticate", "Bearer")
+    return res
+
+fn require_jwt(secret: str) fn(web.Request, fn(web.Request) web.Response) web.Response:
+    return fn(req: web.Request, inner: fn(web.Request) web.Response) _require(req, inner, secret)
+
+fn session(req: web.Request, secret: str) {str: str}:
+    out: {str: str} = {}
+    raw = req.cookie("session")
+    dot = raw.find(".")
+    if dot <= 0:
+        return out
+    body = raw[..dot]
+    if not crypto.equal(_sign("session." + body, secret), raw[dot + 1..]):
+        return out
+    data: {str: str} = {}
+    if not json.decode(crypto.base64url_decode(body), &data):
+        return out
+    if "_exp" in data:
+        if int(time.now()) >= data["_exp"].to_int(0):
+            return out
+        data.remove("_exp")
+    return data
+
+fn set_session_for(res: mut web.Response, secret: str, data: {str: str}, max_age_seconds: int, attrs: str):
+    d = data
+    d["_exp"] = str(int(time.now()) + max_age_seconds)
+    body = crypto.base64url(json.encode(d))
+    extra = "Path=/; HttpOnly; SameSite=Lax; Max-Age=" + str(max_age_seconds)
+    if attrs != "":
+        extra += "; " + attrs
+    res.set_cookie_with("session", body + "." + _sign("session." + body, secret), extra)
+
+fn set_session(res: mut web.Response, secret: str, data: {str: str}):
+    set_session_for(&res, secret, data, 30 * 86400, "")
+
+fn clear_session(res: mut web.Response):
+    res.set_cookie_with("session", "", "Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+```
 
 ## library/pg/pg.tn
 
@@ -2549,6 +2829,389 @@ fn _cat(b: mut str, x: str):
     b += x
 ```
 
+## library/redis/redis.tn
+
+```tern
+# redis: a Redis (or Valkey) client for tasks: a pool of connections shared by every task,
+# the common commands as functions, any command through c.cmd, pipelines, and pub/sub.
+#
+#   import redis
+#   r = redis.connect("redis://localhost:6379")        # redis://:password@host:port/db
+#   if not r.ok():
+#       print(redis.error())
+#   r.set_str("greeting", "hello")
+#   print(r.get_str("greeting"))                        # "hello" ("" if missing; see exists)
+#   r.set_ex("session:1", token, 3600)                  # expires in an hour
+#   n = r.incr("hits")
+#   reply = r.cmd(["HSET", "user:7", "name", "ada"])    # any command: a Reply
+#   replies = r.pipeline([["INCR", "a"], ["INCR", "b"]])   # one round trip
+#   msgs = r.subscribe(["news"])                        # chan[redis.Message]
+#   for m in msgs:
+#       print(m.channel, m.data)
+#
+# Functions (a Client is shared by copying it, like a channel):
+#   redis.connect(url str) Client        a pool of 8 connections   redis.pool(url, size) Client
+#   c.ok() bool                          redis.error() str: why the last call failed ("" if it didn't)
+#   c.get_str(key) str   c.set_str(key, value) bool   c.set_ex(key, value, seconds) bool
+#   c.set_nx(key, value) bool (only if absent)        c.del(key) int      c.exists(key) bool
+#   c.incr(key) int   c.incr_by(key, n) int           c.expire(key, seconds) bool   c.ttl(key) int
+#   c.mget(keys [str]) [str]                          c.publish(channel, message) int
+#   c.cmd(args [str]) Reply              Reply fields: kind ("nil" "str" "int" "array" "error"),
+#                                        text, num, items ([Reply] of an array)
+#   c.pipeline(cmds [[str]]) [Reply]     several commands in one round trip
+#   c.subscribe(channels [str]) Subscription     its own connection; patterns ("news.*") work too
+#   sub.next(&m) bool                    the next Message (fields channel, data); false once closed
+#   sub.unsubscribe()                    (sub.messages is the chan[Message] behind next)
+#   c.close()                            closes the pool's connections (don't use c afterwards)
+# (get and set are builtin names in Tern, hence get_str / set_str.) Errors: a failed call
+# returns "" / false / 0 / -1 and redis.error() says why (set at the end of the call, so it
+# is the calling task's own message); c.cmd returns them as a Reply with kind "error".
+# URL: redis://[:password@]host[:port][/db]. No TLS (rediss://) yet. Not available on wasm.
+
+import net
+import random
+import task
+
+struct Reply:
+    kind: str                   # "nil", "str", "int", "array", "error"
+    text: str                   # a string reply, a status ("OK"), or the error message
+    num: int                    # an integer reply
+    items: [Reply]              # an array reply
+
+struct Message:
+    channel: str
+    data: str
+
+struct Client:
+    host: str
+    port: int
+    password: str
+    db: int
+    muxes: [int]                # the pool's connections (shared, pipelined: runtime/net.h)
+    first_ok: bool
+
+struct Subscription:
+    conn: net.Conn
+    messages: chan[Message]
+
+fn _parse_url(url: str, c: mut Client) bool:
+    rest = url
+    if rest.starts_with("redis://"):
+        rest = rest[8..]
+    else:
+        return false
+    at = rest.find("@")
+    if at >= 0:
+        auth = rest[..at]
+        colon = auth.find(":")
+        if colon >= 0:
+            c.password = auth[colon + 1..]
+        else:
+            c.password = auth
+        rest = rest[at + 1..]
+    slash = rest.find("/")
+    hostport = rest
+    if slash >= 0:
+        hostport = rest[..slash]
+        c.db = rest[slash + 1..].to_int(0)
+    colon = hostport.find(":")
+    if colon >= 0:
+        c.host = hostport[..colon]
+        c.port = hostport[colon + 1..].to_int(6379)
+    elif hostport != "":
+        c.host = hostport
+    return true
+
+fn _encode(args: [str]) str:
+    out = "*" + str(len(args)) + "\r\n"
+    for a in args:
+        out += "$" + str(len(a)) + "\r\n" + a + "\r\n"
+    return out
+
+# one reply off the connection; kind "error" with text "connection lost" if it broke
+fn _read_reply(conn: net.Conn) Reply:
+    line = conn.read_line()
+    if len(line) < 3:
+        return Reply("error", "redis: connection lost", 0, [])
+    kind = line[0]
+    body = line[1..len(line) - 2]
+    if kind == "+":
+        return Reply("str", body, 0, [])
+    if kind == "-":
+        return Reply("error", body, 0, [])
+    if kind == ":":
+        return Reply("int", "", body.to_int(0), [])
+    if kind == "$":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        data = conn.read_exact(n + 2)
+        return Reply("str", data[..n], 0, [])
+    if kind == "*":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        items: [Reply] = []
+        for i in 0..n:
+            items.push(_read_reply(conn))
+        return Reply("array", "", 0, items)
+    return Reply("error", "redis: protocol error", 0, [])
+
+fn _dial(c: Client) int:
+    conn = net.connect(c.host, c.port)
+    if not conn.ok():
+        _set_error("redis: " + net.error())
+        return -1
+    if c.password != "":
+        conn.write(_encode(["AUTH", c.password]))
+        r = _read_reply(conn)
+        if r.kind == "error":
+            conn.close()
+            _set_error("redis: " + r.text)
+            return -1
+    if c.db != 0:
+        conn.write(_encode(["SELECT", str(c.db)]))
+        r = _read_reply(conn)
+        if r.kind == "error":
+            conn.close()
+            _set_error("redis: " + r.text)
+            return -1
+    return conn.fd
+
+# Connections are multiplexed: every task's commands go to one of the pool's connections,
+# queued commands go out together in one write (automatic pipelining), and replies are
+# handed back to the tasks that asked, in order (runtime/net.h). A connection that breaks is
+# redialed for the next call. Blocking commands (BLPOP ...) get a connection of their own.
+fn pool(url: str, size: int) Client:
+    c = Client("127.0.0.1", 6379, "", 0, [], false)
+    if not _parse_url(url, &c):
+        _set_error("redis: not a redis:// url")
+        return c
+    first = _dial(c)
+    c.first_ok = first >= 0
+    for i in 0..max(size, 1):
+        fd = first
+        if i > 0 and first >= 0:
+            fd = _dial(c)
+        c.muxes.push(_mux_new(fd))
+    if c.first_ok:
+        _set_error("")
+    return c
+
+fn connect(url: str) Client:
+    return pool(url, 8)
+
+fn ok(c: Client) bool:
+    return c.first_ok
+
+# close the pool's connections (calls made afterwards fail)
+fn close(c: Client):
+    for m in c.muxes:
+        _mux_close(m)
+
+fn _lost(n: int, why: str) [Reply]:
+    out: [Reply] = []
+    for i in 0..n:
+        out.push(Reply("error", why, 0, []))
+    return out
+
+# a reply out of raw RESP bytes, from pos on (pos moves past it)
+fn _parse(s: str, pos: mut int) Reply:
+    e = _crlf(s, pos)
+    if e < 0:
+        return Reply("error", "redis: protocol error", 0, [])
+    kind = s[pos]
+    body = s[pos + 1..e]
+    pos = e + 2
+    if kind == "+":
+        return Reply("str", body, 0, [])
+    if kind == "-":
+        return Reply("error", body, 0, [])
+    if kind == ":":
+        return Reply("int", "", body.to_int(0), [])
+    if kind == "$":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        data = s[pos..pos + n]
+        pos += n + 2
+        return Reply("str", data, 0, [])
+    if kind == "*":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        items: [Reply] = []
+        for i in 0..n:
+            items.push(_parse(s, &pos))
+        return Reply("array", "", 0, items)
+    return Reply("error", "redis: protocol error", 0, [])
+
+# redial a connection that broke (another task may beat us to it)
+fn _heal(c: Client, m: int):
+    if _mux_broken(m):
+        fd = _dial(c)
+        if fd >= 0:
+            _mux_reset(m, fd)
+
+fn _blocking(args: [str]) bool:
+    name = args[0].upper()
+    if name == "BLPOP" or name == "BRPOP" or name == "BLMOVE" or name == "BRPOPLPUSH" or name == "BLMPOP":
+        return true
+    if name == "BZPOPMIN" or name == "BZPOPMAX" or name == "BZMPOP" or name == "WAIT" or name == "WAITAOF":
+        return true
+    if name == "XREAD" or name == "XREADGROUP":
+        for a in args:
+            if a.upper() == "BLOCK":
+                return true
+    return false
+
+# a blocking command on a connection of its own (it would hold up a shared one)
+fn _alone(c: Client, cmds: [[str]]) [Reply]:
+    fd = _dial(c)
+    if fd < 0:
+        return _lost(len(cmds), error())
+    conn = net.Conn(fd)
+    out = ""
+    for args in cmds:
+        out += _encode(args)
+    conn.write(out)
+    replies: [Reply] = []
+    for i in 0..len(cmds):
+        replies.push(_read_reply(conn))
+    conn.close()
+    return replies
+
+# run commands in one round trip: every reply, in order (the commands go out together, so a
+# MULTI ... EXEC pipeline is a transaction)
+fn pipeline(c: Client, cmds: [[str]]) [Reply]:
+    replies: [Reply] = []
+    if len(cmds) == 0:
+        return replies
+    if len(c.muxes) == 0:
+        replies = _lost(len(cmds), "redis: not connected (check c.ok())")
+    elif len(cmds) == 1 and _blocking(cmds[0]):
+        replies = _alone(c, cmds)
+    else:
+        out = ""
+        for args in cmds:
+            out += _encode(args)
+        m = c.muxes[random.int(0, len(c.muxes) - 1)]
+        if _mux_broken(m):
+            _heal(c, m)
+        if len(cmds) == 1:
+            r = _call1(m, out)
+            if r.kind == "raw":
+                pos = 0
+                r = _parse(r.text, &pos)
+            replies.push(r)
+        else:
+            raw = _call(m, out, len(cmds))
+            if raw == "":
+                replies = _lost(len(cmds), error())
+            else:
+                pos = 0
+                for i in 0..len(cmds):
+                    replies.push(_parse(raw, &pos))
+    msg = ""
+    for r in replies:
+        if r.kind == "error":
+            msg = r.text
+    _set_error(msg)                                     # (last, after every wait: see redis.error)
+    return replies
+
+fn cmd(c: Client, args: [str]) Reply:
+    return pipeline(c, [args])[0]
+
+fn get_str(c: Client, key: str) str:
+    return cmd(c, ["GET", key]).text
+
+fn set_str(c: Client, key: str, value: str) bool:
+    return cmd(c, ["SET", key, value]).kind == "str"
+
+fn set_ex(c: Client, key: str, value: str, seconds: int) bool:
+    return cmd(c, ["SET", key, value, "EX", str(seconds)]).kind == "str"
+
+fn set_nx(c: Client, key: str, value: str) bool:
+    return cmd(c, ["SET", key, value, "NX"]).kind == "str"
+
+fn del(c: Client, key: str) int:
+    return cmd(c, ["DEL", key]).num
+
+fn exists(c: Client, key: str) bool:
+    return cmd(c, ["EXISTS", key]).num > 0
+
+fn incr(c: Client, key: str) int:
+    return cmd(c, ["INCR", key]).num
+
+fn incr_by(c: Client, key: str, n: int) int:
+    return cmd(c, ["INCRBY", key, str(n)]).num
+
+fn expire(c: Client, key: str, seconds: int) bool:
+    return cmd(c, ["EXPIRE", key, str(seconds)]).num == 1
+
+fn ttl(c: Client, key: str) int:
+    return cmd(c, ["TTL", key]).num
+
+fn mget(c: Client, keys: [str]) [str]:
+    args = ["MGET"]
+    for k in keys:
+        args.push(k)
+    out: [str] = []
+    for it in cmd(c, args).items:
+        out.push(it.text)
+    return out
+
+fn publish(c: Client, channel: str, message: str) int:
+    return cmd(c, ["PUBLISH", channel, message]).num
+
+fn _pump(conn: net.Conn, ch: chan[Message]):
+    while true:
+        r = _read_reply(conn)
+        if r.kind != "array":
+            break
+        if len(r.items) == 3 and r.items[0].text == "message":
+            ch.send(Message(r.items[1].text, r.items[2].text))
+        elif len(r.items) == 4 and r.items[0].text == "pmessage":
+            ch.send(Message(r.items[2].text, r.items[3].text))
+    ch.close()
+
+# messages published to these channels (a pattern like "news.*" too), on a connection of
+# its own; sub.messages closes if that connection drops or after sub.close()
+fn subscribe(c: Client, channels: [str]) Subscription:
+    ch: chan[Message] = task.channel(1024)
+    fd = _dial(c)
+    conn = net.Conn(fd)
+    if fd < 0:
+        ch.close()
+        return Subscription(conn, ch)
+    args = ["SUBSCRIBE"]
+    pargs = ["PSUBSCRIBE"]
+    for name in channels:
+        if name.contains("*") or name.contains("?"):
+            pargs.push(name)
+        else:
+            args.push(name)
+    out = ""
+    n = 0
+    if len(args) > 1:
+        out += _encode(args)
+        n += len(args) - 1
+    if len(pargs) > 1:
+        out += _encode(pargs)
+        n += len(pargs) - 1
+    conn.write(out)
+    for i in 0..n:
+        _read_reply(conn)                              # the subscribe confirmations
+    task.spawn(fn() _pump(conn, ch))
+    return Subscription(conn, ch)
+
+fn next(s: Subscription, m: mut Message) bool:
+    return s.messages.next(&m)
+
+fn unsubscribe(s: Subscription):
+    s.conn.close()
+```
+
 ## library/web/web.tn
 
 ```tern
@@ -2602,9 +3265,15 @@ fn _cat(b: mut str, x: str):
 #     req.next_part(&p) bool        multipart: the next part's name / filename / content_type
 #     req.read_part(max) str        that part's bytes, a piece at a time   req.save_part(path) int
 #   r.max_connections(n)            at most n connections at once (then accepting waits)
+#   r.metrics(path)                 GET path: Prometheus metrics (requests, latency by route, ...)
+#   web.metric_add(name, labels, v)  web.metric_set(name, labels, v)   your own counters / gauges
+#                                   (labels: "" or `kind="x",zone="eu"`)
+# Validation: web.check() Check; v.required / min_len / max_len / between / one_of / email /
+#   fail(field, message); v.valid() bool; v.problems() Response (422 with every problem)
 #   r.files(prefix, dir)            static files: GET prefix/a/b.css serves dir/a/b.css (ETag, 304,
 #                                   ranges, content types; ".." and dot files are refused)
-#   web.file_response(path, req) Response    one file as a response (with the same headers)
+#   web.file_response(path, req) Response    one file as a response (with the same headers; the
+#                                   path is relative to the working directory, and ".." is refused)
 #   r.layer(mw)                     wraps the routes added so far (and the fallback)
 #   r.wrap(mw)                      wraps everything, including 404s and 405s
 #   Paths: "/users/{id}" (one segment), "/files/{*rest}" (the rest of the path).
@@ -2630,6 +3299,8 @@ fn _cat(b: mut str, x: str):
 #   req.params() {str: str}         every path parameter
 #   req.add_header(name, value)     (middleware) add a request header for inner handlers
 #   req.set_ctx(key, value)  req.ctx_value(key) str    values middleware passes inward
+#   req.peer() str                  "1.2.3.4:5678", the connection's address
+#   req.client_ip() str             the client's IP (see web.trust_proxies(n) behind a proxy)
 #
 # Responses (fields: status, content_type, body, headers, upgrade):
 #   web.text(s)  web.html(s)  web.json(s)  web.status(code, body)  web.not_found()
@@ -2639,6 +3310,8 @@ fn _cat(b: mut str, x: str):
 #
 # Middleware is a closure fn(req: web.Request, next: fn(web.Request) web.Response) web.Response:
 #   web.logger()                    "GET /path 200 1.2ms" per request, to stderr (buffered)
+#   web.rate_limit(per_second, burst)   429 + Retry-After past a token bucket per client IP
+#   web.rate_limit_by(per_second, burst, key)   ... per key(req) (fn(web.Request) str)
 #   web.cors(origins)               "*" or "https://a.com, https://b.com"; answers preflights
 #   web.request_id()                x-request-id on the request (if missing) and the response
 #   web.timeout(ms)                 runs the handler in a task; 503 when it takes too long
@@ -2685,6 +3358,7 @@ struct Request:
     body: str
     params: str                 # path parameters, packed (see param)
     ctx: {str: str}             # values middleware passes to inner handlers (see set_ctx)
+    conn: int                   # the connection's socket (see peer and client_ip)
 
 struct Response:
     status: int
@@ -2919,6 +3593,17 @@ fn _not_found_handler(req: Request) Response:
 fn router() Router:
     return Router([], [], [], _not_found_handler, 0, false, 0)
 
+# GET path answers with Prometheus metrics (text format 0.0.4): tern_http_requests_total and
+# tern_http_request_duration_seconds by route, method and status (counted from now on, for
+# every server in the program), tern_http_connections, process CPU / memory / uptime, and the
+# program's own web.metric_add / web.metric_set values.
+fn metrics(r: mut Router, path: str):
+    _metrics_enable()
+    route(&r, "GET", path, _metrics_page)
+
+fn _metrics_page(req: Request) Response:
+    return Response(200, "text/plain; version=0.0.4; charset=utf-8", _metrics_text(), "", 0)
+
 # At most n connections at once (0: no limit, the default; TERN_WEB_MAX_CONNS sets it too).
 # Past the limit the server stops accepting until a connection closes; new clients wait in
 # the kernel's queue rather than being refused.
@@ -2991,9 +3676,73 @@ fn files(r: mut Router, prefix: str, dir: str):
     route(&r, "GET", p + "/{*path}", h)
     if p != "":
         route(&r, "GET", p, h)
+    else:
+        route(&r, "GET", "/", h)
 
 fn file_response(path: str, req: Request) Response:
     return _static("", path, req.head)
+
+# Validating input: collect every problem, then answer 422 with all of them at once.
+#   v = web.check()
+#   v.required("name", u.name)
+#   v.max_len("name", u.name, 100)
+#   v.email("email", u.email)
+#   v.between("age", u.age, 0, 150)
+#   if not v.valid():
+#       return v.problems()        # 422 {"errors": {"name": "is required", ...}}
+# Each field keeps its first problem.
+struct Check:
+    errors: {str: str}
+
+fn check() Check:
+    return Check({})
+
+fn valid(v: Check) bool:
+    return len(v.errors) == 0
+
+fn fail(v: mut Check, field: str, message: str):
+    if not (field in v.errors):
+        v.errors[field] = message
+
+fn required(v: mut Check, field: str, value: str):
+    if value.trim() == "":
+        fail(&v, field, "is required")
+
+fn min_len(v: mut Check, field: str, value: str, n: int):
+    if len(value) < n:
+        fail(&v, field, f"must be at least {n} characters")
+
+fn max_len(v: mut Check, field: str, value: str, n: int):
+    if len(value) > n:
+        fail(&v, field, f"must be at most {n} characters")
+
+fn between(v: mut Check, field: str, value: int, lo: int, hi: int):
+    if value < lo or value > hi:
+        fail(&v, field, f"must be between {lo} and {hi}")
+
+fn one_of(v: mut Check, field: str, value: str, options: [str]):
+    if not (value in options):
+        fail(&v, field, "must be one of " + ", ".join(options))
+
+# a plausible address: one @, something before it, a dot in the domain, no spaces
+fn email(v: mut Check, field: str, value: str):
+    at = value.find("@")
+    domain = ""
+    if at > 0:
+        domain = value[at + 1..]
+    if at <= 0 or domain.find("@") >= 0 or domain.find(".") <= 0 or domain.ends_with(".") or value.contains(" "):
+        fail(&v, field, "must be an email address")
+
+# 422 Unprocessable Content with {"errors": {field: message, ...}}
+fn problems(v: Check) Response:
+    body = "{\"errors\":{"
+    first = true
+    for k, m in v.errors:
+        if not first:
+            body += ","
+        first = false
+        body += k.json_quote() + ":" + m.json_quote()
+    return Response(422, "application/json", body + "}}", "", 0)
 
 fn _ws_upgrade(req: Request) Response:
     if _header(req.head, "upgrade").lower() != "websocket":
@@ -3137,6 +3886,35 @@ fn _log_mw(req: Request, inner: fn(Request) Response) Response:
 
 fn logger() fn(Request, fn(Request) Response) Response:
     return _log_mw
+
+# the address the request came from, "1.2.3.4:5678" ("" if unknown)
+fn peer(req: Request) str:
+    return _peer(req.conn)
+
+# the client's IP address: the connection's, or behind web.trust_proxies(n) proxies, the
+# X-Forwarded-For entry those proxies vouch for (counting from the right: the entries left of
+# it were written by the client and can say anything)
+fn client_ip(req: Request) str:
+    return _client_ip(req.conn, req.head)
+
+# Rate limiting: a token bucket per client IP (client_ip), refilled at per_second tokens a
+# second up to burst. A request that finds its bucket empty gets 429 Too Many Requests with
+# Retry-After. Buckets are shared by every thread; idle ones are forgotten.
+fn rate_limit(per_second: float, burst: int) fn(Request, fn(Request) Response) Response:
+    id = _rl_new(per_second, float(burst))
+    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, id, client_ip(req))
+
+# the same, with your own key (an API key, a user id from the session, ...)
+fn rate_limit_by(per_second: float, burst: int, key: fn(Request) str) fn(Request, fn(Request) Response) Response:
+    id = _rl_new(per_second, float(burst))
+    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, id, key(req))
+
+fn _limited(req: Request, inner: fn(Request) Response, id: int, key: str) Response:
+    wait = _rl_take(id, key)
+    if wait <= 0.0:
+        return inner(req)
+    secs = int(wait) + 1
+    return Response(429, "text/plain; charset=utf-8", "too many requests", "Retry-After: " + str(secs) + "\r\n", 0)
 
 fn _list_has(list: str, item: str) bool:
     for x in list.split(","):

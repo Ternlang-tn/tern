@@ -1,7 +1,5 @@
-# C code generation (self-hosted compiler, stage 4): generated glue for the standard
-# library (JSON codecs, SQLite rows) and for calling C / being called from C (extern and
-# export). A port of compiler/codegen/stdlib.py (except gen_serve, in the core) and
-# compiler/codegen/ffi.py.
+# C code generation: generated glue for the standard library (JSON codecs, SQLite rows)
+# and for calling C / being called from C (extern and export). gen_serve is in cgen.tn.
 import os
 from syntax import Arm, Expr, Field, FPart, Func, Kw, Param, Pattern, Stmt, Task, TypeDecl
 from checker import c_buffer, c_callback_ok, c_scalar, elem, fn_parts, is_arr, is_heap, is_map, map_kv
@@ -473,7 +471,7 @@ fn same_block(a: Func, b: Func) bool:
 
 # (C sources to compile alongside, -I dirs, linker flags) needed by extern blocks.
 # An extern block is approximated as a run of consecutive extern functions from the
-# same file with the same header, sources and links (Python keeps the block object).
+# same file with the same header, sources and links.
 fn c_build_inputs(g: Gen) BuildInputs:
     out = BuildInputs([], [], [])
     ex = externs(g)
@@ -482,7 +480,7 @@ fn c_build_inputs(g: Gen) BuildInputs:
         if i > 0 and same_block(ex[i - 1], f):
             continue
         for s0 in f.sources:
-            s = abs_path(s0)              # Python's loader makes these absolute
+            s = abs_path(s0)              # (the loader leaves them relative to the .tn file)
             if not (s in out.sources):
                 out.sources.push(s)
         inc = dir_of(abs_path(f.file))
@@ -566,6 +564,11 @@ fn fails_expr(g: mut Gen, e: Expr, visiting: [str]) bool:
         Map(l, t, ks, vs):
             for i in 0..len(ks):
                 if fails_expr(&g, ks[i], visiting) or fails_expr(&g, vs[i], visiting):
+                    return true
+            return false
+        Tuple(l, t, items):
+            for x in items:
+                if fails_expr(&g, x, visiting):
                     return true
             return false
         IfExpr(l, t, c, a, b):

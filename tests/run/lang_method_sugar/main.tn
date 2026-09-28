@@ -1,0 +1,18 @@
+# method-call sugar picks the receiver type's own functions: builtins for str, arrays and
+# maps, the defining module's functions for a module's types, before same-named local ones
+import net
+import paths
+
+fn stop(a: int, b: int, c: int) int:
+    return a + b + c
+
+fn sum(xs: [int]) int:
+    t = 0
+    for x in xs:
+        t += x
+    return t
+
+fn main():
+    l = net.listen(0)
+    print(l.port() > 0, stop(1, 2, 3), [1, 2].sum(), ",".join(["a", "b"]), paths.dashed(["x", "y"]))
+    l.stop()

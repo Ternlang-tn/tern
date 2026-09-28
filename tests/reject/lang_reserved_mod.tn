@@ -1,0 +1,5 @@
+# builtin names are reserved in every module, not only the main one
+import lang_reserved_pkg
+
+fn main():
+    print(lang_reserved_pkg.join("a", "b"))

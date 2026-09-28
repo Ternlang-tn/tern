@@ -41,14 +41,14 @@ def sh(cmd, cwd=None, env=None):
 
 def build():
     os.makedirs(BIN, exist_ok=True)
-    ternc = os.path.join(HERE, '..', 'ternc.py')
+    tern = os.path.join(HERE, '..', 'bin', 'tern')     # built by ./install.sh
     for b in BENCHES:
-        sh([sys.executable, ternc, 'build', os.path.join(HERE, 'tern', b + '.tn'), '-o', os.path.join(BIN, 'tern_' + b)])
-        sh([sys.executable, ternc, 'build', os.path.join(HERE, 'tern', b + '.tn'), '--portable',
+        sh([tern, 'build', '--native', os.path.join(HERE, 'tern', b + '.tn'), '-o', os.path.join(BIN, 'tern_' + b)])
+        sh([tern, 'build', '--native', os.path.join(HERE, 'tern', b + '.tn'), '--portable',
             '-o', os.path.join(BIN, 'tern_portable_' + b)])
     for d in ('tasks', 'tasks_batched', 'fib', 'nbody', 'sieve', 'trees'):
         sh(['go', 'build', '-o', os.path.join(BIN, 'go_' + d), './' + d], cwd=os.path.join(HERE, 'go'))
-    env = dict(os.environ, RUSTFLAGS='-C target-cpu=native')
+    env = dict(os.environ, RUSTFLAGS='-C target-cpu=native')     # (both tuned for this CPU: tern --native)
     sh(['cargo', 'build', '--release', '--offline', '-q'], cwd=os.path.join(HERE, 'rust'), env=env)
     for d in ('tasks', 'tasks_std', 'fib', 'nbody', 'sieve', 'sieve_bits', 'trees', 'trees_mimalloc'):
         os.replace(os.path.join(HERE, 'rust', 'target', 'release', d), os.path.join(BIN, 'rust_' + d))

@@ -8,6 +8,8 @@
 // one Bind + Execute + Sync round trip. Results come back as JSON text (typed: numbers,
 // booleans, null) that json.decode turns into structs, or as all-string maps.
 
+// pg.error(): per thread, set only at the end of a call (after its last wait), so the task
+// that reads it right after a failed call sees its own message
 static __thread char tern_pg_err[512];
 static Str_t *tern_pg_error(void) { return str_from(tern_pg_err, (int64_t)strlen(tern_pg_err)); }
 
@@ -119,7 +121,7 @@ static int tern_pg_next(tern_pg *c, const char **body, uint32_t *n) {
     }
 }
 // an ErrorResponse's fields -> tern_pg_err: "ERROR 42P01: relation \"x\" does not exist (DETAIL...)"
-static void tern_pg_server_error(const char *p, uint32_t n) {
+static void tern_pg_server_error_to(char *out, size_t cap, const char *p, uint32_t n) {
     const char *sev = "ERROR", *code = "", *msg = "", *detail = "", *hint = "";
     for (const char *e = p + n; p < e && *p; ) {
         char f = *p++;
@@ -128,10 +130,11 @@ static void tern_pg_server_error(const char *p, uint32_t n) {
         if (f == 'S') sev = v; else if (f == 'C') code = v; else if (f == 'M') msg = v;
         else if (f == 'D') detail = v; else if (f == 'H') hint = v;
     }
-    int k = snprintf(tern_pg_err, sizeof tern_pg_err, "%s %s: %s", sev, code, msg);
-    if (*detail && k < (int)sizeof tern_pg_err) k += snprintf(tern_pg_err + k, sizeof tern_pg_err - k, " (%s)", detail);
-    if (*hint && k < (int)sizeof tern_pg_err) snprintf(tern_pg_err + k, sizeof tern_pg_err - k, " hint: %s", hint);
+    int k = snprintf(out, cap, "%s %s: %s", sev, code, msg);
+    if (*detail && k < (int)cap) k += snprintf(out + k, cap - k, " (%s)", detail);
+    if (*hint && k < (int)cap) snprintf(out + k, cap - k, " hint: %s", hint);
 }
+static void tern_pg_server_error(const char *p, uint32_t n) { tern_pg_server_error_to(tern_pg_err, sizeof tern_pg_err, p, n); }
 
 // ---- connecting: postgres://user:password@host:port/dbname?sslmode=disable|require|verify-full
 typedef struct { char user[128], pass[256], host[256], db[128], ssl[32]; int port; } tern_pg_url;
@@ -434,6 +437,10 @@ static bool tern_pg_run(int64_t id, const Str_t *sql, const StrArr_t *params, in
     at = tern_pg_begin(c, 'S');                        // Sync
     tern_pg_end(c, at);
     if (!tern_pg_flush(c)) return false;
+    // pg.error() is per thread and other tasks run while this one waits for the rest of the
+    // reply, so the server's message is kept here and only set on the way out
+    char errmsg[512];
+    errmsg[0] = 0;
     bool ok = true, first_row = true, parsed = false;
     int ncols = st ? st->ncols : 0;
     uint32_t *types = st ? st->types : NULL;
@@ -446,7 +453,7 @@ static bool tern_pg_run(int64_t id, const Str_t *sql, const StrArr_t *params, in
         int t = tern_pg_next(c, &b, &n);
         if (t < 0) { rl_s(res); if (describe && fresh.types) { free(fresh.types); free(fresh.cols); } return false; }
         if (t == 'Z') { c->txs = n ? b[0] : 'I'; break; }
-        if (t == 'E') { tern_pg_server_error(b, n); ok = false; continue; }
+        if (t == 'E') { tern_pg_server_error_to(errmsg, sizeof errmsg, b, n); ok = false; continue; }
         if (t == '1') parsed = true;                   // ParseComplete: the server has the statement now
         if (!ok) continue;
         if (t == 'T' && describe) {                    // RowDescription
@@ -492,6 +499,7 @@ static bool tern_pg_run(int64_t id, const Str_t *sql, const StrArr_t *params, in
     if (!ok && !(describe && fresh.name[0] && parsed)) {
         rl_s(res);
         if (describe) { free(fresh.types); free(fresh.cols); }
+        snprintf(tern_pg_err, sizeof tern_pg_err, "%s", errmsg);
         return false;
     }
     if (describe && fresh.name[0]) {                   // keep the prepared statement (even if running it failed)
@@ -503,7 +511,7 @@ static bool tern_pg_run(int64_t id, const Str_t *sql, const StrArr_t *params, in
     } else if (describe) {
         free(fresh.types); free(fresh.cols);
     }
-    if (!ok) { rl_s(res); return false; }
+    if (!ok) { rl_s(res); snprintf(tern_pg_err, sizeof tern_pg_err, "%s", errmsg); return false; }
     if (mode == 1 || mode == 2) str_append_raw(&res, "]", 1);
     if (mode == 3 && first_row) str_append_raw(&res, "null", 4);
     *out = res;

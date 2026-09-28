@@ -16,7 +16,7 @@ fn main():
 3.14 007 1,234,567 12.05
 ```
 
-`fmt` is written in Tern (`std/fmt.tn`); read it if you need to know exactly what happens.
+`fmt` is written in Tern (`library/std/fmt.tn`); read it if you need to know exactly what happens.
 
 ## fixed
 

@@ -1,0 +1,44 @@
+# Redis client benchmark: 256 tasks share a pool of 16 connections, one client thread
+# (TERN_ASYNC_THREADS=1). setget: SET then GET of a random key; pipeline10: 10 INCRs per call.
+import os
+import random
+import redis
+import task
+import time
+
+fn setget(c: redis.Client, n: int) int:
+    ok = 0
+    for i in 0..n:
+        k = "bench:" + str(random.int(1, 10000))
+        c.set_str(k, "value")
+        if c.get_str(k) == "value":
+            ok += 1
+    return ok
+
+fn piped(c: redis.Client, n: int) int:
+    cmds = [["INCR", "bench:p"]] * 10
+    total = 0
+    for i in 0..n:
+        total += len(c.pipeline(cmds))
+    return total
+
+fn run(c: redis.Client, kind: int, per: int) int:
+    hs: [task[int]] = []
+    t0 = time.now()
+    for i in 0..256:
+        if kind == 0:
+            hs.push(task.spawn(fn() setget(c, per)))
+        else:
+            hs.push(task.spawn(fn() piped(c, per)))
+    for h in hs:
+        h.join()
+    ops = 256 * per * 2
+    if kind == 1:
+        ops = 256 * per * 10
+    return int(float(ops) / (time.now() - t0))
+
+fn main():
+    c = redis.pool(os.args()[1], 16)
+    run(c, 0, 20)
+    print(f"setget_ops {run(c, 0, 400)}")
+    print(f"pipeline10_ops {run(c, 1, 200)}")

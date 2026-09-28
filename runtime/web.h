@@ -5,7 +5,7 @@
 // into its own buffer, parses requests in place (zero-copy slices, pipelining,
 // keep-alive, size limits), finds the route in a trie built once when the server
 // starts, and calls the Tern handler through generated glue (tern_web_invoke, emitted
-// by compiler/codegen/webgen.py). Responses are serialized into a per-connection
+// by compiler/codegen/cgen.tn, web_glue). Responses are serialized into a per-connection
 // output buffer and written once per batch of pipelined requests.
 //
 // Also here: WebSocket framing (RFC 6455, both ends), server-sent events, an HTTP/1.1
@@ -895,6 +895,7 @@ typedef struct web_conn {
     struct web_conn *prev, *next;
     tern_jmp_buf jb;              // a runtime error in a handler lands here
     struct web_body *body;        // a streamed request body being read (post_stream), or NULL
+    int last_status;              // the status of the last response (for metrics)
 } web_conn;
 typedef struct web_srv {
     int id;
@@ -1300,6 +1301,7 @@ static bool web_send_file(web_conn *c, const char *path, size_t pn, int64_t off,
 // the response head and body; up: 1 WebSocket (101, no body), 2 event stream (chunked), 3 a file
 static void web_respond(web_conn *c, const web_req *r, int64_t status, const Str_t *ct, const Str_t *hdrs, const Str_t *body, int64_t up) {
     if (status < 100 || status > 999) status = 500;
+    c->last_status = (int)status;
     size_t need = 160 + ct->len + hdrs->len;
     if (TERN_UNLIKELY(c->olen + need > c->ocap)) web_out_grow(c, need);
     char *o = c->out + c->olen;
@@ -1370,7 +1372,7 @@ static void web_bad_request(web_conn *c, int st) {
     c->closing = true;
 }
 
-// the glue that calls Tern handlers (generated for the program's types by webgen.py)
+// the glue that calls Tern handlers (generated for the program's types by web_glue in compiler/codegen/cgen.tn)
 static void tern_web_invoke(web_conn *c, web_req *r, web_route *rt, tern_fnv *h, Str_t *params);
 static void tern_web_session(web_conn *c);
 
@@ -1652,12 +1654,152 @@ static void web_route_stream(int64_t id, int line) {
     if (s->nroutes) { s->routes[s->nroutes - 1].stream = true; s->nstream++; }
 }
 
+// ---------------------------------------------------------------- metrics (r.metrics(path))
+// Per route, method and status: a request count and a latency histogram, kept only once a
+// router asks for them; plus the counters and gauges programs set (web.metric_add / _set).
+// Served in Prometheus' text format.
+#include <sys/resource.h>
+#define WEB_LIT(o, lit) str_append_raw(o, lit, (int64_t)(sizeof(lit) - 1))
+static const double web_mb[] = { 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 };
+#define WEB_NB (int)(sizeof web_mb / sizeof *web_mb)
+typedef struct { const char *route; int8_t mid; int16_t status; uint64_t n; double sum; uint64_t b[WEB_NB]; } web_mrow;
+typedef struct { char name[96]; char labels[160]; double v; bool gauge; } web_umetric;
+static int web_metrics_on, web_metrics_lock;
+static web_mrow *web_mrows; static int web_nmrows, web_cmrows;
+static web_umetric *web_umetrics; static int web_numetrics, web_cumetrics;
+static int64_t web_mstart_us;
+static void web_metrics_enable(void) {
+    if (!web_mstart_us) web_mstart_us = web_now_us();
+    __atomic_store_n(&web_metrics_on, 1, __ATOMIC_RELEASE);
+}
+static void web_metrics_record(const web_route *rt, int mid, int status, double secs) {
+    const char *route = rt ? rt->pattern : "(unmatched)";
+    tern_alock(&web_metrics_lock);
+    web_mrow *m = NULL;
+    for (int i = 0; i < web_nmrows; i++)
+        if (web_mrows[i].route == route && web_mrows[i].mid == mid && web_mrows[i].status == status) { m = &web_mrows[i]; break; }
+    if (!m) {
+        if (web_nmrows == web_cmrows) {
+            web_cmrows = web_cmrows ? web_cmrows * 2 : 64;
+            web_mrows = (web_mrow *)realloc(web_mrows, (size_t)web_cmrows * sizeof *web_mrows);
+            if (!web_mrows) tern_oom();
+        }
+        m = &web_mrows[web_nmrows++];
+        memset(m, 0, sizeof *m);
+        m->route = route; m->mid = (int8_t)mid; m->status = (int16_t)status;
+    }
+    m->n++;
+    m->sum += secs;
+    for (int i = 0; i < WEB_NB; i++) if (secs <= web_mb[i]) m->b[i]++;
+    tern_aunlock(&web_metrics_lock);
+}
+static void web_metric_put(const Str_t *name, const Str_t *labels, double v, bool gauge) {
+    tern_alock(&web_metrics_lock);
+    web_umetric *m = NULL;
+    for (int i = 0; i < web_numetrics; i++)
+        if (str_eq_lit(name, web_umetrics[i].name, (uint32_t)strlen(web_umetrics[i].name)) &&
+            str_eq_lit(labels, web_umetrics[i].labels, (uint32_t)strlen(web_umetrics[i].labels))) { m = &web_umetrics[i]; break; }
+    if (!m) {
+        if (web_numetrics == web_cumetrics) {
+            web_cumetrics = web_cumetrics ? web_cumetrics * 2 : 32;
+            web_umetrics = (web_umetric *)realloc(web_umetrics, (size_t)web_cumetrics * sizeof *web_umetrics);
+            if (!web_umetrics) tern_oom();
+        }
+        m = &web_umetrics[web_numetrics++];
+        memset(m, 0, sizeof *m);
+        snprintf(m->name, sizeof m->name, "%.*s", (int)name->len, name->data);
+        snprintf(m->labels, sizeof m->labels, "%.*s", (int)labels->len, labels->data);
+        m->gauge = gauge;
+    }
+    if (gauge) m->v = v; else m->v += v;
+    tern_aunlock(&web_metrics_lock);
+}
+static void web_prom_route(Str_t **o, const web_mrow *m) {      // route="...",method="..."
+    WEB_LIT(o, "route=\"");
+    for (const char *p = m->route; *p; p++) {
+        if (*p == '"' || *p == '\\') WEB_LIT(o, "\\");
+        str_append_raw(o, p, 1);
+    }
+    WEB_LIT(o, "\",method=\"");
+    const char *mn = m->mid >= 0 && m->mid < 7 && web_methods[m->mid] ? web_methods[m->mid]->data : "OTHER";
+    str_append_raw(o, mn, (int64_t)strlen(mn));
+    WEB_LIT(o, "\"");
+}
+static Str_t *web_metrics_text(void) {
+    Str_t *o = TERN_EMPTY_STR;
+    char b[256];
+    tern_alock(&web_metrics_lock);
+    WEB_LIT(&o, "# HELP tern_http_requests_total HTTP requests answered.\n# TYPE tern_http_requests_total counter\n");
+    for (int i = 0; i < web_nmrows; i++) {
+        WEB_LIT(&o, "tern_http_requests_total{");
+        web_prom_route(&o, &web_mrows[i]);
+        int n = snprintf(b, sizeof b, ",status=\"%d\"} %llu\n", web_mrows[i].status, (unsigned long long)web_mrows[i].n);
+        str_append_raw(&o, b, n);
+    }
+    WEB_LIT(&o, "# HELP tern_http_request_duration_seconds Time to answer HTTP requests.\n# TYPE tern_http_request_duration_seconds histogram\n");
+    for (int i = 0; i < web_nmrows; i++) {
+        web_mrow *m = &web_mrows[i];
+        for (int k = 0; k <= WEB_NB; k++) {
+            WEB_LIT(&o, "tern_http_request_duration_seconds_bucket{");
+            web_prom_route(&o, m);
+            int n = k < WEB_NB ? snprintf(b, sizeof b, ",status=\"%d\",le=\"%g\"} %llu\n", m->status, web_mb[k], (unsigned long long)m->b[k])
+                               : snprintf(b, sizeof b, ",status=\"%d\",le=\"+Inf\"} %llu\n", m->status, (unsigned long long)m->n);
+            str_append_raw(&o, b, n);
+        }
+        WEB_LIT(&o, "tern_http_request_duration_seconds_sum{");
+        web_prom_route(&o, m);
+        int n = snprintf(b, sizeof b, ",status=\"%d\"} %.6f\n", m->status, m->sum);
+        str_append_raw(&o, b, n);
+        WEB_LIT(&o, "tern_http_request_duration_seconds_count{");
+        web_prom_route(&o, m);
+        n = snprintf(b, sizeof b, ",status=\"%d\"} %llu\n", m->status, (unsigned long long)m->n);
+        str_append_raw(&o, b, n);
+    }
+    const char *last = "";
+    for (int i = 0; i < web_numetrics; i++) {
+        web_umetric *m = &web_umetrics[i];
+        if (strcmp(last, m->name)) {
+            int n = snprintf(b, sizeof b, "# TYPE %s %s\n", m->name, m->gauge ? "gauge" : "counter");
+            str_append_raw(&o, b, n);
+            last = m->name;
+        }
+        int n = m->labels[0] ? snprintf(b, sizeof b, "%s{%s} %.17g\n", m->name, m->labels, m->v) : snprintf(b, sizeof b, "%s %.17g\n", m->name, m->v);
+        str_append_raw(&o, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
+    }
+    tern_aunlock(&web_metrics_lock);
+    int64_t live = 0;
+    tern_alock(&web_srvs_lock);
+    for (int i = 0; i < WEB_MAX_SERVERS; i++) if (web_srvs[i]) live += __atomic_load_n(&web_srvs[i]->live, __ATOMIC_RELAXED);
+    tern_aunlock(&web_srvs_lock);
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    double cpu = (double)ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6 + (double)ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
+#ifdef __APPLE__
+    double rss = (double)ru.ru_maxrss;              // (bytes on macOS: the peak)
+#else
+    double rss = (double)ru.ru_maxrss * 1024;       // (KB on Linux: the peak)
+#endif
+    int n = snprintf(b, sizeof b, "# TYPE tern_http_connections gauge\ntern_http_connections %lld\n"
+                     "# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total %.3f\n", (long long)live, cpu);
+    str_append_raw(&o, b, n);
+    n = snprintf(b, sizeof b, "# TYPE process_max_resident_memory_bytes gauge\nprocess_max_resident_memory_bytes %.0f\n"
+                 "# TYPE process_uptime_seconds gauge\nprocess_uptime_seconds %.3f\n", rss, (double)(web_now_us() - web_mstart_us) / 1e6);
+    str_append_raw(&o, b, n);
+    return o;
+}
+
 static void web_handle(web_conn *c, web_req *r) {
     web_srv *s = c->srv;
     web_slice vals[WEB_MAX_PARAMS];
     int nv = 0;
     web_route *rt = web_route_find(s, r, vals, &nv);
     Str_t *params = rt && rt->np && nv ? web_pack_params(rt, vals, nv) : TERN_EMPTY_STR;
+    if (TERN_UNLIKELY(__atomic_load_n(&web_metrics_on, __ATOMIC_RELAXED))) {
+        int64_t t0 = web_now_us();
+        tern_web_invoke(c, r, rt, rt ? rt->h : s->fallback, params);
+        web_metrics_record(rt, r->mid, c->last_status, (double)(web_now_us() - t0) / 1e6);
+        return;
+    }
     tern_web_invoke(c, r, rt, rt ? rt->h : s->fallback, params);
 }
 
@@ -2022,6 +2164,127 @@ static int64_t web_find_from(const Str_t *s, const Str_t *sub, int64_t start) {
     return f ? f - s->data : -1;
 }
 
+// ---------------------------------------------------------------- client addresses
+static int64_t web_trusted_hops;                 // web.trust_proxies(n)
+static void web_trust_proxies(int64_t n) { web_trusted_hops = n < 0 ? 0 : n; }
+static Str_t *web_peer(int64_t fd) { return tern_net_peer(fd); }
+static Str_t *web_client_ip(int64_t fd, const Str_t *head) {
+    if (web_trusted_hops > 0) {
+        Str_t *hn = str_from("x-forwarded-for", 15), *xff = web_header_get(head, hn);
+        rl_s(hn);
+        if (xff->len) {
+            // entries "client, proxy1, proxy2": take the one n from the right
+            const char *p = xff->data, *e = p + xff->len;
+            int64_t count = 1;
+            for (const char *q = p; q < e; q++) if (*q == ',') count++;
+            int64_t want = count - web_trusted_hops;
+            if (want < 0) want = 0;
+            int64_t i = 0;
+            const char *s = p;
+            for (const char *q = p; q <= e; q++) {
+                if (q == e || *q == ',') {
+                    if (i == want) {
+                        while (s < q && *s == ' ') s++;
+                        const char *t = q;
+                        while (t > s && t[-1] == ' ') t--;
+                        Str_t *r = str_from(s, t - s);
+                        rl_s(xff);
+                        return r;
+                    }
+                    i++;
+                    s = q + 1;
+                }
+            }
+        }
+        rl_s(xff);
+    }
+    Str_t *peer = tern_net_peer(fd);
+    // "1.2.3.4:5678" -> "1.2.3.4", "[::1]:5678" -> "::1"
+    const char *p = peer->data, *e = p + peer->len;
+    Str_t *r;
+    if (peer->len && p[0] == '[') {
+        const char *rb = (const char *)memchr(p, ']', peer->len);
+        r = str_from(p + 1, rb ? rb - p - 1 : 0);
+    } else {
+        const char *colon = NULL;
+        for (const char *q = p; q < e; q++) if (*q == ':') colon = q;
+        r = str_from(p, colon ? colon - p : peer->len);
+    }
+    rl_s(peer);
+    return r;
+}
+
+// ---------------------------------------------------------------- rate limiting (token buckets)
+typedef struct { uint64_t h; double tokens; int64_t last; char key[48]; } web_rl_ent;
+typedef struct { double rate, burst; int lock; uint32_t cap, n; web_rl_ent *tab; } web_rl;
+static web_rl *web_rls[256];
+static int web_rls_n, web_rls_lock;
+static int64_t web_rl_new(double rate, double burst) {
+    web_rl *l = (web_rl *)calloc(1, sizeof *l);
+    if (!l) tern_oom();
+    l->rate = rate > 0 ? rate : 1e-9;
+    l->burst = burst >= 1 ? burst : 1;
+    l->cap = 4096;
+    l->tab = (web_rl_ent *)calloc(l->cap, sizeof *l->tab);
+    tern_alock(&web_rls_lock);
+    int64_t id = web_rls_n < 256 ? web_rls_n++ : -1;
+    if (id >= 0) web_rls[id] = l;
+    tern_aunlock(&web_rls_lock);
+    if (id < 0) tern_panic(0, "web.rate_limit: at most 256 limiters");
+    return id;
+}
+// 0: allowed (a token taken); else the seconds until one is available
+static double web_rl_take(int64_t id, const Str_t *key) {
+    web_rl *l = web_rls[id];
+    uint64_t h = str_hash(key) | 1;
+    uint32_t kn = key->len < 47 ? key->len : 47;
+    int64_t now = web_now_us();
+    tern_alock(&l->lock);
+    if (l->n * 4 >= l->cap * 3) {               // mostly full: forget the buckets that have refilled
+        web_rl_ent *old = l->tab;
+        uint32_t oc = l->cap;
+        l->tab = (web_rl_ent *)calloc(oc, sizeof *l->tab);
+        l->n = 0;
+        for (uint32_t i = 0; i < oc; i++) {
+            web_rl_ent *e = &old[i];
+            if (!e->h || e->tokens + (double)(now - e->last) / 1e6 * l->rate >= l->burst) continue;
+            uint32_t j = (uint32_t)(e->h % oc);
+            while (l->tab[j].h) j = (j + 1) % oc;
+            l->tab[j] = *e;
+            l->n++;
+        }
+        free(old);
+        if (l->n * 2 >= l->cap) {                // still busy: grow
+            web_rl_ent *o2 = l->tab;
+            l->cap *= 2;
+            l->tab = (web_rl_ent *)calloc(l->cap, sizeof *l->tab);
+            for (uint32_t i = 0; i < oc; i++) if (o2[i].h) {
+                uint32_t j = (uint32_t)(o2[i].h % l->cap);
+                while (l->tab[j].h) j = (j + 1) % l->cap;
+                l->tab[j] = o2[i];
+            }
+            free(o2);
+        }
+    }
+    uint32_t j = (uint32_t)(h % l->cap);
+    while (l->tab[j].h && !(l->tab[j].h == h && !strncmp(l->tab[j].key, key->data, kn) && l->tab[j].key[kn] == 0))
+        j = (j + 1) % l->cap;
+    web_rl_ent *e = &l->tab[j];
+    if (!e->h) {
+        e->h = h; e->tokens = l->burst; e->last = now;
+        memcpy(e->key, key->data, kn); e->key[kn] = 0;
+        l->n++;
+    }
+    e->tokens += (double)(now - e->last) / 1e6 * l->rate;
+    if (e->tokens > l->burst) e->tokens = l->burst;
+    e->last = now;
+    double wait = 0;
+    if (e->tokens >= 1) e->tokens -= 1;
+    else wait = (1 - e->tokens) / l->rate;
+    tern_aunlock(&l->lock);
+    return wait;
+}
+
 // ---------------------------------------------------------------- static files (web.static)
 typedef struct { int64_t status; Str_t *ct, *headers, *body; int64_t up; } web_sres;
 static const char *web_mime(const char *path) {
@@ -2048,7 +2311,9 @@ static web_sres web_sres_status(int64_t status, const char *msg) {
 // 304 / 404 / 416. Refuses "..", and dot files other than .well-known.
 static web_sres web_static(const Str_t *dir, const Str_t *rel, const Str_t *head) {
     char path[2048];
-    int n = snprintf(path, sizeof path, "%.*s", (int)dir->len, dir->data);
+    int n;
+    if (dir->len) n = snprintf(path, sizeof path, "%.*s", (int)dir->len, dir->data);
+    else n = snprintf(path, sizeof path, "%s", rel->len && rel->data[0] == '/' ? "" : ".");   // file_response: as given
     while (n > 1 && path[n - 1] == '/') path[--n] = 0;
     const char *p = rel->data, *e = p + rel->len;
     if (memchr(p, 0, rel->len)) return web_sres_status(404, "not found");

@@ -75,8 +75,11 @@ static int tern_itoa(char *out, int64_t v) {        // decimal, no snprintf
     return len;
 }
 static void str_append_int(Str_t **p, int64_t v) { char b[24]; str_append_raw(p, b, tern_itoa(b, v)); }
+// the shortest digits that read back as v (15 to 17 for normal numbers; subnormals have
+// fewer significant bits, so fewer digits may do: 2.5e-310, not 2.50000000000002e-310)
 static int tern_fmt_float(char *b, size_t cap, double v) {
-    for (int prec = 15; prec <= 17; prec++) { snprintf(b, cap, "%.*g", prec, v); if (strtod(b, 0) == v) break; }
+    int from = v != 0 && fabs(v) < 2.2250738585072014e-308 ? 1 : 15;
+    for (int prec = from; prec <= 17; prec++) { snprintf(b, cap, "%.*g", prec, v); if (strtod(b, 0) == v) break; }
     if (!strpbrk(b, ".eni")) strcat(b, ".0");
     return (int)strlen(b);
 }

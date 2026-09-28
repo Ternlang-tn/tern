@@ -23,7 +23,7 @@ fn main():
 ```
 
 `tern` compiles Tern to C, and clang `-O3` builds the C. The compiler is written in Tern
-(`selfhost/`); `./install.sh` builds it and puts `tern` on your PATH. There's no garbage
+(`compiler/`); `./install.sh` builds it and puts `tern` on your PATH. There's no garbage
 collector and there are no lifetimes. Data races and aliasing bugs are compile
 errors.
 
@@ -34,7 +34,7 @@ tern check examples/03_races.tn                  # just the safety checks (--jso
 tern guide strings                               # the language reference, or one topic of it
 tern emit  examples/02_parallel.tn               # show the generated C
 TERN_STATS=1 tern run ...                        # count allocations, frees, leaks, copies
-python3 tests/run.py                             # the test suite
+tern run tests/runner/main.tn -- all             # the test suites
 python3 bench/run.py                             # compute benchmarks vs Go and Rust
 python3 bench/web/run.py                         # web server benchmark vs Go and Rust
 python3 bench/app/run.py                         # JSON + database app benchmark vs Go and Rust
@@ -53,7 +53,7 @@ EBNF grammar; [llms.txt](llms.txt) / [llms-full.txt](llms-full.txt) package it f
 ## The language in one screen
 
 ```python
-import math                       # modules: std/ first, then files/dirs next to your program
+import math                       # modules: the standard library first, then files/dirs next to your program
 from models import User           # or import names directly
 
 struct Point:
@@ -173,7 +173,7 @@ extern "SDL.h" link "SDL2":
 | an `extern` struct | the C struct, converted field by field (so 32-bit `int`, `float`, and `unsigned char` fields work). By value, or with `mut` as a pointer (`T*` or `const T*`), with changes copied back |
 
 Everything else (Tern structs, maps, `[str]`) is a compile error. Without a header (`extern:`),
-ternc declares the functions itself, so their C types must be exactly the ones above.
+The compiler declares the functions itself, so their C types must be exactly the ones above.
 
 ## Tern as a library (C, Swift, Kotlin, Python, JavaScript)
 
@@ -182,7 +182,7 @@ export fn describe(csv: str) str:            # callable from C as `char* describ
     ...
 ```
 
-`ternc build --lib lib.tn -o libstats.a` writes the static library and `stats.h`
+`tern build --lib lib.tn -o libstats.a` writes the static library and `stats.h`
 (`--shared` makes a `.dylib` / `.so`). The runtime starts on the first call, on whatever
 thread makes it, and several host threads may call in at once. A runtime error inside an
 exported call returns `0` / `NULL` to the caller and sets `tern_last_error()` instead of
@@ -196,8 +196,8 @@ fail skip the error handling entirely. Returned strings are freed with `tern_fre
 
 ## Targets: Linux, WebAssembly, iOS, Android
 
-`--target t` (default: this machine). Each one runs the test suite (`tests/run.py --target=t`;
-`--mobile` also runs the Swift and JNI demos):
+`--target t` (default: this machine). Each one runs the test suite
+(`tern run tests/runner/main.tn -- run --target=t`; `--mobile` also runs the Swift and JNI demos):
 
 | target | what | where the tests run |
 |---|---|---|
@@ -210,8 +210,8 @@ fail skip the error handling entirely. Returned strings are freed with `tern_fre
 | `ios`, `ios-sim` | iPhone / iPad (arm64) | iOS Simulator |
 | `android`, `android-x86_64` | Android (NDK) | arm64 emulator |
 
-- **WebAssembly** (WASI). `ternc build --target wasm app.tn` makes a program for wasmtime,
-  Node, or any WASI host. `ternc build --lib --target wasm lib.tn -o lib.wasm` makes a
+- **WebAssembly** (WASI). `tern build --target wasm app.tn` makes a program for wasmtime,
+  Node, or any WASI host. `tern build --lib --target wasm lib.tn -o lib.wasm` makes a
   library plus `lib.mjs`, a loader for browsers and Node, and `lib.d.ts`:
 
   ```js
@@ -227,7 +227,7 @@ fail skip the error handling entirely. Returned strings are freed with `tern_fre
   threads are started through `Atomics`, without the event loop. In a browser, load it from a
   Worker, on a page served with cross-origin isolation (`examples/wasm/threads/serve.py`):
   counting primes goes from 326ms on 1 thread to 22ms on 14 in Chromium. The same host runs
-  any WASI-threads module (Rust's too; see the benchmarks). `ternc run --target wasm-threads`
+  any WASI-threads module (Rust's too; see the benchmarks). `tern run --target wasm-threads`
   runs programs under Node. SQLite and the web server aren't available on wasm.
   Needs `brew install llvm lld wasi-libc wasi-runtimes` (or a wasi-sdk).
 - **Linux** has been tested on Debian (glibc) and Alpine (musl) in Docker, including the epoll
@@ -281,8 +281,9 @@ s = Shape.Rect(w=2.0, h=3.0)
 ## Packages
 
 Every `.tn` file is a module, and a directory of `.tn` files is one package (its files
-share a namespace, like Go). `import models` finds `std/models.tn`, `std/models/`,
-`models.tn`, or `models/` next to your main file. Use names as `models.User` /
+share a namespace, like Go). `import models` looks in the standard library
+(`library/std/`) and the first-party packages (`library/`), then for `models.tn` or `models/`
+next to your main file, then in `deps/`. Use names as `models.User` /
 `models.new_user(...)`, or bring them in with `from models import User, new_user`.
 Names starting with `_` are private to their module. See `tests/run/packages/`.
 
@@ -304,7 +305,7 @@ Names starting with `_` are private to their module. See `tests/run/packages/`.
 | `math` | `sqrt floor ceil round log exp sin cos tan pow pi` |
 | `random` | `int(lo, hi)`, `float()` (fast, per-thread; not for cryptography) |
 
-Each module's file in `std/` documents it.
+Each module's file in `library/std/` documents it.
 
 ## Tasks, channels, and sockets
 
@@ -431,7 +432,7 @@ fn main():
   with pooled keep-alive connections, timeouts, and redirects (`http://` only, no TLS yet).
 - HTTP parsing, the route trie, WebSocket framing, and response writing are C
   (`runtime/web.h`); routing, middleware composition, and the extractors are Tern.
-  `std/web.tn` lists every function; `examples/web2/app.tn` is a todo API with a live
+  `library/web/web.tn` lists every function; `examples/web2/app.tn` is a todo API with a live
   event feed, a WebSocket chat, and the middleware stack.
 
 ## A message queue broker: `ternq` and `import queue`
@@ -442,8 +443,8 @@ delivery with ack / nack, visibility timeouts, redelivery, dead-letter queues, d
 messages, batch publish, a segmented append-only log with group commit (one `fdatasync`
 for many publishes, on `task.blocking`'s thread pool), crash recovery, retention,
 sharding across brokers, token auth, and replication (asynchronous, or synchronous with
-`--replicas N`) with automatic failover and fencing of a replaced primary. `std/queue.tn`
-is the client. `bench/queue/crash.py` kills brokers with `kill -9` mid-run and checks
+`--replicas N`) with automatic failover and fencing of a replaced primary. `library/queue/queue.tn`
+is the client. `bench/queue/crash.tn` kills brokers with `kill -9` mid-run and checks
 that no acked message is lost.
 
 ```text
@@ -574,16 +575,18 @@ few secondary cells within noise (JSON p99 1.03 vs 0.98 ms for axum; client peak
 
 | | Tern `ternq` | Rust | Go |
 |---|---:|---:|---:|
-| publish, 1 / 8 / 64 producers, fsync (msg/s) | **666k / 1.60M / 1.13M** | 377k / 1.10M / 984k | 396k / 998k / 925k |
-| publish, 1 / 8 / 64 producers, no fsync | **353k / 1.35M / 1.20M** | 274k / 1.14M / 1.11M | 307k / 1.08M / 962k |
-| batch publish, 100 per frame, 8 producers | **9.99M** | 8.84M | 7.21M |
-| publish → consume → ack, 8 + 8 | **1.67M** (24 MB) | 1.10M (40 MB) | 996k (158 MB) |
-| recovery of 1M messages after kill -9 | **38 ms** (162 MB) | 43 ms (163 MB) | 63 ms (234 MB) |
-| binary | **351 KB** | 768 KB | 3.8 MB |
+| publish, 1 / 8 / 64 producers, fsync (msg/s) | **545k / 1.26M** / 1.10M | 449k / 1.14M / 1.10M | 428k / 1.07M / 946k |
+| publish, 8 producers, no fsync | **1.54M** | 1.19M | 1.09M |
+| batch publish, 100 per frame, 8 producers | **10.4M** | 8.91M | 7.45M |
+| publish → consume → ack, 8 + 8 | **1.50M** (28 MB) | 1.05M (40 MB) | 1.02M (158 MB) |
+| peak memory publishing, 8 / 64 producers | **106 / 167 MB** | 126 / 189 MB | 236 / 371 MB |
+| recovery of 1M messages after kill -9 | **36 ms** (136 MB) | 44 ms (163 MB) | 64 ms (246 MB) |
+| binary | **369 KB** | 768 KB | 3.8 MB |
 
-Where it doesn't win: memory while publishing with no consumers (130 vs Rust's 126 MB), and
-two ties, 4 queues (1.54M vs 1.56M) and p99 at a fixed rate. The 64-producer no-fsync
-result varies more run to run for Tern than for Rust (896k-1.34M vs 1.08-1.15M).
+Tern uses the least memory in every scenario. Where it doesn't win on throughput: 64
+producers without fsync (1.05M vs Rust's 1.14M) and 4 queues (1.32M vs 1.40M), both
+measured while the machine was busy; Tern's results there vary more than tokio's. And 1
+producer without fsync, where Go leads by 4%.
 
 **Compute** (`bench/`, median of 7 interleaved runs; `bench/results.md`):
 
@@ -664,16 +667,20 @@ the heap region grows in place. N-body stays about 4% behind Rust on wasm, as it
 
 ## Self-hosting (the Tern compiler, written in Tern)
 
-The compiler is written in Tern itself (the `tern` command), with each stage
-checked against the Python bootstrap compiler (`python3 tests/selfhost.py`).
+The compiler is written in Tern (`compiler/`), and it is fully self-hosted: `bin/tern`
+builds the next `bin/tern`. A fresh checkout starts from `bootstrap/ternc.c`, the compiler
+emitted as one C file (see `bootstrap/README.md`).
 
-| stage | status |
+| stage | what |
 |---|---|
-| 1. lexer (`selfhost/lexer.tn`) | done: identical tokens for all 59 `.tn` files in the repo, 5× faster than the Python lexer |
-| 2. parser (`selfhost/parser.tn`, AST made of enums) | done: identical ASTs for all 59 files, 12× faster than the Python parser (0.9ms vs 11ms for its own 774 lines) |
-| 3. modules, checker (`selfhost/modules.tn`, `selfhost/checker.tn`) | done: identical resolved and typed programs and errors |
-| 4. C code generator (`selfhost/cgen*.tn`) | done: identical C; `ternc.tn` compiles itself to a fixed point |
-| 5. the `tern` command (`selfhost/ternc.tn`, `./install.sh`) | done: run/build/check/emit/guide, `--json`, hints, `--lib`/`--shared`; `tern check` is ~25× faster than `python3 ternc.py check` (0.02s vs 0.5s on the compiler's own source). Cross targets (`--target`) still hand off to the Python compiler |
+| 0. seed (`bootstrap/ternc.c`) | built with any C compiler by `./install.sh` when there's no usable `bin/tern` |
+| 1. `tern` built by stage 0 | compiles `compiler/main.tn` into the real compiler |
+| 2. `tern` built by stage 1 | emits exactly the same C as stage 1 (a fixed point) |
+
+`tern run tests/runner/main.tn -- bootstrap` checks all three. The compiler's parts:
+`syntax/` (lexer, parser), `resolve/` (modules), `checker/`, `codegen/` (C), `targets/`
+(native, wasm, Linux, iOS, Android), `diag/` (errors and hints), `lsp/`, and `format/`.
+`tern check` takes about 0.02s on the compiler's own source.
 
 ## Honest limits
 
@@ -704,21 +711,29 @@ checked against the Python bootstrap compiler (`python3 tests/selfhost.py`).
 ## Layout
 
 ```
-install.sh            builds the `tern` command (bin/tern) from selfhost/ and puts it on your PATH
-ternc.py              the Python bootstrap compiler's entry point
-selfhost/             the compiler written in Tern: the `tern` command (ternc.tn is its driver)
-docs/                 reference.md (the whole language, tested examples), grammar.md (EBNF)
-llms.txt              an index for LLMs; llms-full.txt (tools/gen_llms.py) is everything in one file
-compiler/             the compiler (Python bootstrap), one file per stage; see compiler/__init__.py
-                      (targets.py: wasm/iOS/Android toolchains; jsgen.py: the wasm JS loader)
-runtime/              the C runtime, one header per subsystem; tern_rt.h lists them
-std/                  the standard library modules (http is Tern code; the rest wrap the runtime)
-tests/                run.py: programs with expected output (zero leaks required) and
-                      programs the compiler must reject, with the exact errors;
-                      docs.py: the docs' examples; hints.py: hints for other-language habits;
-                      selfhost.py: self-hosted compiler stages vs the Python compiler
+install.sh            builds the `tern` command (bin/tern) and puts it on your PATH
+compiler/             the compiler, in Tern: the `tern` command. Each directory is one module:
+  main.tn             the driver: commands, flags, build cache, `tern test`, `tern get`
+  syntax/             lexer, parser, AST (ast.tn), AST printer (astdump.tn)
+  resolve/            module loader: imports, tern.mod / deps/
+  checker/            types, builtin tables (tables.tn: every builtin and std C function), checker
+  codegen/            C code generator (cgen*.tn)
+  targets/            native, wasm, linux, ios, android...: toolchains, running, the wasm JS loader
+  diag/               error reporting; hints.tn: hints for habits from other languages
+  lsp/, format/       language server; formatter
+runtime/              the C runtime, one header per subsystem (tern_rt.h lists them); js/: wasm hosts
+library/std/          the standard library, documented at the top of each file
+library/web/, queue/, pg/   first-party packages, imported by name like std (`import web`)
+bootstrap/ternc.c     stage 0: the compiler as C, for a checkout with no `tern` binary
+docs/                 reference.md (the whole language, tested examples), grammar.md (EBNF),
+                      tour/, guides/, std/ (one page per module), builtins.md, errors.md, cli.md
+llms.txt              an index for LLMs; llms-full.txt (tools/llms.tn) is everything in one file
+tests/                run/ (programs with expected output, zero leaks required), reject/
+                      (programs the compiler must reject, with the exact errors), embed/ (C,
+                      JavaScript, and Python host programs); runner/: the test suites, in Tern
+tools/                llms.tn (regenerates llms-full.txt), site/ (the docs website: `tern run tools/site/main.tn`)
 examples/             small programs; web/ (web apps), embed/ (Tern from C), wasm/ (Tern from
-                      JavaScript), mobile/ (Swift on iOS, JNI on Android)
+                      JavaScript), mobile/ (Swift on iOS, JNI on Android), queue/ (the ternq broker)
 bench/                compute benchmarks (tern/, go/, rust/); bench/web and bench/app for servers;
                       platforms.py (wasm, ffi/, closures/ vs Rust)
 ```

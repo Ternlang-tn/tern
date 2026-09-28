@@ -25,12 +25,12 @@ fn args() [str]
 ```
 
 The command-line arguments. `args()[0]` is the program itself (the path it was started
-with); the arguments you typed start at index 1. With `ternc run`, put the program's
+with); the arguments you typed start at index 1. With `tern run`, put the program's
 arguments after `--`:
 
 ```sh
 tern run wc.tn -- notes.txt todo.txt                 # args() == [<binary>, "notes.txt", "todo.txt"]
-./wc notes.txt todo.txt                              # after `ternc build wc.tn -o wc`
+./wc notes.txt todo.txt                              # after `tern build wc.tn -o wc`
 ```
 
 Every call returns a fresh array; call it once and keep the result. Arguments are raw
@@ -146,6 +146,76 @@ fn main():
 SHOUT
 -1
 ```
+
+## spawn
+
+```text
+fn spawn(cmd: str, args: [str]) Process
+fn spawn_with(cmd: str, args: [str], opts: ProcOpts) Process
+struct ProcOpts: dir: str, env: [str], out: str, err: str
+```
+
+Starts a program and returns while it keeps running: a server to test against, a
+long-running job to watch, a program to talk to over its stdin and stdout. `spawn` gives
+it pipes for stdin and stdout and lets it print to our stderr. `spawn_with` also says where
+it runs (`dir`, `""` for here), adds `"NAME=value"` entries to its environment (`env`), and
+where its stdout (`out`: `"pipe"`, `"inherit"`, `"null"`, or a file path) and stderr (`err`:
+`"inherit"`, `"out"` for into its stdout, `"null"`, or a file path) go.
+
+| Call | What it does |
+|---|---|
+| `p.ok() bool` | false if it couldn't be started; `os.error()` says why |
+| `p.write(text) bool` | writes to its stdin (false once it stopped reading) |
+| `p.close_input()` | closes its stdin, so a program reading to the end finishes |
+| `p.out_line() str` | the next line of its stdout, with its `"\n"` (`""` once it closed it) |
+| `p.out_all() str` | the rest of its stdout (waits for it to close it) |
+| `p.wait() int` | waits for it to end; its exit status (128 + n if signal n ended it) |
+| `p.wait_ms(ms) int` | the same, or -1 if it's still running after `ms` milliseconds |
+| `p.kill(sig) bool` | sends signal `sig` (15 TERM, 9 KILL, 2 INT) to it and to the programs it started |
+| `p.pid() int` | its process id |
+
+Each child gets its own process group, so `kill` also stops what it started (the program
+behind a `tern run`, the commands of a `sh -c`). In a task, reading and writing park only
+the task.
+
+```tern
+import os
+
+fn main():
+    p = os.spawn("cat", [])
+    p.write("hello\n")
+    print(p.out_line().trim())
+    p.close_input()
+    print(p.wait())
+    sh = os.spawn_with("sh", ["-c", "echo $GREETING; echo oops >&2; exit 3"],
+                       os.ProcOpts("", ["GREETING=hi"], "pipe", "out"))
+    print(sh.out_all().trim().replace("\n", " "), sh.wait())
+    slow = os.spawn("sleep", ["10"])
+    print(slow.wait_ms(20), slow.kill(15), slow.wait())
+    print(os.spawn("no-such-command", []).ok(), os.error())
+```
+
+```output
+hello
+0
+hi oops 3
+-1 true 143
+false os.spawn: can't run no-such-command: No such file or directory
+```
+
+## cwd, chdir, setenv, error
+
+```text
+fn cwd() str
+fn chdir(dir: str) bool
+fn setenv(name: str, value: str)
+fn error() str
+```
+
+`cwd` is the working directory; `chdir` changes it for the whole program (false if it
+can't, and `os.error()` says why). `setenv` sets a variable in the program's environment,
+which the programs it starts inherit (an empty value removes it). `error` says why the
+last `spawn` or `chdir` on this thread failed (`""` after a success).
 
 ## wait_signal
 

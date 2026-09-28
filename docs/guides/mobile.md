@@ -5,7 +5,7 @@ Tern compiles for iPhones and iPads (arm64 devices and the iOS Simulator) and fo
 programs and libraries for each platform, how Swift and Kotlin/Java call a Tern library, and
 how the runtime behaves inside an app: when it starts, which threads may call it, and what
 happens on a runtime error. The examples come from `examples/mobile/` in the repository,
-and `python3 tests/run.py --mobile` runs them.
+and `tern run tests/runner/main.tn -- run --mobile` runs them.
 
 ## The targets
 
@@ -21,9 +21,9 @@ Pick a platform with `--target`:
 What each one needs:
 
 - **iOS**: Xcode, with an iOS Simulator runtime installed if you use `ios-sim`
-  (Xcode > Settings > Components). `ternc` calls `xcrun`, so the command-line tools must
+  (Xcode > Settings > Components). `tern` calls `xcrun`, so the command-line tools must
   point at Xcode.
-- **Android**: the NDK. `ternc` uses `$ANDROID_NDK_HOME` (or `$ANDROID_NDK_ROOT`), and
+- **Android**: the NDK. `tern` uses `$ANDROID_NDK_HOME` (or `$ANDROID_NDK_ROOT`), and
   otherwise the newest version under `$ANDROID_HOME/ndk/` (default
   `~/Library/Android/sdk/ndk/`). Running programs also needs `adb` (the SDK's
   platform-tools) and a connected device or a running emulator.
@@ -68,7 +68,7 @@ What `run` does on each target:
   (again passing `TERN_*` variables), prints its output, and deletes it. If no device or
   emulator is connected, it says so; start one first, for example
   `emulator -avd Pixel_9a -no-window &` then `adb wait-for-device`.
-- **`ios`**: a device build can't run on the Mac. `ternc` refuses and suggests `ios-sim`,
+- **`ios`**: a device build can't run on the Mac. `tern` refuses and suggests `ios-sim`,
   or building a library and linking it into an Xcode app.
 
 Exit codes work as on the desktop: a runtime error prints
@@ -86,7 +86,7 @@ cross in and out; the rest of the program uses any types it likes. See
 mobile side of it.
 
 A library may also have a `fn main()`. `build --lib` leaves it out of the library (it isn't
-exported), so you can test the library's functions from the desktop with `ternc run`:
+exported), so you can test the library's functions from the desktop with `tern run`:
 
 ```tern
 struct Stats:
@@ -329,7 +329,7 @@ can fail; the others skip the error handling entirely.
 - **What crosses the boundary.** Numbers, `bool`, and `str` for exported functions; no
   structs, arrays, or maps. Pass structured data as text (JSON with `json.encode`, or CSV
   as above), or as several calls.
-- **Packaging is up to you.** `ternc` makes the `.a`, `.so`, and header; adding them to an
+- **Packaging is up to you.** `tern` makes the `.a`, `.so`, and header; adding them to an
   Xcode project or a Gradle build is done by hand, as described above.
 
 The complete language reference for targets is in

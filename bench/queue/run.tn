@@ -1,0 +1,489 @@
+# Message queue brokers: ternq (Tern) vs rustq (Rust + tokio) vs goq (Go).
+#
+# All three implement the same design, protocol, and log format (examples/queue/README.md).
+# The load generator (load/, Go) drives each broker over TCP on this machine. Brokers
+# run interleaved (Tern, Rust, Go, Tern, ...) so background load hits all three alike;
+# each scenario reports the best and median of RUNS runs, plus the broker's peak RSS.
+#
+#   bin/tern run bench/queue/run.tn                     # everything
+#   bin/tern run bench/queue/run.tn -- pub8 e2e         # some scenarios
+#   RUNS=3 bin/tern run bench/queue/run.tn
+#   bin/tern run bench/queue/run.tn -- --no-build       # reuse bench/queue/bin
+#   bin/tern run bench/queue/run.tn -- --build-only
+#   RUNS=1 bin/tern run bench/queue/run.tn -- --quick   # a smoke run: 1/100 of the messages,
+#                                                       # 1-second latency run
+import fmt
+import fs
+import net
+import os
+import time
+
+struct Ctx:
+    root: str
+    here: str
+    bin: str
+    runs: int
+    quick: bool
+
+struct Impl:
+    label: str
+    binary: str
+
+struct Scenario:
+    name: str
+    desc: str
+    flags: [str]           # the broker's
+    args: [str]            # qload's
+    metric: str            # rate | lat | recovery
+
+struct Load:               # a qload run: its key=value output, or why it failed
+    ok: bool
+    err: str
+    kv: {str: str}
+
+struct Broker:
+    ok: bool
+    err: str
+    p: os.Process
+    port: int
+    data: str
+    ready_ms: float
+    rss_mb: float
+
+struct Result:
+    ok: bool
+    err: str
+    value: float
+    p50: float
+    rss: float
+
+fn impls() [Impl]:
+    return [Impl("Tern", "ternq"), Impl("Rust tokio", "rustq"), Impl("Go", "goq")]
+
+fn scenarios() [Scenario]:
+    fsync = ["--sync", "batch"]
+    nosync = ["--sync", "none"]
+    return [
+        Scenario("pub1", "publish, 1 producer, fsync per batch", fsync,
+                 ["-mode", "pub", "-producers", "1", "-n", "200000"], "rate"),
+        Scenario("pub8", "publish, 8 producers, fsync per batch", fsync,
+                 ["-mode", "pub", "-producers", "8", "-n", "800000"], "rate"),
+        Scenario("pub64", "publish, 64 producers, fsync per batch", fsync,
+                 ["-mode", "pub", "-producers", "64", "-n", "1280000", "-window", "64"], "rate"),
+        Scenario("pub1-nosync", "publish, 1 producer, no fsync", nosync,
+                 ["-mode", "pub", "-producers", "1", "-n", "200000"], "rate"),
+        Scenario("pub8-nosync", "publish, 8 producers, no fsync", nosync,
+                 ["-mode", "pub", "-producers", "8", "-n", "800000"], "rate"),
+        Scenario("pub64-nosync", "publish, 64 producers, no fsync", nosync,
+                 ["-mode", "pub", "-producers", "64", "-n", "1280000", "-window", "64"], "rate"),
+        Scenario("pub8-4q", "publish, 8 producers over 4 queues, fsync per batch", fsync,
+                 ["-mode", "pub", "-producers", "8", "-n", "1600000", "-queues", "4"], "rate"),
+        Scenario("batch8", "batch publish (100 per frame), 8 producers, fsync per batch", fsync,
+                 ["-mode", "pub", "-producers", "8", "-n", "4000000", "-batch", "100", "-window", "16"], "rate"),
+        Scenario("e2e", "publish -> consume -> ack, 8 producers + 8 consumers, fsync per batch", fsync,
+                 ["-mode", "e2e", "-producers", "8", "-consumers", "8", "-n", "800000", "-prefetch", "256"], "rate"),
+        Scenario("lat", "latency at 20k msg/s, publish -> delivery, fsync per batch", fsync,
+                 ["-mode", "lat", "-rate", "20000", "-seconds", "5"], "lat"),
+        Scenario("recovery", "restart after a crash (kill -9) with 1M unconsumed 100-byte messages", fsync,
+                 [], "recovery"),
+    ]
+
+# --quick: 1/100 of the messages, and one second of the latency run
+fn quick_args(args: [str]) [str]:
+    out: [str] = []
+    for i, a in args:
+        if i > 0 and args[i - 1] == "-n":
+            out.push(str(a.to_int(0) / 100))
+        elif i > 0 and args[i - 1] == "-seconds":
+            out.push("1")
+        else:
+            out.push(copy(a))
+    return out
+
+fn find_root() str:
+    r = os.env("TERN_ROOT", "")
+    if r != "":
+        return r
+    d = os.env("PWD", ".")
+    while d != "" and d != "/":
+        if fs.exists(d + "/runtime/tern_rt.h") and fs.exists(d + "/bench/queue"):
+            return d
+        k = len(d) - 1
+        while k > 0 and d.byte(k) != 47:
+            k -= 1
+        d = d[..k] if k > 0 else "/"
+    return "."
+
+# runs a command (in dir, "" for here); "" if it worked, else what went wrong
+fn sh(cmd: str, args: [str], dir: str) str:
+    p = os.spawn_with(cmd, args, os.ProcOpts(dir, [], "pipe", "out"))
+    if not p.ok():
+        return "failed: " + cmd + ": " + os.error()
+    out = p.out_all()
+    if p.wait() != 0:
+        return "failed: " + cmd + " " + " ".join(args) + "\n" + out
+    return ""
+
+fn must(err: str):
+    if err != "":
+        os.eprint(err)
+        os.exit(1)
+
+fn build(c: Ctx):
+    fs.mkdir(c.bin)
+    tern = c.root + "/bin/tern"
+    must(sh(tern, ["build", c.root + "/examples/queue/ternq.tn", "-o", c.bin + "/ternq"], ""))
+    must(sh("go", ["build", "-o", c.bin + "/goq", "."], c.here + "/go"))
+    must(sh("go", ["build", "-o", c.bin + "/qload", "."], c.here + "/load"))
+    must(sh(tern, ["build", c.root + "/examples/queue/qcheck.tn", "-o", c.bin + "/qcheck"], ""))
+    must(sh("cargo", ["build", "--release", "--offline", "-q"], c.here + "/rust"))
+    for name in ["rqcheck", "rustq"]:
+        dst = c.bin + "/" + name
+        fs.remove(dst)          # (overwriting a signed binary in place gets it killed on macOS)
+        if not fs.copy(c.here + "/rust/target/release/" + name, dst):
+            must("can't copy " + name + ": " + fs.error())
+
+fn qload(c: Ctx, port: int, args: [str]) Load:
+    full = ["-addr", f"127.0.0.1:{port}"]
+    for a in args:
+        full.push(copy(a))
+    r = os.run(c.bin + "/qload", full)
+    kv: {str: str} = {}
+    if r.status != 0:
+        return Load(false, "failed: " + c.bin + "/qload " + " ".join(full) + "\n" + r.out + r.err, kv)
+    for w in r.out.replace("\n", " ").replace("\t", " ").split(" "):
+        eq = w.find("=")
+        if eq > 0:
+            kv[w[..eq]] = w[eq + 1..]
+    return Load(true, "", kv)
+
+fn free_port() int:
+    l = net.listen_on("127.0.0.1", 0)
+    port = l.port()
+    l.stop()
+    return port
+
+# starts a broker (in a fresh data directory when data is "") and waits until it answers
+fn start_broker(c: Ctx, binary: str, flags: [str], data: str) Broker:
+    port = free_port()          # a fresh port every time: no chance of reaching an older broker
+    dir = data if data != "" else fs.temp_dir("qbench-")
+    args = ["-l", c.bin + "/" + binary, "--port", str(port), "--data", dir]
+    for f in flags:
+        args.push(copy(f))
+    p = os.spawn_with("/usr/bin/time", args, os.ProcOpts("", [], "pipe", "out"))
+    b = Broker(true, "", p, port, dir, 0.0, 0.0)
+    r = qload(c, port, ["-mode", "ping"])
+    if not r.ok:
+        b.kill_all()            # never leave a broker behind (a stuck one burns a core)
+        b.ok = false
+        b.err = r.err
+        return b
+    b.ready_ms = r.kv.get("ms", "0").to_float(0.0)
+    return b
+
+fn kill_all(b: Broker):
+    b.p.kill(9)
+    b.p.out_all()
+    b.p.wait()
+    fs.remove_all(b.data)
+
+fn cleanup(b: Broker):
+    fs.remove_all(b.data)
+
+# the broker itself (the child of /usr/bin/time), or 0
+fn broker_pid(b: Broker) int:
+    out = os.run("pgrep", ["-P", str(b.p.pid())]).out.trim()
+    if out == "":
+        return 0
+    return out.split("\n")[0].trim().to_int(0)
+
+# stops the broker (with a stop command, or kill -9 when kill) and reads its peak RSS;
+# "" if that worked, else what went wrong (and then it's killed)
+fn stop_broker(c: Ctx, b: mut Broker, kill: bool) str:
+    if kill:
+        pid = broker_pid(b)
+        if pid > 0:
+            os.run("kill", ["-9", str(pid)])
+    else:
+        r = qload(c, b.port, ["-mode", "stop"])
+        if not r.ok:
+            b.p.kill(9)
+            b.p.out_all()
+            b.p.wait()
+            return r.err
+    if b.p.wait_ms(60000) == -1:
+        b.p.kill(9)
+        b.p.out_all()
+        b.p.wait()
+        return f"the broker on port {b.port} didn't stop within 60 s"
+    b.rss_mb = float(max_rss(b.p.out_all())) / 1024.0 / 1024.0
+    return ""
+
+# the number before "maximum resident set size" in /usr/bin/time -l's report (0 if none)
+fn max_rss(report: str) int:
+    k = report.find("maximum resident set size")
+    if k < 0:
+        return 0
+    end = k
+    while end > 0 and (report[end - 1] == " " or report[end - 1] == "\t"):
+        end -= 1
+    start = end
+    while start > 0 and report.byte(start - 1) >= 48 and report.byte(start - 1) <= 57:
+        start -= 1
+    return report[start..end].to_int(0)
+
+fn failed(err: str) Result:
+    return Result(false, err, 0.0, 0.0, 0.0)
+
+fn run_scenario(c: Ctx, s: Scenario, binary: str) Result:
+    for attempt in 0..3:
+        r = run_scenario_once(c, s, binary)
+        if r.ok:
+            return r
+        print(f"<!-- {binary} {s.name}: attempt {attempt + 1} failed: {r.err.trim()} -->")
+        time.sleep(1000)
+    os.eprint(f"{binary} {s.name}: failed 3 times")
+    os.exit(1)
+    return failed("")
+
+fn run_scenario_once(c: Ctx, s: Scenario, binary: str) Result:
+    if s.metric == "recovery":
+        b = start_broker(c, binary, s.flags, "")
+        if not b.ok:
+            return failed(b.err)
+        n = "10000" if c.quick else "1000000"
+        f = qload(c, b.port, ["-mode", "fill", "-n", n, "-batch", "1000", "-window", "8"])
+        if not f.ok:
+            b.kill_all()
+            return failed(f.err)
+        err = stop_broker(c, &b, true)
+        if err != "":
+            b.cleanup()
+            return failed(err)
+        b2 = start_broker(c, binary, s.flags, b.data)
+        if not b2.ok:
+            return failed(b2.err)
+        ms = b2.ready_ms
+        err = stop_broker(c, &b2, false)
+        b2.cleanup()
+        if err != "":
+            return failed(err)
+        return Result(true, "", ms, 0.0, b2.rss_mb)
+    b = start_broker(c, binary, s.flags, "")
+    if not b.ok:
+        return failed(b.err)
+    args = quick_args(s.args) if c.quick else s.args
+    r = qload(c, b.port, args)
+    if not r.ok:
+        b.kill_all()
+        return failed(r.err)
+    err = stop_broker(c, &b, false)
+    b.cleanup()
+    if err != "":
+        return failed(err)
+    if s.metric == "rate":
+        return Result(true, "", r.kv.get("rate", "0").to_float(0.0), 0.0, b.rss_mb)
+    return Result(true, "", r.kv.get("p99_us", "0").to_float(0.0), r.kv.get("p50_us", "0").to_float(0.0), b.rss_mb)
+
+fn client_cmd(c: Ctx, i: int, port: int, n: str) [str]:
+    if i == 0:
+        return [c.bin + "/qcheck", "127.0.0.1", str(port), n]
+    if i == 1:
+        return [c.bin + "/rqcheck", "127.0.0.1", str(port), n]
+    return [c.bin + "/qload", "-addr", f"127.0.0.1:{port}", "-mode", "check", "-n", n]
+
+# digits starting at i in s: the number and the index after it ("" when there are none)
+fn digits_at(s: str, i: int) (str, int):
+    j = i
+    while j < len(s) and s.byte(j) >= 48 and s.byte(j) <= 57:
+        j += 1
+    return s[i..j], j
+
+# "ok: <publish ms> / <consume ms> ms" from a check line
+#   published <a>/<n> in <ms> ms; consumed and acked all in <ms> ms ... missing <k>
+# if it's there with nothing missing, else "FAILED"
+fn check_cell(out: str) str:
+    for line in out.split("\n"):
+        k = line.find("published ")
+        while k >= 0:
+            rest = line[k + 10..]
+            a, i = digits_at(rest, 0)
+            ok = a != "" and rest[i..].starts_with("/")
+            n, i2 = digits_at(rest, i + 1)
+            ok = ok and n != "" and rest[i2..].starts_with(" in ")
+            pub, i3 = digits_at(rest, i2 + 4)
+            mid = " ms; consumed and acked all in "
+            ok = ok and pub != "" and rest[i3..].starts_with(mid)
+            cons, i4 = digits_at(rest, i3 + len(mid))
+            ok = ok and cons != "" and rest[i4..].starts_with(" ms")
+            if ok:
+                tail = rest[i4 + 3..]
+                m = last_index(tail, "missing ")
+                while m >= 0:
+                    miss, _ = digits_at(tail, m + 8)
+                    if miss != "":
+                        return f"ok: {pub} / {cons} ms" if miss == "0" else "FAILED"
+                    m = last_index(tail[..m], "missing ")
+            nk = line[k + 1..].find("published ")
+            k = k + 1 + nk if nk >= 0 else -1
+    return "FAILED"
+
+fn last_index(s: str, sub: str) int:
+    k = s.find(sub)
+    last = -1
+    while k >= 0:
+        last = k
+        nk = s[k + 1..].find(sub)
+        k = k + 1 + nk if nk >= 0 else -1
+    return last
+
+# every client against every broker: 100k messages published, consumed, acked, checked
+fn client_matrix(c: Ctx):
+    names = ["Tern (std/queue)", "Rust (tokio)", "Go"]
+    n = "1000" if c.quick else "100000"
+    print("## clients: each implementation's client against each broker (sanity check)\n")
+    print("100k messages from 4 publishing tasks, consumed by 4 consumers in one group, every one acked; " +
+          "the client checks each message arrived. Time to publish all / to consume and ack all.\n")
+    head = "| client \\ broker | "
+    rule = "|---|"
+    for i, im in impls():
+        head += im.label + (" |" if i == len(impls()) - 1 else " | ")
+        rule += "---:|"
+    print(head)
+    print(rule)
+    for ci, cname in names:
+        cells: [str] = []
+        for im in impls():
+            b = start_broker(c, im.binary, ["--sync", "batch"], "")
+            if not b.ok:
+                os.eprint(b.err)
+                os.exit(1)
+            cmd = client_cmd(c, ci, b.port, n)
+            p = os.spawn_with(cmd[0], cmd[1..], os.ProcOpts("", [], "pipe", "null"))
+            status = p.wait_ms(120000)
+            if status == -1:
+                p.kill(9)
+                p.wait()
+            out = p.out_all()
+            stop_broker(c, &b, false)
+            b.cleanup()
+            cells.push("FAILED" if status != 0 else check_cell(out))
+        print(f"| {cname} | " + " | ".join(cells) + " |")
+    print("")
+
+fn fmt_rate(x: float) str:
+    return fmt.fixed(x / 1000.0, 0) + "k/s"
+
+fn median(xs: [float]) float:
+    s = xs.sort_by(fn(x) x)
+    n = len(s)
+    if n == 0:
+        return 0.0
+    if n % 2 == 1:
+        return s[n / 2]
+    return (s[n / 2 - 1] + s[n / 2]) / 2.0
+
+fn best_max(xs: [float]) float:
+    m = xs[0]
+    for x in xs:
+        m = max(m, x)
+    return m
+
+fn best_min(xs: [float]) float:
+    m = xs[0]
+    for x in xs:
+        m = min(m, x)
+    return m
+
+# the 1, 5 and 15-minute load averages
+fn loadavg() [float]:
+    text = fs.read("/proc/loadavg")
+    if text == "":
+        text = os.run("sysctl", ["-n", "vm.loadavg"]).out.replace("{", "").replace("}", "")
+    out: [float] = []
+    for w in text.trim().split(" "):
+        if w != "" and len(out) < 3:
+            out.push(w.to_float(0.0))
+    while len(out) < 3:
+        out.push(0.0)
+    return out
+
+fn cores() int:
+    return os.run("getconf", ["_NPROCESSORS_ONLN"]).out.trim().to_int(0)
+
+fn field(rs: [Result], which: str) [float]:
+    out: [float] = []
+    for r in rs:
+        out.push(r.p50 if which == "p50" else r.rss if which == "rss" else r.value)
+    return out
+
+fn report(s: Scenario, res: [[Result]]):
+    print(f"## {s.name}: {s.desc}\n")
+    if s.metric == "rate":
+        print("| | best | median | peak RSS (median) |")
+        print("|---|---:|---:|---:|")
+        for i, im in impls():
+            v = field(res[i], "value")
+            print(f"| {im.label} | {fmt_rate(best_max(v))} | {fmt_rate(median(v))} | " +
+                  f"{fmt.fixed(median(field(res[i], "rss")), 1)} MB |")
+    elif s.metric == "lat":
+        print("| | p50 best | p50 median | p99 best | p99 median | peak RSS (median) |")
+        print("|---|---:|---:|---:|---:|---:|")
+        for i, im in impls():
+            p50 = field(res[i], "p50")
+            p99 = field(res[i], "value")
+            print(f"| {im.label} | {fmt.fixed(best_min(p50), 0)} us | {fmt.fixed(median(p50), 0)} us | " +
+                  f"{fmt.fixed(best_min(p99), 0)} us | {fmt.fixed(median(p99), 0)} us | " +
+                  f"{fmt.fixed(median(field(res[i], "rss")), 1)} MB |")
+    else:
+        print("| | best | median | peak RSS after recovery (median) |")
+        print("|---|---:|---:|---:|")
+        for i, im in impls():
+            v = field(res[i], "value")
+            print(f"| {im.label} | {fmt.fixed(best_min(v), 0)} ms | {fmt.fixed(median(v), 0)} ms | " +
+                  f"{fmt.fixed(median(field(res[i], "rss")), 1)} MB |")
+    print(f"\n(load average now {fmt.fixed(loadavg()[0], 1)})\n")
+
+fn main():
+    argv = os.args()[1..]
+    root = find_root()
+    here = root + "/bench/queue"
+    c = Ctx(root, here, here + "/bin", os.env("RUNS", "5").to_int(5), "--quick" in argv)
+    all = scenarios()
+    known: {str: int} = {}
+    for i, s in all:
+        known[s.name] = i
+    picked: [int] = []
+    positional = false
+    for a in argv:
+        if a in known:
+            picked.push(known[a])
+        if not a.starts_with("--"):
+            positional = true
+    if len(picked) == 0 and not ("clients" in argv):
+        for i in 0..len(all):
+            picked.push(i)
+    if not ("--no-build" in argv):
+        build(c)
+    if "--build-only" in argv:
+        return
+    load0 = loadavg()
+    print(f"# message queue brokers: best / median of {c.runs} runs, interleaved\n")
+    print(f"load average at start: {fmt.fixed(load0[0], 1)} {fmt.fixed(load0[1], 1)} {fmt.fixed(load0[2], 1)}; " +
+          f"{cores()} cores; one machine (broker and load generator share it)\n")
+    sizes: [str] = []
+    for im in impls():
+        kb = float(fs.stat(c.bin + "/" + im.binary).size) / 1024.0
+        sizes.push(im.label + " " + fmt.fixed(kb, 0) + " KB")
+    print("binary size: " + ", ".join(sizes) + "\n")
+    if "clients" in argv or not positional:
+        client_matrix(c)
+    for k in picked:
+        s = all[k]
+        res: [[Result]] = []
+        for im in impls():
+            res.push([])
+        for _ in 0..c.runs:
+            for i, im in impls():
+                res[i].push(run_scenario(c, s, im.binary))
+        report(s, res)

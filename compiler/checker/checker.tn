@@ -1,7 +1,7 @@
-# The checker (self-hosted compiler, stage 3b): a port of compiler/checker.py.
+# The type checker.
 #
-# It infers a type for every expression, fills the AST's type slots, rewrites nodes the
-# way the Python checker does (x.f(a) -> f(x, a), `x = v` for a new x -> a Decl, ...),
+# It infers a type for every expression, fills the AST's type slots, rewrites nodes
+# (x.f(a) -> f(x, a), `x = v` for a new x -> a Decl, (a, b) -> a tuple struct literal, ...),
 # and enforces the safety rules:
 #   1. parameters are read-only unless declared `mut` (internally "inout")
 #   2. exclusivity: an `&x` argument never overlaps another argument of the same call
@@ -9,11 +9,10 @@
 #   4. race freedom: tasks in one `parallel:` block never touch a variable another task
 #      writes; `parallel for` iterations may only write the element at their own index
 #
-# The Python checker mutates its tree in place and compares variables by identity; here
-# every function returns the rebuilt node, and variables live in an arena (c.vars) so an
-# int id stands for identity (and for Python's Var.counter ordering).
+# Every function returns the rebuilt node, and variables live in an arena (c.vars), so an
+# int id stands for a variable's identity (and for the order variables were declared in).
 import fs
-from syntax import Arm, Capture, Expr, expr_line, expr_ty, Field, FPart, Func, is_place, Kw, LParam, Param, Pattern, Program, Stmt, Task, TypeDecl, Variant
+from syntax import Arm, Capture, Expr, expr_line, expr_ty, Field, FPart, Func, is_blank, is_place, Kw, LParam, Param, Pattern, Program, Stmt, Task, TypeDecl, Variant
 
 struct Var:
     name: str
@@ -155,6 +154,19 @@ fn note_type(c: mut Checker, t: str, line: int) bool:
         return false
     if t in c.tix:
         return true
+    if is_tuple(t):                 # (int, str): an anonymous struct with fields _0, _1, ...
+        tfields: [Field] = []
+        parts = tuple_elems(t)
+        for i in 0..len(parts):
+            if not note_type(&c, parts[i], line):
+                return false
+            if parts[i] == "void":
+                err(&c, line, "a tuple can't hold `void`")
+                return false
+            tfields.push(Field(f"_{i}", parts[i]))
+        c.tix[t] = len(c.types)
+        c.types.push(TypeDecl("struct", line, t, tfields, [], "", [], "", []))
+        return true
     err(&c, line, f"unknown type `{t}`")
     return false
 
@@ -173,8 +185,10 @@ fn check(c: mut Checker) [Err]:
         err(&c, 1, "no `fn main()` found (building a library? use `ternc build --lib`)")
     fns = c.fns
     for f in fns:
-        if is_builtin(f.name):
-            err(&c, f.line, f"`{f.name}` is a builtin and can't be redefined")
+        base = f.name[last_dot(f.name) + 1..]
+        if is_builtin(f.name) or (f.name.find(".") >= 0 and is_builtin(base) and not in_library(c, f.file)):
+            c.file = f.file
+            err(&c, f.line, f"`{base}` is a builtin and can't be redefined")
         for p in f.params:
             note_type(&c, p.ty, p.line)
         if f.ret != "void":
@@ -442,6 +456,8 @@ fn block(c: mut Checker, ss: [Stmt], new_scope: bool) [Stmt]:
 # call's `&x` further along the same expression would read the new value; that's refused.
 fn order_stmt(c: mut Checker, s: Stmt):
     match s:
+        Unpack(l, ts, e, nw):
+            order_expr(&c, e)
         Decl(l, n, a, e, t):
             order_expr(&c, e)
         Assign(l, target, e):
@@ -506,7 +522,7 @@ fn order_expr(c: mut Checker, e: Expr):
     for x in order_children(e):
         order_expr(&c, x)
 
-# An expression's subexpressions, in evaluation order (compiler/checker.py: order_children).
+# An expression's subexpressions, in evaluation order.
 fn order_children(e: Expr) [Expr]:
     out: [Expr] = []
     match e:
@@ -664,6 +680,8 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
                 err(&c, l, "this expression has no value")
             declare(&c, name, ty, true, "var", l)
             return Stmt.Decl(l, name, annot, x, ty)
+        Unpack(l, targets, e, nw):
+            return unpack(&c, l, targets, e)
         Assign(l, target, e):
             match target:
                 Name(nl, nt, n, nq):
@@ -1153,8 +1171,9 @@ fn place_type(c: mut Checker, e: Expr) Placed:
             return Placed(Expr.Name(l, t, n, ""), var_ty(c, v))      # a variable, not a function value
         Field(l, t, obj, n):
             p = place_type(&c, obj)
-            ft = field_type(&c, p.ty, n, l)
-            return Placed(Expr.Field(l, t, p.e, n), ft)
+            fname = tuple_field(p.ty, n)
+            ft = field_type(&c, p.ty, fname, l)
+            return Placed(Expr.Field(l, t, p.e, fname), ft)
         Index(l, t, obj, idx):
             p = place_type(&c, obj)
             if p.ty == "str":
@@ -1209,8 +1228,117 @@ fn check_key(c: mut Checker, t: str, idx: Expr, line: int) Expr:
         err(&c, line, "array index must be an int")
     return x
 
+# `t.0` names a tuple's field `_0` (C field names can't start with a digit)
+fn tuple_field(t: str, name: str) str:
+    if not is_tuple(t) or name == "":
+        return name
+    for i in 0..len(name):
+        if name.byte(i) < 48 or name.byte(i) > 57:
+            return name
+    return "_" + name
+
+# (a, b): its type comes from the items (or the expected tuple type); checked as a struct
+# literal of that tuple type, fields _0, _1, ...
+fn check_tuple(c: mut Checker, line: int, items: [Expr], expected: str) Expr:
+    want: [str] = []
+    if expected != "" and is_tuple(expected):
+        want = tuple_elems(expected)
+    if len(items) < 2:
+        err(&c, line, "a tuple has two or more values: `(a, b)`")
+    ni: [Expr] = []
+    ts: [str] = []
+    unknown = false
+    for i in 0..len(items):
+        w = ""
+        if len(want) == len(items):
+            w = want[i]
+        x = expr(&c, items[i], w)
+        xt = expr_ty(x)
+        if xt == "void":
+            err(&c, expr_line(items[i]), "this expression has no value")
+        if xt == "?" or xt == "void":
+            unknown = true
+        ts.push(xt)
+        ni.push(x)
+    if unknown or len(items) < 2:
+        return Expr.Tuple(line, "?", ni)
+    t = "(" + ",".join(ts) + ")"
+    note_type(&c, t, line)
+    kw: [Kw] = []
+    for i in 0..len(ni):
+        kw.push(Kw(f"_{i}", ni[i]))
+    return Expr.New(line, t, t, [], kw)
+
+# `a, b = value`: value is a tuple of as many values; each target is a new variable, an
+# existing variable, field, or element, or `_` (skipped)
+fn unpack(c: mut Checker, line: int, targets: [Expr], e: Expr) Stmt:
+    n = len(targets)
+    want = ""
+    tys: [str] = []
+    for x in targets:
+        known = ""
+        if not is_blank(x):
+            known = peek_type(&c, x)
+        tys.push(known)
+    if not ("" in tys):
+        want = "(" + ",".join(tys) + ")"
+    x = expr(&c, e, want)
+    t = expr_ty(x)
+    shown: [str] = []
+    for tg in targets:
+        shown.push(show(tg))
+    if t != "?" and not is_tuple(t):
+        err(&c, line, f"`{", ".join(shown)} = ...` needs a tuple of {n} values, not {t}")
+        t = "?"
+    elems: [str] = []
+    if t != "?":
+        elems = tuple_elems(t)
+        if len(elems) != n:
+            err(&c, line, f"the value is a tuple of {len(elems)} values, but there are {n} names on the left")
+    while len(elems) < n:
+        elems.push("?")
+    nt: [Expr] = []
+    nw: [bool] = []
+    for i in 0..n:
+        tg = targets[i]
+        et = elems[i]
+        if is_blank(tg):
+            nt.push(copy(tg))
+            nw.push(false)
+            continue
+        match tg:
+            Name(nl, ntt, nm, nq):
+                if find_var(&c, nm) < 0:
+                    if nq.starts_with("="):
+                        err(&c, line, f"can't assign to `{nm}`: it is a constant")
+                    if et == "void":
+                        err(&c, line, "this expression has no value")
+                    note_type(&c, et, line)
+                    declare(&c, nm, et, true, "var", line)
+                    nt.push(Expr.Name(nl, et, nm, ""))
+                    nw.push(true)
+                    continue
+            _:
+                pass
+        pt = place_type(&c, tg)
+        if not compat(et, pt.ty):
+            err(&c, line, f"can't assign {et} to `{show(tg)}` of type {pt.ty}")
+        write_place(&c, tg, line, true)
+        nt.push(pt.e)
+        nw.push(false)
+    return Stmt.Unpack(line, nt, x, nw)
+
 fn field_type(c: mut Checker, t: str, name: str, line: int) str:
     if t == "?":
+        return "?"
+    if is_tuple(t) and t in c.tix:
+        for f in c.types[c.tix[t]].fields:
+            if f.name == name:
+                return f.ty
+        shown = name
+        if name.starts_with("_") and tuple_field(t, name[1..]) == name:
+            shown = name[1..]
+        err(&c, line, f"{t} has no value `.{shown}` (a tuple's values are .0 to .{len(tuple_elems(t)) - 1})")
         return "?"
     if t in c.tix:
         node = c.types[c.tix[t]]
@@ -1264,7 +1392,10 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             return Expr.Name(l, var_ty(c, v), n, "")    # a variable, not the function
         Field(l, t0, obj, n):
             o = expr(&c, obj, "")
-            return Expr.Field(l, field_type(&c, expr_ty(o), n, l), o, n)
+            fname = tuple_field(expr_ty(o), n)
+            return Expr.Field(l, field_type(&c, expr_ty(o), fname, l), o, fname)
+        Tuple(l, t0, items):
+            return check_tuple(&c, l, items, expected)
         Index(l, t0, obj, idx):
             o = obj
             t = "?"
@@ -1403,7 +1534,7 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             while dot >= 0:
                 last = last[dot + 1..]
                 dot = last.find(".")
-            alias = method_alias(rv.ty, last)                          # (web) see types.py
+            alias = method_alias(rv.ty, last)                          # (web) see tables.tn
             if alias == "json.decode" and len(args) == 1:              # req.json(&v): json.decode(req.body, &v)
                 jargs: [Expr] = [Expr.Field(l, "", o, "body")]
                 for a in args:
@@ -1411,6 +1542,16 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
                 return call(&c, Expr.Call(l, t0, alias, jargs, kw, alias, ["?"]), expected)
             if alias != "" and alias != "json.decode":
                 nm = alias
+            rt = rv.ty
+            if alias == "" and rt != "" and rt != "?":
+                if is_handle(rt) and is_task_fn("task." + last):
+                    nm = "task." + last                                # ch.send(v), h.join(), s.update(f)
+                elif builtin_recv(rt) and is_builtin(last):
+                    nm = last                                          # a builtin type's methods are the builtins
+                elif rt in c.tix and rt.find(".") >= 0 and not last.starts_with("_"):
+                    cand = rt[..last_dot(rt)] + "." + last             # l.stop() on a net.Listener: net.stop
+                    if cand in c.fix or is_builtin(cand):
+                        nm = cand
             if nm in c.fix and len(c.fns[c.fix[nm]].params) > 0 and nm.find(".") >= 0:
                 # a module's own `next` / `close` mustn't shadow ch.next() / conn.close():
                 # the receiver type's method wins when the first parameter doesn't fit
@@ -2005,7 +2146,7 @@ fn json_ok(c: Checker, t: str, seen: [str]) bool:
         return json_ok(c, map_kv(t).v, seen)
     if t in c.tix:
         node = c.types[c.tix[t]]
-        if node.kind == "enum":
+        if node.kind == "enum" or is_tuple(t):
             return false
         if t in seen:
             return true
@@ -2303,7 +2444,7 @@ fn peek_type(c: mut Checker, e: Expr) str:
             if node.kind == "enum":
                 return ""
             for f in node.fields:
-                if f.name == n:
+                if f.name == tuple_field(t, n):
                     return f.ty
             return ""
         _:
@@ -2316,6 +2457,13 @@ fn recv_type(c: mut Checker, e: Expr) Placed:
         return Placed(e, peek_type(&c, e))
     x = expr(&c, e, "")
     return Placed(x, expr_ty(x))
+
+# str, numbers, arrays, maps: types whose methods are the builtins (`s.split(",")`, `xs.map(f)`)
+fn builtin_recv(t: str) bool:
+    return t == "str" or t == "int" or t == "float" or t == "bool" or t == "ptr" or is_arr(t) or is_map(t)
+
+fn in_library(c: Checker, file: str) bool:       # a first-party module (library/std, web, ...)
+    return file.starts_with(c.root + "/library/") or file.starts_with("library/")
 
 fn last_dot(s: str) int:
     k = len(s) - 1

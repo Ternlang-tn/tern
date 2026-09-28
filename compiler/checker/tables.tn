@@ -8,6 +8,39 @@ struct Spec:                # a builtin's parameter types and result
 # parameter modes of each builtin; ["*"] = variadic (all read-only); [] = not a builtin
 # or no parameters (see is_builtin)
 fn builtin_modes(name: str) [str]:
+    # os processes, cwd, env; fs helpers (runtime/proc.h)
+    if name == "os._out_bytes":
+        return ["let", "let"]
+    if name == "os._spawn":
+        return ["let", "let", "let", "let", "let", "let"]
+    if name == "os._write":
+        return ["let", "let"]
+    if name == "os._close_input":
+        return ["let"]
+    if name == "os._out_line":
+        return ["let"]
+    if name == "os._out_all":
+        return ["let"]
+    if name == "os._wait_ms":
+        return ["let", "let"]
+    if name == "os._kill":
+        return ["let", "let"]
+    if name == "os._pid":
+        return ["let"]
+    if name == "os.error":
+        return []
+    if name == "os.cwd":
+        return []
+    if name == "os.chdir":
+        return ["let"]
+    if name == "os.setenv":
+        return ["let", "let"]
+    if name == "fs.temp_dir":
+        return ["let"]
+    if name == "fs.copy":
+        return ["let", "let"]
+    if name == "fs.remove_all":
+        return ["let"]
     if name == "print":
         return ["*"]
     if name == "len":
@@ -350,6 +383,24 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "pg.error":
         return []
+    if name == "redis._set_error":
+        return ["let"]
+    if name == "redis.error":
+        return []
+    if name == "redis._mux_new":
+        return ["let"]
+    if name == "redis._mux_reset":
+        return ["let", "let"]
+    if name == "redis._mux_broken":
+        return ["let"]
+    if name == "redis._mux_close":
+        return ["let"]
+    if name == "redis._call":
+        return ["let", "let", "let"]
+    if name == "redis._call1":
+        return ["let", "let"]
+    if name == "redis._crlf":
+        return ["let", "let"]
     if name == "time.mono_ns":
         return []
     if name == "time.mono_ms":
@@ -390,6 +441,12 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "os.wait_signal":
         return []
+    if name == "os.flush":
+        return []
+    if name == "os.cpu_count":
+        return []
+    if name == "os.load_avg":
+        return []
     if name == "os.eprint":
         return ["let"]
     if name == "os.run_input":
@@ -420,6 +477,24 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "web._server_limit":
         return ["let", "let"]
+    if name == "web._peer":
+        return ["let"]
+    if name == "web._client_ip":
+        return ["let", "let"]
+    if name == "web.trust_proxies":
+        return ["let"]
+    if name == "web._rl_new":
+        return ["let", "let"]
+    if name == "web._rl_take":
+        return ["let", "let"]
+    if name == "web._metrics_enable":
+        return []
+    if name == "web._metrics_text":
+        return []
+    if name == "web.metric_add":
+        return ["let", "let", "let"]
+    if name == "web.metric_set":
+        return ["let", "let", "let"]
     if name == "web._body_read":
         return ["let"]
     if name == "web._body_save":
@@ -435,6 +510,39 @@ fn builtin_modes(name: str) [str]:
     return []
 
 fn is_builtin(name: str) bool:
+    # os processes, cwd, env; fs helpers (runtime/proc.h)
+    if name == "os._out_bytes":
+        return true
+    if name == "os._spawn":
+        return true
+    if name == "os._write":
+        return true
+    if name == "os._close_input":
+        return true
+    if name == "os._out_line":
+        return true
+    if name == "os._out_all":
+        return true
+    if name == "os._wait_ms":
+        return true
+    if name == "os._kill":
+        return true
+    if name == "os._pid":
+        return true
+    if name == "os.error":
+        return true
+    if name == "os.cwd":
+        return true
+    if name == "os.chdir":
+        return true
+    if name == "os.setenv":
+        return true
+    if name == "fs.temp_dir":
+        return true
+    if name == "fs.copy":
+        return true
+    if name == "fs.remove_all":
+        return true
     if name == "print":
         return true
     if name == "len":
@@ -777,6 +885,24 @@ fn is_builtin(name: str) bool:
         return true
     if name == "pg.error":
         return true
+    if name == "redis._set_error":
+        return true
+    if name == "redis.error":
+        return true
+    if name == "redis._mux_new":
+        return true
+    if name == "redis._mux_reset":
+        return true
+    if name == "redis._mux_broken":
+        return true
+    if name == "redis._mux_close":
+        return true
+    if name == "redis._call":
+        return true
+    if name == "redis._call1":
+        return true
+    if name == "redis._crlf":
+        return true
     if name == "time.mono_ns":
         return true
     if name == "time.mono_ms":
@@ -817,6 +943,12 @@ fn is_builtin(name: str) bool:
         return true
     if name == "os.wait_signal":
         return true
+    if name == "os.flush":
+        return true
+    if name == "os.cpu_count":
+        return true
+    if name == "os.load_avg":
+        return true
     if name == "os.eprint":
         return true
     if name == "os.run_input":
@@ -847,6 +979,24 @@ fn is_builtin(name: str) bool:
         return true
     if name == "web._server_limit":
         return true
+    if name == "web._peer":
+        return true
+    if name == "web._client_ip":
+        return true
+    if name == "web.trust_proxies":
+        return true
+    if name == "web._rl_new":
+        return true
+    if name == "web._rl_take":
+        return true
+    if name == "web._metrics_enable":
+        return true
+    if name == "web._metrics_text":
+        return true
+    if name == "web.metric_add":
+        return true
+    if name == "web.metric_set":
+        return true
     if name == "web._body_read":
         return true
     if name == "web._body_save":
@@ -865,6 +1015,39 @@ fn is_task_fn(name: str) bool:
     return name.starts_with("task.") and is_builtin(name)
 
 fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
+    # os processes, cwd, env; fs helpers (runtime/proc.h)
+    if name == "os._out_bytes":
+        return [Spec(["int", "int"], "str")]
+    if name == "os._spawn":
+        return [Spec(["str", "[str]", "str", "[str]", "str", "str"], "int")]
+    if name == "os._write":
+        return [Spec(["int", "str"], "bool")]
+    if name == "os._close_input":
+        return [Spec(["int"], "void")]
+    if name == "os._out_line":
+        return [Spec(["int"], "str")]
+    if name == "os._out_all":
+        return [Spec(["int"], "str")]
+    if name == "os._wait_ms":
+        return [Spec(["int", "int"], "int")]
+    if name == "os._kill":
+        return [Spec(["int", "int"], "bool")]
+    if name == "os._pid":
+        return [Spec(["int"], "int")]
+    if name == "os.error":
+        return [Spec([], "str")]
+    if name == "os.cwd":
+        return [Spec([], "str")]
+    if name == "os.chdir":
+        return [Spec(["str"], "bool")]
+    if name == "os.setenv":
+        return [Spec(["str", "str"], "void")]
+    if name == "fs.temp_dir":
+        return [Spec(["str"], "str")]
+    if name == "fs.copy":
+        return [Spec(["str", "str"], "bool")]
+    if name == "fs.remove_all":
+        return [Spec(["str"], "bool")]
     if name == "fs.read":
         return [Spec(["str"], "str")]
     if name == "fs.write":
@@ -1087,6 +1270,24 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "void")]
     if name == "pg.error":
         return [Spec([], "str")]
+    if name == "redis._set_error":
+        return [Spec(["str"], "void")]
+    if name == "redis.error":
+        return [Spec([], "str")]
+    if name == "redis._mux_new":
+        return [Spec(["int"], "int")]
+    if name == "redis._mux_reset":
+        return [Spec(["int", "int"], "bool")]
+    if name == "redis._mux_broken":
+        return [Spec(["int"], "bool")]
+    if name == "redis._mux_close":
+        return [Spec(["int"], "void")]
+    if name == "redis._call":
+        return [Spec(["int", "str", "int"], "str")]
+    if name == "redis._call1":
+        return [Spec(["int", "str"], "redis.Reply")]
+    if name == "redis._crlf":
+        return [Spec(["str", "int"], "int")]
     if name == "time.mono_ns":
         return [Spec([], "int")]
     if name == "time.mono_ms":
@@ -1127,6 +1328,12 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str"], "bool")]
     if name == "os.wait_signal":
         return [Spec([], "str")]
+    if name == "os.flush":
+        return [Spec([], "void")]
+    if name == "os.cpu_count":
+        return [Spec([], "int")]
+    if name == "os.load_avg":
+        return [Spec([], "float")]
     if name == "os.eprint":
         return [Spec(["str"], "void")]
     if name == "os.run_input":
@@ -1157,6 +1364,24 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "void")]
     if name == "web._server_limit":
         return [Spec(["int", "int"], "void")]
+    if name == "web._peer":
+        return [Spec(["int"], "str")]
+    if name == "web._client_ip":
+        return [Spec(["int", "str"], "str")]
+    if name == "web.trust_proxies":
+        return [Spec(["int"], "void")]
+    if name == "web._rl_new":
+        return [Spec(["float", "float"], "int")]
+    if name == "web._rl_take":
+        return [Spec(["int", "str"], "float")]
+    if name == "web._metrics_enable":
+        return [Spec([], "void")]
+    if name == "web._metrics_text":
+        return [Spec([], "str")]
+    if name == "web.metric_add":
+        return [Spec(["str", "str", "float"], "void")]
+    if name == "web.metric_set":
+        return [Spec(["str", "str", "float"], "void")]
     if name == "web._body_read":
         return [Spec(["int"], "str")]
     if name == "web._body_save":
@@ -1173,6 +1398,39 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
 
 # the C call ({0}, {1}, ... are the arguments, {line} the source line; `{{` / `}}` are braces)
 fn std_template(name: str) str:
+    # os processes, cwd, env; fs helpers (runtime/proc.h)
+    if name == "os._out_bytes":
+        return "tern_proc_out_bytes({0}, {1}, {line})"
+    if name == "os._spawn":
+        return "tern_os_spawn({0}, (StrArr_t*){1}, {2}, (StrArr_t*){3}, {4}, {5})"
+    if name == "os._write":
+        return "tern_proc_write({0}, {1}, {line})"
+    if name == "os._close_input":
+        return "tern_proc_close_input({0}, {line})"
+    if name == "os._out_line":
+        return "tern_proc_out_line({0}, {line})"
+    if name == "os._out_all":
+        return "tern_proc_out_all({0}, {line})"
+    if name == "os._wait_ms":
+        return "tern_proc_wait_ms({0}, {1}, {line})"
+    if name == "os._kill":
+        return "tern_proc_kill({0}, {1}, {line})"
+    if name == "os._pid":
+        return "tern_proc_pid({0}, {line})"
+    if name == "os.error":
+        return "tern_os_error()"
+    if name == "os.cwd":
+        return "tern_os_cwd()"
+    if name == "os.chdir":
+        return "tern_os_chdir({0})"
+    if name == "os.setenv":
+        return "tern_os_setenv({0}, {1})"
+    if name == "fs.temp_dir":
+        return "tern_fs_temp_dir({0})"
+    if name == "fs.copy":
+        return "tern_fs_copy({0}, {1})"
+    if name == "fs.remove_all":
+        return "tern_fs_remove_all({0})"
     if name == "fs.read":
         return "tern_fs_read({0})"
     if name == "fs.write":
@@ -1395,6 +1653,24 @@ fn std_template(name: str) str:
         return "tern_pg_unbind({0})"
     if name == "pg.error":
         return "tern_pg_error()"
+    if name == "redis._set_error":
+        return "tern_redis_set_error({0})"
+    if name == "redis.error":
+        return "tern_redis_error()"
+    if name == "redis._mux_new":
+        return "tern_rmux_new({0})"
+    if name == "redis._mux_reset":
+        return "tern_rmux_reset({0}, {1})"
+    if name == "redis._mux_broken":
+        return "tern_rmux_broken({0})"
+    if name == "redis._mux_close":
+        return "tern_rmux_close({0})"
+    if name == "redis._call":
+        return "tern_rmux_calln({0}, {1}, {2})"
+    if name == "redis._call1":
+        return "({{ tern_rrep _r = tern_rmux_call1({0}, {1}); (Sredis__Reply_t){{ .kind = tern_enc(_r.kind), .text = tern_enc(_r.text), .num = _r.num, .items = 0 }}; }})"
+    if name == "redis._crlf":
+        return "tern_redis_crlf({0}, {1})"
     if name == "time.mono_ns":
         return "tern_mono_now_ns()"
     if name == "time.mono_ms":
@@ -1435,6 +1711,12 @@ fn std_template(name: str) str:
         return "tern_log_set_format({0})"
     if name == "os.wait_signal":
         return "tern_os_wait_signal()"
+    if name == "os.flush":
+        return "tern_os_flush()"
+    if name == "os.cpu_count":
+        return "tern_os_cpu_count()"
+    if name == "os.load_avg":
+        return "tern_os_load_avg()"
     if name == "os.eprint":
         return "tern_os_eprint({0})"
     if name == "os.run_input":
@@ -1465,6 +1747,24 @@ fn std_template(name: str) str:
         return "web_route_stream({0}, {line})"
     if name == "web._server_limit":
         return "web_server_limit({0}, {1}, {line})"
+    if name == "web._peer":
+        return "web_peer({0})"
+    if name == "web._client_ip":
+        return "web_client_ip({0}, {1})"
+    if name == "web.trust_proxies":
+        return "web_trust_proxies({0})"
+    if name == "web._rl_new":
+        return "web_rl_new({0}, {1})"
+    if name == "web._rl_take":
+        return "web_rl_take({0}, {1})"
+    if name == "web._metrics_enable":
+        return "web_metrics_enable()"
+    if name == "web._metrics_text":
+        return "web_metrics_text()"
+    if name == "web.metric_add":
+        return "web_metric_put({0}, {1}, {2}, false)"
+    if name == "web.metric_set":
+        return "web_metric_put({0}, {1}, {2}, true)"
     if name == "web._body_read":
         return "web_body_read({0}, {line})"
     if name == "web._body_save":

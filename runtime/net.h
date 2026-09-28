@@ -6,9 +6,20 @@
 // connection has a read buffer (for read_line / read_exact) kept with its poller state.
 #include <sys/uio.h>                           // writev
 static __thread char tern_net_err[160];
-static __thread char tern_net_rbuf[65536];     // plain reads land here, then become a str
+#define TERN_NET_RBUF 65536
+static __thread char *tern_net_rbuf;           // plain reads land here, then become a str (malloc'd
+                                               // per thread on first use: static TLS stays small)
 
 static void *tern_db_task(void) { return tern_cur(); }      // (runtime/db.h: whose transaction)
+
+// redis.error(): why the last redis call on this thread failed (library/redis sets it)
+static __thread char tern_redis_err[300];
+static void tern_redis_set_error(const Str_t *s) {
+    size_t n = s->len < sizeof tern_redis_err - 1 ? s->len : sizeof tern_redis_err - 1;
+    memcpy(tern_redis_err, s->data, n);
+    tern_redis_err[n] = 0;
+}
+static Str_t *tern_redis_error(void) { return str_from(tern_redis_err, (int64_t)strlen(tern_redis_err)); }
 
 static void tern_net_seterr(const char *what, int e) {
     snprintf(tern_net_err, sizeof tern_net_err, "%s: %s", what, strerror(e));
@@ -312,7 +323,8 @@ static Str_t *tern_net_read(int64_t fd, int64_t max, int line) {
         st->boff += (uint32_t)n;
         return s;
     }
-    if (max > (int64_t)sizeof tern_net_rbuf) max = sizeof tern_net_rbuf;
+    if (max > TERN_NET_RBUF) max = TERN_NET_RBUF;
+    if (TERN_UNLIKELY(!tern_net_rbuf) && !(tern_net_rbuf = (char *)malloc(TERN_NET_RBUF))) tern_oom();
     ssize_t r = tern_net_read_some((int)fd, tern_net_rbuf, (size_t)max);
     return r > 0 ? str_from(tern_net_rbuf, r) : TERN_EMPTY_STR;
 }
@@ -429,4 +441,284 @@ static Str_t *tern_net_peer(int64_t fd) {
         snprintf(out, sizeof out, "[%s]:%d", host, port);
     }
     return str_from(out, (int64_t)strlen(out));
+}
+
+// ---------------------------------------------------------------- redis connections
+// A Redis connection shared by many tasks, pipelined automatically (library/redis). There
+// are no helper tasks: a caller appends its commands to the connection's output buffer; if
+// no one is flushing, it yields once (so the other ready tasks add theirs) and writes the lot.
+// Replies come back in order, and whichever caller holds the reader role reads the socket,
+// completes the calls at the head of the queue, and wakes their tasks; when its own reply is
+// in, it hands the role to the next waiting call. About one task switch per call.
+typedef struct tern_rcall {
+    struct tern_rcall *next;
+    int n, got;                   // replies wanted / completed
+    Str_t *raw;                   // their bytes, as received
+    int state;                    // 0 waiting, 1 done, 2 failed, 3 your turn to read
+    tern_waiter *wt;              // set while its task is parked
+} tern_rcall;
+typedef struct {
+    int fd;
+    int lock;
+    char *ob; uint32_t olen, ocap;
+    bool flushing, reading, broken;
+    tern_rcall *head, *tail;
+    char *in; uint32_t ilen, ioff, icap;
+    char err[160];
+} tern_rmux;
+#define TERN_RMUX_MAX 4096
+static tern_rmux *tern_rmuxes[TERN_RMUX_MAX];
+static int tern_rmuxes_lock;
+
+// the length of one complete RESP reply at p (0: not all here yet, -1: not RESP)
+static int64_t tern_resp_len(const char *p, size_t n, int depth) {
+    if (n < 3 || depth > 32) return n < 3 ? 0 : -1;
+    const char *nl = (const char *)memchr(p, '\n', n);
+    if (!nl) return 0;
+    size_t line = (size_t)(nl + 1 - p);
+    long long v = strtoll(p + 1, NULL, 10);
+    switch (p[0]) {
+    case '+': case '-': case ':': case '_': case ',': case '#': case '(': return (int64_t)line;
+    case '$': case '!': case '=':
+        if (v < 0) return (int64_t)line;
+        return n < line + (size_t)v + 2 ? 0 : (int64_t)(line + (size_t)v + 2);
+    case '*': case '~': case '>': case '%': {
+        if (v < 0) return (int64_t)line;
+        if (p[0] == '%') v *= 2;
+        size_t off = line;
+        for (long long i = 0; i < v; i++) {
+            int64_t r = tern_resp_len(p + off, n - off, depth + 1);
+            if (r <= 0) return r;
+            off += (size_t)r;
+        }
+        return (int64_t)off;
+    }
+    default: return -1;
+    }
+}
+static int64_t tern_rmux_new(int64_t fd) {
+    if (fd < 0) return -1;
+    tern_rmux *m = (tern_rmux *)calloc(1, sizeof *m);
+    if (!m) tern_oom();
+    m->fd = (int)fd;
+    int64_t id = -1;
+    tern_alock(&tern_rmuxes_lock);
+    for (int i = 0; i < TERN_RMUX_MAX; i++) if (!tern_rmuxes[i]) { tern_rmuxes[i] = m; id = i; break; }
+    tern_aunlock(&tern_rmuxes_lock);
+    if (id < 0) { free(m); tern_net_close(fd); }
+    return id;
+}
+static tern_rmux *tern_rmux_get(int64_t id) { return id >= 0 && id < TERN_RMUX_MAX ? tern_rmuxes[id] : NULL; }
+// under m->lock: the connection is gone; every waiting call fails
+static void tern_rmux_fail_locked(tern_rmux *m, const char *why) {
+    if (!m->broken) snprintf(m->err, sizeof m->err, "%s", why);
+    m->broken = true;
+    m->reading = m->flushing = false;
+    m->olen = 0;
+    for (tern_rcall *c = m->head; c; c = c->next) {
+        c->state = 2;
+        if (c->wt && tern_claim(c->wt)) tern_wake(c->wt);
+        c->wt = NULL;
+    }
+    m->head = m->tail = NULL;
+}
+static bool tern_rmux_broken(int64_t id) { tern_rmux *m = tern_rmux_get(id); return !m || m->broken; }
+// a new socket for a broken connection (false: it wasn't broken, or someone else fixed it)
+static bool tern_rmux_reset(int64_t id, int64_t fd) {
+    tern_rmux *m = tern_rmux_get(id);
+    if (!m || fd < 0) return false;
+    tern_alock(&m->lock);
+    if (!m->broken || m->head) { tern_aunlock(&m->lock); tern_net_close(fd); return false; }
+    int old = m->fd;
+    m->fd = (int)fd;
+    m->ilen = m->ioff = 0;
+    m->broken = false;
+    m->err[0] = 0;
+    tern_aunlock(&m->lock);
+    tern_net_close(old);
+    return true;
+}
+static void tern_rmux_close(int64_t id) {
+    tern_rmux *m = tern_rmux_get(id);
+    if (!m) return;
+    tern_alock(&m->lock);
+    tern_rmux_fail_locked(m, "redis: the client is closed");
+    int fd = m->fd;
+    m->fd = -1;
+    tern_aunlock(&m->lock);
+    if (fd >= 0) tern_net_close(fd);
+}
+// write out what the callers have queued, until the buffer stays empty
+static void tern_rmux_flush(tern_rmux *m) {
+    if (tern_cur()) tern_yield();               // let the other ready tasks queue their commands
+    char *spare = NULL;
+    uint32_t spare_cap = 0;
+    for (;;) {
+        tern_alock(&m->lock);
+        if (!m->olen || m->broken) { m->flushing = false; tern_aunlock(&m->lock); break; }
+        char *buf = m->ob;
+        uint32_t len = m->olen;
+        m->ob = spare; m->ocap = spare_cap; m->olen = 0;       // new commands go to the other buffer
+        int fd = m->fd;
+        tern_aunlock(&m->lock);
+        bool ok = tern_net_write_raw(fd, buf, len);
+        spare = buf; spare_cap = len > 0 ? len : 0;
+        if (!ok) {
+            tern_alock(&m->lock);
+            tern_rmux_fail_locked(m, "redis: connection lost");
+            tern_aunlock(&m->lock);
+            break;
+        }
+    }
+    free(spare);
+}
+// the reader role: read replies until mine is complete (or the connection fails)
+static void tern_rmux_read(tern_rmux *m, tern_rcall *mine) {
+    for (;;) {
+        tern_alock(&m->lock);
+        while (m->head && m->ilen > m->ioff) {
+            int64_t len = tern_resp_len(m->in + m->ioff, m->ilen - m->ioff, 0);
+            if (len < 0) { tern_rmux_fail_locked(m, "redis: protocol error"); break; }
+            if (len == 0) break;
+            tern_rcall *c = m->head;
+            str_append_raw(&c->raw, m->in + m->ioff, len);
+            m->ioff += (uint32_t)len;
+            if (++c->got < c->n) continue;
+            m->head = c->next;
+            if (!m->head) m->tail = NULL;
+            c->state = 1;
+            if (c != mine && c->wt && tern_claim(c->wt)) tern_wake(c->wt);
+            if (c != mine) c->wt = NULL;
+        }
+        if (mine->state != 0) {                 // mine is in (or everything failed): pass the role on
+            if (!m->broken && m->head) {
+                tern_rcall *nx = m->head;
+                nx->state = 3;
+                if (nx->wt && tern_claim(nx->wt)) tern_wake(nx->wt);
+                nx->wt = NULL;
+            } else {
+                m->reading = false;
+            }
+            tern_aunlock(&m->lock);
+            return;
+        }
+        int fd = m->fd;
+        tern_aunlock(&m->lock);
+        if (m->ioff > 0) {                       // (only the reader touches in / ilen / ioff)
+            memmove(m->in, m->in + m->ioff, m->ilen - m->ioff);
+            m->ilen -= m->ioff; m->ioff = 0;
+        }
+        if (m->icap - m->ilen < 16384) {
+            m->icap = m->icap ? m->icap * 2 : 65536;
+            m->in = (char *)realloc(m->in, m->icap);
+            if (!m->in) tern_oom();
+        }
+        ssize_t r = tern_net_read_some(fd, m->in + m->ilen, m->icap - m->ilen);
+        if (r <= 0) {
+            tern_alock(&m->lock);
+            tern_rmux_fail_locked(m, "redis: connection lost");
+            m->reading = false;
+            tern_aunlock(&m->lock);
+            return;
+        }
+        m->ilen += (uint32_t)r;
+    }
+}
+// send payload (n commands) and wait for their n replies: the raw reply bytes, or NULL
+// (redis.error() says why; it's set here, after the last wait)
+static Str_t *tern_rmux_call(int64_t id, const Str_t *payload, int64_t n) {
+    tern_rmux *m = tern_rmux_get(id);
+    if (!m) { snprintf(tern_redis_err, sizeof tern_redis_err, "redis: not connected"); return NULL; }
+    tern_rcall *c = (tern_rcall *)calloc(1, sizeof *c);
+    if (!c) tern_oom();
+    c->n = (int)n;
+    c->raw = TERN_EMPTY_STR;
+    tern_alock(&m->lock);
+    if (m->broken) {
+        snprintf(tern_redis_err, sizeof tern_redis_err, "%s", m->err[0] ? m->err : "redis: connection lost");
+        tern_aunlock(&m->lock);
+        free(c);
+        return NULL;
+    }
+    if (m->ocap - m->olen < payload->len) {
+        uint32_t cap = m->ocap ? m->ocap : 4096;
+        while (cap - m->olen < payload->len) cap *= 2;
+        m->ob = (char *)realloc(m->ob, cap);
+        if (!m->ob) tern_oom();
+        m->ocap = cap;
+    }
+    memcpy(m->ob + m->olen, payload->data, payload->len);
+    m->olen += payload->len;
+    if (m->tail) m->tail->next = c; else m->head = c;
+    m->tail = c;
+    bool flush = !m->flushing, read = !m->reading;
+    if (flush) m->flushing = true;
+    if (read) m->reading = true;
+    tern_aunlock(&m->lock);
+    if (flush) tern_rmux_flush(m);
+    if (read) tern_rmux_read(m, c);
+    tern_tcb *me = tern_cur();
+    for (;;) {
+        tern_alock(&m->lock);
+        if (c->state == 1 || c->state == 2) { tern_aunlock(&m->lock); break; }
+        if (c->state == 3) {                     // handed the reader role
+            c->state = 0;
+            tern_aunlock(&m->lock);
+            tern_rmux_read(m, c);
+            continue;
+        }
+        tern_waiter local;
+        tern_twait tw;
+        c->wt = tern_waiter_begin(me, &local, &tw);
+        tern_waiter *wt = c->wt;
+        tern_aunlock(&m->lock);
+        tern_waiter_wait(me, wt, &tw, -1);
+        tern_alock(&m->lock);                    // (a waker finishes with wt under the lock)
+        c->wt = NULL;
+        tern_aunlock(&m->lock);
+        tern_waiter_end(me, wt);
+    }
+    Str_t *raw = NULL;
+    if (c->state == 1) { raw = c->raw; tern_redis_err[0] = 0; }
+    else { rl_s(c->raw); snprintf(tern_redis_err, sizeof tern_redis_err, "%s", m->err[0] ? m->err : "redis: connection lost"); }
+    free(c);
+    return raw;
+}
+static Str_t *tern_rmux_calln(int64_t id, const Str_t *payload, int64_t n) {
+    Str_t *r = tern_rmux_call(id, payload, n);
+    return r ? r : TERN_EMPTY_STR;
+}
+// one command whose reply isn't an array, as a redis.Reply (arrays: kind "raw", the bytes in text)
+typedef struct { Str_t *kind, *text; int64_t num; } tern_rrep;
+static Str_t *tern_rk_str, *tern_rk_int, *tern_rk_nil, *tern_rk_err, *tern_rk_raw;
+static tern_rrep tern_rmux_call1(int64_t id, const Str_t *payload) {
+    if (!tern_rk_raw) {
+        tern_rk_str = str_literal("str", 3); tern_rk_int = str_literal("int", 3); tern_rk_nil = str_literal("nil", 3);
+        tern_rk_err = str_literal("error", 5); tern_rk_raw = str_literal("raw", 3);
+    }
+    tern_rrep r = { tern_rk_err, TERN_EMPTY_STR, 0 };
+    Str_t *raw = tern_rmux_call(id, payload, 1);
+    if (!raw) { r.text = str_from(tern_redis_err, (int64_t)strlen(tern_redis_err)); return r; }
+    const char *p = raw->data, *e = (const char *)memchr(p, '\r', raw->len);
+    int64_t ln = e ? e - p - 1 : 0;
+    switch (raw->len ? p[0] : 0) {
+    case '+': r.kind = tern_rk_str; r.text = str_from(p + 1, ln); break;
+    case '-': r.kind = tern_rk_err; r.text = str_from(p + 1, ln); snprintf(tern_redis_err, sizeof tern_redis_err, "%.*s", (int)ln, p + 1); break;
+    case ':': r.kind = tern_rk_int; r.num = strtoll(p + 1, NULL, 10); break;
+    case '$': {
+        long long len = strtoll(p + 1, NULL, 10);
+        if (len < 0) r.kind = tern_rk_nil;
+        else { r.kind = tern_rk_str; r.text = str_from(e + 2, len); }
+        break;
+    }
+    default: r.kind = tern_rk_raw; rt_s(raw); r.text = raw; break;
+    }
+    rl_s(raw);
+    return r;
+}
+// where the next "\r\n" starts in s from pos (-1: none); library/redis parses arrays with it
+static int64_t tern_redis_crlf(const Str_t *s, int64_t pos) {
+    if (pos < 0 || pos >= (int64_t)s->len) return -1;
+    const char *f = (const char *)memmem(s->data + pos, s->len - pos, "\r\n", 2);
+    return f ? f - s->data : -1;
 }

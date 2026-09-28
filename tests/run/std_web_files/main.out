@@ -7,6 +7,13 @@
 /static/missing.js 404 text/plain; charset=utf-8 9
 /static/sub 404 text/plain; charset=utf-8 9
 200 640000 true bytes
+/ 200 text/html; charset=utf-8 14
+/index.html 200 text/html; charset=utf-8 14
+/sub/app.css 200 text/css; charset=utf-8 20
+/one 200 text/css; charset=utf-8 20
+/up 404 text/plain; charset=utf-8 9
+/.env 404 text/plain; charset=utf-8 9
+/sub/../../main.tn 404 text/plain; charset=utf-8 9
 304 0
 bytes=16-31 206 0123456789abcdef bytes 16-31/640000
 bytes=-4 206 cdef bytes 639996-639999/640000

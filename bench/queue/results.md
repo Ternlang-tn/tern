@@ -8,8 +8,8 @@ machine is shared with other sessions' builds and a Docker VM, so each scenario 
 the three brokers interleaved (Tern, Rust, Go, Tern, ...) five times; the tables give
 the best and the median, and the load average is printed as it went.
 
-    python3 bench/queue/run.py            # everything (builds all three first)
-    python3 bench/queue/run.py e2e lat    # some scenarios; RUNS=3 for fewer runs
+    bin/tern run bench/queue/run.tn                     # everything (builds all three first)
+    bin/tern run bench/queue/run.tn -- e2e lat          # some scenarios; RUNS=3 for fewer runs
 
 Every broker gets a fresh data directory. 100-byte messages. "fsync per batch" is
 `--sync batch`: each group commit is one `write` + one `fdatasync`, and a publish is
@@ -85,9 +85,9 @@ recovery RSS 254 vs 163 MB) led to these changes:
   replication, fencing, and waiting pulls, and the runtime gained features in the same
   period (file names in runtime errors, among others).
 
-## Durability under kill -9 (`crash.py`)
+## Durability under kill -9 (`crash.tn`)
 
-`python3 bench/queue/crash.py` checks that every message the broker acked is eventually
+`bin/tern run bench/queue/crash.tn` checks that every message the broker acked is eventually
 acked by every consumer group:
 
 - the broker `kill -9`ed and restarted 30 times during a run, with a consumer that

@@ -28,7 +28,7 @@ fn main():
 ```
 
 `examples/queue/qcheck.tn` publishes and consumes 100k messages through `std/queue`
-and checks that every one arrived (`./qcheck HOST PORT N`). `bench/queue/crash.py`
+and checks that every one arrived (`./qcheck HOST PORT N`). `bench/queue/crash.tn`
 checks durability the hard way: it kills brokers with `kill -9` (30 times in a run),
 kills a primary mid-run, and freezes one with `SIGSTOP`, while `examples/queue/qcrash.tn`
 publishes and consumes, and it fails if any message the broker acked isn't eventually
@@ -45,7 +45,7 @@ acked by every consumer group.
 | `broker/wire.tn` | parsing helpers |
 | `broker/qio.c` | the only C: append-only files + fdatasync, CRC-32, signals (about 100 lines) |
 | `qcheck.tn` | a client check / benchmark using `std/queue` |
-| `qcrash.tn` | the client side of `bench/queue/crash.py` (durability under `kill -9`) |
+| `qcrash.tn` | the client side of `bench/queue/crash.tn` (durability under `kill -9`) |
 | `../../std/queue.tn` | the client library |
 
 ## Architecture

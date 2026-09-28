@@ -1,0 +1,16 @@
+fn pair() (int, str):
+    return 1, "a"
+
+fn bad() (int, int):
+    return 1, "b"
+
+fn main():
+    a, b, c = pair()
+    x, y = 5
+    t = pair()
+    print(t.2, t.name)
+    n: int = 0
+    n, s = pair()
+    s, n = pair()
+    one = (1,)
+    q = (1, print("x"))

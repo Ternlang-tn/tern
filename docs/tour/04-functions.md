@@ -3,7 +3,7 @@
 This chapter shows how to define and call functions: typed parameters, return types,
 recursion, and the method-call shorthand `x.f()`. It also introduces the first of Tern's
 safety rules, that a function can't change its parameters, and shows how to return more
-than one result without tuples or exceptions.
+than one result and report failure without exceptions.
 
 ## Defining a function
 
@@ -172,11 +172,11 @@ lazily, only when one side is actually written.
 
 ## Returning more than one value
 
-Tern has no tuples. To return several values, return a struct (the next chapter), or, for a
-quick helper, let the caller pass variables for the function to fill in with `mut`:
+To return several values, return a tuple: write the types in parentheses after the `)`,
+return the values separated by commas, and unpack them at the call:
 
 ```tern
-fn min_max(xs: [int], lo: mut int, hi: mut int):
+fn min_max(xs: [int]) (int, int):
     lo = xs[0]
     hi = xs[0]
     for x in xs:
@@ -184,17 +184,36 @@ fn min_max(xs: [int], lo: mut int, hi: mut int):
             lo = x
         if x > hi:
             hi = x
+    return lo, hi
 
 fn main():
     temps = [18, 23, 15, 27, 21]
-    lo = 0
-    hi = 0
-    min_max(temps, &lo, &hi)
+    lo, hi = min_max(temps)
     print("low", lo, "high", hi)
 ```
 
 ```output
 low 15 high 27
+```
+
+For more than two or three values, a struct (the next chapter) with named fields reads
+better. A function can also change variables the caller passes in with `&`, when their
+parameters are declared `mut`:
+
+```tern
+fn widen(lo: mut int, hi: mut int, by: int):
+    lo -= by
+    hi += by
+
+fn main():
+    lo = 15
+    hi = 27
+    widen(&lo, &hi, 5)
+    print(lo, hi)
+```
+
+```output
+10 32
 ```
 
 `lo: mut int` means "this function may change the caller's variable", and the caller marks

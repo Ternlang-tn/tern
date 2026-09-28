@@ -1,0 +1,210 @@
+# benchkit: shared by the benchmark drivers (bench/run.tn, bench/*/run.tn). bench/tern.mod
+# makes bench/ a package root, so `import benchkit` finds this file in bench/deps/.
+#   root() str                      the checkout (TERN_ROOT, else the nearest parent with runtime/)
+#   tern(root) str                  the compiler: root/bin/tern (./install.sh builds it)
+#   sh(cmd) os.Output               sh -c cmd          must(cmd, what)  sh, or exit with its output
+#   q(s) str                        a shell word       env_int(name, default) int
+#   is_linux() bool   cores() int   load() float (1-minute load average)
+#   timed(dir, env, cmd, args) Run  wall time, stdout, and peak RSS of one run (/usr/bin/time)
+#   best(xs) float (the least)   most(xs) float   median(xs) float
+#   start(dir, env, cmd, args) os.Process   a server with its output thrown away
+#   rss_mb(pid) float   cpu_s(pid) float   file_kb(path) float
+#   output(dir, env, cmd, args, timeout_ms) str   stdout, or "" on failure or timeout
+#   dur_us("1.2ms") float   fmt_us(us) str   words(s) [str]
+#   ms(secs) str ("12 ms")   num(x) str ("12,345")   mb(bytes) str ("1.9 MB")   size(kb) str
+import fmt
+import fs
+import os
+import time
+
+struct Run:
+    secs: float
+    out: str
+    err: str
+    status: int
+    rss: int                   # peak resident set, bytes
+    cpu: float                 # user + system CPU seconds
+
+fn root() str:
+    r = os.env("TERN_ROOT", "")
+    if r != "":
+        return r
+    d = os.cwd()
+    while d != "" and d != "/":
+        if fs.exists(d + "/runtime/tern_rt.h"):
+            return d
+        d = parent(d)
+    os.eprint("benchkit: run from inside the checkout (or set TERN_ROOT)")
+    os.exit(1)
+    return ""
+
+fn parent(p: str) str:
+    k = len(p) - 1
+    while k > 0 and p.byte(k) != 47:
+        k -= 1
+    if k <= 0:
+        return "/"
+    return p[..k]
+
+fn tern(r: str) str:
+    return r + "/bin/tern"
+
+fn q(s: str) str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+fn sh(cmd: str) os.Output:
+    return os.run("sh", ["-c", cmd])
+
+fn must(cmd: str, what: str) str:
+    r = sh(cmd)
+    if r.status != 0:
+        os.eprint(f"failed: {what}\n{r.out}{r.err}")
+        os.exit(1)
+    return r.out
+
+fn env_int(name: str, dflt: int) int:
+    return os.env(name, str(dflt)).to_int(dflt)
+
+fn is_linux() bool:
+    return sh("uname -s").out.trim() == "Linux"
+
+fn cores() int:
+    return os.cpu_count()
+
+fn load() float:
+    return os.load_avg()
+
+# One run of cmd under /usr/bin/time: BSD time (-l) reports the peak RSS in bytes, GNU time
+# (-v, Linux) in kilobytes. The wall time is measured here, around the whole run.
+fn timed(dir: str, env: [str], cmd: str, args: [str]) Run:
+    linux = is_linux_cached()
+    errf = fs.temp_dir("benchkit") + "/err"
+    targs = ["-v" if linux else "-l", cmd]
+    for a in args:
+        targs.push(a)
+    t0 = time.mono_ns()
+    p = os.spawn_with("/usr/bin/time", targs, os.ProcOpts(dir, env, "pipe", errf))
+    out = p.out_all()
+    status = p.wait()
+    secs = float(time.mono_ns() - t0) / 1e9
+    err = fs.read(errf)
+    fs.remove_all(parent(errf))
+    rss = 0
+    cpu = 0.0
+    for line in err.split("\n"):
+        ws = words(line)
+        if len(ws) == 0:
+            continue
+        if line.contains("aximum resident set size"):
+            if linux:
+                rss = ws[len(ws) - 1].to_int(0) * 1024
+            else:
+                rss = ws[0].to_int(0)
+        elif linux and (line.contains("User time (seconds)") or line.contains("System time (seconds)")):
+            cpu += ws[len(ws) - 1].to_float(0.0)
+        elif not linux and len(ws) >= 6 and ws[1] == "real" and ws[3] == "user":
+            cpu = ws[2].to_float(0.0) + ws[4].to_float(0.0)
+    return Run(secs, out, err, status, rss, cpu)
+
+fn words(s: str) [str]:
+    out: [str] = []
+    for w in s.trim().replace("\t", " ").split(" "):
+        if w != "":
+            out.push(w)
+    return out
+
+# Runs cmd and returns its stdout, or "" if it failed or took longer than timeout_ms (then
+# it's killed).
+fn output(dir: str, env: [str], cmd: str, args: [str], timeout_ms: int) str:
+    tmp = fs.temp_dir("benchkit")
+    p = os.spawn_with(cmd, args, os.ProcOpts(dir, env, tmp + "/out", "null"))
+    status = p.wait_ms(timeout_ms)
+    if status < 0:
+        p.kill(9)
+        p.wait()
+    out = fs.read(tmp + "/out")
+    fs.remove_all(tmp)
+    return out.trim() if status == 0 else ""
+
+# "812.5µs", "1.2ms", "2.5s", "300ns" -> microseconds (-1.0 if it isn't a duration)
+fn dur_us(s: str) float:
+    units = [("ns", 0.001), ("µs", 1.0), ("us", 1.0), ("ms", 1000.0), ("s", 1e6)]
+    for u in units:
+        if s.ends_with(u.0):
+            v = s[..len(s) - len(u.0)].to_float(-1.0)
+            if v >= 0.0:
+                return v * u.1
+            return -1.0
+    return -1.0
+
+fn fmt_us(v: float) str:
+    if v < 1000.0:
+        return f"{fmt.fixed(v, 0)}µs"
+    if v < 1e6:
+        return f"{fmt.fixed(v / 1000.0, 2)}ms"
+    return f"{fmt.fixed(v / 1e6, 2)}s"
+
+fn is_linux_cached() bool:
+    return fs.exists("/proc/self/stat")
+
+fn best(xs: [float]) float:
+    b = xs[0]
+    for x in xs:
+        b = min(b, x)
+    return b
+
+fn most(xs: [float]) float:
+    b = xs[0]
+    for x in xs:
+        b = max(b, x)
+    return b
+
+fn median(xs: [float]) float:
+    s = xs.sort_by(fn(x) x)
+    n = len(s)
+    if n % 2 == 1:
+        return s[n / 2]
+    return (s[n / 2 - 1] + s[n / 2]) / 2.0
+
+fn start(dir: str, env: [str], cmd: str, args: [str]) os.Process:
+    return os.spawn_with(cmd, args, os.ProcOpts(dir, env, "null", "null"))
+
+fn stop(p: os.Process):
+    p.kill(9)
+    p.wait()
+
+fn rss_mb(pid: int) float:
+    return float(sh(f"ps -o rss= -p {pid}").out.trim().to_int(0)) / 1024.0
+
+# user + system CPU seconds used so far by a process (Linux: /proc, since ps's cputime only
+# has whole seconds there)
+fn cpu_s(pid: int) float:
+    st = fs.read(f"/proc/{pid}/stat")
+    if st != "":
+        k = len(st) - 1
+        while k > 0 and st.byte(k) != 41:       # after the ")" that ends the command name
+            k -= 1
+        f = st[k + 2..].split(" ")
+        tck = float(sh("getconf CLK_TCK").out.trim().to_int(100))
+        return float(f[11].to_int(0) + f[12].to_int(0)) / tck
+    t = 0.0
+    for part in sh(f"ps -o time= -p {pid}").out.trim().replace("-", ":").split(":"):
+        t = t * 60.0 + part.to_float(0.0)
+    return t
+
+fn file_kb(path: str) float:
+    return float(fs.stat(path).size) / 1024.0
+
+fn ms(secs: float) str:
+    return f"{fmt.fixed(secs * 1000.0, 0)} ms"
+
+fn num(x: float) str:
+    return fmt.thousands(int(x + 0.5))
+
+fn mb(bytes: int) str:
+    return f"{fmt.fixed(float(bytes) / 1e6, 1)} MB"
+
+fn size(kb: float) str:
+    if kb < 1024.0:
+        return f"{fmt.fixed(kb, 0)} KB"
+    return f"{fmt.fixed(kb / 1024.0, 1)} MB"

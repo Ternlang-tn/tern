@@ -1,4 +1,4 @@
-# Navigation for the docs site (tools/build_docs.py). One page per line; `##` starts a sidebar section.
+# Navigation for the docs site (tools/site/main.tn). One page per line; `##` starts a sidebar section.
 
 - [Tern](index.md)
 
@@ -44,6 +44,8 @@
 - [pg](std/pg.md)
 - [log](std/log.md)
 - [web](std/web.md)
+- [redis](std/redis.md)
+- [auth](std/auth.md)
 
 ## Reference
 - [Language reference](reference.md)

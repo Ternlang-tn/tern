@@ -1,7 +1,8 @@
 # Tern grammar
 
-The exact syntax accepted by the compiler (`compiler/lexer.py`, `compiler/parser.py`), in
-EBNF. `{ x }` means zero or more, `[ x ]` optional, `|` alternatives, quoted text is literal.
+The exact syntax accepted by the compiler (`compiler/syntax/lexer.tn`,
+`compiler/syntax/parser.tn`), in EBNF. `{ x }` means zero or more, `[ x ]` optional, `|`
+alternatives, quoted text is literal.
 For what the constructs mean, see [reference.md](reference.md).
 
 ## Tokens
@@ -52,6 +53,7 @@ type        = "int" | "float" | "bool" | "str" | "ptr"
             | NAME [ "." NAME ]                    (a struct or enum, maybe from a module: http.Request)
             | "[" type "]"                         (array)
             | "{" type ":" type "}"                (map; the key type must be int or str)
+            | "(" type "," type { "," type } ")"   (tuple)
             | "fn" "(" [ fparam { "," fparam } ] ")" [ type ]    (function; no type = returns nothing)
 fparam      = [ "mut" | "take" ] type
 ```
@@ -72,12 +74,15 @@ match       = "match" expr ":" NEWLINE INDENT arm { arm } DEDENT
 arm         = pattern block
 pattern     = "_" | INT | FLOAT | STR | "-" INT | "true" | "false"
             | NAME { "." NAME } [ "(" [ NAME { "," NAME } ] ")" ]    (variant; "_" skips a value)
-simple      = "return" [ expr ] | "break" | "continue" | "pass"
+simple      = "return" [ exprs ] | "break" | "continue" | "pass"
             | NAME ":" type "=" expr                              (typed declaration)
-            | place "=" expr                                      (declaration or assignment)
+            | place "=" exprs                                     (declaration or assignment)
+            | target "," target { "," target } "=" exprs          (unpacks a tuple)
             | place ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" ) expr
             | expr                                                (a call, for its effect)
-place       = NAME { "." NAME | "[" expr "]" }
+place       = NAME { "." ( NAME | INT ) | "[" expr "]" }
+target      = place | "_"
+exprs       = expr { "," expr }                                   (two or more make a tuple)
 ```
 
 ## Expressions
@@ -96,7 +101,7 @@ shift       = sum { ( "<<" | ">>" | ">>>" ) sum }
 sum         = term { ( "+" | "-" ) term }
 term        = unary { ( "*" | "/" | "%" ) unary }
 unary       = "-" unary | "not" unary | "~" unary | "&" place | postfix
-postfix     = primary { "." NAME [ args ] | "[" index "]" | args }
+postfix     = primary { "." NAME [ args ] | "." INT | "[" index "]" | args }     (t.0: a tuple's value)
 index       = expr | expr ".." [ expr ] | ".." [ expr ]
 args        = "(" [ arg { "," arg } ] ")"
 arg         = expr | NAME "=" expr                               (named: only when building a struct/variant)
@@ -104,7 +109,7 @@ primary     = INT | FLOAT | STR | FSTR | "true" | "false" | "null"
             | NAME
             | "[" [ expr { "," expr } ] "]"                      ([v] * n repeats v n times)
             | "{" [ expr ":" expr { "," expr ":" expr } ] "}"
-            | "(" expr ")"
+            | "(" expr ")" | "(" expr "," expr { "," expr } [ "," ] ")"    (a tuple)
             | "fn" "(" [ lparam { "," lparam } ] ")" expr        (lambda: one expression)
 lparam      = NAME [ ":" [ "mut" | "take" ] type ]
 ```

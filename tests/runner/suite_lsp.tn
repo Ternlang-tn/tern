@@ -1,0 +1,316 @@
+# Drives the language server (`tern lsp`) through a short editing session and checks its
+# replies. Messages are JSON-RPC with a Content-Length header, over the server's stdin and
+# stdout; replies are decoded into the few shapes the checks look at.
+import fs
+import json
+import os
+from common import Ctx, q
+
+struct Pos:
+    line: int
+    character: int
+
+struct Range:
+    start: Pos
+    end: Pos
+
+struct Loc:
+    uri: str
+    range: Range
+
+struct Diag:
+    range: Range
+    message: str
+
+struct DiagParams:
+    uri: str
+    diagnostics: [Diag]
+
+struct Note:                   # a notification from the server
+    method: str
+    params: DiagParams
+
+struct Caps:
+    textDocumentSync: int
+    definitionProvider: bool
+    hoverProvider: bool
+    documentFormattingProvider: bool
+    documentSymbolProvider: bool
+    workspaceSymbolProvider: bool
+
+struct InitResult:
+    capabilities: Caps
+
+struct Markup:
+    value: str
+
+struct Hover:
+    contents: Markup
+
+struct Edit:
+    range: Range
+    newText: str
+
+struct Named:
+    name: str
+
+struct Symbol:
+    name: str
+    kind: int
+    children: [Named]
+    range: Range
+    selectionRange: Range
+
+struct Label:
+    label: str
+
+struct Signature:
+    label: str
+    parameters: [Label]
+
+struct SigHelp:
+    activeParameter: int
+    signatures: [Signature]
+
+struct Completions:
+    items: [Label]
+
+struct WsSymbol:
+    name: str
+    containerName: str
+
+struct Err:
+    code: int
+
+struct Reply:                  # every reply's id, and its error if it failed
+    id: int
+    error: Err
+
+struct Client:
+    p: os.Process
+    next_id: int
+    failed: int
+
+fn ok(c: mut Client, name: str, cond: bool, detail: str):
+    if cond:
+        print("ok   lsp: " + name)
+    else:
+        print(f"FAIL lsp: {name}: {detail}")
+        c.failed += 1
+
+fn send(c: mut Client, body: str):
+    c.p.write(f"Content-Length: {len(body)}\r\n\r\n{body}")
+
+# the next message's JSON ("" when the server has closed its output)
+fn read(c: mut Client) str:
+    n = -1
+    while true:
+        line = c.p.out_line()
+        if line == "":
+            return ""
+        if line == "\r\n" or line == "\n":
+            break
+        if line.lower().starts_with("content-length:"):
+            n = line[15..].trim().to_int(-1)
+    return c.p.out_bytes(n)
+
+fn request(c: mut Client, method: str, params: str) str:
+    c.next_id += 1
+    send(&c, f"{{\"jsonrpc\": \"2.0\", \"id\": {c.next_id}, \"method\": {json_quote(method)}, \"params\": {params}}}")
+    while true:
+        m = read(&c)
+        if m == "":
+            return ""
+        r = Reply(-1, Err(0))
+        json.decode(m, &r)
+        if r.id == c.next_id:
+            return m
+    return ""
+
+fn notify(c: mut Client, method: str, params: str):
+    send(&c, f"{{\"jsonrpc\": \"2.0\", \"method\": {json_quote(method)}, \"params\": {params}}}")
+
+fn diagnostics(c: mut Client) Note:
+    m = read(&c)
+    n = Note("", DiagParams("", []))
+    json.decode(m, &n)
+    return n
+
+fn doc(uri: str) str:
+    return f"{{\"uri\": {json_quote(uri)}}}"
+
+fn at(uri: str, line: int, ch: int) str:
+    return f"{{\"textDocument\": {doc(uri)}, \"position\": {{\"line\": {line}, \"character\": {ch}}}}}"
+
+fn change(uri: str, version: int, text: str) str:
+    return f"{{\"textDocument\": {{\"uri\": {json_quote(uri)}, \"version\": {version}}}, \"contentChanges\": [{{\"text\": {json_quote(text)}}}]}}"
+
+fn open_doc(uri: str, text: str) str:
+    return f"{{\"textDocument\": {{\"uri\": {json_quote(uri)}, \"languageId\": \"tern\", \"version\": 1, \"text\": {json_quote(text)}}}}}"
+
+fn zero_range() Range:
+    return Range(Pos(-1, -1), Pos(-1, -1))
+
+# the "result" of a reply, decoded into out (false if it's missing or has another shape)
+fn result_loc(m: str) Loc:
+    r = Loc("", zero_range())
+    json.decode(unwrap(m), &r)
+    return r
+
+# the reply's "result" value as JSON text ("null" when it has none)
+fn unwrap(m: str) str:
+    k = m.find("\"result\"")
+    if k < 0:
+        return "null"
+    k = k + len("\"result\"") + m[k + 8..].find(":") + 1
+    e = len(m)
+    while e > k and m[e - 1] != "}":
+        e -= 1
+    return m[k..e - 1].trim()
+
+fn labels(ls: [Label]) str:
+    out: [str] = []
+    for l in ls:
+        out.push(l.label)
+    return ",".join(out)
+
+fn has_all(items: [Label], want: [str]) bool:
+    for w in want:
+        found = false
+        for i in items:
+            if i.label == w:
+                found = true
+        if not found:
+            return false
+    return true
+
+fn more_features(c: mut Client, uri: str, good: str):
+    messy = "fn main():\n  x=1+2\n  print( x )\n"
+    notify(&c, "textDocument/didChange", change(uri, 3, messy))
+    diagnostics(&c)
+    m = request(&c, "textDocument/formatting", f"{{\"textDocument\": {doc(uri)}, \"options\": {{\"tabSize\": 4, \"insertSpaces\": true}}}}")
+    edits: [Edit] = []
+    json.decode(unwrap(m), &edits)
+    ok(&c, "formatting", len(edits) == 1 and edits[0].newText == "fn main():\n    x = 1 + 2\n    print(x)\n" and edits[0].range.end.line == 3 and edits[0].range.end.character == 0, m)
+
+    src = "".join(["import shapes\n\nstruct Point:\n    x, y: int\n\nenum Shape:\n    Circle(r: float)\n    Empty\n\n",
+                   "fn outer(p: Point) int:\n    fn inner(n: int) int:\n        return n\n    return inner(p.x)\n\n",
+                   "fn main():\n    p = Point(1, 2)\n    print(outer(p, ), shapes.area(1, 2))\n    shapes.\n"])
+    notify(&c, "textDocument/didChange", change(uri, 4, src))
+    diagnostics(&c)
+    m = request(&c, "textDocument/documentSymbol", f"{{\"textDocument\": {doc(uri)}}}")
+    syms: [Symbol] = []
+    json.decode(unwrap(m), &syms)
+    got: [str] = []
+    for s in syms:
+        kids: [str] = []
+        for ch in s.children:
+            kids.push(ch.name)
+        got.push(f"{s.name} {s.kind} [{",".join(kids)}]")
+    ok(&c, "documentSymbol", " | ".join(got) == "Point 23 [x,y] | Shape 10 [Circle,Empty] | outer 12 [inner] | main 12 []", " | ".join(got))
+    ok(&c, "documentSymbol ranges", len(syms) > 2 and syms[2].range.start.line == 9 and syms[2].range.end.line == 12 and syms[2].selectionRange.start.line == 9 and syms[2].selectionRange.start.character == 3, m)
+
+    call = src.split("\n")[16]
+    m = request(&c, "textDocument/signatureHelp", at(uri, 16, call.find("p, )") + 3))
+    sh = SigHelp(-1, [])
+    json.decode(unwrap(m), &sh)
+    ok(&c, "signatureHelp in this file", sh.activeParameter == 1 and len(sh.signatures) > 0 and sh.signatures[0].label == "fn outer(p: Point) int" and labels(sh.signatures[0].parameters) == "p: Point", m)
+    m = request(&c, "textDocument/signatureHelp", at(uri, 16, call.find("area(1") + 5))
+    sh = SigHelp(-1, [])
+    json.decode(unwrap(m), &sh)
+    ok(&c, "signatureHelp in a module", sh.activeParameter == 0 and len(sh.signatures) > 0 and labels(sh.signatures[0].parameters) == "w: int,h: int", m)
+
+    m = request(&c, "textDocument/completion", at(uri, 17, 11))
+    cs = Completions([])
+    json.decode(unwrap(m), &cs)
+    ok(&c, "completion after module.", labels(cs.items) == "area", labels(cs.items))
+    m = request(&c, "textDocument/completion", at(uri, 14, 4))
+    cs = Completions([])
+    json.decode(unwrap(m), &cs)
+    ok(&c, "completion of names", has_all(cs.items, ["Point", "outer", "main", "shapes", "while", "print"]), labels(cs.items))
+    fake = uri.replace("my%20prog.tn", "x.tn")
+    notify(&c, "textDocument/didOpen", open_doc(fake, "import math\nimport os\nfn main():\n    math.\n    os.\n"))
+    diagnostics(&c)
+    m = request(&c, "textDocument/completion", at(fake, 3, 9))
+    cs = Completions([])
+    json.decode(unwrap(m), &cs)
+    ok(&c, "completion of a builtin std module", has_all(cs.items, ["sqrt", "pow", "pi"]), labels(cs.items))
+    m = request(&c, "textDocument/completion", at(fake, 4, 7))
+    cs = Completions([])
+    json.decode(unwrap(m), &cs)
+    ok(&c, "completion of os.", has_all(cs.items, ["env", "args", "exit"]), labels(cs.items))
+    notify(&c, "textDocument/didClose", f"{{\"textDocument\": {doc(fake)}}}")
+    diagnostics(&c)
+
+    m = request(&c, "workspace/symbol", "{\"query\": \"are\"}")
+    ws: [WsSymbol] = []
+    json.decode(unwrap(m), &ws)
+    ok(&c, "workspace/symbol", len(ws) == 1 and ws[0].name == "area" and ws[0].containerName == "shapes.tn", m)
+    notify(&c, "textDocument/didChange", change(uri, 5, good))
+    diagnostics(&c)
+
+fn lsp_suite(ctx: Ctx) int:
+    work = fs.temp_dir("ternlsp")
+    helper = work + "/shapes.tn"
+    fs.write(helper, "# The area of a w by h rectangle.\nfn area(w: int, h: int) int:\n    return w * h\n")
+    path = work + "/my prog.tn"
+    good = "import shapes\nimport json\n\nfn main():\n    print(shapes.area(2, 3), json.encode(1))\n"
+    bad = good.replace("shapes.area(2, 3)", "shapes.area(2, \"x\")")
+    fs.write(path, good)
+    uri = "file://" + path.replace(" ", "%20")
+    env = ["TERN_ROOT=" + ctx.root, "TERN_LSP_CHECK=" + q(ctx.tern) + " check --json"]
+    c = Client(os.spawn_with(ctx.tern, ["lsp"], os.ProcOpts("", env, "pipe", "null")), 0, 0)
+    ok(&c, "server starts", c.p.ok(), os.error())
+
+    m = request(&c, "initialize", f"{{\"processId\": null, \"rootUri\": {json_quote("file://" + work.replace(" ", "%20"))}, \"capabilities\": {{}}}}")
+    ir = InitResult(Caps(0, false, false, false, false, false))
+    json.decode(unwrap(m), &ir)
+    k = ir.capabilities
+    ok(&c, "initialize", k.textDocumentSync == 1 and k.definitionProvider and k.hoverProvider and k.documentFormattingProvider and k.documentSymbolProvider and k.workspaceSymbolProvider and m.contains("\"completionProvider\"") and m.contains("\"signatureHelpProvider\""), m)
+    notify(&c, "initialized", "{}")
+
+    notify(&c, "textDocument/didOpen", open_doc(uri, bad))
+    d = diagnostics(&c)
+    ds = d.params.diagnostics
+    ok(&c, "didOpen reports the error", d.params.uri == uri and len(ds) == 1 and ds[0].range.start.line == 4 and ds[0].message.contains("area"), json.encode(d))
+    ok(&c, "unsaved buffer's temp file is removed", not fs.exists(work + "/.my prog.lsp.tn"), "")
+
+    notify(&c, "textDocument/didChange", change(uri, 2, good))
+    d = diagnostics(&c)
+    ok(&c, "didChange clears it", d.method == "textDocument/publishDiagnostics" and len(d.params.diagnostics) == 0, json.encode(d))
+
+    line4 = good.split("\n")[4]
+    m = request(&c, "textDocument/definition", at(uri, 4, line4.find("area") + 1))
+    l = result_loc(m)
+    ok(&c, "definition in an imported module", l.uri == "file://" + helper and l.range.start.line == 1 and l.range.start.character == 3, m)
+    m = request(&c, "textDocument/hover", at(uri, 4, line4.find("area") + 1))
+    h = Hover(Markup(""))
+    json.decode(unwrap(m), &h)
+    ok(&c, "hover shows signature and comment", h.contents.value.contains("fn area(w: int, h: int) int:") and h.contents.value.contains("The area of"), m)
+    enc = at(uri, 4, line4.find("encode"))
+    m = request(&c, "textDocument/definition", enc)
+    ok(&c, "definition in std", result_loc(m).uri.ends_with("/std/json.tn"), m)
+    m = request(&c, "textDocument/definition", at(uri, 3, 4))
+    l = result_loc(m)
+    ok(&c, "definition in the same file", l.uri == uri and l.range.start.line == 3, m)
+    m = request(&c, "textDocument/definition", at(uri, 2, 0))
+    ok(&c, "nothing under the cursor: null", m != "" and unwrap(m) == "null" and m.contains("\"result\""), m)
+    m = request(&c, "textDocument/references", enc)
+    r = Reply(-1, Err(0))
+    json.decode(m, &r)
+    ok(&c, "unknown request: MethodNotFound", r.error.code == -32601, m)
+
+    more_features(&c, uri, good)
+
+    notify(&c, "textDocument/didClose", f"{{\"textDocument\": {doc(uri)}}}")
+    d = diagnostics(&c)
+    ok(&c, "didClose clears diagnostics", d.method == "textDocument/publishDiagnostics" and len(d.params.diagnostics) == 0, json.encode(d))
+    m = request(&c, "shutdown", "null")
+    ok(&c, "shutdown", m.contains("\"result\"") and unwrap(m) == "null", m)
+    notify(&c, "exit", "null")
+    code = c.p.wait_ms(10000)
+    ok(&c, "exit status 0 after shutdown", code == 0, str(code))
+    if code < 0:
+        c.p.kill(9)
+    fs.remove_all(work)
+    return c.failed

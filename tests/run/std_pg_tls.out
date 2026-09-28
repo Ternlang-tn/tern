@@ -1,0 +1,4 @@
+disable true [{"ssl": "f"}]
+require true [{"ssl": "t"}]
+verify-full true [{"ssl": "t"}]
+false

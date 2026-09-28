@@ -48,9 +48,9 @@ def sh(cmd, cwd=None, env=None):
 
 def build(names):
     os.makedirs(BIN, exist_ok=True)
-    ternc = os.path.join(HERE, '..', '..', 'ternc.py')
+    tern = os.path.join(HERE, '..', '..', 'bin', 'tern')     # built by ./install.sh
     for b in names:
-        sh([sys.executable, ternc, 'build', os.path.join(HERE, 'tern', b + '.tn'), '-o', os.path.join(BIN, 'tern_' + b)])
+        sh([tern, 'build', os.path.join(HERE, 'tern', b + '.tn'), '-o', os.path.join(BIN, 'tern_' + b)])
         sh(['go', 'build', '-o', os.path.join(BIN, 'go_' + b), './' + b], cwd=os.path.join(HERE, 'go'))
     sh(['cargo', 'build', '--release', '--offline', '-q'], cwd=os.path.join(HERE, 'rust'))
     for b in names:

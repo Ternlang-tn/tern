@@ -46,7 +46,7 @@ fn hint_cases() [HintCase]:
         HintCase("fn f(xs: list[int]) int:\n    return 0\n" + m + "    pass\n", "[int]"),
         HintCase("fn f(a: i32) int:\n    return a\n" + m + "    pass\n", "write int"),
         HintCase("fn add(a int, b int) int:\n    return a + b\n" + m + "    pass\n", "`name: type`"),
-        HintCase("fn f() (int, int):\n    return 1, 2\n" + m + "    pass\n", "struct"),
+        HintCase(m + "    t = (1, 2)\n    print(t[0])\n", "`t.0`"),
         HintCase("fn get(k: str) int:\n    return 0\n" + m + "    pass\n", "rename yours"),
         HintCase("struct P:\n    x: int\nfn main():\n    a = P(1)\n    print(a == P(1))\n", "compare the fields"),
         HintCase("struct P:\n    x: int\n    fn get(self) int:\n        return self.x\n", ""),

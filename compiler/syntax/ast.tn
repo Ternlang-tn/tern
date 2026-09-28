@@ -1,8 +1,8 @@
-# The Tern AST (self-hosted compiler).
+# The Tern AST.
 #
 # The parser builds it with empty types (""); the checker fills in every `ty` and
 # rewrites some nodes (x.f(a) becomes f(x, a), `x = v` for a new x becomes a Decl, ...),
-# exactly as compiler/checker.py does, so the code generator gets a fully typed tree.
+# so the code generator gets a fully typed tree.
 
 struct Kw:                  # a named argument: f(x=1)
     name: str
@@ -44,6 +44,7 @@ enum Expr:
     Map(line: int, ty: str, keys: [Expr], vals: [Expr])
     Fill(line: int, ty: str, v: Expr, n: Expr)             # [v] * n
     IfExpr(line: int, ty: str, cond: Expr, a: Expr, b: Expr)     # a if cond else b
+    Tuple(line: int, ty: str, items: [Expr])               # (a, b): a C struct with fields _0, _1, ...
     Lambda(line: int, ty: str, params: [LParam], body: Expr, captures: [Capture], ret: str)
     CallV(line: int, ty: str, callee: Expr, args: [Expr], modes: [str], fnty: str)
 
@@ -81,6 +82,7 @@ enum Stmt:
     Do(line: int, body: [Stmt])
     Match(line: int, subject: Expr, arms: [Arm], exhaustive: bool)
     FnDecl(line: int, f: Func, captures: [Capture], ty: str)      # a nested function (a closure)
+    Unpack(line: int, targets: [Expr], e: Expr, new: [bool])      # a, b = e; new: which targets it creates (checker)
 
 struct Field:
     name: str
@@ -174,6 +176,8 @@ fn expr_line(e: Expr) int:
             return line
         IfExpr(line, t, c, a, b):
             return line
+        Tuple(line, t, xs):
+            return line
         Lambda(line, t, ps, b, c, r):
             return line
         CallV(line, t, c, a, m, f):
@@ -219,6 +223,8 @@ fn expr_ty(e: Expr) str:
             return ty
         IfExpr(l, ty, c, a, b):
             return ty
+        Tuple(l, ty, xs):
+            return ty
         Lambda(l, ty, ps, b, c, r):
             return ty
         CallV(l, ty, c, a, m, f):
@@ -255,6 +261,8 @@ fn stmt_line(s: Stmt) int:
         Match(line, s2, arms, ex):
             return line
         FnDecl(line, f, c, t):
+            return line
+        Unpack(line, ts, e, nw):
             return line
 
 fn is_place(e: Expr) bool:

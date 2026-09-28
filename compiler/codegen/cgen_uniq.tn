@@ -1,6 +1,5 @@
-# Static uniqueness (self-hosted compiler, stage 4): proving arrays are never shared so
-# copy-on-write checks vanish. A port of compiler/codegen/uniqueness.py, plus the AST
-# walkers the generator needs (names_in, assigned_names).
+# Static uniqueness: proving arrays are never shared, so copy-on-write checks vanish;
+# plus the AST walkers the generator needs (names_in, assigned_names).
 from syntax import Arm, Capture, Expr, FPart, Func, Kw, Param, Pattern, Program, Stmt, Task
 from checker import is_arr, Path, place_path
 
@@ -155,6 +154,15 @@ fn eu_stmts(g: Gen, ss: [Stmt], names: {str: bool}, bad: mut {str: bool}):
                 eu_walk(g, e, names, &bad)
                 if name in names and not (f"{l}:{name}" in g.su_cands):
                     bad[name] = true              # shadowed: keep it simple, give up
+            Unpack(l, targets, e, nw):
+                eu_walk(g, e, names, &bad)
+                for target in targets:
+                    match target:
+                        Name(nl, nt, n, nq):
+                            if n in names:
+                                bad[n] = true
+                        _:
+                            eu_place(g, target, names, &bad)
             Assign(l, target, e):
                 eu_walk(g, e, names, &bad)
                 match target:
@@ -226,6 +234,13 @@ fn count(counts: mut {str: int}, name: str):
 fn su_visit(ss: [Stmt], in_task: bool, counts: mut {str: int}, cands: mut {str: str}, marks: mut {str: bool}):
     for st in ss:
         match st:
+            Unpack(l, targets, e, nw):
+                for x in targets:
+                    match x:
+                        Name(nl, nt, n, nq):
+                            count(&counts, n)
+                        _:
+                            pass
             Decl(l, name, annot, e, ty):
                 count(&counts, name)
                 if not in_task and is_arr(ty):
@@ -296,8 +311,8 @@ fn static_unique_locals(g: mut Gen, f: Func):
 
 # ---------------------------------------------------------------- generic walks
 #
-# Python walks every attribute of every node for these (see length_changers,
-# assigned_names, names_in); mode picks what is collected:
+# One walk over every node serves length_changers, assigned_names, and names_in; mode
+# picks what is collected:
 #   "len"   names passed whole as `&x` to push or to a param that may change its length
 #   "asg"   names assigned to, or passed as `&name`
 #   "names" every name (names_in: kw dicts and the serve handler aren't walked)
@@ -329,6 +344,16 @@ fn gw_exprs(g: Gen, xs: [Expr], mode: str, out: mut {str: bool}):
 fn gw_stmt(g: Gen, st: Stmt, mode: str, out: mut {str: bool}):
     match st:
         Decl(l, name, annot, e, ty):
+            gw_expr(g, e, mode, &out)
+        Unpack(l, targets, e, nw):
+            for target in targets:
+                if mode == "asg":
+                    match target:
+                        Name(nl, nt, n, nq):
+                            out[n] = true
+                        _:
+                            pass
+                gw_expr(g, target, mode, &out)
             gw_expr(g, e, mode, &out)
         Assign(l, target, e):
             if mode == "asg":
@@ -616,6 +641,10 @@ fn ha_stmts(g: Gen, ss: [Stmt], written: mut {str: bool}, whole: mut {str: bool}
         match st:
             Decl(l, name, annot, e, ty):
                 ha_walk(g, e, &written, &whole)
+            Unpack(l, targets, e, nw):
+                ha_walk(g, e, &written, &whole)
+                for target in targets:
+                    ha_place_write(g, target, &written, &whole)
             Assign(l, target, e):
                 ha_walk(g, e, &written, &whole)
                 ha_place_write(g, target, &written, &whole)

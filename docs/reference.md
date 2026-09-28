@@ -3,7 +3,7 @@
 This is the complete reference for writing Tern programs. It is written so that a
 reader who has never seen Tern (a person or an LLM) can write correct code on the first
 try. Every ` ```tern ` block below is a complete program that the test suite
-(`python3 tests/docs.py`) compiles and runs; when an ` ```output ` block follows, the
+(`tern run tests/runner/main.tn -- docs`) compiles and runs; when an ` ```output ` block follows, the
 program's output must match it exactly. So the examples here are known to work.
 
 ## 0. The short version
@@ -21,8 +21,8 @@ The rules that differ most from Python:
 3. The top level of a file may only contain `import`, `from ... import`, `struct`, `enum`,
    `const`, `fn`, `extern`, and `export fn`. The program starts at `fn main():`.
 4. Types: `int` (64-bit), `float` (64-bit), `bool`, `str`, `[T]` (array), `{K: V}` (map,
-   keys `int` or `str`), structs, enums, `fn(int) str` (functions). No tuples, no generics,
-   no optional/nullable types.
+   keys `int` or `str`), structs, enums, tuples `(int, str)`, `fn(int) str` (functions). No
+   generics, no optional/nullable types.
 5. `true`, `false` (lowercase). Logic is `and`, `or`, `not`. Strings use double quotes only.
 6. No implicit conversions: `1 + 2.0` is an error. Write `float(1) + 2.0` or `1 + int(2.0)`.
    `str + int` is an error: write `"n=" + str(n)` or `f"n={n}"`.
@@ -187,7 +187,7 @@ fn main():
 tern v2 200 4095 full ok
 ```
 - Types can't change: `x = 1` then `x = "a"` is an error.
-- Type syntax: `int float bool str`, `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`,
+- Type syntax: `int float bool str`, `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
   `Point`, `http.Request` (a type from a module), `fn(int, str) bool`, `fn(str)` (returns nothing), `ptr` (C pointer).
 - Wrong type names from other languages are errors: `string`, `i32`, `i64`, `f64`,
   `list[int]`, `List<int>`, `dict`, `Vec<T>`. (`void` is accepted only as a return type,
@@ -351,7 +351,8 @@ hello ada
   - `mut`: the function may change it and the caller sees the change. The caller must write `&x`.
   - `take`: the value moves into the function (no copy). The caller can't use `x` afterwards
     (pass `copy(x)` to keep a copy).
-- To return several values, return a struct, or use `mut` parameters as above.
+- To return several values, return a tuple: `fn divmod(a: int, b: int) (int, int):` then
+  `return q, r`, and the caller writes `q, r = divmod(7, 2)` (§7, Tuples).
 - To report failure, return a `bool` and fill a `mut` parameter, or return a struct
   with an `ok` field. There are no exceptions and no `None`.
 - Method syntax: `x.f(a, b)` is the same call as `f(x, a, b)`. If the first parameter is
@@ -399,6 +400,48 @@ fn main():
 - A struct may contain an array of itself (`kids: [Node]`) but not itself directly.
   For graphs, store nodes in an array and refer to them by index.
 - `print` shows structs as `Name{field: value, ...}`.
+
+### Tuples
+
+A tuple is a fixed group of values of any types, written `(a, b)`; its type is written the
+same way, `(int, str)`. It is a value like a struct whose fields have no names: read them
+by position with `t.0`, `t.1`. Functions return several values as a tuple, and `a, b = ...`
+unpacks one (each name on the left is a new variable, an existing one, a field or element,
+or `_` to skip a value).
+
+```tern
+fn divmod(a: int, b: int) (int, int):
+    return a / b, a % b                   # parentheses are optional after `return` and `=`
+
+fn main():
+    q, r = divmod(17, 5)
+    print(q, r)
+    t = divmod(9, 2)
+    print(t, t.0, t.1)
+    a = 1
+    b = 2
+    a, b = b, a                           # swap
+    _, rest = divmod(7, 3)
+    scores: [(str, int)] = [("ada", 3), ("bob", 5)]
+    scores.push(("cy", 4))
+    for s in scores:
+        print(s.0, s.1)
+    print(a, b, rest, scores[1])
+```
+
+```output
+3 2
+(4, 1) 4 1
+ada 3
+bob 5
+cy 4
+2 1 1 ("bob", 5)
+```
+
+- A tuple has two or more values; there is no one-value tuple. `t.0 = 5` changes one value.
+- The number of names on the left of `a, b = ...` must match the tuple.
+- Tuples can go anywhere a type can: in arrays, maps, struct fields, and function types.
+- `print` shows `(1, "a")`. Tuples can't yet be compared with `==` or turned into JSON.
 
 ## 8. Arrays `[T]`
 
@@ -763,7 +806,7 @@ fn main():
 - The compiler rejects any task that writes a variable another task reads or writes.
 - `parallel` needs no threads, locks, or channels. For long-running concurrent work
   (tasks that outlive a block, channels between them, shared state behind a lock), use the
-  `task` module; its functions are listed at the top of `std/task.tn`.
+  `task` module; its functions are listed at the top of `library/std/task.tn`.
 
 Tasks (`import task`) are green threads, like Go's goroutines: code in a task looks
 blocking, but only the task waits (`ch.recv()`, `h.join()`, `time.sleep`, socket reads),
@@ -835,19 +878,21 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `math` | `sqrt floor ceil round log exp sin cos tan (x: float) float`, `pow(x: float, y: float) float`, `pi() float` |
 | `random` | `int(lo: int, hi: int) int` (inclusive), `float() float` in `[0, 1)` |
 | `time` | `now() float` (seconds since 1970), `now_ms() int`, `sleep(ms)`, `mono_ns() int`, `mono_ms() int`; `rfc3339(t) str`, `rfc3339_local(t) str`, `parse_rfc3339(s) float`; `format(t, layout) str` / `format_local` (strftime + `%L` ms, `%f` us); `parse(s, layout) float` / `parse_local`; `utc(t) Date`, `local(t) Date` (year month day hour minute second nano weekday yday offset); `date(y, mo, d, h, mi, s) float` (UTC; out-of-range values carry); `offset(t) int`; `duration(secs) str` ("1h2m3.5s"), `parse_duration(s) float`; `error() str` (a failed parse returns 0.0) |
-| `os` | `args() [str]` (`args()[0]` is the program), `env(name: str, default: str) str`, `exit(code: int)`, `eprint(s)`, `read_line() str`, `read_all() str`, `run(cmd, args) Output` / `run_input(cmd, args, input)` (status out err), `wait_signal() str` (waits, task-friendly, for SIGINT/SIGTERM/SIGHUP/SIGUSR1/SIGUSR2) |
-| `fs` | `read(path) str` (`""` if unreadable), `write(path, text) bool`, `append(path, text) bool`, `exists(path) bool`, `remove(path) bool`, `list(dir) [str]`, `mkdir(path) bool`, `rename(a, b) bool`, `stat(path) Info` (exists is_dir size modified), `error() str`; files: `open(path) File` / `create` / `open_append`, `f.ok()`, `f.read_line() str`, `f.read_some(max) str`, `f.put(s) bool`, `f.close() bool` |
+| `os` | `args() [str]` (`args()[0]` is the program), `env(name: str, default: str) str`, `exit(code: int)`, `eprint(s)`, `read_line() str`, `read_all() str`, `run(cmd, args) Output` / `run_input(cmd, args, input)` (status out err), `spawn(cmd, args) Process` / `spawn_with(cmd, args, ProcOpts{dir env out err})`: `p.ok() p.write(s) p.close_input() p.out_line() p.out_all() p.wait() p.wait_ms(ms) p.kill(sig) p.pid()`; `cwd() chdir(dir) setenv(k, v) error()`; `wait_signal() str` (waits, task-friendly, for SIGINT/SIGTERM/SIGHUP/SIGUSR1/SIGUSR2), `flush()`, `cpu_count() int`, `load_avg() float` (-1.0 where unavailable) |
+| `fs` | `read(path) str` (`""` if unreadable), `write(path, text) bool`, `append(path, text) bool`, `exists(path) bool`, `remove(path) bool`, `list(dir) [str]`, `mkdir(path) bool`, `rename(a, b) bool`, `stat(path) Info` (exists is_dir size modified), `walk(dir) [str]`, `copy(a, b) bool`, `remove_all(path) bool`, `temp_dir(prefix) str`, `error() str`; files: `open(path) File` / `create` / `open_append`, `f.ok()`, `f.read_line() str`, `f.read_some(max) str`, `f.put(s) bool`, `f.close() bool` |
 | `log` | leveled structured logs on stderr: `debug/info/warn/error(msg)`, `debug_with/info_with/warn_with/error_with(msg, fields: {str: str})`; `set_level(name) bool` ("debug" "info" "warn" "error" "off"), `set_format(name) bool` ("logfmt" "json" "text"); env `TERN_LOG_LEVEL`, `TERN_LOG_FORMAT` |
 | `json` | `encode(any value) str`, `decode(text: str, out: mut T) bool` (all-or-nothing: on `false`, `out` is unchanged) |
 | `db` | SQLite. `open(path) db.Db`; `d.exec(sql, params: [str]) int` (last insert id); `d.query(sql, params) [{str: str}]`; `d.query_into(sql, params, &structs_or_struct) int` (rows read) |
 | `task` | `spawn(f: fn() T) task[T]`; `h.join() T`, `h.done() bool`, `h.cancel()`; `channel(n) chan[T]` (give the variable its type; `n = 0`: unbounded); `ch.send(v)`, `ch.recv() T`, `for x in ch:`, `ch.next(&x) bool`, `ch.try_recv(&x) bool`, `ch.recv_timeout(&x, ms) bool`, `ch.close()`, `len(ch)`; `select(chans: [chan[T]], &x, ms) int` (index of the channel x came from; `-1` timed out, `-2` all closed); `shared(v) shared[T]`, `s.get() T`, `s.set(v)`, `s.update(f: fn(mut T) R) R`; `sleep(ms)`, `yield_now()`; `blocking(f: fn() T) T` (runs f on a pool thread: for blocking work like fsync or SQLite) |
 | `net` | TCP for tasks. `listen(port) Listener`, `listen_on(host, port) Listener`, `l.accept() Conn`, `l.port() int`, `l.stop()`; `connect(host, port) Conn` (`c.ok()`, else `net.error() str`); `c.read(max) str`, `c.read_line() str` (with its `"\n"`; `""` at the end), `c.read_exact(n) str`, `c.write(s) bool`, `c.close()`, `c.peer() str`; `connect` resolves names off the worker (cached, `TERN_DNS_TTL`=30s) |
-| `web` | axum-style framework on tasks. `router() Router`; `r.get/post/put/delete/patch(path, h)`, `r.route(method, path, h)`, `r.any`, `r.nest(prefix, sub)`, `r.fallback(h)`, `r.ws(path, fn(req, ws))`, `r.sse(path, fn(req, out))`, `r.layer(mw)`, `r.wrap(mw)`; `serve(r, port)`, `start(r, port) Server`; handlers `fn(web.Request) web.Response`; `req.param/param_int/query/header/cookie/form/json(&v)`; `text html json status not_found redirect`; middleware `logger cors request_id timeout bearer_auth auth gzip`; client `get(url) post(url, body, type) fetch(ClientRequest)`; `serve_tls(r, port, cert, key)`; SIGINT/SIGTERM make `serve` drain in-flight requests (`TERN_WEB_DRAIN_SEC`=10) and return. See `std/web.tn` |
+| `web` | axum-style framework on tasks. `router() Router`; `r.get/post/put/delete/patch(path, h)`, `r.route(method, path, h)`, `r.any`, `r.nest(prefix, sub)`, `r.fallback(h)`, `r.ws(path, fn(req, ws))`, `r.sse(path, fn(req, out))`, `r.layer(mw)`, `r.wrap(mw)`; `serve(r, port)`, `start(r, port) Server`; handlers `fn(web.Request) web.Response`; `req.param/param_int/query/header/cookie/form/json(&v)`; `text html json status not_found redirect`; middleware `logger cors request_id timeout bearer_auth auth gzip`; client `get(url) post(url, body, type) fetch(ClientRequest)`; `serve_tls(r, port, cert, key)`; `req.peer()`, `req.client_ip()`, `web.trust_proxies(n)`, `rate_limit(per_second, burst)`, `rate_limit_by(per_second, burst, key)`, `r.files(prefix, dir)`, `file_response(path, req)`, `req.parts()` / `req.part(name)`, `r.post_stream` / `r.put_stream` with `req.read_body(max)`, `save_body(path)`, `next_part(&p)`, `read_part(max)`, `save_part(path)`, `r.max_connections(n)`; `r.metrics(path)` (Prometheus), `metric_add/metric_set(name, labels, v)`; validation `check()` with `required/min_len/max_len/between/one_of/email/fail/valid/problems`; SIGINT/SIGTERM make `serve` drain in-flight requests (`TERN_WEB_DRAIN_SEC`=10) and return. See `library/web/web.tn` |
 | `crypto` | `sha256(s) str`, `sha512(s) str` (raw bytes), `hmac_sha256(key, msg) str`, `hmac_sha512`; `hash_password(pw) str` (Argon2id PHC string), `verify_password(pw, hash) bool`; `argon2id(pw, salt, t, m_kib, p, len) str`, `pbkdf2_sha256(pw, salt, iters, len) str`; `random_bytes(n) str`, `random_int(lo, hi) int` (OS secure random); `equal(a, b) bool` (constant time); `hex(s)`, `unhex(s)`, `base64(s)`, `base64_decode(s)`, `base64url(s)`, `base64url_decode(s)`; `uuid4() str`, `uuid7() str`; `error() str` (why a decode failed) |
 | `tls` | TLS (OpenSSL, linked only when imported); importing it also enables `https://` in `web.get/fetch` and `web.serve_tls(r, port, cert, key)` / `web.start_tls(r, host, port, cert, key) Server`. `connect(host, port) net.Conn` (verified; `c.ok()`, else `tls.error()`), `connect_insecure(host, port)`, `upgrade(c, host) bool` (STARTTLS), `server(cert, key) Server`, `accept(c, s) bool`, `version(c) str`, `trust(ca_file) bool` |
 | `testing` | `eq_int eq_float eq_str eq_bool (got, want)`, `eq_ints eq_strs`, `near(got, want, tol)`, `is_true(cond, what)`, `is_false`, `includes(s, sub)`, `fail(msg)`: checks for `tern test` ([cli.md](cli.md#testing)) |
-| `queue` | client for the `ternq` broker (`examples/queue/`): `connect(host, port) Client`, `connect_many(["h1:7070,h2:7071"])` (shards; each with failover addresses), `connect_auth(addrs, token)`, `c.publish(q, body) bool`, `c.publish_batch`, `c.subscribe(q, group, prefetch) Sub`, `s.next(&m) bool`, `c.ack(m)`, `c.nack(m)`, `c.fetch(s, max)`, `c.fetch_wait(s, max, ms)`, `c.stats(q)`. See `std/queue.tn` |
+| `queue` | client for the `ternq` broker (`examples/queue/`): `connect(host, port) Client`, `connect_many(["h1:7070,h2:7071"])` (shards; each with failover addresses), `connect_auth(addrs, token)`, `c.publish(q, body) bool`, `c.publish_batch`, `c.subscribe(q, group, prefetch) Sub`, `s.next(&m) bool`, `c.ack(m)`, `c.nack(m)`, `c.fetch(s, max)`, `c.fetch_wait(s, max, ms)`, `c.stats(q)`. See `library/queue/queue.tn` |
 | `pg` | PostgreSQL. `pool(url, size) Pool`, `connect(url) Pool`; `p.ok()`, `pg.error() str`; `p.exec(sql, params: [str]) int` (rows; -1 on error); `p.query(sql, params) [{str: str}]`; `p.query_json(sql, params) str` / `p.query_row_json(...)` (typed JSON for `json.decode(…, &structs)`); `p.begin()`, `p.commit()`, `p.rollback()` (transactions bound to the task); `p.close()`. Params are `$1, $2`; `?sslmode=require` needs `import tls` |
+| `redis` | Redis client (package). `connect(url) Client` / `pool(url, size)`; `c.ok()`, `redis.error()`; `c.get_str(k) str`, `c.set_str(k, v) bool`, `c.set_ex(k, v, secs)`, `c.set_nx(k, v)`, `c.del(k) int`, `c.exists(k) bool`, `c.incr(k) int`, `c.incr_by(k, n)`, `c.expire(k, secs)`, `c.ttl(k)`, `c.mget(keys) [str]`, `c.publish(ch, msg) int`; `c.cmd(args: [str]) Reply` (kind text num items), `c.pipeline([[str]]) [Reply]`; `c.subscribe(channels) Subscription`, `sub.next(&m) bool`, `sub.unsubscribe()`; `c.close()` |
+| `auth` | JWT HS256 and signed-cookie sessions (package). `jwt_for(subject, secret, ttl) str`, `jwt_encode(payload_json, secret) str`, `jwt_verify(token, secret) Token` (ok payload subject error), `require_jwt(secret)` middleware (ctx "jwt.sub"); `session(req, secret) {str: str}`, `set_session(&res, secret, data)`, `set_session_for(&res, secret, data, max_age, attrs)`, `clear_session(&res)` |
 | `http` | `serve(port, handler)` / `serve(port, handler, app)` / `serve(port, handler, &app)`; `Request{method, path, query, headers, body}`; `Response{status, content_type, body, headers}`; `text(s) html(s) json(s) status(code, s) not_found() redirect(url)`; `query_param(req, name) str`; `header(req, name) str`; `match(path, "/users/{id}", &params) bool` |
 
 Builtins (no import): `print len push pop copy abs min max sqrt float int str chr` and the
@@ -931,9 +976,9 @@ fn main():
 
 ## 17. Modules and packages
 
-Every `.tn` file is a module. `import models` looks for `std/models.tn`, `std/models/`,
-then `models.tn` or `models/` (a directory of `.tn` files forming one package) next to the
-main file. Use `models.User`, `models.load(...)`, or `from models import User, load`.
+Every `.tn` file is a module. `import models` looks in the standard library and the
+first-party packages (`web`, `queue`, `pg`), then for `models.tn` or `models/` (a directory of
+`.tn` files forming one package) next to the main file, then in `deps/`. Use `models.User`, `models.load(...)`, or `from models import User, load`.
 Names starting with `_` are private. Third-party packages are git repositories: list them in
 a `tern.mod` file next to your program and run `tern get`, which vendors them into `deps/`,
 where `import` finds them (see [cli.md](cli.md#packages)).
@@ -958,7 +1003,6 @@ where `import` finds them (see [cli.md](cli.md#packages)).
 | global variables | `const MAX_USERS = 100` for fixed values; pass a struct for state that changes |
 | `None`, `null`, `nil`, `Option<T>`, `T?` | an enum (`Some(v: int)` / `Nothing`), a `found: bool`, or a sentinel like `-1` |
 | exceptions, `try/except`, `Result`, `?`, `panic` | return a `bool` or a status enum; runtime errors end the program |
-| tuples, multiple return values | a struct, or `mut` parameters |
 | generics, templates, `any` | write the function per type (or use closures) |
 | `True`, `False` | `true`, `false` |
 | `&&`, `\|\|`, `!` | `and`, `or`, `not` |

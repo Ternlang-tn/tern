@@ -1,13 +1,12 @@
-# C code generation (self-hosted compiler, stage 4): the generator's state and the
-# helpers every part shares (a port of compiler/codegen/names.py and the type helpers
-# of compiler/codegen/core.py).
+# C code generation: the generator's state and the helpers every part shares (C names,
+# C types, ownership helpers).
 #
 # Arrays are refcounted, copy-on-write heap blocks; structs are plain C structs
 # (copying one retains its array fields). Read-only parameters are passed
 # *borrowed* (no refcount traffic): exclusivity guarantees nobody can mutate or
 # free the value during the call, which is the job lifetimes do in Rust.
 from syntax import Field, Func, Param, Program, TypeDecl
-from checker import elem, fn_parts, handle_parts, is_arr, is_fn, is_handle, is_heap, is_map, map_kv
+from checker import elem, fn_parts, handle_parts, is_arr, is_fn, is_handle, is_heap, is_map, map_kv, split_top
 
 struct VarC:                # a variable visible in the C function being generated
     name: str
@@ -155,6 +154,11 @@ fn mangle(t: str) str:
         if p.ret != "void":
             r = mangle(p.ret)
         return out + "R" + r + "_"
+    if t.starts_with("("):                # (int,[str]) -> Ti_As_E
+        out = "T"
+        for x in split_top(t[1..len(t) - 1]):
+            out += mangle(x) + "_"
+        return out + "E"
     if is_handle(t):                      # chan[int] -> Hci_, task[void] -> Htv_
         h = handle_parts(t)
         inner = "v"

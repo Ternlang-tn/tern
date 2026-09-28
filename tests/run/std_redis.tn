@@ -1,0 +1,77 @@
+# library/redis against a Redis server: $TERN_REDIS_URL, or the scratch server the stdlib
+# tests use (redis://127.0.0.1:56379). Skipped when there's no server.
+import os
+import redis
+import task
+
+fn listener(sub: redis.Subscription) [str]:
+    got: [str] = []
+    m = redis.Message("", "")
+    while sub.next(&m):
+        got.push(m.channel + ":" + m.data)
+        if len(got) == 3:
+            break
+    return got
+
+fn bump(c: redis.Client, n: int) int:
+    for i in 0..n:
+        c.incr("tern:counter")
+    return n
+
+# a failing and a succeeding command in many tasks at once: each sees its own error()
+fn errors(c: redis.Client, id: int) int:
+    wrong = 0
+    for i in 0..30:
+        if id % 2 == 0:
+            if c.cmd(["NOPE" + str(id)]).kind != "error" or not redis.error().contains("NOPE" + str(id)):
+                wrong += 1
+        elif not c.set_str("tern:e" + str(id), "v") or redis.error() != "":
+            wrong += 1
+    return wrong
+
+fn main():
+    url = os.env("TERN_REDIS_URL", "redis://127.0.0.1:56379/2")
+    c = redis.connect(url)
+    if not c.ok():
+        os.eprint("error: redis: a Redis server is not available on this machine (" + redis.error() + ")")
+        os.exit(1)
+    c.del("tern:counter")
+    print(c.set_str("tern:a", "hello"), c.get_str("tern:a"), c.exists("tern:a"), c.exists("tern:zz"))
+    print(c.set_ex("tern:b", "x", 100), c.ttl("tern:b") > 90, c.set_nx("tern:b", "y"), c.get_str("tern:b"))
+    print(c.mget(["tern:a", "tern:missing", "tern:b"]), c.get_str("tern:missing") == "")
+    r = c.cmd(["HSET", "tern:h", "name", "ada", "age", "36"])
+    print(r.kind, r.num, c.cmd(["HGETALL", "tern:h"]).items.map(fn(x) x.text))
+    e = c.cmd(["NOPE"])
+    print(e.kind, e.text.starts_with("ERR unknown command"), redis.error().starts_with("ERR unknown command"))
+    reps = c.pipeline([["DEL", "tern:p"], ["INCR", "tern:p"], ["INCR", "tern:p"], ["GET", "tern:p"]])
+    print(reps.map(fn(x) x.kind), reps[3].text, redis.error() == "")
+    print(c.incr_by("tern:p", 40), c.expire("tern:p", 60), c.del("tern:p"))
+    hs: [task[int]] = []
+    for i in 0..20:
+        hs.push(task.spawn(fn() bump(c, 50)))
+    for h in hs:
+        h.join()
+    print("counter", c.get_str("tern:counter"))
+    ws: [task[int]] = []
+    for id in 0..10:
+        ws.push(task.spawn(fn() errors(c, id)))
+    wrong = 0
+    for w in ws:
+        wrong += w.join()
+    print("calls whose error() wasn't their own:", wrong)
+    sub = c.subscribe(["tern:news", "tern:ev.*"])
+    l = task.spawn(fn() listener(sub))
+    task.sleep(50)
+    c.publish("tern:news", "one")
+    c.publish("tern:ev.x", "two")
+    c.publish("tern:news", "three")
+    print(l.join())
+    sub.unsubscribe()
+    for k in ["tern:a", "tern:b", "tern:h", "tern:counter"]:
+        c.del(k)
+    for id in 0..10:
+        c.del("tern:e" + str(id))
+    c.close()
+    bad = redis.connect("redis://127.0.0.1:1")
+    print(bad.ok(), redis.error().starts_with("redis: connect"))
+    bad.close()

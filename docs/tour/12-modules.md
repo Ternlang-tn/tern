@@ -181,24 +181,26 @@ define the same name.
 
 For `import name`, the compiler looks in this order and takes the first match:
 
-1. `std/name.tn`, a standard library module;
-2. `std/name/`, a standard library package;
+1. `library/std/name.tn`, a standard library module;
+2. `library/name/`, a first-party package such as `web`, `queue`, or `pg`;
 3. `name.tn` in the directory of the main file (the file you passed to `run`, `check`, or
    `build`);
-4. `name/`, a directory of `.tn` files next to the main file.
+4. `name/`, a directory of `.tn` files next to the main file;
+5. `deps/name/`, a third-party package fetched by `tern get` (only in a project with a
+   `tern.mod`).
 
 Some consequences:
 
 - Imports are always resolved from the main file's directory, even inside a package. That is
   why `inventory/item.tn` writes `import money`, not `import ../money`: there are no
   relative paths and no nested module names like `a.b`.
-- The standard library comes first. A file of yours named `fmt.tn` or `json.tn` would be
-  ignored in favor of the standard module, so pick other names.
+- The standard library and first-party packages come first. A file of yours named `fmt.tn`,
+  `json.tn`, or `web.tn` would be ignored in favor of the library's, so pick other names.
 - Each module is loaded once, however many files import it.
 - Modules can't import each other in a cycle (`a` imports `b` and `b` imports `a`). Move the
   shared part into a third module that both import.
 - If nothing matches, the error lists where it looked:
-  ``can't find module `invntory` (looked in std/ and /path/to/shop)``.
+  ``can't find module `invntory` (looked in the standard library and /path/to/shop)``.
 
 ## Private names
 

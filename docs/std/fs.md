@@ -194,6 +194,42 @@ why. `rename` moves a file or directory (replacing a file at `to`); within one f
 system it is atomic, which makes "write to a temporary name, then rename" the safe way to
 replace a file.
 
+## walk, copy, remove_all, temp_dir
+
+```text
+fn walk(dir: str) [str]
+fn copy(from: str, to: str) bool
+fn remove_all(path: str) bool
+fn temp_dir(prefix: str) str
+```
+
+`walk` lists every file below `dir` (not the directories themselves), as `dir/sub/name`
+paths, sorted. `copy` copies a file's bytes and its permissions (a copied program stays
+runnable). `remove_all` removes a file, or a directory and everything in it; it returns
+true if the path is gone, including when it never existed. `temp_dir` makes a new empty
+directory in `$TMPDIR` (or `/tmp`) whose name starts with `prefix`.
+
+```tern
+import fs
+
+fn main():
+    d = fs.temp_dir("demo")
+    fs.mkdir(d + "/src")
+    fs.write(d + "/src/a.tn", "a")
+    fs.write(d + "/notes.txt", "n")
+    fs.copy(d + "/notes.txt", d + "/src/b.txt")
+    for f in fs.walk(d):
+        print(f[len(d)..])
+    print(fs.remove_all(d), fs.exists(d))
+```
+
+```output
+/notes.txt
+/src/a.tn
+/src/b.txt
+true false
+```
+
 ## Reading and writing a piece at a time
 
 ```text

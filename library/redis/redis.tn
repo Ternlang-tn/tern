@@ -1,0 +1,378 @@
+# redis: a Redis (or Valkey) client for tasks: a pool of connections shared by every task,
+# the common commands as functions, any command through c.cmd, pipelines, and pub/sub.
+#
+#   import redis
+#   r = redis.connect("redis://localhost:6379")        # redis://:password@host:port/db
+#   if not r.ok():
+#       print(redis.error())
+#   r.set_str("greeting", "hello")
+#   print(r.get_str("greeting"))                        # "hello" ("" if missing; see exists)
+#   r.set_ex("session:1", token, 3600)                  # expires in an hour
+#   n = r.incr("hits")
+#   reply = r.cmd(["HSET", "user:7", "name", "ada"])    # any command: a Reply
+#   replies = r.pipeline([["INCR", "a"], ["INCR", "b"]])   # one round trip
+#   msgs = r.subscribe(["news"])                        # chan[redis.Message]
+#   for m in msgs:
+#       print(m.channel, m.data)
+#
+# Functions (a Client is shared by copying it, like a channel):
+#   redis.connect(url str) Client        a pool of 8 connections   redis.pool(url, size) Client
+#   c.ok() bool                          redis.error() str: why the last call failed ("" if it didn't)
+#   c.get_str(key) str   c.set_str(key, value) bool   c.set_ex(key, value, seconds) bool
+#   c.set_nx(key, value) bool (only if absent)        c.del(key) int      c.exists(key) bool
+#   c.incr(key) int   c.incr_by(key, n) int           c.expire(key, seconds) bool   c.ttl(key) int
+#   c.mget(keys [str]) [str]                          c.publish(channel, message) int
+#   c.cmd(args [str]) Reply              Reply fields: kind ("nil" "str" "int" "array" "error"),
+#                                        text, num, items ([Reply] of an array)
+#   c.pipeline(cmds [[str]]) [Reply]     several commands in one round trip
+#   c.subscribe(channels [str]) Subscription     its own connection; patterns ("news.*") work too
+#   sub.next(&m) bool                    the next Message (fields channel, data); false once closed
+#   sub.unsubscribe()                    (sub.messages is the chan[Message] behind next)
+#   c.close()                            closes the pool's connections (don't use c afterwards)
+# (get and set are builtin names in Tern, hence get_str / set_str.) Errors: a failed call
+# returns "" / false / 0 / -1 and redis.error() says why (set at the end of the call, so it
+# is the calling task's own message); c.cmd returns them as a Reply with kind "error".
+# URL: redis://[:password@]host[:port][/db]. No TLS (rediss://) yet. Not available on wasm.
+
+import net
+import random
+import task
+
+struct Reply:
+    kind: str                   # "nil", "str", "int", "array", "error"
+    text: str                   # a string reply, a status ("OK"), or the error message
+    num: int                    # an integer reply
+    items: [Reply]              # an array reply
+
+struct Message:
+    channel: str
+    data: str
+
+struct Client:
+    host: str
+    port: int
+    password: str
+    db: int
+    muxes: [int]                # the pool's connections (shared, pipelined: runtime/net.h)
+    first_ok: bool
+
+struct Subscription:
+    conn: net.Conn
+    messages: chan[Message]
+
+fn _parse_url(url: str, c: mut Client) bool:
+    rest = url
+    if rest.starts_with("redis://"):
+        rest = rest[8..]
+    else:
+        return false
+    at = rest.find("@")
+    if at >= 0:
+        auth = rest[..at]
+        colon = auth.find(":")
+        if colon >= 0:
+            c.password = auth[colon + 1..]
+        else:
+            c.password = auth
+        rest = rest[at + 1..]
+    slash = rest.find("/")
+    hostport = rest
+    if slash >= 0:
+        hostport = rest[..slash]
+        c.db = rest[slash + 1..].to_int(0)
+    colon = hostport.find(":")
+    if colon >= 0:
+        c.host = hostport[..colon]
+        c.port = hostport[colon + 1..].to_int(6379)
+    elif hostport != "":
+        c.host = hostport
+    return true
+
+fn _encode(args: [str]) str:
+    out = "*" + str(len(args)) + "\r\n"
+    for a in args:
+        out += "$" + str(len(a)) + "\r\n" + a + "\r\n"
+    return out
+
+# one reply off the connection; kind "error" with text "connection lost" if it broke
+fn _read_reply(conn: net.Conn) Reply:
+    line = conn.read_line()
+    if len(line) < 3:
+        return Reply("error", "redis: connection lost", 0, [])
+    kind = line[0]
+    body = line[1..len(line) - 2]
+    if kind == "+":
+        return Reply("str", body, 0, [])
+    if kind == "-":
+        return Reply("error", body, 0, [])
+    if kind == ":":
+        return Reply("int", "", body.to_int(0), [])
+    if kind == "$":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        data = conn.read_exact(n + 2)
+        return Reply("str", data[..n], 0, [])
+    if kind == "*":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        items: [Reply] = []
+        for i in 0..n:
+            items.push(_read_reply(conn))
+        return Reply("array", "", 0, items)
+    return Reply("error", "redis: protocol error", 0, [])
+
+fn _dial(c: Client) int:
+    conn = net.connect(c.host, c.port)
+    if not conn.ok():
+        _set_error("redis: " + net.error())
+        return -1
+    if c.password != "":
+        conn.write(_encode(["AUTH", c.password]))
+        r = _read_reply(conn)
+        if r.kind == "error":
+            conn.close()
+            _set_error("redis: " + r.text)
+            return -1
+    if c.db != 0:
+        conn.write(_encode(["SELECT", str(c.db)]))
+        r = _read_reply(conn)
+        if r.kind == "error":
+            conn.close()
+            _set_error("redis: " + r.text)
+            return -1
+    return conn.fd
+
+# Connections are multiplexed: every task's commands go to one of the pool's connections,
+# queued commands go out together in one write (automatic pipelining), and replies are
+# handed back to the tasks that asked, in order (runtime/net.h). A connection that breaks is
+# redialed for the next call. Blocking commands (BLPOP ...) get a connection of their own.
+fn pool(url: str, size: int) Client:
+    c = Client("127.0.0.1", 6379, "", 0, [], false)
+    if not _parse_url(url, &c):
+        _set_error("redis: not a redis:// url")
+        return c
+    first = _dial(c)
+    c.first_ok = first >= 0
+    for i in 0..max(size, 1):
+        fd = first
+        if i > 0 and first >= 0:
+            fd = _dial(c)
+        c.muxes.push(_mux_new(fd))
+    if c.first_ok:
+        _set_error("")
+    return c
+
+fn connect(url: str) Client:
+    return pool(url, 8)
+
+fn ok(c: Client) bool:
+    return c.first_ok
+
+# close the pool's connections (calls made afterwards fail)
+fn close(c: Client):
+    for m in c.muxes:
+        _mux_close(m)
+
+fn _lost(n: int, why: str) [Reply]:
+    out: [Reply] = []
+    for i in 0..n:
+        out.push(Reply("error", why, 0, []))
+    return out
+
+# a reply out of raw RESP bytes, from pos on (pos moves past it)
+fn _parse(s: str, pos: mut int) Reply:
+    e = _crlf(s, pos)
+    if e < 0:
+        return Reply("error", "redis: protocol error", 0, [])
+    kind = s[pos]
+    body = s[pos + 1..e]
+    pos = e + 2
+    if kind == "+":
+        return Reply("str", body, 0, [])
+    if kind == "-":
+        return Reply("error", body, 0, [])
+    if kind == ":":
+        return Reply("int", "", body.to_int(0), [])
+    if kind == "$":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        data = s[pos..pos + n]
+        pos += n + 2
+        return Reply("str", data, 0, [])
+    if kind == "*":
+        n = body.to_int(-1)
+        if n < 0:
+            return Reply("nil", "", 0, [])
+        items: [Reply] = []
+        for i in 0..n:
+            items.push(_parse(s, &pos))
+        return Reply("array", "", 0, items)
+    return Reply("error", "redis: protocol error", 0, [])
+
+# redial a connection that broke (another task may beat us to it)
+fn _heal(c: Client, m: int):
+    if _mux_broken(m):
+        fd = _dial(c)
+        if fd >= 0:
+            _mux_reset(m, fd)
+
+fn _blocking(args: [str]) bool:
+    name = args[0].upper()
+    if name == "BLPOP" or name == "BRPOP" or name == "BLMOVE" or name == "BRPOPLPUSH" or name == "BLMPOP":
+        return true
+    if name == "BZPOPMIN" or name == "BZPOPMAX" or name == "BZMPOP" or name == "WAIT" or name == "WAITAOF":
+        return true
+    if name == "XREAD" or name == "XREADGROUP":
+        for a in args:
+            if a.upper() == "BLOCK":
+                return true
+    return false
+
+# a blocking command on a connection of its own (it would hold up a shared one)
+fn _alone(c: Client, cmds: [[str]]) [Reply]:
+    fd = _dial(c)
+    if fd < 0:
+        return _lost(len(cmds), error())
+    conn = net.Conn(fd)
+    out = ""
+    for args in cmds:
+        out += _encode(args)
+    conn.write(out)
+    replies: [Reply] = []
+    for i in 0..len(cmds):
+        replies.push(_read_reply(conn))
+    conn.close()
+    return replies
+
+# run commands in one round trip: every reply, in order (the commands go out together, so a
+# MULTI ... EXEC pipeline is a transaction)
+fn pipeline(c: Client, cmds: [[str]]) [Reply]:
+    replies: [Reply] = []
+    if len(cmds) == 0:
+        return replies
+    if len(c.muxes) == 0:
+        replies = _lost(len(cmds), "redis: not connected (check c.ok())")
+    elif len(cmds) == 1 and _blocking(cmds[0]):
+        replies = _alone(c, cmds)
+    else:
+        out = ""
+        for args in cmds:
+            out += _encode(args)
+        m = c.muxes[random.int(0, len(c.muxes) - 1)]
+        if _mux_broken(m):
+            _heal(c, m)
+        if len(cmds) == 1:
+            r = _call1(m, out)
+            if r.kind == "raw":
+                pos = 0
+                r = _parse(r.text, &pos)
+            replies.push(r)
+        else:
+            raw = _call(m, out, len(cmds))
+            if raw == "":
+                replies = _lost(len(cmds), error())
+            else:
+                pos = 0
+                for i in 0..len(cmds):
+                    replies.push(_parse(raw, &pos))
+    msg = ""
+    for r in replies:
+        if r.kind == "error":
+            msg = r.text
+    _set_error(msg)                                     # (last, after every wait: see redis.error)
+    return replies
+
+fn cmd(c: Client, args: [str]) Reply:
+    return pipeline(c, [args])[0]
+
+fn get_str(c: Client, key: str) str:
+    return cmd(c, ["GET", key]).text
+
+fn set_str(c: Client, key: str, value: str) bool:
+    return cmd(c, ["SET", key, value]).kind == "str"
+
+fn set_ex(c: Client, key: str, value: str, seconds: int) bool:
+    return cmd(c, ["SET", key, value, "EX", str(seconds)]).kind == "str"
+
+fn set_nx(c: Client, key: str, value: str) bool:
+    return cmd(c, ["SET", key, value, "NX"]).kind == "str"
+
+fn del(c: Client, key: str) int:
+    return cmd(c, ["DEL", key]).num
+
+fn exists(c: Client, key: str) bool:
+    return cmd(c, ["EXISTS", key]).num > 0
+
+fn incr(c: Client, key: str) int:
+    return cmd(c, ["INCR", key]).num
+
+fn incr_by(c: Client, key: str, n: int) int:
+    return cmd(c, ["INCRBY", key, str(n)]).num
+
+fn expire(c: Client, key: str, seconds: int) bool:
+    return cmd(c, ["EXPIRE", key, str(seconds)]).num == 1
+
+fn ttl(c: Client, key: str) int:
+    return cmd(c, ["TTL", key]).num
+
+fn mget(c: Client, keys: [str]) [str]:
+    args = ["MGET"]
+    for k in keys:
+        args.push(k)
+    out: [str] = []
+    for it in cmd(c, args).items:
+        out.push(it.text)
+    return out
+
+fn publish(c: Client, channel: str, message: str) int:
+    return cmd(c, ["PUBLISH", channel, message]).num
+
+fn _pump(conn: net.Conn, ch: chan[Message]):
+    while true:
+        r = _read_reply(conn)
+        if r.kind != "array":
+            break
+        if len(r.items) == 3 and r.items[0].text == "message":
+            ch.send(Message(r.items[1].text, r.items[2].text))
+        elif len(r.items) == 4 and r.items[0].text == "pmessage":
+            ch.send(Message(r.items[2].text, r.items[3].text))
+    ch.close()
+
+# messages published to these channels (a pattern like "news.*" too), on a connection of
+# its own; sub.messages closes if that connection drops or after sub.close()
+fn subscribe(c: Client, channels: [str]) Subscription:
+    ch: chan[Message] = task.channel(1024)
+    fd = _dial(c)
+    conn = net.Conn(fd)
+    if fd < 0:
+        ch.close()
+        return Subscription(conn, ch)
+    args = ["SUBSCRIBE"]
+    pargs = ["PSUBSCRIBE"]
+    for name in channels:
+        if name.contains("*") or name.contains("?"):
+            pargs.push(name)
+        else:
+            args.push(name)
+    out = ""
+    n = 0
+    if len(args) > 1:
+        out += _encode(args)
+        n += len(args) - 1
+    if len(pargs) > 1:
+        out += _encode(pargs)
+        n += len(pargs) - 1
+    conn.write(out)
+    for i in 0..n:
+        _read_reply(conn)                              # the subscribe confirmations
+    task.spawn(fn() _pump(conn, ch))
+    return Subscription(conn, ch)
+
+fn next(s: Subscription, m: mut Message) bool:
+    return s.messages.next(&m)
+
+fn unsubscribe(s: Subscription):
+    s.conn.close()

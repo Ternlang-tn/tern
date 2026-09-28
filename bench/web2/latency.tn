@@ -1,0 +1,143 @@
+# Latency under load (wrk2-style, open loop): Tern web vs Rust axum vs Go net/http, 1 server thread.
+#
+# For each server: measure its max throughput on GET /json (closed loop, as in run.tn), then
+# offer a constant request rate of 50%, 80%, 100% and 120% of that max (`bin_load -rate`) and
+# report the rate achieved and p50 / p99 / p99.9 latency, counted from when each request was
+# due (so queueing behind a slow response shows up). A second table offers every server the
+# same absolute rates (a fraction of the slowest server's max), which compares them at equal
+# load. Servers are interleaved round by round; each cell is the median of ROUNDS runs. The
+# load generator runs with GOGC=off, so its own GC pauses don't show up as latency.
+#
+#   bin/tern run bench/web2/latency.tn [-- --no-build]    env: ROUNDS (3), DUR (10s), CONNS (128), LOADPROCS (8)
+import benchkit
+import fmt
+import os
+import time
+
+struct Server:
+    name: str
+    cmd: str
+    port: int
+    env: [str]
+
+struct Step:                   # one offered load: its label and the rate for each server
+    label: str
+    rates: [float]
+    common: bool
+
+struct Lat:
+    ok: bool
+    rate, p50, p99, p999: float
+
+fn parse(out: str) Lat:
+    ws = benchkit.words(out)
+    if len(ws) < 2 or ws[1] != "req/s":
+        return Lat(false, 0.0, 0.0, 0.0, 0.0)
+    l = Lat(true, ws[0].to_float(0.0), -1.0, -1.0, -1.0)
+    for i in 0..len(ws) - 1:
+        v = benchkit.dur_us(ws[i + 1])
+        if ws[i] == "p50":
+            l.p50 = v
+        elif ws[i] == "p99":
+            l.p99 = v
+        elif ws[i] == "p99.9":
+            l.p999 = v
+    l.ok = l.p50 >= 0.0 and l.p99 >= 0.0 and l.p999 >= 0.0
+    return l
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench/web2"
+    rounds = benchkit.env_int("ROUNDS", 3)
+    dur = os.env("DUR", "10s")
+    conns = os.env("CONNS", "128")
+    loadprocs = os.env("LOADPROCS", "8")
+    if not ("--no-build" in os.args()):
+        print("building...")
+        os.flush()
+        tern = benchkit.q(benchkit.tern(root))
+        h = benchkit.q(here)
+        benchkit.must(f"{tern} build {h}/tern/server.tn -o {h}/bin_tern_server", "tern build server")
+        benchkit.must(f"cd {h}/go && GOFLAGS=-mod=mod GOPROXY=off go build -o ../bin_go_server ./server", "go build server")
+        benchkit.must(f"cd {h}/load && go build -o ../bin_load .", "go build load")
+        benchkit.must(f"cd {h}/rust && cargo build --release -q", "cargo build")
+    servers = [Server("Tern web", "./bin_tern_server", 8093, ["TERN_ASYNC_THREADS=1"]),
+               Server("Rust axum", "./rust/target/release/server", 8094, ["THREADS=1"]),
+               Server("Go net/http", "./bin_go_server", 8095, ["GOMAXPROCS=1"])]
+    fn gen(port: int, extra: [str], d: str) str:
+        a = ["-addr", f"127.0.0.1:{port}", "-c", conns, "-d", d, "-paths", "/json"]
+        for x in extra:
+            a.push(x)
+        return benchkit.output(here, ["GOMAXPROCS=" + loadprocs, "GOGC=off"], "./bin_load", a, 300000)
+    fn up(s: Server) os.Process:
+        env = ["PORT=" + str(s.port)]
+        for e in s.env:
+            env.push(e)
+        p = benchkit.start(here, env, s.cmd, [])
+        time.sleep(800)
+        gen(s.port, [], "2s")                         # warm-up
+        return p
+    loads = [benchkit.load()]
+    # 1. max throughput, closed loop (3 runs each, interleaved; the median)
+    maxes: [[float]] = [[], [], []]
+    for r in 0..3:
+        for i, s in servers:
+            p = up(s)
+            ws = benchkit.words(gen(s.port, [], "5s"))
+            maxes[i].push(ws[0].to_float(0.0) if len(ws) > 0 else 0.0)
+            benchkit.stop(p)
+    mx = maxes.map(fn(v) benchkit.median(v))
+    print("max throughput (closed loop): " + ", ".join(servers.map(fn(s) s.name)) + " = " + ", ".join(mx.map(fn(v) benchkit.num(v))))
+    os.flush()
+    slowest = benchkit.best(mx)
+    # 2. open loop: each server's own percentages, then common absolute rates
+    steps: [Step] = []
+    for f in [0.5, 0.8, 1.0, 1.2]:
+        steps.push(Step(f"{fmt.fixed(f * 100.0, 0)}%", mx.map(fn(m) f * m), false))
+    for f in [0.5, 0.9]:
+        r = f * slowest
+        steps.push(Step(f"{benchkit.num(r)} req/s", [r, r, r], true))
+    res: [[[Lat]]] = []                               # [server][step] -> runs
+    for s in servers:
+        per: [[Lat]] = []
+        for st in steps:
+            per.push([])
+        res.push(per)
+    for rnd in 0..rounds:
+        for i, s in servers:
+            p = up(s)
+            for j, st in steps:
+                loads.push(benchkit.load())
+                out = gen(s.port, ["-rate", fmt.fixed(st.rates[i], 0)], dur)
+                res[i][j].push(parse(out))
+                print(f"round {rnd + 1} {fmt.pad_right(s.name, 12, " ")} {fmt.pad_right(st.label, 12, " ")} {out}")
+                os.flush()
+                time.sleep(500)                       # let a backlog from an overload run drain
+            benchkit.stop(p)
+
+    fn cell(i: int, j: int) str:
+        ls = res[i][j].filter(fn(l) l.ok)
+        if len(ls) == 0:
+            return "failed | | | "
+        return (f"{benchkit.num(benchkit.median(ls.map(fn(l) l.rate)))} | {benchkit.fmt_us(benchkit.median(ls.map(fn(l) l.p50)))} | " +
+                f"{benchkit.fmt_us(benchkit.median(ls.map(fn(l) l.p99)))} | {benchkit.fmt_us(benchkit.median(ls.map(fn(l) l.p999)))}")
+
+    print(f"\nGET /json, 1 server thread, {conns} connections, {dur} per run, median of {rounds} interleaved rounds. " +
+          f"Load average during the runs: min {fmt.fixed(benchkit.best(loads), 0)}, median {fmt.fixed(benchkit.median(loads), 0)}, " +
+          f"max {fmt.fixed(benchkit.most(loads), 0)} ({benchkit.cores()} cores, shared).\n")
+    maxline: [str] = []
+    for i, s in servers:
+        maxline.push(f"{s.name} {benchkit.num(mx[i])} req/s")
+    print("Max throughput (closed loop, median of 3): " + ", ".join(maxline) + "\n")
+    for common in [false, true]:
+        title = "Same offered load for all three" if common else "Offered load as a fraction of each server's own max"
+        print(f"### {title}\n")
+        print("| server | offered | achieved req/s | p50 | p99 | p99.9 |")
+        print("|---|---:|---:|---:|---:|---:|")
+        for j, st in steps:
+            if st.common != common:
+                continue
+            for i, s in servers:
+                offered = st.label if common else f"{st.label} ({benchkit.num(st.rates[i])})"
+                print(f"| {s.name} | {offered} | {cell(i, j)} |")
+        print("")

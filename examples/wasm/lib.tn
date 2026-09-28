@@ -2,7 +2,7 @@
 #   tern build --lib --target wasm lib.tn -o lib.wasm
 # which writes lib.wasm, lib.mjs (the loader) and lib.d.ts (types). Then:
 #   node demo.mjs                           (Node)
-#   python3 -m http.server, open index.html (browser)
+#   tern run threads/serve.tn, open http://localhost:8766 (browser; any static file server works)
 
 fn sieve(n: int) [bool]:
     composite = [false] * (n + 1)

@@ -1,16 +1,16 @@
-# Hints for compile errors (self-hosted compiler): a port of compiler/hints.py.
+# Hints for compile errors: habits from other languages, and close spellings.
 #
 # hint(msg, line_text, source, root) looks at an error message and the offending line and,
 # when it recognizes a habit from another language, says what to write in Tern instead; it
 # also suggests close spellings for unknown names. It returns "" when it has nothing to say
-# (Python's None). `root` is the Tern checkout, for the `std/` checks. hint_at(..., line)
-# also takes the error's line number, like hints.hint(msg, line_text, source, line).
+# (no hint). `root` is the Tern checkout, for the `std/` checks. hint_at(..., line) also
+# takes the error's line number.
 #
-# There is no regex library, so each pattern of hints.py is a small hand-written matcher
-# below, named after the regex it replaces. They work on code points (Chars), with Python's
-# `\w` and `\s` classes: exact for ASCII, Latin, Greek, Cyrillic, Hebrew, Arabic, general
-# punctuation, symbols, and CJK punctuation; approximate for the rest of Unicode
-# (letters word, emoji/private use not). tests/selfhost_hints.py checks it against hints.py.
+# There is no regex library, so each line pattern is a small hand-written matcher below,
+# named after the regular expression it stands for. They work on code points (Chars), with
+# `\w` and `\s` classes like Python's: exact for ASCII, Latin, Greek, Cyrillic, Hebrew,
+# Arabic, general punctuation, symbols, and CJK punctuation; approximate for the rest of
+# Unicode. This file is hand-edited source; `tern run tests/runner/main.tn -- hints` tests it.
 import fs
 
 # ---------------------------------------------------------------- text as code points
@@ -943,7 +943,7 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
     prev = ""
     if line > 1:
         lines = source.split("\n")
-        if line - 2 >= len(lines):      # an IndexError in hints.py, so the driver shows no hint
+        if line - 2 >= len(lines):      # (a line past the end: no hint)
             return ""
         prev = lines[line - 2]
     if (msg.starts_with("expected") or msg.starts_with("unexpected")) and _ends_in_brace(_chars(prev)) and not _ends_in_brace(_chars(line_text)):
@@ -958,6 +958,12 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
                 e += 1
             if e > p and _is(m, e, "`"):
                 return _unknown(kind, _text(m, p, e), line_text, source, root)
+    if msg.contains("` needs a tuple of ") or msg.starts_with("can't index into ("):
+        known = false
+        if msg.contains("needs a tuple of") and _habit_at("^\\s*\\w+\\s*,\\s*\\w+\\s*:?=\\s*\\w+\\[", _chars(_code_part(line_text)), &known):
+            return "a map lookup gives one value: `v = m.get(k, default)`, and `k in m` tests for the key"
+        if msg.starts_with("can't index into ("):
+            return "a tuple's values are read by position: `t.0`, `t.1`"
     fld = _no_field(m)
     if fld.ok:
         f = fld.f
@@ -1053,7 +1059,7 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
         return "f-strings have no format specs: `import fmt`, then `{fmt.fixed(x, 2)}` (2 decimals), `fmt.zero_pad(n, 3)`, `fmt.pad_left(s, width, \" \")`"
     return ""
 
-fn unknown_habits() [str]:      # LINE_HABITS patterns this file has no matcher for (tests/selfhost_hints.py wants none)
+fn unknown_habits() [str]:      # line patterns this file has no matcher for (there should be none)
     out: [str] = []
     empty = _chars("")
     for h in _habits():
@@ -1177,7 +1183,7 @@ fn _unknown(kind: str, name: str, line_text: str, source: str, root: str) str:
         return "`x.f(...)` calls a function `f(x, ...)`; there is no such function (see `tern guide`)"
     return ""
 
-# ---------------------------------------------------------------- tables (generated from compiler/hints.py; python3 tests/selfhost_hints.py --update)
+# ---------------------------------------------------------------- tables (hand-edited)
 
 fn _functions() {str: str}:
     return {"range": "there is no range(): write `for i in 0..n:` (or `for i in a..b:`; the end is exclusive)",
@@ -1347,8 +1353,8 @@ fn _types() {str: str}:
             "Arc": "the type itself: values are shared copy-on-write automatically, and `parallel` checks races",
             "Set": "a map with bool values, `{str: bool}` (there is no set type)",
             "set": "a map with bool values, `{str: bool}`",
-            "tuple": "a struct (there are no tuples)",
-            "Tuple": "a struct (there are no tuples)"}
+            "tuple": "a tuple type, written with its values' types: `(int, str)`",
+            "Tuple": "a tuple type, written with its values' types: `(int, str)`"}
 
 struct Habit:
     pat: str
@@ -1379,9 +1385,7 @@ fn _habits() [Habit]:          # LINE_HABITS, in order
             Habit("^\\s*struct\\s+\\w+\\s*\\{", "structs use a colon and indented fields:\n    struct Point:\n        x: int\n        y: int", false),
             Habit("^\\s*(fn|if|elif|else|while|for|struct|enum|match)\\b.*\\{\\s*$", "blocks use `:` and indentation, not braces", false),
             Habit("^\\s*\\}", "blocks end by indenting less, not with `}`", false),
-            Habit("\\b(list|List|dict|Dict|Vec|HashMap|Map|Set|set|tuple|Tuple|Option|Optional|Array)\\s*[\\[<(]", "array types are `[int]`, map types `{str: int}`; there are no tuple, set, Option, or generic types", false),
-            Habit("^\\s*fn\\s+\\w+\\s*\\([^)]*\\)\\s*\\(", "return several values in a struct, or through `mut` parameters", false),
-            Habit("^\\s*return\\s+[^,()\\[\\]{}]+,", "a function returns one value; return a struct, or use `mut` parameters", false),
+            Habit("\\b(list|List|dict|Dict|Vec|HashMap|Map|Set|set|tuple|Tuple|Option|Optional|Array)\\s*[\\[<(]", "array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types", false),
             Habit("^\\s*fn\\s+\\w+\\s*\\(\\s*(self|&self|&mut self)\\b", "there is no `self`: take the struct as a normal parameter, `fn area(r: Rect) float:`", false),
             Habit("^\\s*fn\\s+\\w+\\s*\\([^)]*\\b\\w+\\s+(int|float|str|bool|\\[)", "parameters are written `name: type`, e.g. `fn f(a: int, b: str)`", false),
             Habit("^\\s*\\w+\\s*:\\s*[\\w\\[\\]{}:, .]+\\s*$", "a variable needs a value when it is created: `x: int = 0`", false),
@@ -1417,5 +1421,5 @@ fn _habits() [Habit]:          # LINE_HABITS, in order
             Habit("\\bfn\\s*\\([^)]*\\)\\s*:", "a lambda is one expression with no colon: `fn(x) x * 2`; for more lines, define a nested `fn name(...)` and pass `name`", false),
             Habit("\\t", "indent with spaces (4 per level), not tabs", true)]
 
-fn _builtin_names() [str]:     # compiler/types.py BUILTINS and STR_FNS without a dot
+fn _builtin_names() [str]:     # the builtins and string functions without a dot (checker/tables.tn)
     return ["abs", "byte", "chr", "contains", "copy", "ends_with", "filter", "find", "float", "get", "int", "is_null", "join", "json_quote", "keys", "len", "lower", "map", "max", "min", "pop", "print", "push", "remove", "repeat", "replace", "sort_by", "split", "sqrt", "starts_with", "str", "to_float", "to_int", "trim", "upper", "url_decode", "values"]

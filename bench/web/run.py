@@ -15,8 +15,8 @@ ROUTES = [('plaintext', '/plaintext'), ('json', '/json'), ('users/{id}', USERS)]
 
 
 def build():
-    ternc = os.path.join(HERE, '..', '..', 'ternc.py')
-    subprocess.run([sys.executable, ternc, 'build', os.path.join(HERE, 'tern', 'server.tn'),
+    tern = os.path.join(HERE, '..', '..', 'bin', 'tern')     # built by ./install.sh
+    subprocess.run([tern, 'build', os.path.join(HERE, 'tern', 'server.tn'),
                     '-o', os.path.join(HERE, 'bin_tern_server')], check=True)
     subprocess.run(['go', 'build', '-o', '../bin_go_server', '.'], cwd=os.path.join(HERE, 'go'), check=True)
     subprocess.run(['go', 'build', '-o', '../bin_load', '.'], cwd=os.path.join(HERE, 'load'), check=True)

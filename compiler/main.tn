@@ -1,8 +1,7 @@
-# ternc written in Tern: the self-hosted compiler, installed as the `tern` command.
-# Compiles Tern -> C -> native code (clang), producing exactly the C the Python bootstrap
-# compiler produces. Build it with `tern build selfhost/ternc.tn -o bin/tern` (or ./install.sh).
-# compiler/driver.py and compiler/tools.py are the Python side of this file: the commands,
-# flags, messages, build cache, `test`, and `get` behave the same in both.
+# The Tern compiler's driver, installed as the `tern` command: the commands, flags,
+# messages, build cache, `test`, and `get`. It compiles Tern -> C -> native code (clang).
+# The compiler builds itself: `./install.sh` (or `bin/tern build compiler/main.tn -o bin/tern`);
+# `bin/tern run tests/runner/main.tn -- bootstrap` checks it reaches a fixed point.
 #
 # The Tern root (runtime/, std/, docs/) comes from $TERN_ROOT, else the checkout the binary
 # lives in (found by walking up from the executable, through symlinks).
@@ -340,8 +339,8 @@ fn openssl_prefix() str:
             return p
     return ""
 
-# Extra C flags and libraries for the std modules a program uses (compiler/stdlib_fns.py's
-# build_flags): a module -> the libraries it links.
+# Extra C flags and libraries for the std modules a program uses: a module -> the
+# libraries it links.
 fn std_libs() {str: [str]}:
     return {"tls": ["-lssl", "-lcrypto"]}
 
@@ -611,7 +610,7 @@ fn compile_program(root: str, o: Options, path: str, stop: str, tmp: str, out: s
         return 1
     return 0
 
-# What the program uses that the target doesn't have (compiler/driver.py FEATURE_NAMES).
+# What the program uses that the target doesn't have.
 fn missing_features(g: Gen, t: Target) [str]:
     out: [str] = []
     uses = [g.uses_sqlite, g.uses_http, g.uses_async]

@@ -15,8 +15,8 @@ ROUTES = [('json', '/json'), ('db', '/db'), ('queries?n=20', '/queries?n=20')]
 
 
 def build():
-    ternc = os.path.join(HERE, '..', '..', 'ternc.py')
-    subprocess.run([sys.executable, ternc, 'build', os.path.join(HERE, 'tern', 'app.tn'),
+    tern = os.path.join(HERE, '..', '..', 'bin', 'tern')     # built by ./install.sh
+    subprocess.run([tern, 'build', os.path.join(HERE, 'tern', 'app.tn'),
                     '-o', os.path.join(HERE, 'bin_tern_app')], check=True)
     subprocess.run(['go', 'build', '-o', '../bin_go_app', '.'], cwd=os.path.join(HERE, 'go'), check=True)
     subprocess.run(['cargo', 'build', '--release', '-q'], cwd=os.path.join(HERE, 'rust'), check=True,

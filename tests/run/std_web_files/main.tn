@@ -23,6 +23,16 @@ fn main():
         show(base, p)
     b = web.get(base + "/tmp/tern_web_files_big.bin")
     print(b.status, len(b.body), b.body == big, b.get_header("accept-ranges"))
+    # the site root, and one file from a handler (paths relative to the working directory)
+    r2 = web.router()
+    r2.get("/one", fn(req) web.file_response("run/std_web_files/www/sub/app.css", req))
+    r2.get("/up", fn(req) web.file_response("../tests/run/std_web_files/www/index.html", req))
+    r2.files("/", dir)
+    s3 = web.start(r2, 0)
+    b3 = f"http://127.0.0.1:{s3.port}"
+    for p in ["/", "/index.html", "/sub/app.css", "/one", "/up", "/.env", "/sub/../../main.tn"]:
+        show(b3, p)
+    s3.stop()
     etag = web.get(base + "/static/sub/app.css").get_header("etag")
     cr = web.request("GET", base + "/static/sub/app.css")
     cr.headers = web.header_line("If-None-Match", etag)

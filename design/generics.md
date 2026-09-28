@@ -1,8 +1,8 @@
 # Generics, Option/Result, and `?`
 
-Status: design, to be implemented in the self-hosted compiler after the Python compiler is
-removed. Owner: LANGUAGE. Related: tuples (item 4), structural `==` and hashing (item 7),
-and move-on-last-use plus unwind cleanup (item 8), all of which this builds on.
+Status: design, to be implemented in the compiler (`compiler/`). Owner: LANGUAGE. Related:
+tuples (item 4), structural `==` and hashing (item 7), and move-on-last-use plus unwind
+cleanup (item 8), all of which this builds on.
 
 **Goals.** Generic functions, structs and enums; `Option[T]` and `Result[T, E]` in the
 prelude; a `?` operator. Generated C is as fast as hand-written code, which means
@@ -163,9 +163,8 @@ There are three built-in constraints and no user-defined traits (for now):
 
 ## 6. Option, Result, and `?`
 
-A prelude module, `std/prelude.tn` (later `library/std/prelude.tn`), is imported
-implicitly by every module. Its names are unqualified, and the module's own definitions
-shadow them:
+A prelude module, `library/std/prelude.tn`, is imported implicitly by every module. Its
+names are unqualified, and the module's own definitions shadow them:
 
 ```tern
 enum Option[T]:

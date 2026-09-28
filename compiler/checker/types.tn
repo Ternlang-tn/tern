@@ -1,7 +1,7 @@
-# Type helpers and builtin tables for the self-hosted checker (a port of compiler/types.py).
+# Type helpers for the checker (the builtin tables are in tables.tn).
 #
-# Types are strings, as in the Python compiler: int float bool str ptr void, "[T]",
-# "{K:V}", struct/enum names ("http.Request"), and function types "fn(int,mut Point)bool".
+# Types are strings: int float bool str ptr void, "[T]", "{K:V}", "(A,B)" (tuples),
+# struct/enum names ("http.Request"), and function types "fn(int,mut Point)bool".
 from syntax import Expr, expr_line, Stmt
 
 struct KV:
@@ -20,6 +20,12 @@ struct Path:                # a.b[i].c -> root "a", segs ["b", "*", "c"]
 
 fn prims() [str]:
     return ["int", "float", "bool", "str", "ptr"]
+
+fn is_tuple(t: str) bool:          # (int,str)
+    return t.starts_with("(")
+
+fn tuple_elems(t: str) [str]:      # (int,[str]) -> ["int", "[str]"]
+    return split_top(t[1..len(t) - 1])
 
 fn is_arr(t: str) bool:
     return t.starts_with("[")

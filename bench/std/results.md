@@ -46,3 +46,24 @@ process per SQL statement (best round).
 PostgreSQL itself is close to the limit in the 20-query rows (~160K statements/s, the same
 rate as single queries), so there the client comparison is mostly the CPU-per-statement row;
 sqlx is bound by its one client thread.
+
+## Redis client (one client thread, 256 tasks; Redis 8 on the same machine)
+
+Method: bench/std/tern/redis.tn, rust/src/bin/redis.rs (redis-rs 0.27, 16 MultiplexedConnections,
+tokio current_thread with spawned tasks), go/redis_rueidis.go (rueidis, auto-pipelining),
+go/redis.go (go-redis v9, pool of 16), GOMAXPROCS=1 / TERN_ASYNC_THREADS=1. setget: SET then GET
+of a random key per request; pipeline10: batches of 10 INCRs through each client's explicit
+pipeline API. 3 interleaved rounds; load average 8.5 at the start and at the end. Client CPU
+is user+sys per operation over the whole run (best round).
+
+| ops/s (best / median of 3) | Tern redis | Rust redis-rs | Go rueidis | Go go-redis |
+|---|---|---|---|---|
+| SET + GET | 900,433 / 890,600 | 1,031,844 / 955,780 | 533,633 / 493,913 | 89,866 / 89,131 |
+| batches of 10 INCRs | 3,207,679 / 3,170,162 | 2,990,796 / 2,979,265 | 2,638,594 / 2,527,540 | 715,291 / 673,699 |
+| client CPU per operation | 473 ns | 384 ns | 831 ns | 3,234 ns |
+
+Tern's connections pipeline automatically with no helper tasks (runtime/net.h): each call
+parks once and is woken once, and the flusher yields once per batch. The single Redis
+server thread is close to its limit at ~1M SET/GET per second, so there the CPU row is the
+client comparison. go-redis doesn't pipeline across goroutines, so on one thread its 256
+goroutines wait on 16 connections' round trips.

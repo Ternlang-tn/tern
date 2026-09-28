@@ -1,11 +1,9 @@
-# C code generation (self-hosted compiler, stage 4): functions, statements, expressions,
-# ownership (retain/release), closures, parallel tasks, and program assembly. A port of
-# compiler/codegen/core.py and closures.py; it prints exactly the C the Python compiler
-# prints (tests/selfhost.py checks every program).
+# C code generation: functions, statements, expressions, ownership (retain/release),
+# closures, parallel tasks, and program assembly.
 import fs
 import os
-from syntax import Arm, Capture, Expr, expr_line, expr_ty, Field, FPart, Func, is_place, Kw, LParam, Param, Pattern, Program, Stmt, stmt_line, Task, TypeDecl
-from checker import elem, fn_parts, handle_parts, is_arr, is_builtin, is_fn, is_handle, is_heap, is_map, is_task_fn, map_kv, std_spec, std_template
+from syntax import Arm, Capture, Expr, expr_line, expr_ty, Field, FPart, Func, is_blank, is_place, Kw, LParam, Param, Pattern, Program, Stmt, stmt_line, Task, TypeDecl
+from checker import elem, fn_parts, handle_parts, is_arr, is_builtin, is_fn, is_handle, is_heap, is_map, is_task_fn, map_kv, std_spec, std_template, tuple_elems
 import syntax
 from diag import abs_path
 
@@ -216,6 +214,37 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                     g.fxs[r.lvl].vars[r.i].len_expr = f"{cname}_len"
         Assign(l, target, e):
             assign(&g, l, target, e, &lines, ind)
+        Unpack(l, targets, e, nw):
+            # the tuple goes into a hidden variable, then its fields move out: into the new
+            # variables, into existing places (assigned, then the tuple's reference released),
+            # or dropped (`_`)
+            t = expr_ty(e)
+            tv = tmp(&g, "_u")
+            code = own(&g, &cx, expr(&g, e, &cx), t)
+            lines.push(p + f"{ctype(t)} {tv};")
+            emit(&lines, ind, cx, [f"{tv} = {code};"])
+            declare(&g, "$" + tv, t, tv, false)
+            parts = tuple_elems(t)
+            for i in 0..len(targets):
+                ft = parts[i]
+                val = dec(f"{tv}._{i}", ft)
+                if is_blank(targets[i]):
+                    if is_rc(g, ft):
+                        lines.push(p + f"rl_{mangle(ft)}({val});")
+                    continue
+                if nw[i]:
+                    match targets[i]:
+                        Name(nl, nt, nm, nq):
+                            cname = uniq(&g, nm)
+                            lines.push(p + f"{ctype(ft)} {cname} = {val};")
+                            declare(&g, nm, ft, cname, is_rc(g, ft))
+                        _:
+                            pass
+                else:
+                    fe = Expr.Field(l, ft, Expr.Name(l, t, "$" + tv, ""), f"_{i}")
+                    stmt(&g, Stmt.Assign(l, targets[i], fe), &lines, ind)
+                    if is_rc(g, ft):
+                        lines.push(p + f"rl_{mangle(ft)}({val});")
         FnDecl(l, f, caps, ty):
             cname = uniq(&g, f.name)
             ps: [LParam] = []
@@ -1046,6 +1075,8 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
             return CE(s, true)
         IfExpr(l, t, c, a, b):
             return if_expr(&g, t, c, a, b, &cx)
+        Tuple(l, t, items):              # (the checker turns a tuple into a struct literal)
+            return CE("0 /* tuple */", false)
         Fill(l, t, v, n):
             cn = expr(&g, n, &cx).code
             cv = borrow(&g, &cx, expr(&g, v, &cx), expr_ty(v))
@@ -2107,7 +2138,7 @@ fn program(g: mut Gen) str:
     return "\n".join(out)
 
 # ---------------------------------------------------------------- tasks, channels, shared cells
-# (a port of compiler/codegen/asyncgen.py; runtime/async.h). The runtime moves values of
+# (runtime/async.h). The runtime moves values of
 # any type through a `tern_ty` descriptor (size, retain, release) generated per type.
 
 fn handle_decls(g: Gen) [str]:           # rc helpers and printers for handle types
@@ -2354,7 +2385,7 @@ fn shares_name(a: {str: bool}, b: {str: bool}) bool:
     return false
 
 # ---------------------------------------------------------------- the web framework's glue
-# (a port of compiler/codegen/webgen.py) between its C server (runtime/web.h) and Tern
+# between its C server (runtime/web.h) and Tern
 # handlers (std/web.tn): builds a web.Request, calls the handler closure, serializes the
 # web.Response, and runs a route's socket handler for WebSocket / event-stream responses.
 fn web_glue(g: Gen) str:
@@ -2371,7 +2402,7 @@ fn web_glue(g: Gen) str:
     t.push("static void tern_web_invoke(web_conn *c, web_req *r, web_route *rt, tern_fnv *h, Str_t *params) {")
     t.push(f"    {rq} req = {{ .method = tern_enc(web_method_str(r)), .path = tern_enc(str_from(r->path.p, r->path.n)),")
     t.push("        .raw_query = tern_enc(str_from(r->query.p, r->query.n)), .head = tern_enc(str_from(r->head.p, r->head.n)),")
-    t.push("        .body = tern_enc(str_from(r->body.p, r->body.n)), .params = tern_enc(params), .ctx = 0 };")
+    t.push("        .body = tern_enc(str_from(r->body.p, r->body.n)), .params = tern_enc(params), .ctx = 0, .conn = c->fd };")
     t.push("    tern_jmp_buf *saved = tern_catch;")
     t.push("    tern_catch = &c->jb;")
     t.push("    if (tern_setjmp(c->jb)) {              // a runtime error in the handler: 500, keep serving")

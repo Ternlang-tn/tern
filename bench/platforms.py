@@ -10,7 +10,7 @@ ffi:   calling C from each language (tern_call.tn / rust_call), and calling each
        from C (host.c linked against a Tern or a Rust static library).
 closures: map / filter / sort_by and a hot closure-call loop (closures/closures.tn vs
        idiomatic Rust iterators and sort_by_key).
-Needs: wasmtime, the wasm toolchain (see `ternc --target wasm`), cargo with the
+Needs: bin/tern (./install.sh), wasmtime, the wasm toolchain (see `tern build --target wasm`), cargo with the
 wasm32-wasip1 target (`rustup target add wasm32-wasip1`)."""
 import os
 import statistics
@@ -20,7 +20,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TERNC = os.path.join(HERE, '..', 'ternc.py')
+ROOT = os.path.dirname(HERE)
+TERN = os.path.join(ROOT, 'bin', 'tern')
 RUNS = int(os.environ.get('RUNS', '5'))
 OUT = tempfile.mkdtemp(prefix='ternbench')
 WASM_BENCHES = ['fib', 'nbody', 'sieve', 'tasks', 'trees']
@@ -72,11 +73,20 @@ def norm(out):
     return ' '.join(words)
 
 
+def wasm_toolchain():
+    """(clang, sysroot, resource dir or None): a wasi-sdk (WASI_SDK_PATH, /opt/wasi-sdk) or
+    Homebrew's llvm + wasi-libc + wasi-runtimes, as `tern build --target wasm` finds them"""
+    sdk = os.environ.get('WASI_SDK_PATH') or '/opt/wasi-sdk'
+    if os.path.exists(os.path.join(sdk, 'bin', 'clang')):
+        return os.path.join(sdk, 'bin', 'clang'), os.path.join(sdk, 'share', 'wasi-sysroot'), None
+    brew = lambda f: subprocess.run(['brew', '--prefix', f], capture_output=True, text=True).stdout.strip()
+    return (os.path.join(brew('llvm'), 'bin', 'clang'), os.path.join(brew('wasi-libc'), 'share', 'wasi-sysroot'),
+            os.path.join(brew('wasi-runtimes'), 'share', 'wasi-runtimes'))
+
+
 def wasm_cargo(target):
     """cargo build for a wasm target, with the wasm C toolchain for mimalloc (a C library)"""
-    sys.path.insert(0, os.path.join(HERE, '..'))
-    from compiler.targets import Wasm
-    clang, sysroot, resource, _ = Wasm().toolchain()
+    clang, sysroot, resource = wasm_toolchain()
     t = target.replace('-', '_')
     flags = f'--sysroot={sysroot}' + (f' -resource-dir {resource}' if resource else '')
     env = dict(os.environ, **{f'CC_{t}': clang, f'AR_{t}': os.path.join(os.path.dirname(clang), 'llvm-ar'),
@@ -87,13 +97,26 @@ def wasm_cargo(target):
         sys.exit(f"cargo build --target {target} failed:\n{r.stderr}")
 
 
+def write_runner(wasm_path):
+    """x.wasm -> x.mjs: Tern's Node host for WASI-threads modules (runtime/js), which runs
+    Rust's wasm32-wasip1-threads programs as well as Tern's (what `tern run --target
+    wasm-threads` writes; see compiler/targets/targets.tn)"""
+    js = os.path.join(ROOT, 'runtime', 'js')
+    host = '\n' + open(os.path.join(js, 'host.js')).read().replace('__INITIAL__', '512').replace('__MAXIMUM__', '32768')
+    name = os.path.splitext(os.path.basename(wasm_path))[0]
+    out = os.path.splitext(wasm_path)[0] + '.mjs'
+    with open(out, 'w') as fh:
+        fh.write(open(os.path.join(js, 'run.mjs')).read().replace('__HOST__', host).replace('__NAME__', name))
+    return out
+
+
 def wasm():
     print("building wasm...", file=sys.stderr, flush=True)
     wasm_cargo('wasm32-wasip1')
     rows = []
     for b, rb in [(b, b) for b in WASM_BENCHES] + [('trees', 'trees_mimalloc')]:
         tw = os.path.join(OUT, f'tern_{b}.wasm')
-        sh([sys.executable, TERNC, 'build', os.path.join(HERE, 'tern', b + '.tn'), '--target', 'wasm', '-o', tw])
+        sh([TERN, 'build', os.path.join(HERE, 'tern', b + '.tn'), '--target', 'wasm', '-o', tw])
         rw = os.path.join(HERE, 'rust_wasm', 'target', 'wasm32-wasip1', 'release', rb + '.wasm')
         t = measure(['wasmtime', 'run', tw])
         r = measure(['wasmtime', 'run', rw])
@@ -103,11 +126,9 @@ def wasm():
 
 
 def wasm_threads():
-    """Threaded wasm under Node, both through Tern's JS host (compiler/jsgen.py), which runs
+    """Threaded wasm under Node, both through Tern's JS host (runtime/js), which runs
     any WASI-threads module: Tern's parallel blocks vs Rust's rayon (RAYON_NUM_THREADS = cores)."""
     print("building threaded wasm...", file=sys.stderr, flush=True)
-    sys.path.insert(0, os.path.join(HERE, '..'))
-    from compiler.jsgen import write_runner
     wasm_cargo('wasm32-wasip1-threads')
     cores = str(os.cpu_count())
     os.environ['RAYON_NUM_THREADS'] = os.environ['TERN_THREADS'] = cores
@@ -119,7 +140,7 @@ def wasm_threads():
                          ('trees', 'trees', 'trees (Rust default allocator: one lock)')):
         tw = os.path.join(OUT, f'tern_threads_{b}.wasm')
         if not os.path.exists(tw):
-            sh([sys.executable, TERNC, 'build', os.path.join(HERE, 'tern', b + '.tn'), '--target', 'wasm-threads', '-o', tw])
+            sh([TERN, 'build', os.path.join(HERE, 'tern', b + '.tn'), '--target', 'wasm-threads', '-o', tw])
         rw = os.path.join(OUT, f'rust_threads_{rb}.wasm')
         with open(os.path.join(HERE, 'rust_wasm', 'target', 'wasm32-wasip1-threads', 'release', rb + '.wasm'), 'rb') as src, \
                 open(rw, 'wb') as dst:
@@ -139,9 +160,9 @@ def ffi():
     sh(['cargo', 'build', '--release', '--offline', '-q'], cwd=os.path.join(d, 'rust_call'))
     sh(['cargo', 'build', '--release', '--offline', '-q'], cwd=os.path.join(d, 'rust_lib'))
     tc = os.path.join(OUT, 'tern_call')
-    sh([sys.executable, TERNC, 'build', os.path.join(d, 'tern_call.tn'), '-o', tc])
+    sh([TERN, 'build', os.path.join(d, 'tern_call.tn'), '-o', tc])
     tl = os.path.join(OUT, 'libtl.a')
-    sh([sys.executable, TERNC, 'build', '--lib', os.path.join(d, 'tern_lib.tn'), '-o', tl])
+    sh([TERN, 'build', '--lib', os.path.join(d, 'tern_lib.tn'), '-o', tl])
     ht, hr = os.path.join(OUT, 'host_tern'), os.path.join(OUT, 'host_rust')
     sh(['cc', '-O2', os.path.join(d, 'host.c'), tl, '-lm', '-lpthread', '-o', ht])
     sh(['cc', '-O2', os.path.join(d, 'host.c'), os.path.join(d, 'rust_lib', 'target', 'release', 'librust_lib.a'), '-o', hr])
@@ -158,7 +179,7 @@ def closures():
     d = os.path.join(HERE, 'closures')
     sh(['cargo', 'build', '--release', '--offline', '-q'], cwd=os.path.join(d, 'rust'))
     tb = os.path.join(OUT, 'tern_closures')
-    sh([sys.executable, TERNC, 'build', os.path.join(d, 'closures.tn'), '-o', tb])
+    sh([TERN, 'build', os.path.join(d, 'closures.tn'), '-o', tb])
     t, r = measure([tb]), measure([os.path.join(d, 'rust', 'target', 'release', 'closures')])
     table("Closures: map / filter / sort_by over 2M structs + 50M closure calls (native)",
           [("closures", (t[0], t[1], 0, t[2]), (r[0], r[1], 0, r[2]))])

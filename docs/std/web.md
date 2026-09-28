@@ -3,7 +3,7 @@
 The `web` module is an axum-style web framework on Tern's tasks: a router with path
 parameters, middleware, WebSockets, server-sent events, an HTTP client, and (covered on this
 page) static files, file uploads, streamed request bodies, HTTPS, connection limits and
-graceful shutdown. Every function is listed at the top of `std/web.tn`; the
+graceful shutdown. Every function is listed at the top of `library/web/web.tn`; the
 [reference](../reference.md) has the one-line summary.
 
 ```tern check
@@ -30,7 +30,9 @@ already has the file, serves single byte ranges (`206`, for video seeking and re
 downloads), and streams big files from disk instead of reading them into memory. Paths
 containing `..`, and dot files other than `.well-known`, are `404`, so a request can't
 reach outside `dir` or read `.env`. `web.file_response(path, req)` sends one file from a
-handler, with the same headers.
+handler, with the same headers; `path` is relative to the working directory (or absolute),
+and a path with `..` is refused the same way. `r.files("/", dir)` serves a whole site,
+including `/` itself (from `dir/index.html`).
 
 ## File uploads
 
@@ -97,6 +99,86 @@ fn main():
     r.post_stream("/upload", upload)
     web.serve(r, 8080)
 ```
+
+## Validating input
+
+```text
+fn check() Check
+fn required(v: mut Check, field: str, value: str)
+fn min_len(v: mut Check, field: str, value: str, n: int)        fn max_len(...)
+fn between(v: mut Check, field: str, value: int, lo: int, hi: int)
+fn one_of(v: mut Check, field: str, value: str, options: [str])
+fn email(v: mut Check, field: str, value: str)
+fn fail(v: mut Check, field: str, message: str)
+fn valid(v: Check) bool
+fn problems(v: Check) Response
+```
+
+A `Check` collects every problem with a request (each field keeps its first), so the client
+learns about all of them at once; `v.problems()` answers `422` with
+`{"errors": {"name": "is required", "age": "must be between 13 and 120"}}`.
+
+```tern check
+import web
+
+struct Signup:
+    name: str
+    email: str
+    age: int
+
+fn signup(req: web.Request) web.Response:
+    s = Signup("", "", 0)
+    if not req.json(&s):
+        return web.status(400, "expected JSON")
+    v = web.check()
+    v.required("name", s.name)
+    v.max_len("name", s.name, 100)
+    v.email("email", s.email)
+    v.between("age", s.age, 13, 120)
+    if not v.valid():
+        return v.problems()
+    return web.text("welcome, " + s.name)
+
+fn main():
+    r = web.router()
+    r.post("/signup", signup)
+    web.serve(r, 8080)
+```
+
+## Rate limiting and client addresses
+
+```text
+fn rate_limit(per_second: float, burst: int) middleware
+fn rate_limit_by(per_second: float, burst: int, key: fn(Request) str) middleware
+fn peer(req: Request) str               "1.2.3.4:5678"
+fn client_ip(req: Request) str
+fn trust_proxies(n: int)
+```
+
+`web.rate_limit(5.0, 20)` gives each client IP a token bucket that holds 20 requests and
+refills at 5 a second; past it, requests get `429 Too Many Requests` with `Retry-After`.
+`rate_limit_by` buckets by your own key instead (an API key header, a user id). Buckets are
+shared by all threads and idle ones are forgotten.
+
+`req.client_ip()` is the connection's address. Behind a load balancer or reverse proxy, call
+`web.trust_proxies(n)` with the number of proxies in front of the server: `client_ip` then
+takes the `X-Forwarded-For` entry those proxies added, counting n from the right. The
+entries further left were sent by the client and can't be trusted.
+
+## Metrics
+
+```text
+fn metrics(r: mut Router, path: str)
+fn metric_add(name: str, labels: str, value: float)     a counter
+fn metric_set(name: str, labels: str, value: float)     a gauge
+```
+
+`r.metrics("/metrics")` serves Prometheus' text format: `tern_http_requests_total` and a
+`tern_http_request_duration_seconds` histogram by route pattern, method and status,
+`tern_http_connections`, and the process's CPU seconds, peak memory and uptime, plus
+whatever the program records with `web.metric_add("jobs_total", "queue=\"email\"", 1.0)`
+and `web.metric_set("queue_depth", "", 42.0)`. Counting starts when a router asks for
+metrics, and costs a timer read and a short lock per request.
 
 ## HTTPS
 

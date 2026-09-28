@@ -1,16 +1,16 @@
-# Modules and packages, written in Tern (self-hosting, stage 3a).
+# Modules and packages: the module loader and name resolver.
 #
-# A port of compiler/modules.py: every file is a module, a directory of .tn files is
+# Every file is a module, and a directory of .tn files is
 # one package. `import json` looks in std/ and then next to the main file. Every
 # function and type gets a qualified name ("json.encode", "http.Request"; the main
 # program's own names stay plain), so the checker sees one flat program.
 import fs
 import os
 from diag import fail_at, parsing
-from syntax import Arm, Capture, const_value, Expr, expr_line, Field, FPart, Func, Import, is_const, Kw, LParam, Param, parse, Pattern, Program, Stmt, Task, TypeDecl, Variant
+from syntax import Arm, Capture, const_value, Expr, expr_line, Field, FPart, Func, Import, is_blank, is_const, Kw, LParam, Param, parse, Pattern, Program, Stmt, Task, TypeDecl, Variant
 from checker import handle_parts, is_builtin, is_handle
 
-# builtin functions (compiler/types.py BUILTINS, including the std functions)
+# builtin functions (checker/tables.tn, including the std functions)
 fn prims() [str]:
     return ["int", "float", "bool", "str", "ptr"]
 
@@ -34,7 +34,7 @@ struct Loader:
     modules: {str: Module}
     loading: [str]
 
-# A program-level failure (like CompileError in Python): printed, then exit 3.
+# A program-level failure (a syntax or loading error): printed, then exit 3.
 fn fail(file: str, line: int, msg: str):
     fail_at(file, line, msg)
 
@@ -266,6 +266,11 @@ fn resolve_type(r: Resolver, t: str, line: int) str:
     if is_handle(t):
         h = handle_parts(t)
         return h.k + "[" + resolve_type(r, h.v, line) + "]"
+    if t.starts_with("("):                     # a tuple
+        ps: [str] = []
+        for p in split_top(t[1..len(t) - 1]):
+            ps.push(resolve_type(r, p, line))
+        return "(" + ",".join(ps) + ")"
     return qualify(r, t, line)
 
 fn enum_ref(r: Resolver, obj: Expr) str:
@@ -409,6 +414,8 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
             return Expr.Fill(l, t, resolve_expr(r, v), resolve_expr(r, n))
         IfExpr(l, t, c, a, b):
             return Expr.IfExpr(l, t, resolve_expr(r, c), resolve_expr(r, a), resolve_expr(r, b))
+        Tuple(l, t, items):
+            return Expr.Tuple(l, t, resolve_exprs(r, items))
         Lambda(l, t, params, b, caps, ret):
             ps: [LParam] = []
             for p in params:
@@ -487,9 +494,17 @@ fn resolve_stmt(r: Resolver, s: Stmt) Stmt:
             return Stmt.Match(l, resolve_expr(r, subj), as, ex)
         FnDecl(l, f, caps, t):
             return Stmt.FnDecl(l, resolve_func(r, f), caps, t)
+        Unpack(l, targets, e, nw):
+            ts: [Expr] = []
+            for x in targets:
+                if is_blank(x):
+                    ts.push(x)
+                else:
+                    ts.push(resolve_expr(r, x))
+            return Stmt.Unpack(l, ts, resolve_expr(r, e), nw)
 
 # `MAX:` or `config.MAX:` as a match pattern names a constant: its value (unless an enum has a
-# variant of that name). compiler/modules.py: const_pattern
+# variant of that name)
 fn const_pattern(r: Resolver, pat: Pattern) Pattern:
     match pat:
         PVariant(line, name, qual, binds):
@@ -517,7 +532,7 @@ fn cval_lit(line: int, cv: str) Expr:
     return Expr.Lit(line, "", cv[..i], cv[i + 1..])
 
 # ---------------------------------------------------------------- constants
-# `const NAME = value`: computed here (compiler/modules.py: fold_const); every use becomes the value.
+# `const NAME = value`: computed here; every use becomes the value.
 
 struct CV:                  # a constant's value while computing
     kind: str               # int float str bool

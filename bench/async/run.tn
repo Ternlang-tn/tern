@@ -1,0 +1,99 @@
+# Tasks and channels: Tern vs Rust (tokio) vs Go. Builds each benchmark in all three, checks
+# they print the same answer, then runs them interleaved (Tern, Rust, Go, Tern, ...) so
+# background load hits all three alike. Reports the best and median wall time and the peak
+# memory (max RSS) of RUNS runs each.
+#
+#   bin/tern run bench/async/run.tn [-- spawn pingpong mpsc timers idle]     env: RUNS (5)
+#
+# main() is a task in Tern and a goroutine in Go. In Rust, #[tokio::main]'s own future runs on
+# the main thread, not a worker, so every channel hand-off with a worker crosses threads:
+# pingpong and mpsc spawn their body as a task instead. spawn, timers and idle measured
+# faster spawning from the main thread, so they stay there (each Rust version uses its
+# faster placement). The "1 thread" rows pin each runtime to one worker: channel hand-offs
+# then never cross threads, which is the best case for pingpong.
+import benchkit
+import fmt
+import fs
+import os
+
+struct Impl:
+    label: str
+    prefix: str
+    env: [str]
+
+fn impls() [Impl]:
+    return [Impl("Tern", "tern_", []), Impl("Rust tokio", "rust_", []), Impl("Go", "go_", []),
+            Impl("Tern, 1 thread", "tern_", ["TERN_ASYNC_THREADS=1"]),
+            Impl("Rust tokio, 1 worker", "rust_", ["TOKIO_WORKER_THREADS=1"]),
+            Impl("Go, GOMAXPROCS=1", "go_", ["GOMAXPROCS=1"])]
+
+fn describe(b: str) str:
+    match b:
+        "spawn":
+            return "spawn 1M tasks, join them all"
+        "pingpong":
+            return "two tasks bounce a counter 1M times over two channels"
+        "mpsc":
+            return "8 producers x 1M messages into one channel (capacity 1024), one consumer"
+        "timers":
+            return "100k tasks each sleep 10ms"
+        "idle":
+            return "100k tasks all waiting at once (each sleeps 1s): memory per waiting task"
+    return b
+
+fn build(here: str, names: [str]):
+    bin = here + "/bin"
+    fs.mkdir(bin)
+    tern = benchkit.q(benchkit.tern(benchkit.root()))
+    for b in names:
+        benchkit.must(f"{tern} build {benchkit.q(here + "/tern/" + b + ".tn")} -o {benchkit.q(bin + "/tern_" + b)}", "tern build " + b)
+        benchkit.must(f"cd {benchkit.q(here + "/go")} && go build -o {benchkit.q(bin + "/go_" + b)} ./{b}", "go build " + b)
+    benchkit.must(f"cd {benchkit.q(here + "/rust")} && cargo build --release --offline -q", "cargo build")
+    for b in names:
+        fs.rename(f"{here}/rust/target/release/{b}", f"{bin}/rust_{b}")
+
+fn main():
+    here = benchkit.root() + "/bench/async"
+    runs = benchkit.env_int("RUNS", 5)
+    all = ["spawn", "pingpong", "mpsc", "timers", "idle"]
+    names: [str] = []
+    args = os.args()
+    for i in 1..len(args):
+        if args[i] in all:
+            names.push(args[i])
+    if len(names) == 0:
+        names = all
+    build(here, names)
+    print(f"# tasks and channels: best / median of {runs} runs, interleaved (load average {fmt.fixed(benchkit.load(), 1)})\n")
+    ims = impls()
+    for b in names:
+        times: [[float]] = []
+        rss: [int] = []
+        outs: {str: int} = {}
+        for im in ims:
+            times.push([])
+            rss.push(0)
+        for r in 0..runs:
+            for i, im in ims:
+                run = benchkit.timed(here, im.env, here + "/bin/" + im.prefix + b, [])
+                if run.status != 0:
+                    os.eprint(f"{im.prefix}{b} failed:\n{run.out}{run.err}")
+                    os.exit(1)
+                times[i].push(run.secs)
+                rss[i] = max(rss[i], run.rss)
+                outs[run.out.trim()] = 1
+        if len(outs) != 1:
+            os.eprint(f"{b}: implementations disagree: " + " / ".join(outs.keys()))
+            os.exit(1)
+        print(f"## {b}: {describe(b)}\n")
+        print("| | best | median | peak memory |")
+        print("|---|---:|---:|---:|")
+        top = 1e18
+        for t in times:
+            top = min(top, benchkit.best(t))
+        for i, im in ims:
+            mark = "**" if benchkit.best(times[i]) == top else ""
+            print(f"| {im.label} | {mark}{benchkit.ms(benchkit.best(times[i]))}{mark} | {benchkit.ms(benchkit.median(times[i]))} | {benchkit.mb(rss[i])} |")
+        print("")
+        os.flush()
+    print(f"(load average at the end: {fmt.fixed(benchkit.load(), 1)}; {benchkit.cores()} cores)")

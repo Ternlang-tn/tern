@@ -123,7 +123,7 @@ app.tn:1: error: `import db` (SQLite) is not available on wasm
 On wasm, the `http` module's plain functions (`http.text`, `http.query_param`,
 `http.match`, ...) still work, so request-handling code can be shared and tested; only the
 server itself is missing. A wasm program can only reach the directories its host
-grants: `ternc run --target wasm` grants the current directory and `/tmp`; with
+grants: `tern run --target wasm` grants the current directory and `/tmp`; with
 `wasmtime`, pass `--dir`. See the
 [WebAssembly guide](../guides/wasm.md) and [iOS and Android](../guides/mobile.md) for details.
 

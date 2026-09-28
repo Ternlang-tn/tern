@@ -7,6 +7,7 @@
 #include "fn.h"
 #include "json.h"
 #include "std.h"
+#include "proc.h"                        // os.spawn, os.cwd / chdir / setenv, fs.temp_dir / copy / remove_all
 #include "db.h"
 #include "random.h"
 #include "panic.h"

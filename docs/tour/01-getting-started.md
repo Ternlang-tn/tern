@@ -22,8 +22,8 @@ in Python and it will simply do what it looks like.
 
 ## Requirements
 
-You need **clang**, which builds the C that Tern produces, and **Python 3** (3.8 or newer)
-once, to build the first `tern` binary.
+You need **clang**, which builds the C that Tern produces (and, the first time, the `tern`
+binary itself).
 
 On macOS, install the command line developer tools, which include clang:
 
@@ -38,9 +38,10 @@ Then get the Tern source and install the `tern` command from the repository's to
 ./install.sh
 ```
 
-That builds `bin/tern` (the compiler, written in Tern) and links it into `~/.local/bin`.
-Afterwards `tern` rebuilds itself, so Python isn't needed again. `tern` finds the standard
-library (`std/`) and runtime next to its own binary, so it works from any directory.
+That builds `bin/tern` (the compiler, written in Tern) and links it into `~/.local/bin`. The
+first time, it starts from `bootstrap/ternc.c`, the compiler as one C file; afterwards `tern`
+rebuilds itself. `tern` finds the standard library (`library/std/`) and runtime next to its
+own binary, so it works from any directory.
 
 ## Hello, world
 

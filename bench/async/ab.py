@@ -29,8 +29,8 @@ def linux():
                    check=True, stdout=subprocess.DEVNULL)
     args = [a for a in sys.argv[1:] if a != '--linux']
     script = ("tar -C /src --no-wildcards-match-slash --exclude=.git --exclude='./*/target' --exclude='./*/*/target' "
-              "--exclude='./*/*/*/target' --exclude='./bench/*/bin' --exclude='./bench/*/bin_*' -cf - . | tar -C /work -xf - && "
-              "cd /work && (cd bench/async/rust && cargo fetch -q) && "
+              "--exclude='./*/*/*/target' --exclude='./bin' --exclude='./bench/*/bin' --exclude='./bench/*/bin_*' -cf - . | tar -C /work -xf - && "
+              "cd /work && ./install.sh /usr/local/bin >/dev/null && (cd bench/async/rust && cargo fetch -q) && "
               f"RUNS={RUNS} AB_DIR=/out/ab python3 -u bench/async/ab.py {' '.join(args)}")
     subprocess.run(['docker', 'run', '--rm', '--cpuset-cpus=0-3', '-v', f'{ROOT}:/src:ro', '-v', f'{out}:/out',
                     '-v', 'tern-bench-cargo:/usr/local/cargo/registry', 'tern-bench-linux', 'bash', '-c', script], check=True)
@@ -49,7 +49,7 @@ def main():
     os.makedirs(d, exist_ok=True)
     tag = 'base' if 'save' in sys.argv else 'new'
     for b in BENCHES:
-        sh([sys.executable, os.path.join(ROOT, 'ternc.py'), 'build', os.path.join(HERE, 'tern', b + '.tn'),
+        sh([os.path.join(ROOT, 'bin', 'tern'), 'build', os.path.join(HERE, 'tern', b + '.tn'),
             '-o', os.path.join(d, f'tern_{tag}_{b}')])
     if tag == 'base':
         print(f"baseline saved in {d}")

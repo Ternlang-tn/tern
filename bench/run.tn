@@ -1,0 +1,132 @@
+# Compute benchmarks: builds each one in Tern, Go and Rust, checks they print the same
+# answer, and reports the best and median wall time of RUNS interleaved runs (a, b, c, a,
+# b, c, ...: background load hits them all alike) plus the peak RSS. "vs Tern" compares medians.
+#
+#   bin/tern run bench/run.tn [-- [--no-build] [tasks fib nbody sieve trees]]     env: RUNS (5)
+#
+# Tern is built with --native and Rust with -C target-cpu=native: both tuned for this CPU.
+import benchkit
+import fmt
+import fs
+import os
+
+struct Entry:
+    label: str
+    bin: str
+
+struct Bench:
+    name: str
+    rows: [Entry]
+
+fn benches() [Bench]:
+    bs = [
+        Bench("tasks", [Entry("Tern  parallel for", "tern_tasks"), Entry("Go    goroutine per item", "go_tasks"),
+                        Entry("Go    batched goroutines", "go_tasks_batched"), Entry("Rust  rayon par_iter", "rust_tasks"),
+                        Entry("Rust  std scoped threads", "rust_tasks_std")]),
+        Bench("fib", [Entry("Tern  nested parallel:", "tern_fib"), Entry("Go    goroutine + WaitGroup", "go_fib"),
+                      Entry("Rust  rayon::join", "rust_fib")]),
+        Bench("nbody", [Entry("Tern", "tern_nbody"), Entry("Go", "go_nbody"), Entry("Rust", "rust_nbody")]),
+        # Tern's [bool] is a bit vector, so the Rust bit-vector row is the like-for-like one
+        Bench("sieve", [Entry("Tern", "tern_sieve"), Entry("Go", "go_sieve"), Entry("Rust  Vec<bool>", "rust_sieve"),
+                        Entry("Rust  bit vector (Vec<u64>)", "rust_sieve_bits")]),
+        # Rust + mimalloc is the fair row (Tern ships its own allocator); system malloc for reference
+        Bench("trees", [Entry("Tern", "tern_trees"), Entry("Go", "go_trees"), Entry("Rust  + mimalloc", "rust_trees_mimalloc"),
+                        Entry("Rust  system malloc", "rust_trees")]),
+    ]
+    out: [Bench] = []
+    for b in bs:                      # every benchmark also gets a Tern --portable row
+        rows = [b.rows[0], Entry("Tern  --portable (TLS heap)", "tern_portable_" + b.name)]
+        for i in 1..len(b.rows):
+            rows.push(b.rows[i])
+        out.push(Bench(b.name, rows))
+    return out
+
+fn build(here: str, tern: str):
+    bin = here + "/bin"
+    fs.mkdir(bin)
+    for b in ["tasks", "fib", "nbody", "sieve", "trees"]:
+        src = benchkit.q(f"{here}/tern/{b}.tn")
+        benchkit.must(f"{benchkit.q(tern)} build --native {src} -o {benchkit.q(bin + "/tern_" + b)}", "tern build " + b)
+        benchkit.must(f"{benchkit.q(tern)} build --native --portable {src} -o {benchkit.q(bin + "/tern_portable_" + b)}", "tern build --portable " + b)
+    for d in ["tasks", "tasks_batched", "fib", "nbody", "sieve", "trees"]:
+        benchkit.must(f"cd {benchkit.q(here + "/go")} && go build -o {benchkit.q(bin + "/go_" + d)} ./{d}", "go build " + d)
+    benchkit.must(f"cd {benchkit.q(here + "/rust")} && RUSTFLAGS='-C target-cpu=native' cargo build --release --offline -q", "cargo build")
+    for d in ["tasks", "tasks_std", "fib", "nbody", "sieve", "sieve_bits", "trees", "trees_mimalloc"]:
+        fs.rename(f"{here}/rust/target/release/{d}", f"{bin}/rust_{d}")
+
+# Float answers compare to 9 decimals (compilers may fuse multiply-adds differently).
+fn normalize(out: str) str:
+    words: [str] = []
+    for w in out.replace("\n", " ").split(" "):
+        if w == "":
+            continue
+        n = w.to_int(-7777777)
+        f = w.to_float(-7.7e300)
+        if str(n) == w:
+            words.push(w)
+        elif f != -7.7e300:
+            words.push(fmt.fixed(f, 9))
+        else:
+            words.push(w)
+    return " ".join(words)
+
+fn last_line(s: str) str:
+    ls = s.trim().split("\n")
+    return ls[len(ls) - 1]
+
+fn main():
+    here = benchkit.root() + "/bench"
+    runs = benchkit.env_int("RUNS", 5)
+    args = os.args()
+    only: [str] = []
+    build_it = true
+    for i in 1..len(args):
+        if args[i] == "--no-build":
+            build_it = false
+        elif not args[i].starts_with("--"):
+            only.push(args[i])
+    if build_it:
+        print("building...")
+        os.flush()
+        build(here, benchkit.tern(benchkit.root()))
+    print(f"load average {fmt.fixed(benchkit.load(), 1)} on {benchkit.cores()} cores; best and median of {runs} interleaved runs")
+    for b in benches():
+        if len(only) > 0 and not (b.name in only):
+            continue
+        times: [[float]] = []
+        outs: [str] = []
+        peaks: [int] = []
+        for e in b.rows:
+            times.push([])
+            outs.push("")
+            peaks.push(0)
+        for r in 0..runs:
+            for i, e in b.rows:
+                run = benchkit.timed(here, [], here + "/bin/" + e.bin, [])
+                if run.status != 0:
+                    os.eprint(f"{e.bin} failed:\n{run.err}")
+                    os.exit(1)
+                times[i].push(run.secs)
+                outs[i] = run.out.trim()
+                peaks[i] = max(peaks[i], run.rss)
+        print(f"\n## {b.name}\n")
+        print(f"| {fmt.pad_right("implementation", 30, " ")} | {fmt.pad_left("best", 9, " ")} | {fmt.pad_left("median", 9, " ")} | {fmt.pad_left("vs Tern", 8, " ")} | {fmt.pad_left("peak RAM", 9, " ")} |")
+        print("|" + "-" * 32 + "|" + "-" * 10 + ":|" + "-" * 10 + ":|" + "-" * 9 + ":|" + "-" * 10 + ":|")
+        base = benchkit.median(times[0])
+        answers: {str: int} = {}
+        for i, e in b.rows:
+            med = benchkit.median(times[i])
+            answers[normalize(outs[i])] = 1
+            cells = [fmt.pad_right(e.label, 30, " "), fmt.pad_left(fmt.fixed(benchkit.best(times[i]) * 1000.0, 0) + "ms", 9, " "),
+                     fmt.pad_left(fmt.fixed(med * 1000.0, 0) + "ms", 9, " "), fmt.pad_left(fmt.fixed(med / base, 2) + "x", 8, " "),
+                     fmt.pad_left(fmt.fixed(float(peaks[i]) / 1048576.0, 0) + "MB", 9, " ")]
+            print("| " + " | ".join(cells) + " |")
+        mismatch = ""
+        if len(answers) != 1:
+            mismatch = "   MISMATCH: " + json_keys(answers)
+        print(f"\nanswer: {last_line(outs[0])}{mismatch}")
+        os.flush()
+    print(f"\nload average at the end: {fmt.fixed(benchkit.load(), 1)}")
+
+fn json_keys(m: {str: int}) str:
+    return " / ".join(m.keys())

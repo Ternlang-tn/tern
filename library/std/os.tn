@@ -2,6 +2,10 @@
 #   os.env(name str, default str) str       os.args() [str]  (args()[0] is the program)
 #   os.exit(code int)                       (stdout is flushed first)
 #   os.eprint(s str)                        a line to stderr
+#   os.flush()                              write out buffered stdout now (print is buffered when
+#                                           stdout isn't a terminal)
+#   os.cpu_count() int                      the cores this process may use (Linux: its affinity mask)
+#   os.load_avg() float                     the 1-minute load average (-1.0 where there's none)
 #   os.read_line() str                      the next line of stdin, with its "\n" ("" at the end)
 #   os.read_all() str                       the rest of stdin
 #   os.run(cmd str, args [str]) Output      run a program (PATH is searched) and wait for it
@@ -13,6 +17,23 @@
 #                                           events instead of ending the program. Each signal goes
 #                                           to one waiter. (web.serve drains and returns on
 #                                           SIGINT / SIGTERM by itself.)
+#   os.spawn(cmd str, args [str]) Process   start a program and keep going; its stdin and stdout
+#                                           are pipes, its stderr is ours
+#   os.spawn_with(cmd, args, ProcOpts) Process    ... with ProcOpts fields: dir (where it runs; ""
+#       here), env (["NAME=value", ...] added to ours), out ("pipe", "inherit", "null", or a
+#       file path), err ("inherit", "out" (into its stdout), "null", or a file path)
+#   p.ok() bool                             false if it couldn't be started (os.error() says why)
+#   p.write(text) bool   p.close_input()    to its stdin (false once it stopped reading)
+#   p.out_line() str                        the next line of its stdout, with its "\n" ("" at the end)
+#   p.out_bytes(n) str                      the next n bytes of its stdout (fewer at the end)
+#   p.out_all() str                         the rest of its stdout (waits for it to close it)
+#   p.wait() int                            its exit status (128+n if killed by signal n)
+#   p.wait_ms(ms) int                       ... or -1 if it's still running after ms milliseconds
+#   p.kill(sig) bool                        send signal sig (15 TERM, 9 KILL, 2 INT) to it and to
+#                                           the processes it started (it has its own process group)
+#   p.pid() int
+#   os.cwd() str   os.chdir(dir) bool   os.setenv(name, value)  (value "" removes it)
+#   os.error() str                          why the last spawn / chdir on this thread failed
 # Reading stdin or waiting for a subprocess or a signal parks only the task (in a task).
 #
 #   r = os.run("git", ["rev-parse", "HEAD"])
@@ -20,6 +41,12 @@
 #       print(r.out.trim())
 #   else:
 #       os.eprint("git failed: " + r.err)
+#
+#   server = os.spawn("./server", ["--port", "8080"])
+#   line = server.out_line()                 # e.g. wait until it says it's listening
+#   ...
+#   server.kill(15)
+#   server.wait()
 
 struct Output:
     status: int
@@ -28,3 +55,48 @@ struct Output:
 
 fn run(cmd: str, args: [str]) Output:
     return run_input(cmd, args, "")
+
+struct Process:
+    h: int
+
+struct ProcOpts:
+    dir: str
+    env: [str]
+    out: str
+    err: str
+
+fn spawn(cmd: str, args: [str]) Process:
+    return spawn_with(cmd, args, ProcOpts("", [], "pipe", "inherit"))
+
+fn spawn_with(cmd: str, args: [str], o: ProcOpts) Process:
+    return Process(_spawn(cmd, args, o.dir, o.env, o.out, o.err))
+
+fn ok(p: Process) bool:
+    return p.h >= 0
+
+fn pid(p: Process) int:
+    return _pid(p.h)
+
+fn write(p: Process, text: str) bool:
+    return _write(p.h, text)
+
+fn close_input(p: Process):
+    _close_input(p.h)
+
+fn out_line(p: Process) str:
+    return _out_line(p.h)
+
+fn out_bytes(p: Process, n: int) str:
+    return _out_bytes(p.h, n)
+
+fn out_all(p: Process) str:
+    return _out_all(p.h)
+
+fn wait(p: Process) int:
+    return _wait_ms(p.h, -1)
+
+fn wait_ms(p: Process, ms: int) int:
+    return _wait_ms(p.h, ms)
+
+fn kill(p: Process, sig: int) bool:
+    return _kill(p.h, sig)

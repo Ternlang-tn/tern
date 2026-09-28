@@ -1,0 +1,72 @@
+# A/B check for runtime changes on the channel benchmarks (pingpong, mpsc): the Tern binaries
+# built from the current runtime vs a saved baseline, with Rust tokio and Go alongside,
+# interleaved, at default threads and at 1 thread.
+#
+#   bin/tern run bench/async/ab.tn -- save             build Tern from the current runtime as the baseline
+#   bin/tern run bench/async/ab.tn                     rebuild and compare (RUNS, default 9)
+#   bin/tern run bench/async/ab.tn -- --linux [save]   the same in the Linux Docker container
+#                                                      (4 CPUs; baselines in bench/linux/out/ab/)
+import benchkit
+import fmt
+import fs
+import os
+
+struct Impl:
+    label: str
+    prefix: str
+    env: [str]
+
+fn linux(root: str, save: bool, runs: int):
+    out = root + "/bench/linux/out"
+    fs.mkdir(out)
+    benchkit.must(f"docker build -q -t tern-bench-linux {benchkit.q(root + "/bench/linux")}", "docker build")
+    arg = "-- save" if save else ""
+    script = "bash /src/bench/linux/copy.sh && cd /work && (cd bench/async/rust && cargo fetch -q) && " + f"RUNS={runs} AB_DIR=/out/ab bin/tern run bench/async/ab.tn {arg}"
+    p = os.spawn_with("docker", ["run", "--rm", "--name", "tern-bench-linux-ab", "--cpuset-cpus=0-3",
+                                 "-v", root + ":/src:ro", "-v", out + ":/out",
+                                 "-v", "tern-bench-cargo:/usr/local/cargo/registry", "tern-bench-linux", "bash", "-c", script],
+                      os.ProcOpts("", [], "inherit", "inherit"))
+    os.exit(p.wait())
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench/async"
+    runs = benchkit.env_int("RUNS", 9)
+    args = os.args()
+    save = "save" in args
+    if "--linux" in args:
+        linux(root, save, runs)
+    d = os.env("AB_DIR", here + "/bin/ab")
+    benchkit.must(f"mkdir -p {benchkit.q(d)}", "mkdir")
+    tag = "base" if save else "new"
+    benches = ["pingpong", "mpsc"]
+    tern = benchkit.q(benchkit.tern(root))
+    for b in benches:
+        benchkit.must(f"{tern} build {benchkit.q(here + "/tern/" + b + ".tn")} -o {benchkit.q(d + "/tern_" + tag + "_" + b)}", "tern build " + b)
+    if save:
+        print(f"baseline saved in {d}")
+        return
+    benchkit.must(f"cd {benchkit.q(here + "/rust")} && cargo build --release -q", "cargo build")
+    for b in benches:
+        fs.copy(f"{here}/rust/target/release/{b}", f"{d}/rust_{b}")
+        benchkit.must(f"cd {benchkit.q(here + "/go")} && go build -o {benchkit.q(d + "/go_" + b)} ./{b}", "go build " + b)
+    ims = [Impl("Tern base", "tern_base_", []), Impl("Tern new", "tern_new_", []), Impl("Rust tokio", "rust_", []),
+           Impl("Go", "go_", []), Impl("Tern base, 1 thread", "tern_base_", ["TERN_ASYNC_THREADS=1"]),
+           Impl("Tern new, 1 thread", "tern_new_", ["TERN_ASYNC_THREADS=1"]),
+           Impl("Rust tokio, 1 worker", "rust_", ["TOKIO_WORKER_THREADS=1"]), Impl("Go, 1 thread", "go_", ["GOMAXPROCS=1"])]
+    print(f"load average {fmt.fixed(benchkit.load(), 1)}, {benchkit.cores()} cores, {runs} interleaved runs")
+    for b in benches:
+        times: [[float]] = []
+        for im in ims:
+            times.push([])
+        for r in 0..runs:
+            for i, im in ims:
+                path = d + "/" + im.prefix + b
+                if fs.exists(path):
+                    times[i].push(benchkit.timed(d, im.env, path, []).secs)
+        print(f"\n{b}")
+        for i, im in ims:
+            if len(times[i]) > 0:
+                print(f"  {fmt.pad_right(im.label, 22, " ")} best {fmt.pad_left(fmt.fixed(benchkit.best(times[i]) * 1000.0, 0), 6, " ")} ms   median {fmt.pad_left(fmt.fixed(benchkit.median(times[i]) * 1000.0, 0), 6, " ")} ms")
+        os.flush()
+    print(f"\nload average at the end {fmt.fixed(benchkit.load(), 1)}")

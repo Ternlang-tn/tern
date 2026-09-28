@@ -22,7 +22,16 @@ typedef struct tern_db_conn {
     struct tern_db_conn *next;        // this thread's other connections to the same database
     tern_stmt_slot cache[TERN_STMT_CACHE];
 } tern_db_conn;
-static __thread tern_db_conn tern_db_local[TERN_MAX_DBS];
+// (this thread's connections, one list per database: allocated on first use, so the thread's
+// static TLS stays small; glibc carves TLS out of each thread's stack)
+static __thread tern_db_conn *tern_db_local_;
+static tern_db_conn *tern_db_locals(void) {
+    if (TERN_UNLIKELY(!tern_db_local_)) {
+        tern_db_local_ = (tern_db_conn *)calloc(TERN_MAX_DBS, sizeof(tern_db_conn));
+        if (!tern_db_local_) tern_oom();
+    }
+    return tern_db_local_;
+}
 static __thread tern_db_conn *tern_db_cur;       // the connection the current statement runs on
 #ifdef TERN_WITH_ASYNC
 static void *tern_db_task(void);                 // the running task (NULL outside tasks); net.h
@@ -39,7 +48,7 @@ static int tern_db_snapshots = -1;               // TERN_DB_SNAPSHOT=0 turns req
 static void tern_db_end_request(void) {
     tern_in_request = false;
     for (int h = 0; h < tern_ndbs; h++) {
-        tern_db_conn *c = &tern_db_local[h];
+        tern_db_conn *c = &tern_db_locals()[h];
         if (c->snapshot) { c->snapshot = false; sqlite3_exec(c->conn, "COMMIT", NULL, NULL, NULL); }
     }
 }
@@ -78,7 +87,7 @@ static void tern_db_connect(int64_t h, tern_db_conn *c) {
 }
 static tern_db_conn *tern_db_conn_for(int64_t h) {
     if (h < 0 || h >= tern_ndbs) tern_panic(0, "db: not an open database");
-    tern_db_conn *c = &tern_db_local[h];
+    tern_db_conn *c = &tern_db_locals()[h];
     void *me = tern_db_task();
     if (me)                                        // my open transaction is where I left it
         for (tern_db_conn *p = c; p; p = p->next) if (p->owner == me && !p->busy) return tern_db_cur = p;
@@ -103,7 +112,7 @@ static void tern_db_settle(tern_db_conn *c) {
 static tern_db_conn *tern_db_of(sqlite3_stmt *st) {
     sqlite3 *db = sqlite3_db_handle(st);
     for (int h = 0; h < tern_ndbs; h++)
-        for (tern_db_conn *p = &tern_db_local[h]; p; p = p->next) if (p->conn == db) return p;
+        for (tern_db_conn *p = &tern_db_locals()[h]; p; p = p->next) if (p->conn == db) return p;
     return tern_db_cur;
 }
 static void tern_db_fail(tern_db_conn *c, sqlite3_stmt *st) {

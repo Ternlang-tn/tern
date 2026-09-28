@@ -13,9 +13,8 @@ declared `mut`.
 
 Workflow: write `prog.tn`, run `tern check --json prog.tn`, fix each error
 (most come with a `hint` saying what to write instead), then `tern run prog.tn`.
-`tern guide <topic>` prints the matching sections of the reference. If `tern` isn't installed
-(`./install.sh` builds it), use `python3 ternc.py` with the same arguments; it only needs
-Python 3 and clang.
+`tern guide <topic>` prints the matching sections of the reference. If `tern` isn't installed,
+`./install.sh` builds it; it only needs clang.
 
 ## Docs
 
@@ -43,5 +42,5 @@ Python 3 and clang.
 ## Optional
 
 - [README](README.md): design, performance numbers against Go and Rust, C/wasm/mobile interop
-- [Standard library](std/): one `.tn` file per module, documented at the top
+- [Standard library](library/std/): one `.tn` file per module, documented at the top
 - [Programs the compiler must reject, with the exact errors](tests/reject/)

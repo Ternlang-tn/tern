@@ -440,3 +440,30 @@ static Str_t *tern_os_read_all(void) {
     tern_stdin_off = tern_stdin_len;
     return s;
 }
+
+// os.flush(): write out buffered stdout now (print stays fully buffered when stdout isn't a
+// terminal); os.cpu_count(): the cores this process may use (Linux: its affinity mask, so
+// a container's --cpuset-cpus counts); os.load_avg(): the 1-minute load average (-1.0 where
+// the system doesn't report one)
+static void tern_os_flush(void) { fflush(stdout); }
+static int64_t tern_os_cpu_count(void) {
+#ifdef __wasm__
+    const char *s = getenv("TERN_THREADS");
+    long n = s ? atol(s) : 1;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __linux__
+    cpu_set_t cpus;
+    if (sched_getaffinity(0, sizeof cpus, &cpus) == 0 && CPU_COUNT(&cpus) > 0) n = CPU_COUNT(&cpus);
+#endif
+#endif
+    return n < 1 ? 1 : n;
+}
+static double tern_os_load_avg(void) {
+#if defined(__wasm__) || (defined(__ANDROID__) && __ANDROID_API__ < 29)
+    return -1.0;
+#else
+    double l[1];
+    return getloadavg(l, 1) == 1 ? l[0] : -1.0;
+#endif
+}

@@ -11,7 +11,7 @@
 //	qload -mode ping
 //	    wait until the broker answers; prints how long that took
 //
-// Output is one line of `key=value` pairs for bench/queue/run.py.
+// Output is one line of `key=value` pairs for bench/queue/run.tn.
 package main
 
 import (

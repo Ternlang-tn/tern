@@ -45,9 +45,9 @@ bootstrap/ternc.c    stage 0: the compiler as C, for a checkout with no `tern` b
 docs/                the documentation: reference.md (the language on one page), grammar.md (EBNF),
                      tour/ (tutorial), guides/, std/ (one page per module), builtins.md, errors.md,
                      cli.md; _nav.md orders the site; _site/ holds its CSS and JS
-tests/               run/ reject/ embed/ (golden files), runner/ (the test suites, in Tern), cli.py
+tests/               run/ reject/ embed/ cli/ (golden files and fixtures), runner/ (the test suites, in Tern)
 tools/llms.tn        regenerates llms-full.txt
-tools/build_docs.py  builds the docs website into build/site/ (--check: broken links)
+tools/site/          builds the docs website into build/site/ (main.tn; --check: broken links)
 examples/, bench/    example programs; benchmarks against Go and Rust
 ```
 
@@ -61,8 +61,8 @@ tern run tests/runner/main.tn -- run       # programs + expected output (zero le
 tern run tests/runner/main.tn -- docs      # every ```tern block in the docs runs and prints its ```output; llms-full.txt is current
 tern run tests/runner/main.tn -- hints     # other-language habits get the right hint
 tern run tests/runner/main.tn -- bootstrap # stage 0 builds the compiler, which reaches a fixed point
-python3 tests/cli.py                       # the tern command: test/fmt/get/lsp/cache/-g (being ported to Tern)
-python3 tools/build_docs.py --check        # no broken links between doc pages (being ported to Tern)
+tern run tests/runner/main.tn -- cli       # the tern command: test/fmt/get/lsp/cache/-g
+tern run tools/site/main.tn -- --check    # no broken links between doc pages
 tern run tests/runner/main.tn -- run --target=wasm   # when touching codegen/runtime (needs the wasm toolchain, see README)
 ```
 
@@ -71,9 +71,11 @@ tern run tests/runner/main.tn -- run --target=wasm   # when touching codegen/run
   `-- run --update` rewrites the `.out`/`.err` files; review the diff.
 - `run` and `all` (every suite) test `$TERN`, else `bin/tern`.
 - Needs `clang` (Xcode command-line tools on macOS). SQLite comes from the system.
-- A new builtin can't be used by `compiler/` itself in the same change that adds it: the
-  compiler is built by the previous compiler. Add it, rebuild `bin/tern`, then use it
-  (and regenerate `bootstrap/ternc.c` if stage 0 can no longer build the compiler).
+- The compiler is built by the previous compiler, so a new builtin can't be used by
+  `compiler/`, or by a std module the compiler imports (os, fs, time, json), in the same step
+  that registers it. Register it in `compiler/checker/tables.tn` (and the runtime), rebuild
+  `bin/tern`, then use it; regenerate `bootstrap/ternc.c` if stage 0 can no longer build the
+  compiler.
 
 ## Conventions for compiler changes
 
@@ -87,7 +89,7 @@ tern run tests/runner/main.tn -- run --target=wasm   # when touching codegen/run
 - **Docs**: every ` ```tern ` block runs (add ` ```output ` after it with the exact stdout);
   ` ```tern check ` only compiles (servers); ` ```tern error ` must fail, with the exact
   ` ```error ` lines after it. `tern run tests/runner/main.tn -- docs docs/page.md` checks one page, and
-  `python3 tools/build_docs.py --check` checks links. New pages go in `docs/_nav.md`.
+  `tern run tools/site/main.tn -- --check` checks links (`tern run tools/site/main.tn` builds the site). New pages go in `docs/_nav.md`.
 - **New std modules** (`library/std/`) or packages (`library/NAME/`): a header comment listing
   each function with its signature (that comment is what LLMs read), a row in the reference's
   standard-library table, then `tern run tools/llms.tn`. C functions behind them are

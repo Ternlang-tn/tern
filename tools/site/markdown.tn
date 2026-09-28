@@ -1,0 +1,570 @@
+# The subset of Markdown the docs use, rendered to HTML: headings, paragraphs, lists
+# (nested), tables, fenced code, block quotes, rules, and inline code, links, bold, and
+# italics. Anchors follow GitHub's rules, so the same links work on GitHub and the site.
+import fs
+import highlight
+from textutil import escape, strip, lstrip, lower, indent_of, drop_ends, is_space, is_space_at, is_digit
+from textutil import is_word_at, is_word_before, find_from, cp_at, cp_len, is_word_cp
+from paths import normpath, path_join, dirname, relpath
+
+struct Problem:                  # a link to check once every page's anchors are known
+    page: str
+    frag: str
+    has_frag: bool               # false: the target itself is missing
+    target: str
+
+struct Ctx:                      # the page being rendered and what its links found
+    root: str
+    docs: str
+    page: str
+    pages: {str: bool}
+    problems: [Problem]
+    files: {str: bool}           # repo files the site copies under src/
+
+struct TocEntry:
+    level: int
+    text: str
+    anchor: str
+
+struct Rendered:
+    html: str
+    toc: [TocEntry]
+
+fn out_path(md_path: str) str:
+    return md_path[..len(md_path) - 3] + ".html"
+
+fn rel(from_md: str, to: str) str:
+    d = dirname(from_md)
+    return relpath(to, "." if d == "" else d)
+
+# ============================================================== links
+
+fn has_scheme(url: str) bool:            # ^[a-z]+:
+    k = 0
+    while k < len(url) and url.byte(k) >= 97 and url.byte(k) <= 122:
+        k += 1
+    return k > 0 and k < len(url) and url.byte(k) == 58
+
+fn add_tree(dir: str, files: mut {str: bool}):
+    for n in fs.list(dir).sort_by(fn(x) x):
+        p = dir + "/" + n
+        if fs.stat(p).is_dir:
+            add_tree(p, &files)
+        elif not n.starts_with(".") and not ("/build" in dir):
+            files[p] = true
+
+# Rewrites a link: .md pages become .html; other repo files (examples, std/*.tn) are
+# copied into the site under src/ so it works on its own. Records links to check.
+fn fix_link(url: str, ctx: mut Ctx) str:
+    if has_scheme(url):
+        return url
+    page = ctx.page
+    if url.starts_with("#"):
+        ctx.problems.push(Problem(page, url[1..], true, page))
+        return url
+    path = url
+    frag = ""
+    k = url.find("#")
+    if k >= 0:
+        path = url[..k]
+        frag = url[k + 1..]
+    tail = "#" + frag if frag != "" else ""
+    target = normpath(path_join(dirname(page), path))
+    if target.ends_with(".md") and target in ctx.pages:
+        if frag != "":
+            ctx.problems.push(Problem(page, frag, true, target))
+        return rel(page, out_path(target)) + tail
+    repo_file = normpath(path_join(ctx.docs, target))
+    if target.ends_with(".md") and repo_file.starts_with(ctx.docs + "/"):
+        ctx.problems.push(Problem(page, "", false, target))
+        return url
+    st = fs.stat(repo_file)
+    if not st.exists:
+        ctx.problems.push(Problem(page, "", false, relpath(repo_file, ctx.root)))
+        return url
+    src = "src/" + relpath(repo_file, ctx.root)
+    if st.is_dir:
+        add_tree(repo_file, &ctx.files)
+        src += "/"
+    else:
+        ctx.files[repo_file] = true
+    return rel(page, src) + tail
+
+# ============================================================== inline
+
+fn strip_tags(s: str) str:               # re.sub(r'<[^>]+>', '', s)
+    out = ""
+    last = 0
+    i = 0
+    while i < len(s):
+        if s.byte(i) == 60:
+            j = find_from(s, ">", i + 1)
+            if j > i + 1:
+                out += s[last..i]
+                i = j + 1
+                last = i
+                continue
+        i += 1
+    return out + s[last..]
+
+# GitHub's anchor rules: lowercase, drop punctuation, spaces to hyphens, dedupe with -1, -2
+fn slug(text: str, used: mut {str: bool}) str:
+    t = lower(strip(strip_tags(text)))
+    s = ""
+    i = 0
+    while i < len(t):
+        b = t.byte(i)
+        n = cp_len(b)
+        if b == 32:
+            s += "-"
+        elif b == 45 or is_word_cp(cp_at(t, i)):
+            s += t[i..i + n]
+        i += n
+    base = s
+    k = 1
+    while s in used:
+        s = f"{base}-{k}"
+        k += 1
+    used[s] = true
+    return s
+
+fn keep(spans: mut [str], html: str) str:
+    spans.push(html)
+    return "\0" + str(len(spans) - 1) + "\0"
+
+fn all_ticks(s: str, i: int, n: int) bool:
+    for k in i..i + n:
+        if s.byte(k) != 96:
+            return false
+    return true
+
+# (`+)(.+?)\1 -> <code>, kept out of the other rules
+fn code_spans(t: str, spans: mut [str]) str:
+    out = ""
+    last = 0
+    n = len(t)
+    i = 0
+    while i < n:
+        if t.byte(i) != 96:
+            i += 1
+            continue
+        run = 0
+        while i + run < n and t.byte(i + run) == 96:
+            run += 1
+        k = run
+        end = -1
+        while k >= 1 and end < 0:
+            s = i + k
+            e = s + 1
+            while e + k <= n:
+                if t.byte(e - 1) == 10:
+                    break
+                if all_ticks(t, e, k):
+                    end = e
+                    break
+                e += 1
+            if end < 0:
+                k -= 1
+        if end < 0:
+            i += 1
+            continue
+        out += t[last..i] + keep(&spans, "<code>" + escape(strip(t[i + k..end]), false) + "</code>")
+        i = end + k
+        last = i
+    return out + t[last..]
+
+# \[([^\]]+)\]\(([^)\s]+)\)
+fn links(t: str, spans: mut [str], ctx: mut Ctx) str:
+    out = ""
+    last = 0
+    n = len(t)
+    i = 0
+    while i < n:
+        if t.byte(i) != 91:
+            i += 1
+            continue
+        j = find_from(t, "]", i + 1)
+        if j > i + 1 and j + 1 < n and t.byte(j + 1) == 40:
+            k = j + 2
+            while k < n and t.byte(k) != 41 and not is_space(t.byte(k)):
+                k += 1
+            if k > j + 2 and k < n and t.byte(k) == 41:
+                href = escape(fix_link(t[j + 2..k], &ctx), true)
+                out += t[last..i] + keep(&spans, f"<a href=\"{href}\">{t[i + 1..j]}</a>")
+                i = k + 1
+                last = i
+                continue
+        i += 1
+    return out + t[last..]
+
+# \*\*(.+?)\*\* -> <strong>
+fn bold(t: str) str:
+    out = ""
+    last = 0
+    n = len(t)
+    i = 0
+    while i + 1 < n:
+        if t.byte(i) == 42 and t.byte(i + 1) == 42:
+            e = i + 3
+            while e + 1 < n:
+                if t.byte(e - 1) == 10:
+                    break
+                if t.byte(e) == 42 and t.byte(e + 1) == 42:
+                    out += t[last..i] + "<strong>" + t[i + 2..e] + "</strong>"
+                    i = e + 2
+                    last = i
+                    e = -1
+                    break
+                e += 1
+            if e < 0:
+                continue
+        i += 1
+    return out + t[last..]
+
+fn is_star_or_word_at(t: str, i: int) bool:
+    return (i < len(t) and t.byte(i) == 42) or is_word_at(t, i)
+
+# (?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*]) -> <em>
+fn em_star(t: str) str:
+    out = ""
+    last = 0
+    n = len(t)
+    i = 0
+    while i < n:
+        if t.byte(i) == 42 and not (i > 0 and t.byte(i - 1) == 42) and not is_word_before(t, i):
+            if i + 1 < n and not is_space(t.byte(i + 1)):
+                e = i + 2
+                found = false
+                while e < n:
+                    if t.byte(e - 1) == 10:
+                        break
+                    if t.byte(e) == 42 and not is_space(t.byte(e - 1)) and not is_star_or_word_at(t, e + 1):
+                        found = true
+                        break
+                    e += 1
+                if found:
+                    out += t[last..i] + "<em>" + t[i + 1..e] + "</em>"
+                    i = e + 1
+                    last = i
+                    continue
+        i += 1
+    return out + t[last..]
+
+# (?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w) -> <em>
+fn em_under(t: str) str:
+    out = ""
+    last = 0
+    n = len(t)
+    i = 0
+    while i < n:
+        if t.byte(i) == 95 and not is_word_before(t, i) and i + 1 < n and not is_space(t.byte(i + 1)):
+            e = find_from(t, "_", i + 1)
+            if e >= i + 2 and not is_space(t.byte(e - 1)) and not is_word_at(t, e + 1):
+                out += t[last..i] + "<em>" + t[i + 1..e] + "</em>"
+                i = e + 1
+                last = i
+                continue
+        i += 1
+    return out + t[last..]
+
+fn restore(t: str, spans: [str]) str:
+    out = ""
+    last = 0
+    n = len(t)
+    i = 0
+    while i < n:
+        if t.byte(i) == 0:
+            j = i + 1
+            while j < n and is_digit(t.byte(j)):
+                j += 1
+            if j > i + 1 and j < n and t.byte(j) == 0:
+                out += t[last..i] + restore(spans[t[i + 1..j].to_int(0)], spans)
+                i = j + 1
+                last = i
+                continue
+        i += 1
+    return out + t[last..]
+
+# inline markdown -> HTML; code spans are protected from the other rules
+fn inline(text: str, ctx: mut Ctx) str:
+    spans: [str] = []
+    t = code_spans(text, &spans)
+    t = escape(t, false)
+    t = links(t, &spans, &ctx)
+    t = em_under(em_star(bold(t)))
+    return restore(t, spans)
+
+# ============================================================== blocks
+
+fn label(info: str) str:
+    match info:
+        "output":
+            return "Output"
+        "error":
+            return "Compiler output"
+        "tern error":
+            return "Does not compile"
+        "tern check":
+            return "Compiles (not run here)"
+    return ""
+
+fn block_class(info: str) str:
+    match info:
+        "output":
+            return "out"
+        "error":
+            return "err"
+        "tern error":
+            return "bad"
+    return "code"
+
+fn code_block(raw_info: str, code: str) str:
+    info = strip(raw_info)
+    lang = info
+    k = 0
+    while k < len(info) and not is_space(info.byte(k)):
+        k += 1
+    lang = info[..k]
+    body = ""
+    if lang == "tern":
+        body = highlight.tern(code)
+    elif lang == "sh" or lang == "bash" or lang == "shell" or (lang == "text" and highlight.looks_like_shell(code)):
+        body = highlight.shell(code)
+    else:
+        body = escape(code, false)
+    cls = block_class(info)
+    lab = label(info)
+    copy_btn = "" if cls == "out" or cls == "err" else "<button class=\"copy\" aria-label=\"Copy code\">Copy</button>"
+    head = f"<div class=\"label\">{lab}</div>" if lab != "" else ""
+    return f"<div class=\"block {cls}\">{head}{copy_btn}<pre><code>{body}</code></pre></div>"
+
+struct Marker:                   # ^(\s*)([-*]|\d+\.)\s+(.*)$
+    ok: bool
+    indent: int
+    rest: str
+    ordered: bool
+
+fn marker(line: str) Marker:
+    n = len(line)
+    a = indent_of(line)
+    j = a
+    ordered = false
+    if j < n and (line.byte(j) == 45 or line.byte(j) == 42):
+        j += 1
+    elif j < n and is_digit(line.byte(j)):
+        while j < n and is_digit(line.byte(j)):
+            j += 1
+        if j >= n or line.byte(j) != 46:
+            return Marker(false, 0, "", false)
+        j += 1
+        ordered = true
+    else:
+        return Marker(false, 0, "", false)
+    k = j
+    while k < n and is_space(line.byte(k)):
+        k += 1
+    if k == j:
+        return Marker(false, 0, "", false)
+    return Marker(true, a, line[k..], ordered)
+
+fn fence_info(line: str, ind: mut int, info: mut str) bool:    # ^(\s*)```(.*)$
+    a = indent_of(line)
+    if not line[a..].starts_with("```"):
+        return false
+    ind = a
+    info = line[a + 3..]
+    return true
+
+fn is_fence_end(line: str) bool:                               # ^\s*```\s*$
+    s = strip(line)
+    return s == "```" and line[indent_of(line)..].starts_with("```")
+
+fn heading(line: str, level: mut int, text: mut str) bool:    # ^(#{1,4})\s+(.*)$
+    r = 0
+    while r < len(line) and line.byte(r) == 35:
+        r += 1
+    if r < 1 or r > 4 or not is_space_at(line, r):
+        return false
+    k = r
+    while k < len(line) and is_space(line.byte(k)):
+        k += 1
+    level = r
+    text = line[k..]
+    return true
+
+fn is_table_sep(line: str) bool:                               # ^\|[\s:|-]+\|\s*$
+    if not line.starts_with("|"):
+        return false
+    e = len(line)
+    while e > 0 and is_space(line.byte(e - 1)):
+        e -= 1
+    if e - 1 < 2 or line.byte(e - 1) != 124:
+        return false
+    for k in 1..e - 1:
+        b = line.byte(k)
+        if not (is_space(b) or b == 58 or b == 124 or b == 45):
+            return false
+    return true
+
+fn is_rule(line: str) bool:                                    # ^(---+|\*\*\*+)\s*$
+    if len(line) == 0 or (line.byte(0) != 45 and line.byte(0) != 42):
+        return false
+    c = line.byte(0)
+    k = 0
+    while k < len(line) and line.byte(k) == c:
+        k += 1
+    return k >= 3 and strip(line[k..]) == "" and indent_of(line[k..]) == len(line) - k
+
+fn split_cells(s: str) [str]:                                  # re.split(r'(?<!\\)\|', s)
+    cells: [str] = []
+    last = 0
+    for k in 0..len(s):
+        if s.byte(k) == 124 and (k == 0 or s.byte(k - 1) != 92):
+            cells.push(s[last..k])
+            last = k + 1
+    cells.push(s[last..])
+    return cells
+
+fn para(buf: mut [str], out: mut [str], ctx: mut Ctx):
+    if len(buf) > 0:
+        parts: [str] = []
+        for l in buf:
+            parts.push(strip(l))
+        out.push("<p>" + inline(" ".join(parts), &ctx) + "</p>")
+    buf = []
+
+fn table(lines: [str], i: int, out: mut [str], ctx: mut Ctx) int:
+    rows: [[str]] = []
+    j = i
+    while j < len(lines) and lines[j].starts_with("|"):
+        if j != i + 1:
+            cells: [str] = []
+            for c in split_cells(drop_ends(strip(lines[j]))):
+                cells.push(strip(c).replace("\\|", "|"))
+            rows.push(cells)
+        j += 1
+    aligns: [bool] = []
+    for c in drop_ends(strip(lines[i + 1])).split("|"):
+        cs = strip(c)
+        aligns.push(cs.ends_with(":") and not cs.starts_with(":"))
+    head = ""
+    for c in rows[0]:
+        head += "<th>" + inline(c, &ctx) + "</th>"
+    body = ""
+    for r in 1..len(rows):
+        body += "<tr>"
+        for k, c in rows[r]:
+            cls = " class=r" if k < len(aligns) and aligns[k] else ""
+            body += f"<td{cls}>" + inline(c, &ctx) + "</td>"
+        body += "</tr>"
+    out.push(f"<div class=\"table\"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>")
+    return j
+
+# a list (and everything indented under it) starting at lines[start]; returns where it ends
+fn list_block(lines: [str], start: int, out: mut [str], ctx: mut Ctx) int:
+    j = start
+    items: [[str]] = []
+    indent = indent_of(lines[start])
+    ordered = marker(lines[start]).ordered
+    while j < len(lines):
+        line = lines[j]
+        m = marker(line)
+        if m.ok and m.indent == indent:
+            items.push([m.rest])
+            j += 1
+            continue
+        if strip(line) == "":
+            nxt = lines[j + 1] if j + 1 < len(lines) else ""
+            if strip(nxt) != "" and indent_of(nxt) > indent:
+                items[len(items) - 1].push("")
+                j += 1
+                continue
+            if marker(nxt).ok and indent_of(nxt) == indent:
+                j += 1
+                continue
+            break
+        if indent_of(line) > indent:
+            if strip(line[..indent + 2]) == "":
+                items[len(items) - 1].push(line[indent + 2..])
+            else:
+                items[len(items) - 1].push(strip(line))
+            j += 1
+            continue
+        break
+    tag = "ol" if ordered else "ul"
+    parts = ""
+    for item in items:
+        body = render("\n".join(item), &ctx).html
+        if body.starts_with("<p>") and body.ends_with("</p>") and len(body.split("<p>")) == 2:
+            body = body[3..len(body) - 4]
+        parts += "<li>" + body + "</li>"
+    out.push(f"<{tag}>{parts}</{tag}>")
+    return j
+
+fn render(md: str, ctx: mut Ctx) Rendered:
+    lines = md.split("\n")
+    out: [str] = []
+    toc: [TocEntry] = []
+    used: {str: bool} = {}
+    buf: [str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        ind = 0
+        info = ""
+        if fence_info(line, &ind, &info):
+            para(&buf, &out, &ctx)
+            j = i + 1
+            code: [str] = []
+            while j < len(lines) and not is_fence_end(lines[j]):
+                l = lines[j]
+                if strip(l[..ind]) == "":
+                    code.push(l[ind..])
+                else:
+                    code.push(l)
+                j += 1
+            out.push(code_block(info, "\n".join(code)))
+            i = j + 1
+            continue
+        level = 0
+        text = ""
+        if heading(line, &level, &text):
+            para(&buf, &out, &ctx)
+            text = strip(text)
+            anchor = slug(text, &used)
+            body = inline(text, &ctx)
+            if level > 1:
+                toc.push(TocEntry(level, strip_tags(body), anchor))
+            out.push(f"<h{level} id=\"{anchor}\"><a class=\"anchor\" href=\"#{anchor}\" aria-hidden=\"true\">#</a>{body}</h{level}>")
+            i += 1
+            continue
+        if len(buf) == 0 and marker(line).ok:
+            i = list_block(lines, i, &out, &ctx)
+            continue
+        if line.starts_with("|") and i + 1 < len(lines) and is_table_sep(lines[i + 1]):
+            para(&buf, &out, &ctx)
+            i = table(lines, i, &out, &ctx)
+            continue
+        if line.starts_with(">"):
+            para(&buf, &out, &ctx)
+            quote: [str] = []
+            while i < len(lines) and lines[i].starts_with(">"):
+                q = lines[i]
+                quote.push(lstrip(q[1..]) if len(q) > 1 else "")
+                i += 1
+            inner = render("\n".join(quote), &ctx).html
+            out.push(f"<blockquote>{inner}</blockquote>")
+            continue
+        if is_rule(line):
+            para(&buf, &out, &ctx)
+            out.push("<hr>")
+            i += 1
+            continue
+        if strip(line) == "":
+            para(&buf, &out, &ctx)
+            i += 1
+            continue
+        buf.push(copy(line))
+        i += 1
+    para(&buf, &out, &ctx)
+    return Rendered("\n".join(out), toc)

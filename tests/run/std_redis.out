@@ -1,0 +1,11 @@
+true hello true false
+true true false x
+["hello", "", "x"] true
+int 2 ["name", "ada", "age", "36"]
+error true true
+["int", "int", "int", "str"] 2 true
+42 true 1
+counter 1000
+calls whose error() wasn't their own: 0
+["tern:news:one", "tern:ev.x:two", "tern:news:three"]
+false true

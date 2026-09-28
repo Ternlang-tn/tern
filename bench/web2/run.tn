@@ -1,0 +1,229 @@
+# bench/web2: the same app in Tern (library/web), Rust (axum 0.8 + tokio) and Go (net/http).
+#
+# Scenarios (bench/web2/load, a Go load generator): plaintext, json, users/{id} (path param +
+# JSON), middleware (logging + CORS + request id), POST /echo (JSON decode + encode),
+# WebSocket echo, SSE fan-out (50 subscribers, one publisher), and HTTP client throughput
+# (each language's client against one fixed server).
+#
+# Servers are interleaved round by round (the machine is shared); we report the best and the
+# median of ROUNDS runs, the median p99, the server's CPU time per request, RSS (idle and peak
+# under load) and binary size. The table is also written to bench/web2/last_run.md.
+#
+#   bin/tern run bench/web2/run.tn [-- --no-build]     env: THREADS (server threads, 4),
+#                                                      LOADPROCS (8), ROUNDS (3), DUR (3s), CONNS (128)
+import benchkit
+import fmt
+import fs
+import os
+import time
+
+const BODY = "{\"id\":3,\"name\":\"user 3\",\"email\":\"user3@example.com\",\"tags\":[\"member\",\"group3\"]}"
+
+struct Scenario:
+    label: str
+    args: [str]
+
+struct Server:
+    name: str
+    cmd: str
+    port: int
+    env: [str]
+
+struct Client:
+    name: str
+    cmd: str
+    env: [str]
+
+struct Cl:                     # one client run
+    rate: int
+    rss: float
+    us: float
+
+fn scenarios() [Scenario]:
+    users: [str] = []
+    i = 0
+    while i < 1000:
+        users.push(f"/users/{i}")
+        i += 7
+    return [Scenario("plaintext", ["-paths", "/plaintext"]), Scenario("json", ["-paths", "/json"]),
+            Scenario("users/{id}", ["-paths", ",".join(users)]), Scenario("middleware", ["-paths", "/mw/plaintext"]),
+            Scenario("POST /echo", ["-paths", "/echo", "-body", BODY]), Scenario("ws echo", ["-mode", "ws", "-size", "64"]),
+            Scenario("sse fan-out", ["-mode", "sse", "-c", "50", "-n", "50000"])]
+
+fn build(here: str):
+    tern = benchkit.q(benchkit.tern(benchkit.root()))
+    h = benchkit.q(here)
+    benchkit.must(f"{tern} build {h}/tern/server.tn -o {h}/bin_tern_server", "tern build server")
+    benchkit.must(f"{tern} build {h}/tern/client.tn -o {h}/bin_tern_client", "tern build client")
+    benchkit.must(f"cd {h}/go && GOFLAGS=-mod=mod GOPROXY=off go build -o ../bin_go_server ./server", "go build server")
+    benchkit.must(f"cd {h}/go && GOFLAGS=-mod=mod GOPROXY=off go build -o ../bin_go_client ./client", "go build client")
+    benchkit.must(f"cd {h}/load && go build -o ../bin_load .", "go build load")
+    benchkit.must(f"cd {h}/rust && cargo build --release -q", "cargo build")
+
+fn rate(out: str) int:
+    ws = benchkit.words(out)
+    if len(ws) == 0:
+        return 0
+    return ws[0].to_int(0)
+
+fn field(out: str, name: str) str:          # the word after `name` ("p99" -> "1.2ms")
+    ws = benchkit.words(out)
+    for i in 0..len(ws) - 1:
+        if ws[i] == name:
+            return ws[i + 1]
+    return "-"
+
+fn med_dur(xs: [str]) str:
+    vals: [float] = []
+    for x in xs:
+        v = benchkit.dur_us(x)
+        if v >= 0.0:
+            vals.push(v)
+    if len(vals) == 0:
+        return "-"
+    return benchkit.fmt_us(benchkit.median(vals))
+
+fn secs_of(dur: str) float:
+    return dur.replace("s", "").to_float(3.0)
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench/web2"
+    threads = os.env("THREADS", "4")
+    loadprocs = os.env("LOADPROCS", "8")
+    rounds = benchkit.env_int("ROUNDS", 3)
+    dur = os.env("DUR", "3s")
+    conns = os.env("CONNS", "128")
+    if not ("--no-build" in os.args()):
+        print("building...")
+        os.flush()
+        build(here)
+    servers = [Server("Tern web", "./bin_tern_server", 8093, ["TERN_ASYNC_THREADS=" + threads]),
+               Server("Rust axum", "./rust/target/release/server", 8094, ["THREADS=" + threads]),
+               Server("Go net/http", "./bin_go_server", 8095, ["GOMAXPROCS=" + threads])]
+    clients = [Client("Tern web.get", "./bin_tern_client", ["TERN_ASYNC_THREADS=" + threads]),
+               Client("Rust reqwest", "./rust/target/release/client", ["THREADS=" + threads]),
+               Client("Go net/http", "./bin_go_client", ["GOMAXPROCS=" + threads])]
+    scs = scenarios()
+    res: {str: [str]} = {}               # "server|scenario" -> load generator outputs
+    cpu: {str: [float]} = {}             # "server|scenario" -> CPU µs per request
+    idle_mb: {str: float} = {}
+    peak_mb: {str: float} = {}
+    size_kb: {str: float} = {}
+    cl: {str: [Cl]} = {}
+    loads: [float] = []
+    fn gen(port: int, args: [str]) str:
+        a = ["-addr", f"127.0.0.1:{port}", "-c", conns, "-d", dur]
+        for x in args:
+            a.push(x)
+        return benchkit.output(here, ["GOMAXPROCS=" + loadprocs], "./bin_load", a, 120000)
+    for rnd in 0..rounds:
+        for s in servers:
+            env = ["PORT=" + str(s.port)]
+            for e in s.env:
+                env.push(e)
+            p = benchkit.start(here, env, s.cmd, [])
+            time.sleep(800)
+            idle = benchkit.rss_mb(p.pid())
+            peak = idle
+            for sc in scs:
+                loads.push(benchkit.load())
+                if not sc.label.starts_with("sse"):
+                    gen(s.port, sc.args)                   # warm-up
+                c0 = benchkit.cpu_s(p.pid())
+                out = gen(s.port, sc.args)
+                used = benchkit.cpu_s(p.pid()) - c0
+                peak = max(peak, benchkit.rss_mb(p.pid()))
+                key = s.name + "|" + sc.label
+                if not (key in res):
+                    res[key] = []
+                    cpu[key] = []
+                res[key].push(copy(out))
+                if not sc.label.starts_with("sse") and rate(out) > 0:
+                    cpu[key].push(used * 1e6 / (float(rate(out)) * secs_of(dur)))
+                print(f"round {rnd + 1} {fmt.pad_right(s.name, 12, " ")} {fmt.pad_right(sc.label, 12, " ")} {out}  cpu {fmt.fixed(used, 2)}s")
+                os.flush()
+            benchkit.stop(p)
+            idle_mb[s.name] = min(idle_mb.get(s.name, idle), idle)
+            peak_mb[s.name] = max(peak_mb.get(s.name, 0.0), peak)
+            size_kb[s.name] = benchkit.file_kb(here + "/" + s.cmd)
+        # the HTTP clients, against the Rust server on its own cores
+        target = benchkit.start(here, ["PORT=8096", "THREADS=6"], "./rust/target/release/server", [])
+        time.sleep(800)
+        for c in clients:
+            loads.push(benchkit.load())
+            r = benchkit.timed(here, c.env, c.cmd, ["http://127.0.0.1:8096/plaintext", "64", dur.replace("s", "")])
+            out = r.out.trim()
+            reqs = float(rate(out)) * secs_of(dur)
+            us = r.cpu * 1e6 / reqs if reqs > 0.0 else 0.0
+            if not (c.name in cl):
+                cl[c.name] = []
+            cl[c.name].push(Cl(rate(out), float(r.rss) / 1048576.0, us))
+            print(f"round {rnd + 1} {fmt.pad_right(c.name, 12, " ")} client       {out}  max RSS {fmt.fixed(float(r.rss) / 1048576.0, 1)} MB  cpu {fmt.fixed(us, 1)}us/req")
+            os.flush()
+        benchkit.stop(target)
+
+    lines = [f"Server threads: {threads}; load generator: {loadprocs} procs, {conns} connections, {dur} per run, " +
+             f"{rounds} interleaved rounds. Load average during the runs: min {fmt.fixed(benchkit.best(loads), 0)}, " +
+             f"median {fmt.fixed(benchkit.median(loads), 0)}, max {fmt.fixed(benchkit.most(loads), 0)} ({benchkit.cores()}-core machine, shared).", "",
+             "Each cell: best / median (median p99). Higher is better.", "",
+             "| scenario | " + " | ".join(servers.map(fn(s) s.name)) + " |", "|---|" + "---:|" * len(servers)]
+    for sc in scs:
+        meds: [float] = []
+        for s in servers:
+            meds.push(benchkit.median(res[s.name + "|" + sc.label].map(fn(o) float(rate(o)))))
+        top = benchkit.most(meds)
+        cells: [str] = []
+        for i, s in servers:
+            outs = res[s.name + "|" + sc.label]
+            rates = outs.map(fn(o) float(rate(o)))
+            unit = "events/s" if sc.label.starts_with("sse") else "msg/s" if sc.label.starts_with("ws") else "req/s"
+            c = f"{benchkit.num(benchkit.most(rates))} / {benchkit.num(meds[i])} {unit}"
+            if not sc.label.starts_with("sse"):
+                c += f" ({med_dur(outs.map(fn(o) field(o, "p99")))})"
+            if meds[i] == top:
+                c = "**" + c + "**"
+            failed = rates.filter(fn(x) x == 0.0)
+            if len(failed) > 0:
+                c += f" [{len(failed)} failed]"
+            cells.push(c)
+        lines.push(f"| {sc.label} | " + " | ".join(cells) + " |")
+    lines.push("")
+    lines.push("Server CPU time per request (user + system, median µs; lower is better). This is the efficiency measure when the load generator, not the server, is the limit.")
+    lines.push("")
+    lines.push("| scenario | " + " | ".join(servers.map(fn(s) s.name)) + " |")
+    lines.push("|---|" + "---:|" * len(servers))
+    for sc in scs:
+        if sc.label.starts_with("sse"):
+            continue
+        vals: [float] = []
+        for s in servers:
+            xs = cpu[s.name + "|" + sc.label]
+            vals.push(benchkit.median(xs) if len(xs) > 0 else 0.0)
+        low = 1e18
+        for v in vals:
+            if v > 0.0:
+                low = min(low, v)
+        cells: [str] = []
+        for v in vals:
+            cells.push(f"**{fmt.fixed(v, 1)}**" if v == low else fmt.fixed(v, 1))
+        lines.push(f"| {sc.label} | " + " | ".join(cells) + " |")
+    lines.push("")
+    lines.push("| server | idle RSS | peak RSS under load | binary |")
+    lines.push("|---|---:|---:|---:|")
+    for s in servers:
+        lines.push(f"| {s.name} | {fmt.fixed(idle_mb[s.name], 1)} MB | {fmt.fixed(peak_mb[s.name], 1)} MB | {benchkit.size(size_kb[s.name])} |")
+    lines.push("")
+    lines.push(f"HTTP client: 64 concurrent tasks/goroutines, keep-alive pool, GET /plaintext on the Rust server (6 threads); client runtimes on {threads} threads.")
+    lines.push("")
+    lines.push("| client | best / median | CPU per request (median) | max RSS |")
+    lines.push("|---|---:|---:|---:|")
+    for c in clients:
+        rs = cl[c.name]
+        rates = rs.map(fn(x) float(x.rate))
+        top_rss = benchkit.most(rs.map(fn(x) x.rss))
+        lines.push(f"| {c.name} | {benchkit.num(benchkit.most(rates))} / {benchkit.num(benchkit.median(rates))} req/s | " +
+                   f"{fmt.fixed(benchkit.median(rs.map(fn(x) x.us)), 1)} µs | {fmt.fixed(top_rss, 1)} MB |")
+    text = "\n".join(lines)
+    print("\n" + text)
+    fs.write(here + "/last_run.md", text + "\n")

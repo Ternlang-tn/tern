@@ -114,7 +114,7 @@ fn main():
 
 ### Without a header
 
-`extern:` with no header makes ternc declare each function itself, using the exact C types
+`extern:` with no header makes the compiler declare each function itself, using the exact C types
 from the table below. That's convenient for a function in a C file you compile with
 `source`, but the C function must really have those types. `llabs` takes and returns
 `long long`, which is 64-bit, so this is correct:
@@ -463,7 +463,7 @@ fn main():
 ```
 
 A library doesn't need `fn main()`; if it has one (handy for trying the functions with
-`ternc run`), library builds leave it out. Exported functions take `int`, `float`, `bool`,
+`tern run`), library builds leave it out. Exported functions take `int`, `float`, `bool`,
 `str`, or `ptr` parameters (read-only; no `mut` or `take`) and return one of those or
 nothing. Only the main file can export. Everything else in the program (structs, arrays,
 `parallel`, other modules) works as usual behind the exported functions.

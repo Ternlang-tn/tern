@@ -1,9 +1,5 @@
-# The Tern lexer, written in Tern (self-hosting, stage 1).
-#
-# A line-for-line port of compiler/lexer.py: source text -> tokens, with leading
-# whitespace turned into indent/dedent tokens and line ends into newline tokens
-# (ignored inside brackets). tests/selfhost.py checks it produces exactly the same
-# tokens as the Python lexer for every .tn file in the repository.
+# The Tern lexer: source text -> tokens, with leading whitespace turned into
+# indent/dedent tokens and line ends into newline tokens (ignored inside brackets).
 
 from diag import fail_at
 
@@ -31,7 +27,7 @@ fn is_alpha(c: int) bool:             # letters and underscore
 fn fail(line: int, msg: str):
     fail_at("", line, msg)
 
-fn py_repr(s: str) str:            # Python's repr() of a str, as the Python compiler's messages show it
+fn py_repr(s: str) str:            # a str quoted for an error message, the way Python's repr() does it
     e = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
     if s.contains("'") and not s.contains("\""):
         return "\"" + e + "\""
@@ -75,7 +71,7 @@ fn is_alnum(b: int) bool:
     return is_alpha(b) or is_digit(b)
 
 # A number literal at src[i]. Decimal ints must fit in an int; hex, octal, and binary ones
-# may use all 64 bits (above the largest int they are negative). compiler/lexer.py: number
+# may use all 64 bits (above the largest int they are negative).
 fn number(src: str, i: int, line: int, after_minus: bool) Num:
     n = len(src)
     r = 0

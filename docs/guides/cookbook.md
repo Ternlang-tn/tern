@@ -101,7 +101,7 @@ Sale{region: "north", product: "widget", units: 10, price: 2.5}
 ## Command-line arguments
 
 `os.args()` returns the program name followed by its arguments. Pass arguments after `--`
-when using `ternc.py run`: `tern run greet.tn -- ada 3`.
+when using `tern run`: `tern run greet.tn -- ada 3`.
 
 ```tern
 import os

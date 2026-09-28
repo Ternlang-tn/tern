@@ -1,0 +1,270 @@
+# ternq under kill -9: does every acked message survive?
+#
+# At-least-once means: every publish the broker acked must be delivered (at least once)
+# to every consumer group, whatever crashes in between. Three checks:
+#
+#   kill9     one broker, SIGKILLed and restarted every 200-800 ms (30 times) while a producer
+#             publishes and a consumer group consumes and acks; then both groups drain.
+#   failover  a primary (--replicas 1) and a follower; the primary is SIGKILLed mid-run,
+#             the follower promotes itself, the producer (with both addresses) moves on.
+#             Also run with --replicas 0 to show what asynchronous replication can lose.
+#   fence     the primary is frozen (SIGSTOP) instead: the follower promotes; when the old
+#             primary thaws it must learn of the new epoch and stop, acking nothing more.
+#
+#   bin/tern run bench/queue/crash.tn                         # all of them
+#   bin/tern run bench/queue/crash.tn -- kill9 N=50000
+#   bin/tern run bench/queue/crash.tn -- --no-build fence     # (reuse bench/queue/bin)
+#
+# Exits 0 if every check passed, 1 otherwise. The client side is examples/queue/qcrash.tn.
+import fs
+import net
+import os
+import random
+import time
+
+const SIGKILL = 9
+
+struct Env:
+    root: str
+    bin: str
+    n: int
+
+fn find_root() str:
+    r = os.env("TERN_ROOT", "")
+    if r != "":
+        return r
+    d = os.env("PWD", ".")
+    while d != "" and d != "/":
+        if fs.exists(d + "/runtime/tern_rt.h") and fs.exists(d + "/bench/queue"):
+            return d
+        k = len(d) - 1
+        while k > 0 and d.byte(k) != 47:
+            k -= 1
+        d = d[..k] if k > 0 else "/"
+    return "."
+
+fn build(e: Env):
+    fs.mkdir(e.bin)
+    for prog in ["ternq", "qcrash"]:
+        p = os.spawn_with(e.root + "/bin/tern",
+                          ["build", e.root + "/examples/queue/" + prog + ".tn", "-o", e.bin + "/" + prog],
+                          os.ProcOpts("", [], "inherit", "inherit"))
+        st = p.wait()
+        if st != 0:
+            os.eprint(f"build of {prog} failed (status {st})")
+            os.exit(1)
+
+fn free_port() int:
+    l = net.listen_on("127.0.0.1", 0)
+    port = l.port()
+    l.stop()
+    return port
+
+# true once something accepts connections on the port (false after timeout_ms)
+fn up(port: int, timeout_ms: int) bool:
+    t = time.mono_ms() + timeout_ms
+    while time.mono_ms() < t:
+        c = net.connect("127.0.0.1", port)
+        if c.ok():
+            c.close()
+            return true
+        time.sleep(20)
+    return false
+
+struct Broker:
+    bin: str
+    port: int
+    data: str
+    flags: [str]
+    p: os.Process
+
+fn broker(e: Env, port: int, data: str, flags: [str]) Broker:
+    b = Broker(e.bin + "/ternq", port, data, flags, os.Process(-1))
+    b.start()
+    return b
+
+fn start(b: mut Broker):
+    args = ["--port", str(b.port), "--data", b.data]
+    for f in b.flags:
+        args.push(copy(f))
+    b.p = os.spawn_with(b.bin, args, os.ProcOpts("", [], "null", "null"))
+
+fn stop_with(b: Broker, sig: int):
+    b.p.kill(sig)
+
+# SIGSTOP / SIGCONT by name (their numbers differ between macOS and Linux)
+fn signal_named(b: Broker, name: str):
+    os.run("kill", ["-" + name, str(b.p.pid())])
+
+# its exit status, or -1 if it's still running after timeout_ms (< 0: as long as it takes)
+fn wait_for(b: Broker, timeout_ms: int) int:
+    return b.p.wait_ms(timeout_ms)
+
+fn client(e: Env, args: [str]) os.Process:
+    return os.spawn_with(e.bin + "/qcrash", args, os.ProcOpts("", [], "pipe", "out"))
+
+# everything the client printed, once it has finished
+fn finish(p: os.Process) str:
+    out = p.out_all()
+    p.wait()
+    return out
+
+fn is_digits(s: str) bool:
+    if s == "":
+        return false
+    for i in 0..len(s):
+        c = s.byte(i)
+        if c < 48 or c > 57:
+            return false
+    return true
+
+# the numbers on lines "<tag> <n>"
+fn ids(out: str, tag: str) [int]:
+    res: [int] = []
+    for line in out.split("\n"):
+        if line.starts_with(tag + " ") and is_digits(line[len(tag) + 1..]):
+            res.push(line[len(tag) + 1..].to_int(0))
+    return res
+
+fn int_list(xs: [int]) str:
+    parts: [str] = []
+    for x in xs:
+        parts.push(str(x))
+    return "[" + ", ".join(parts) + "]"
+
+# got: what a consumer acked (it's done with)
+fn verdict(name: str, n: int, acked: [int], got: [int]) bool:
+    have: {int: bool} = {}
+    for g in got:
+        have[g] = true
+    lost_set: {int: bool} = {}
+    for a in acked:
+        if not (a in have):
+            lost_set[a] = true
+    lost = lost_set.keys().sort_by(fn(x) x)
+    extra = 0
+    for g in have.keys():
+        if g < 0 or g >= n:
+            extra += 1
+    dups = len(got) - len(have)
+    ok = len(lost) == 0 and extra == 0
+    detail = ""
+    if len(lost) > 0:
+        detail = ": " + int_list(lost[..10])
+    verdict_word = "OK" if ok else "FAILED"
+    print(f"{name}: {len(acked)} acked, {len(have)} delivered ({dups} duplicates), {len(lost)} acked but lost{detail} -> {verdict_word}")
+    return ok
+
+fn kill9(e: Env) bool:
+    port = free_port()
+    data = fs.temp_dir("qcrash-")
+    b = broker(e, port, data, ["--visibility-ms", "1000"])
+    up(port, 10000)
+    addr = f"127.0.0.1:{port}"
+    finish(client(e, ["consume", addr, "-", "q", "later", "100"]))     # a group that reads only at the end
+    prod = client(e, ["produce", addr, "-", "q", str(e.n)])
+    live = client(e, ["consume", addr, "-", "q", "live", "4000", "7"])  # leaves every 7th unacked at first
+    kills = 0
+    while prod.wait_ms(0) == -1 and kills < 30:      # (then it runs to the end undisturbed)
+        time.sleep(random.int(200, 800))
+        stop_with(b, SIGKILL)
+        wait_for(b, -1)
+        kills += 1
+        b.start()
+        up(port, 10000)
+    print(f"  producer done after {kills} kills")
+    acked = ids(finish(prod), "acked")
+    live_got = ids(finish(live), "done")
+    print("  live consumer done")
+    drain_live = ids(finish(client(e, ["consume", addr, "-", "q", "live", "1500"])), "done")
+    later = ids(finish(client(e, ["consume", addr, "-", "q", "later", "1500"])), "done")
+    stop_with(b, SIGKILL)
+    wait_for(b, -1)
+    fs.remove_all(data)
+    print(f"kill9: the broker was killed {kills} times")
+    for x in drain_live:
+        live_got.push(x)
+    a = verdict("  group that consumed during the crashes", e.n, acked, live_got)
+    return verdict("  group that read everything at the end", e.n, acked, later) and a
+
+struct Pair:
+    p: Broker
+    f: Broker
+    addrs: str
+
+# a primary and its follower, with the consumer group created from the start
+fn pair(e: Env, replicas: int) Pair:
+    pp = free_port()
+    fp = free_port()
+    pdata = fs.temp_dir("qcrash-p-")
+    fdata = fs.temp_dir("qcrash-f-")
+    p = broker(e, pp, pdata, ["--replicas", str(replicas)])
+    up(pp, 10000)
+    f = broker(e, fp, fdata, ["--follow", f"127.0.0.1:{pp}", "--promote-ms", "500"])
+    time.sleep(300)
+    addrs = f"127.0.0.1:{pp},127.0.0.1:{fp}"
+    finish(client(e, ["consume", addrs, "-", "q", "g", "100"]))       # the group exists from the start
+    return Pair(p, f, addrs)
+
+fn failover(e: Env, replicas: int) bool:
+    s = pair(e, replicas)
+    prod = client(e, ["produce", s.addrs, "-", "q", str(e.n), str(e.n / 2)])   # (a two-second run)
+    time.sleep(random.int(500, 1500))
+    stop_with(s.p, SIGKILL)
+    wait_for(s.p, -1)
+    acked = ids(finish(prod), "acked")
+    got = ids(finish(client(e, ["consume", s.addrs, "-", "q", "g", "2000"])), "done")
+    stop_with(s.f, SIGKILL)
+    wait_for(s.f, -1)
+    fs.remove_all(s.p.data)
+    fs.remove_all(s.f.data)
+    return verdict(f"failover, --replicas {replicas}", e.n, acked, got)
+
+fn fence(e: Env) bool:
+    s = pair(e, 1)
+    prod = client(e, ["produce", s.addrs, "-", "q", str(e.n), str(e.n / 2)])   # (a two-second run)
+    time.sleep(random.int(500, 1500))
+    signal_named(s.p, "STOP")            # frozen, not dead: its connections stay open but go quiet
+    f_up = up(s.f.port, 15000)         # the follower notices the silence and promotes itself
+    time.sleep(500)
+    signal_named(s.p, "CONT")            # the old primary thaws, hears of the new epoch, and stops
+    stopped = wait_for(s.p, 15000) != -1
+    acked = ids(finish(prod), "acked")
+    got = ids(finish(client(e, ["consume", s.addrs, "-", "q", "g", "2000"])), "done")
+    stop_with(s.f, SIGKILL)
+    wait_for(s.f, -1)
+    stop_with(s.p, SIGKILL)
+    fs.remove_all(s.p.data)
+    fs.remove_all(s.f.data)
+    print(f"fence: follower promoted {py_bool(f_up)}, old primary stopped by itself {py_bool(stopped)}")
+    return verdict("fence", e.n, acked, got) and stopped
+
+fn py_bool(b: bool) str:
+    return "True" if b else "False"
+
+fn main():
+    args = os.args()[1..]
+    root = find_root()
+    e = Env(root, root + "/bench/queue/bin", 30000)
+    which: [str] = []
+    no_build = false
+    for a in args:
+        if a.starts_with("N="):
+            e.n = a[2..].to_int(30000)
+        elif a == "--no-build":
+            no_build = true
+        elif not ("=" in a):
+            which.push(copy(a))
+    if len(which) == 0:
+        which = ["kill9", "failover", "fence"]
+    if not no_build:
+        build(e)
+    ok = true
+    if "kill9" in which:
+        ok = kill9(e) and ok
+    if "failover" in which:
+        ok = failover(e, 1) and ok
+        failover(e, 0)                 # informational: asynchronous replication may lose acks
+    if "fence" in which:
+        ok = fence(e) and ok
+    os.exit(0 if ok else 1)

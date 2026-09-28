@@ -16,22 +16,17 @@ tern test                    # run the tests in *_test.tn files
 tern fmt                     # format every .tn file below this directory
 ```
 
-## Installing: `tern` and `ternc.py`
+## Installing
 
-There are two builds of the same compiler, with the same commands, flags, messages, and
-hints:
+`tern` is written in Tern (`compiler/`). `./install.sh` builds it into `bin/tern` and links
+it into `~/.local/bin`. It builds the compiler with the previous `bin/tern`; on a fresh
+checkout (or when `bin/tern` is too old) it first compiles `bootstrap/ternc.c`, the compiler
+emitted as one C file, with `cc` (see `bootstrap/README.md`).
 
-- `tern` is the compiler written in Tern (`selfhost/`), built into `bin/tern` by
-  `./install.sh`, which also links it into `~/.local/bin`. The first install compiles it
-  with the Python compiler; after that, `tern` rebuilds itself.
-- `python3 ternc.py` is the bootstrap compiler, written in Python (`compiler/`). It needs
-  only Python 3 and clang, so it works before anything is installed, and it is what the
-  test suites use. Anywhere these docs say `tern`, `python3 ternc.py` works too.
-
-Both need clang to build anything (on macOS, `xcode-select --install`). Run them from
-anywhere; they find the standard library and runtime next to themselves. Targets other
-than the native one (`--target wasm`, `ios`, `android`, ...) are handled by `ternc.py`;
-`tern` hands them over to it.
+`tern` needs clang to build anything (on macOS, `xcode-select --install`). Run it from
+anywhere; it finds the standard library and runtime next to itself. Every target
+(`--target wasm`, `linux`, `ios`, `android`, ...) is handled by `tern` itself; see
+[Targets](#targets) for the toolchains they need.
 
 ## Commands
 
@@ -208,7 +203,7 @@ A finished build is kept in `~/.cache/tern` (`$XDG_CACHE_HOME/tern` if that is s
 by a hash of everything that went into it: the generated C, the compiler and its flags, the
 C sources and headers from `extern` blocks, and the libraries in `-L` directories (by size
 and time). Building an unchanged program again copies the result instead of running clang:
-rebuilding the compiler itself (`tern build selfhost/ternc.tn`) takes 0.2 s instead of 36 s.
+rebuilding the compiler itself (`tern build compiler/main.tn`) takes 0.2 s instead of 36 s.
 The cache keeps the 1000 most recently used builds.
 
 `--no-cache` skips it for one build, `TERN_CACHE=off` turns it off, and `TERN_CACHE=DIR`
@@ -316,7 +311,7 @@ checkout gets the same code. `tern get NAME URL@VERSION` adds or changes a line 
 `tern.mod` first. A package's own `tern.mod` is followed too; all packages share one
 `deps/` directory, and your `tern.mod` decides when two want different versions.
 
-`import csv` then finds `deps/csv/` (after `std/` and the program's own directory), from
+`import csv` then finds `deps/csv/` (after the standard library and the program's own directory), from
 any file in the project. Commit `tern.mod` and `tern.lock`; `deps/` can be committed
 (vendored) or recreated with `tern get`. The design is in `design/packages.md`.
 
@@ -372,7 +367,7 @@ the number of cores).
 |---|---|
 | `TERN_STATS=1` | Build the program with memory counters (below). Read when compiling, not when running. |
 | `CC` | The C compiler for native and `macos-x86_64` builds (default `clang`). |
-| `TERN_ROOT` | The Tern checkout holding `runtime/`, `std/`, and `docs/` (default: found by walking up from the `tern` executable). |
+| `TERN_ROOT` | The Tern checkout holding `runtime/`, `library/`, and `docs/` (default: found by walking up from the `tern` executable). |
 | `TERN_CACHE` | `off` turns the [build cache](#build-cache) off; a directory moves it. |
 | `WASI_SDK_PATH` | A wasi-sdk install to use for `wasm` (otherwise `/opt/wasi-sdk`, then Homebrew's packages). |
 | `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` | The Android NDK (otherwise the newest under `$ANDROID_HOME/ndk/`, default `~/Library/Android/sdk`). |
@@ -420,32 +415,39 @@ exports `tern_stats()` to print the same line on demand.
 
 ## Tests
 
-From the repository root:
+The test suites are a Tern program, `tests/runner/`. From the repository root:
 
 ```sh
-python3 tests/run.py                       # the main suite: tests/run, tests/reject, tests/embed
-python3 tests/run.py --update              # rewrite the expected .out / .err files from current results
-python3 tests/run.py --flags="--portable"  # pass extra ternc flags to the run tests
-python3 tests/run.py --target=wasm         # run the run tests on another target (skips unsupported ones)
-python3 tests/run.py --mobile              # also the Swift (iOS Simulator) and JNI (Android) demos
-python3 tests/docs.py                      # every example in docs/, README.md, and AGENTS.md
-python3 tests/docs.py docs/std/json.md     # only these files
-python3 tests/docs.py -v                   # also print each example's output
-python3 tests/hints.py                     # the hints for habits from other languages
-python3 tests/selfhost.py                  # the self-hosted compiler stages against this one
-python3 tests/cli.py                       # the tern command itself (test, fmt, get, lsp, cache, -g), both compilers
+tern run tests/runner/main.tn -- run                      # the main suite: tests/run, tests/reject, tests/embed
+tern run tests/runner/main.tn -- run --update             # rewrite the expected .out / .err files from current results
+tern run tests/runner/main.tn -- run --flags="--portable" # pass extra compiler flags to the run tests
+tern run tests/runner/main.tn -- run --target=wasm        # run the run tests on another target (skips unsupported ones)
+tern run tests/runner/main.tn -- run --mobile             # also the Swift (iOS Simulator) and JNI (Android) demos
+tern run tests/runner/main.tn -- docs                     # every example in docs/, README.md, and AGENTS.md
+tern run tests/runner/main.tn -- docs docs/std/json.md    # only these files
+tern run tests/runner/main.tn -- docs -v                  # also print each example's output
+tern run tests/runner/main.tn -- docs --update docs/x.md  # rewrite the ```output / ```error blocks that differ
+tern run tests/runner/main.tn -- hints                    # the hints for habits from other languages
+tern run tests/runner/main.tn -- cli                      # the tern command itself (test, fmt, get, lsp, cache, -g)
+tern run tests/runner/main.tn -- bootstrap                # stage 0 builds the compiler; it reaches a fixed point
+tern run tests/runner/main.tn -- all                      # every suite
+tern run tools/site/main.tn -- --check                    # no broken links between doc pages
 ```
 
-- `tests/run.py` compiles each program in `tests/run/` with `TERN_STATS=1`, runs it,
+The suites test `$TERN` if it is set, else `bin/tern`.
+
+- `run` compiles each program in `tests/run/` with `TERN_STATS=1`, runs it,
   compares its output with the `.out` file next to it, and fails on any leak. Each program
   in `tests/reject/` must fail to compile with exactly the errors in its `.err` file.
-  `tests/embed/` runs C and Python host programs that call Tern libraries.
-- `tests/docs.py` compiles and runs every ` ```tern ` block in the documentation and
+  `tests/embed/` runs C, JavaScript, and Python host programs that call Tern libraries.
+- `docs` compiles and runs every ` ```tern ` block in the documentation and
   compares it with the ` ```output ` block after it. ` ```tern check ` blocks are only
   compiled, and ` ```tern error ` blocks must fail with exactly the errors in the
   ` ```error ` block that follows. Run over everything, it also checks that
-  `llms-full.txt` is up to date (`python3 tools/gen_llms.py` regenerates it).
-- `tests/hints.py` feeds common mistakes from other languages to `check --json` and checks
+  `llms-full.txt` is up to date (`tern run tools/llms.tn` regenerates it).
+- `hints` feeds common mistakes from other languages to `check --json` and checks
   that each gets a helpful hint.
+- `bootstrap` builds stage 0 from `bootstrap/ternc.c`, has it build the compiler (stage 1),
+  has that build itself (stage 2), and checks that stages 1 and 2 emit identical C.
 
 Each prints one line per test and a summary, and exits with status 1 if anything failed.

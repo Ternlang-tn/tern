@@ -1135,9 +1135,9 @@ fn main():
 6
 ```
 
-### a function returns one value; return a struct, or use `mut` parameters
+### `min_max` returns int, not (int,int)
 
-There are no tuples.
+A function returns several values as a tuple, and its return type must say so:
 
 ```tern error
 fn min_max(xs: [int]) int:
@@ -1148,27 +1148,25 @@ fn main():
 ```
 
 ```error
-2: error: expected end of line, found ','
-2: hint: a function returns one value; return a struct, or use `mut` parameters
+2: error: `min_max` returns int, not (int,int)
 ```
 
 ```tern
-struct Range:
-    lo, hi: int
-
-fn min_max(xs: [int]) Range:
-    r = Range(xs[0], xs[0])
+fn min_max(xs: [int]) (int, int):
+    lo = xs[0]
+    hi = xs[0]
     for x in xs:
-        r.lo = min(r.lo, x)
-        r.hi = max(r.hi, x)
-    return r
+        lo = min(lo, x)
+        hi = max(hi, x)
+    return lo, hi
 
 fn main():
-    print(min_max([4, 1, 9]))
+    lo, hi = min_max([4, 1, 9])
+    print(lo, hi)
 ```
 
 ```output
-Range{lo: 1, hi: 9}
+1 9
 ```
 
 ### `import math`, then `math.pow(x, y)` (floats)
@@ -1331,7 +1329,7 @@ fn main():
 4.0
 ```
 
-### array types are `[int]`, map types `{str: int}`; there are no tuple, set, Option, or generic types
+### array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types
 
 ```tern error
 fn total(xs: list[int]) int:
@@ -1343,7 +1341,7 @@ fn main():
 
 ```error
 1: error: expected `,`, found '['
-1: hint: array types are `[int]`, map types `{str: int}`; there are no tuple, set, Option, or generic types
+1: hint: array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types
 ```
 
 ```tern
@@ -5048,10 +5046,11 @@ fn main():
 
 See [Modules and packages](tour/12-modules.md) for how imports are found.
 
-### can't find module `NAME` (looked in std/ and DIR)
+### can't find module `NAME` (looked in the standard library and DIR)
 
-`import name` looks for `std/name.tn` or `std/name/`, then `name.tn` or a directory
-`name/` next to the main file. Check the spelling and where the file is.
+`import name` looks in the standard library and the first-party packages, then for
+`name.tn` or a directory `name/` next to the main file, then in `deps/` when the project has
+a `tern.mod` (the message then also names `ROOT/deps`). Check the spelling and where the file is.
 
 ```tern error
 import modles
@@ -5061,7 +5060,7 @@ fn main():
 ```
 
 ```text
-1: error: can't find module `modles` (looked in std/ and /home/ada/project)
+1: error: can't find module `modles` (looked in the standard library and /home/ada/project)
 ```
 
 ### `NAME` is private to module `MODULE`

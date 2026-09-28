@@ -1,0 +1,5 @@
+fn join_path(a: str, b: str) str:
+    return a + "/" + b
+
+fn dashed(parts: [str]) str:
+    return join_path("-".join(parts), "end")
