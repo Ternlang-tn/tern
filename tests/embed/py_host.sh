@@ -2,7 +2,7 @@
 # Python (ctypes) loading a Tern shared library.
 set -e
 dir=$(mktemp -d)
-python3 ../../ternc.py build --shared ../../examples/embed/lib.tn -o "$dir/libstats.so"
+"${TERN:-../../bin/tern}" build --shared ../../examples/embed/lib.tn -o "$dir/libstats.so"
 python3 - "$dir/libstats.so" <<'PY'
 import ctypes, sys
 lib = ctypes.CDLL(sys.argv[1])

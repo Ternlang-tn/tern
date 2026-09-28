@@ -1,5 +1,5 @@
 # A Tern library for JavaScript. Build it with
-#   python3 ../../ternc.py build --lib --target wasm lib.tn -o lib.wasm
+#   tern build --lib --target wasm lib.tn -o lib.wasm
 # which writes lib.wasm, lib.mjs (the loader) and lib.d.ts (types). Then:
 #   node demo.mjs                           (Node)
 #   python3 -m http.server, open index.html (browser)

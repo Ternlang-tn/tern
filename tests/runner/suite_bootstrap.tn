@@ -1,0 +1,38 @@
+# The compiler builds itself: bootstrap/ternc.c (stage 0, any C compiler) builds
+# compiler/main.tn into stage 1; stage 1 builds stage 2; and stage 1 and stage 2 emit the
+# same C for the compiler (a fixed point). Also says whether the seed is current (it
+# doesn't have to be; see bootstrap/README.md).
+import fs
+from common import Ctx, sh, q
+
+fn step(what: str, cmd: str) bool:
+    r = sh(cmd)
+    ok = r.status == 0
+    if ok:
+        print("ok   " + what)
+    else:
+        print(f"FAIL {what}\n{r.out}{r.err}")
+    return ok
+
+fn bootstrap_suite(c: Ctx) int:
+    root = q(c.root)
+    t = c.tmp
+    cc = "cc -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c"
+    env = f"cd {root} && TERN_ROOT={root} TERN_CACHE=off "
+    if not step("stage 0: cc bootstrap/ternc.c", f"{env}{cc} -o {q(t + "/tern0")} -lm -lpthread"):
+        return 1
+    if not step("stage 1: stage 0 builds compiler/main.tn", f"{env}{q(t + "/tern0")} build compiler/main.tn -o {q(t + "/tern1")}"):
+        return 1
+    if not step("stage 2: stage 1 builds compiler/main.tn", f"{env}{q(t + "/tern1")} build compiler/main.tn -o {q(t + "/tern2")}"):
+        return 1
+    e1 = sh(f"{env}{q(t + "/tern1")} emit compiler/main.tn").out
+    e2 = sh(f"{env}{q(t + "/tern2")} emit compiler/main.tn").out
+    if e1 != e2 or e1 == "":
+        print("FAIL fixed point: stage 1 and stage 2 emit different C for the compiler")
+        return 1
+    print("ok   fixed point: stage 1 and stage 2 emit the same C")
+    if fs.read(c.root + "/bootstrap/ternc.c") == e1:
+        print("     bootstrap/ternc.c is current")
+    else:
+        print("     bootstrap/ternc.c is older than compiler/ (fine while it still builds it)")
+    return 0

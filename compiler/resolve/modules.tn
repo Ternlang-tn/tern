@@ -1,0 +1,781 @@
+# Modules and packages, written in Tern (self-hosting, stage 3a).
+#
+# A port of compiler/modules.py: every file is a module, a directory of .tn files is
+# one package. `import json` looks in std/ and then next to the main file. Every
+# function and type gets a qualified name ("json.encode", "http.Request"; the main
+# program's own names stay plain), so the checker sees one flat program.
+import fs
+import os
+from diag import fail_at, parsing
+from syntax import Arm, Capture, const_value, Expr, expr_line, Field, FPart, Func, Import, is_const, Kw, LParam, Param, parse, Pattern, Program, Stmt, Task, TypeDecl, Variant
+from checker import handle_parts, is_builtin, is_handle
+
+# builtin functions (compiler/types.py BUILTINS, including the std functions)
+fn prims() [str]:
+    return ["int", "float", "bool", "str", "ptr"]
+
+struct Module:
+    name: str
+    files: [str]
+    prefix: str
+    aliases: {str: str}         # alias -> module name
+    from_names: {str: str}      # name -> qualified name
+    type_names: [str]           # local names, in definition order
+    types: {str: TypeDecl}
+    fn_names: [str]
+    fns: {str: Func}
+    const_names: [str]          # `const NAME = value`, in definition order
+    consts: {str: Func}         # (kept as the parser marks them: see parser.tn parse_const)
+
+struct Loader:
+    root: str                   # the Tern installation (std/ lives here)
+    project: str                # the main program's directory
+    order: [str]                # modules in the order they finished loading
+    modules: {str: Module}
+    loading: [str]
+
+# A program-level failure (like CompileError in Python): printed, then exit 3.
+fn fail(file: str, line: int, msg: str):
+    fail_at(file, line, msg)
+
+fn dirname(path: str) str:
+    parts = path.split("/")
+    if len(parts) <= 1:
+        return "."
+    parts.pop()
+    d = "/".join(parts)
+    if d == "":
+        return "/"
+    return d
+
+fn join_path(a: str, b: str) str:
+    if b.starts_with("/"):
+        return b
+    if a.ends_with("/"):
+        return a + b
+    return a + "/" + b
+
+fn pkg_root(project: str) str:      # the nearest directory at or above it holding a `tern.mod`; "" if none
+    d = project
+    if d == ".":
+        d = os.env("PWD", ".")
+    elif not d.starts_with("/"):
+        d = os.env("PWD", ".") + "/" + d
+    while true:
+        if fs.exists(join_path(d, "tern.mod")):
+            return d
+        up = dirname(d)
+        if up == d:
+            return ""
+        d = up
+    return ""
+
+fn find_module(l: Loader, name: str, line: int, path: str) [str]:
+    root = pkg_root(l.project)
+    bases = [join_path(l.root, "library/std"), join_path(l.root, "library"), l.project]
+    if name == "std":                  # library/std is not a module
+        bases = [join_path(l.root, "library/std"), l.project]
+    if root != "":
+        bases.push(join_path(root, "deps"))
+    for base in bases:
+        f = join_path(base, name + ".tn")
+        if fs.exists(f) and len(fs.list(f)) == 0:
+            return [f]
+        d = join_path(base, name)
+        entries = fs.list(d)
+        files: [str] = []
+        for x in sort_by(entries, fn(x) x):
+            if x.ends_with(".tn"):
+                files.push(join_path(d, x))
+        if len(files) > 0:
+            return files
+    if root != "":
+        fail(path, line, f"can't find module `{name}` (looked in the standard library, {l.project}, and {root}/deps; add it to tern.mod and run `tern get`)")
+    fail(path, line, f"can't find module `{name}` (looked in the standard library and {l.project})")
+    return []
+
+struct Pending:             # an import to process after a module's files are read
+    file: str
+    imp: Import
+
+fn load(l: mut Loader, name: str, files: [str]):
+    if name in l.modules:
+        return
+    if name in l.loading:
+        chain: [str] = []
+        for n in l.loading:
+            if n == "":
+                chain.push("main")          # the main program has no module name
+            else:
+                chain.push(n)
+        chain.push(name)
+        fail(files[0], 1, f"import cycle: {" -> ".join(chain)}")
+    l.loading.push(name)
+    prefix = ""
+    if name != "":
+        prefix = name + "."
+    m = Module(name, files, prefix, {}, {}, [], {}, [], {}, [], {})
+    pending: [Pending] = []
+    for f in files:
+        parsing(f)
+        prog = parse(fs.read(f))
+        for t in prog.types:
+            if t.name in m.types or t.name in m.fns:
+                fail(f, t.line, f"`{t.name}` is defined twice in module `{module_label(name)}`")
+            m.type_names.push(t.name)
+            m.types[t.name] = TypeDecl(t.kind, t.line, t.name, t.fields, t.variants, f, [], t.cstruct, t.cheader)
+        for fun in prog.fns:
+            if is_const(fun):
+                continue
+            if fun.name in m.types or fun.name in m.fns or fun.name in m.consts:
+                fail(f, fun.line, f"`{fun.name}` is defined twice in module `{module_label(name)}`")
+            g = fun
+            g.file = f
+            if g.is_extern:
+                # bundled C files and local headers are found next to the .tn file
+                srcs: [str] = []
+                for s in g.sources:
+                    srcs.push(join_path(dirname(f), s))
+                g.sources = srcs
+            m.fn_names.push(fun.name)
+            m.fns[fun.name] = g
+        for c in prog.fns:
+            if is_const(c):
+                if c.name in m.types or c.name in m.fns or c.name in m.consts:
+                    fail(f, c.line, f"`{c.name}` is defined twice in module `{module_label(name)}`")
+                k = c
+                k.file = f
+                m.const_names.push(c.name)
+                m.consts[c.name] = k
+        for im in prog.imports:
+            pending.push(Pending(f, im))
+    for pd in pending:
+        im = pd.imp
+        load(&l, im.mod, find_module(l, im.mod, im.line, pd.file))
+        dep = l.modules[im.mod]
+        if im.alias != "":
+            m.aliases[im.alias] = im.mod
+        for n in im.names:
+            if n.starts_with("_"):
+                fail(pd.file, im.line, f"`{n}` is private to module `{im.mod}`")
+            if not (n in dep.types) and not (n in dep.fns) and not (n in dep.consts) and not (is_builtin(im.mod + "." + n)):
+                fail(pd.file, im.line, f"module `{im.mod}` has no `{n}`")
+            m.from_names[n] = im.mod + "." + n
+    l.loading.pop()
+    l.order.push(name)
+    l.modules[name] = m
+
+fn module_label(name: str) str:
+    if name == "":
+        return "main"
+    return name
+
+# ---------------------------------------------------------------- the resolver
+
+struct Resolver:
+    m: Module
+    file: str
+    types: {str: TypeDecl}      # every type, by qualified name
+    fns: {str: bool}            # every function's qualified name
+    cvals: {str: str}           # every constant's qualified name -> its value, "kind:text"
+
+fn qualify(r: Resolver, name: str, line: int) str:
+    i = name.find(".")
+    if i >= 0:
+        alias = name[..i]
+        rest = name[i + 1..]
+        if not (alias in r.m.aliases):
+            fail(r.file, line, f"`{alias}` isn't an imported module (add `import {alias}`)")
+        mod = r.m.aliases[alias]
+        if rest.starts_with("_"):
+            fail(r.file, line, f"`{rest}` is private to module `{mod}`")
+        return mod + "." + rest
+    q = r.m.prefix + name
+    if q in r.types or q in r.fns or q in r.cvals:
+        return q
+    if r.m.prefix != "" and is_builtin(q):   # a std module calling its own runtime functions (web._header)
+        return q
+    if name in r.m.from_names:
+        return r.m.from_names[name]
+    return name
+
+fn split_top(inner: str) [str]:
+    parts: [str] = []
+    depth = 0
+    cur = ""
+    for i in 0..len(inner):
+        c = inner.byte(i)
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+        if c == 44 and depth == 0:
+            parts.push(cur)
+            cur = ""
+        else:
+            cur += chr(c)
+    if cur != "":
+        parts.push(cur)
+    return parts
+
+fn fn_close(t: str) int:            # index of the `)` closing `fn(`
+    depth = 0
+    for i in 0..len(t):
+        c = t.byte(i)
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(t) - 1
+
+fn map_split(t: str) int:           # index of the top-level `:` in `{K:V}`
+    depth = 0
+    for i in 1..len(t) - 1:
+        c = t.byte(i)
+        if c == 91 or c == 123:
+            depth += 1
+        elif c == 93 or c == 125:
+            depth -= 1
+        elif c == 58 and depth == 0:
+            return i
+    return -1
+
+fn resolve_type(r: Resolver, t: str, line: int) str:
+    if t == "" or t in prims() or t == "void" or t == "?":
+        return t
+    if t.starts_with("fn("):
+        close = fn_close(t)
+        ps: [str] = []
+        for p in split_top(t[3..close]):
+            sp = p.find(" ")
+            if sp >= 0 and (p[..sp] == "mut" or p[..sp] == "take"):
+                ps.push(p[..sp + 1] + resolve_type(r, p[sp + 1..], line))
+            else:
+                ps.push(resolve_type(r, p, line))
+        ret = t[close + 1..]
+        if ret != "":
+            ret = resolve_type(r, ret, line)
+        return "fn(" + ",".join(ps) + ")" + ret
+    if t.starts_with("["):
+        return "[" + resolve_type(r, t[1..len(t) - 1], line) + "]"
+    if t.starts_with("{"):
+        c = map_split(t)
+        return "{" + resolve_type(r, t[1..c], line) + ":" + resolve_type(r, t[c + 1..len(t) - 1], line) + "}"
+    if is_handle(t):
+        h = handle_parts(t)
+        return h.k + "[" + resolve_type(r, h.v, line) + "]"
+    return qualify(r, t, line)
+
+fn enum_ref(r: Resolver, obj: Expr) str:
+    name = ""
+    match obj:
+        Name(l, t, n, q):
+            name = n
+        Field(l, t, o, n):
+            match o:
+                Name(l2, t2, alias, q2):
+                    if alias in r.m.aliases:
+                        name = alias + "." + n
+                _:
+                    pass
+        _:
+            pass
+    if name == "":
+        return ""
+    qn = qualify(r, name, expr_line(obj))
+    if qn in r.types and r.types[qn].kind == "enum":
+        return qn
+    return ""
+
+fn alias_of(r: Resolver, e: Expr) str:      # `json` in json.encode(...), if it's an imported module
+    match e:
+        Name(l, t, n, q):
+            if n in r.m.aliases:
+                return n
+        _:
+            pass
+    return ""
+
+fn call_or_new(r: Resolver, line: int, name: str, args: [Expr], kw: [Kw]) Expr:
+    qn = qualify(r, name, line)
+    if qn in r.types:
+        return Expr.New(line, "", qn, args, kw)
+    if len(kw) > 0:
+        fail(r.file, line, "named arguments are only for building structs")
+    if qn in r.fns or is_builtin(qn):
+        a = args
+        if qn == "http.serve" and len(args) > 1:
+            match args[1]:
+                Name(l2, t2, h, q2):
+                    hq = qualify(r, h, l2)
+                    if hq in r.fns:
+                        a[1] = Expr.Name(l2, t2, hq, q2)
+                _:
+                    pass
+        return Expr.Call(line, "", qn, a, [], name, ["?"])
+    if qn.find(".") >= 0:
+        k = qn.find(".")
+        fail(r.file, line, f"module `{qn[..k]}` has no `{qn[k + 1..]}`")
+    return Expr.Call(line, "", qn, args, [], name, ["?"])
+
+fn resolve_exprs(r: Resolver, xs: [Expr]) [Expr]:
+    out: [Expr] = []
+    for x in xs:
+        out.push(resolve_expr(r, x))
+    return out
+
+fn resolve_kws(r: Resolver, kw: [Kw]) [Kw]:
+    out: [Kw] = []
+    for k in kw:
+        out.push(Kw(k.name, resolve_expr(r, k.val)))
+    return out
+
+fn resolve_expr(r: Resolver, e: Expr) Expr:
+    match e:
+        Lit(l, t, k, x):
+            return e
+        FStr(l, t, parts):
+            ps: [FPart] = []
+            for p in parts:
+                if p.is_lit:
+                    ps.push(p)
+                else:
+                    ps.push(FPart(false, "", [resolve_expr(r, p.e[0])]))
+            return Expr.FStr(l, t, ps)
+        Name(l, t, n, q):
+            qn = qualify(r, n, l)
+            if qn in r.fns:
+                return Expr.Name(l, t, n, qn)        # a function used as a value (unless a local shadows it)
+            if qn in r.cvals:
+                return Expr.Name(l, t, n, "=" + r.cvals[qn])     # a constant (unless a local shadows it)
+            return e
+        Field(l, t, obj, n):
+            o = resolve_expr(r, obj)
+            alias = alias_of(r, o)
+            if alias != "":
+                qn = qualify(r, alias + "." + n, l)
+                if qn in r.cvals:                      # mod.LIMIT
+                    return Expr.Name(l, "", qn, "=" + r.cvals[qn])
+                if qn in r.fns:                        # mod.f used as a value
+                    return Expr.Name(l, "", qn, qn)
+            en = enum_ref(r, o)
+            if en != "":                               # Shape.Empty
+                return Expr.Variant(l, "", en, n, [], [], [], false)
+            return Expr.Field(l, t, o, n)
+        Index(l, t, obj, idx):
+            return Expr.Index(l, t, resolve_expr(r, obj), resolve_expr(r, idx))
+        Slice(l, t, obj, lo, hi):
+            return Expr.Slice(l, t, resolve_expr(r, obj), resolve_exprs(r, lo), resolve_exprs(r, hi))
+        Method(l, t, obj, n, args, kw):
+            o = resolve_expr(r, obj)
+            a = resolve_exprs(r, args)
+            k = resolve_kws(r, kw)
+            en = enum_ref(r, o)
+            if en != "":                               # Shape.Circle(2.0)
+                return Expr.Variant(l, "", en, n, a, k, [], false)
+            alias = alias_of(r, o)
+            if alias != "":                            # json.encode(x) / http.Response(...)
+                return call_or_new(r, l, alias + "." + n, a, k)
+            qn = qualify(r, n, l)
+            if qn in r.fns:
+                return Expr.Method(l, t, o, qn, a, k)
+            return Expr.Method(l, t, o, n, a, k)
+        Call(l, t, f, args, kw, lc, md):
+            return call_or_new(r, l, f, resolve_exprs(r, args), resolve_kws(r, kw))
+        New(l, t, s, pos, kw):
+            qn = qualify(r, s, l)
+            if not (qn in r.types):
+                fail(r.file, l, f"unknown struct `{qn}`")
+            return Expr.New(l, t, qn, resolve_exprs(r, pos), resolve_kws(r, kw))
+        Variant(l, t, en, n, args, kw, vals, ck):
+            return e
+        Bin(l, t, op, a, b):
+            return Expr.Bin(l, t, op, resolve_expr(r, a), resolve_expr(r, b))
+        Neg(l, t, x):
+            return Expr.Neg(l, t, resolve_expr(r, x))
+        Not(l, t, x):
+            return Expr.Not(l, t, resolve_expr(r, x))
+        BitNot(l, t, x):
+            return Expr.BitNot(l, t, resolve_expr(r, x))
+        Ref(l, t, x):
+            return Expr.Ref(l, t, resolve_expr(r, x))
+        Array(l, t, xs):
+            return Expr.Array(l, t, resolve_exprs(r, xs))
+        Map(l, t, ks, vs):
+            return Expr.Map(l, t, resolve_exprs(r, ks), resolve_exprs(r, vs))
+        Fill(l, t, v, n):
+            return Expr.Fill(l, t, resolve_expr(r, v), resolve_expr(r, n))
+        IfExpr(l, t, c, a, b):
+            return Expr.IfExpr(l, t, resolve_expr(r, c), resolve_expr(r, a), resolve_expr(r, b))
+        Lambda(l, t, params, b, caps, ret):
+            ps: [LParam] = []
+            for p in params:
+                ps.push(LParam(p.line, p.name, p.mode, resolve_type(r, p.ty, p.line)))
+            return Expr.Lambda(l, t, ps, resolve_expr(r, b), caps, ret)
+        CallV(l, t, callee, args, md, ft):
+            return Expr.CallV(l, t, resolve_expr(r, callee), resolve_exprs(r, args), md, ft)
+
+fn resolve_body(r: Resolver, ss: [Stmt]) [Stmt]:
+    out: [Stmt] = []
+    for s in ss:
+        out.push(resolve_stmt(r, s))
+    return out
+
+fn resolve_func(r: Resolver, f: Func) Func:
+    g = f
+    ps: [Param] = []
+    for p in f.params:
+        ps.push(Param(p.line, p.name, p.mode, resolve_type(r, p.ty, p.line)))
+    g.params = ps
+    g.ret = resolve_type(r, f.ret, f.line)
+    if not f.is_extern:
+        g.body = resolve_body(r, f.body)
+    return g
+
+fn resolve_stmt(r: Resolver, s: Stmt) Stmt:
+    match s:
+        Decl(l, n, annot, e, t):
+            x = resolve_expr(r, e)
+            a = annot
+            if annot != "":
+                a = resolve_type(r, annot, l)
+            ty = t
+            if qualify(r, n, l) in r.cvals:
+                ty = "!const"                          # the checker reports it: a variable named like a constant
+            return Stmt.Decl(l, n, a, x, ty)
+        Assign(l, target, e):
+            return Stmt.Assign(l, resolve_expr(r, target), resolve_expr(r, e))
+        ExprStmt(l, e):
+            return Stmt.ExprStmt(l, resolve_expr(r, e))
+        Return(l, e):
+            return Stmt.Return(l, resolve_exprs(r, e))
+        Break(l):
+            return s
+        Continue(l):
+            return s
+        Pass(l):
+            return s
+        If(l, c, t, e):
+            return Stmt.If(l, resolve_expr(r, c), resolve_body(r, t), resolve_body(r, e))
+        While(l, c, b):
+            return Stmt.While(l, resolve_expr(r, c), resolve_body(r, b))
+        For(l, v, lo, hi, b):
+            return Stmt.For(l, v, resolve_expr(r, lo), resolve_expr(r, hi), resolve_body(r, b))
+        Foreach(l, v, v2, it, b, ts):
+            return Stmt.Foreach(l, v, v2, resolve_expr(r, it), resolve_body(r, b), ts)
+        Parallel(l, tasks, h):
+            ts: [Task] = []
+            for t in tasks:
+                ts.push(Task(t.kind, t.line, t.var, resolve_exprs(r, t.lo), resolve_exprs(r, t.hi), resolve_body(r, t.body), []))
+            return Stmt.Parallel(l, ts, h)
+        Do(l, b):
+            return Stmt.Do(l, resolve_body(r, b))
+        Match(l, subj, arms, ex):
+            as: [Arm] = []
+            for a in arms:
+                pat = a.pat
+                match a.pat:
+                    PLit(pl, pe):
+                        pat = Pattern.PLit(pl, resolve_expr(r, pe))
+                    PVariant(pl, pn, pq, binds):
+                        pat = const_pattern(r, a.pat)
+                    _:
+                        pass
+                as.push(Arm(pat, resolve_body(r, a.body)))
+            return Stmt.Match(l, resolve_expr(r, subj), as, ex)
+        FnDecl(l, f, caps, t):
+            return Stmt.FnDecl(l, resolve_func(r, f), caps, t)
+
+# `MAX:` or `config.MAX:` as a match pattern names a constant: its value (unless an enum has a
+# variant of that name). compiler/modules.py: const_pattern
+fn const_pattern(r: Resolver, pat: Pattern) Pattern:
+    match pat:
+        PVariant(line, name, qual, binds):
+            if len(binds) > 0:
+                return pat
+            qn = ""
+            if qual != "" and qual in r.m.aliases:
+                qn = qualify(r, qual + "." + name, line)
+            elif qual != "":
+                return pat
+            else:
+                for tn in keys(r.types):
+                    for v in r.types[tn].variants:
+                        if v.name == name:
+                            return pat
+                qn = qualify(r, name, line)
+            if not (qn in r.cvals):
+                return pat
+            return Pattern.PLit(line, cval_lit(line, r.cvals[qn]))
+        _:
+            return pat
+
+fn cval_lit(line: int, cv: str) Expr:
+    i = cv.find(":")
+    return Expr.Lit(line, "", cv[..i], cv[i + 1..])
+
+# ---------------------------------------------------------------- constants
+# `const NAME = value`: computed here (compiler/modules.py: fold_const); every use becomes the value.
+
+struct CV:                  # a constant's value while computing
+    kind: str               # int float str bool
+    i: int
+    f: float
+    s: str
+    b: bool
+
+struct Folder:
+    mods: {str: Module}
+    types: {str: TypeDecl}
+    fns: {str: bool}
+    decls: {str: Func}      # qualified name -> the const
+    mod_of: {str: str}      # qualified name -> its module
+    done: {str: str}        # qualified name -> "kind:text"
+    busy: {str: bool}
+
+fn cv_text(v: CV) str:
+    if v.kind == "int":
+        return str(v.i)
+    if v.kind == "float":
+        return str(v.f)
+    if v.kind == "bool":
+        if v.b:
+            return "true"
+        return "false"
+    return v.s
+
+fn cv_of(cv: str) CV:
+    i = cv.find(":")
+    k = cv[..i]
+    t = cv[i + 1..]
+    return CV(k, t.to_int(0), t.to_float(0.0), t, t == "true")
+
+fn short_name(q: str) str:
+    parts = q.split(".")
+    return parts[len(parts) - 1]
+
+fn cfail(fo: Folder, q: str, msg: str):
+    c = fo.decls[q]
+    fail(c.file, c.line, msg)
+
+fn cfail_compute(fo: Folder, q: str, detail: str):
+    cfail(fo, q, f"can't compute `const {short_name(q)}`: {detail}")
+
+fn fold_const(fo: mut Folder, q: str) str:
+    if q in fo.done:
+        return fo.done[q]
+    if q in fo.busy:
+        cfail(fo, q, f"`const {short_name(q)}` depends on itself")
+    fo.busy[q] = true
+    c = fo.decls[q]
+    v = fold(&fo, q, const_value(c))
+    if c.ret != "":
+        if not (c.ret == "int" or c.ret == "float" or c.ret == "str" or c.ret == "bool"):
+            cfail(fo, q, f"a constant is an int, float, str, or bool, not {c.ret}")
+        if c.ret != v.kind:
+            cfail(fo, q, f"`const {short_name(q)}` is declared as {c.ret} but the value is {v.kind}")
+    text = v.kind + ":" + cv_text(v)
+    fo.done[q] = text
+    fo.busy.remove(q)
+    return text
+
+fn const_resolver(fo: Folder, q: str) Resolver:
+    m = fo.mods[fo.mod_of[q]]
+    cv: {str: str} = {}
+    for k in keys(fo.decls):
+        cv[k] = ""
+    return Resolver(m, fo.decls[q].file, fo.types, fo.fns, cv)
+
+fn fold(fo: mut Folder, q: str, e: Expr) CV:
+    r = const_resolver(fo, q)
+    match e:
+        Lit(l, t, k, text):
+            if k != "ptr":
+                return cv_of(k + ":" + text)
+        Name(l, t, n, fq):
+            qn = qualify(r, n, l)
+            if qn in fo.decls:
+                return cv_of(fold_const(&fo, qn))
+            cfail(fo, q, f"`{n}` isn't a constant (a `const` is computed from literals and other constants)")
+        Field(l, t, obj, n):
+            alias = alias_of(r, obj)
+            if alias != "":
+                qn = qualify(r, alias + "." + n, l)
+                if qn in fo.decls:
+                    return cv_of(fold_const(&fo, qn))
+        Neg(l, t, x):
+            v = fold(&fo, q, x)
+            if v.kind == "int":
+                return CV("int", 0 - v.i, 0.0, "", false)
+            if v.kind == "float":
+                return CV("float", 0, -v.f, "", false)
+            cfail_compute(fo, q, f"`-` doesn't work on {v.kind}")
+        Not(l, t, x):
+            v = fold(&fo, q, x)
+            if v.kind == "bool":
+                return CV("bool", 0, 0.0, "", not v.b)
+            cfail_compute(fo, q, f"`not` doesn't work on {v.kind}")
+        BitNot(l, t, x):
+            v = fold(&fo, q, x)
+            if v.kind == "int":
+                return CV("int", ~v.i, 0.0, "", false)
+            cfail_compute(fo, q, f"`~` doesn't work on {v.kind}")
+        IfExpr(l, t, cnd, a, b):
+            cv = fold(&fo, q, cnd)
+            if cv.kind != "bool":
+                cfail_compute(fo, q, "the condition must be a bool")
+            x = a
+            y = b
+            if not cv.b:
+                x = b
+                y = a
+            va = fold(&fo, q, x)
+            vb = fold(&fo, q, y)
+            if va.kind != vb.kind:
+                cfail_compute(fo, q, f"the two sides of `if ... else` have different types: {va.kind} and {vb.kind}")
+            return va
+        Bin(l, t, op, a, b):
+            return fold_bin(&fo, q, op, a, b)
+        _:
+            pass
+    cfail(fo, q, f"`const {short_name(q)}` must be computed from literals and other constants (no calls, variables, arrays, or maps)")
+    return CV("int", 0, 0.0, "", false)
+
+fn finite(x: float) bool:
+    return x - x == 0.0
+
+fn fold_bin(fo: mut Folder, q: str, op: str, l: Expr, r: Expr) CV:
+    a = fold(&fo, q, l)
+    if op == "and" or op == "or":
+        if a.kind != "bool":
+            cfail_compute(fo, q, f"`{op}` needs bools, not {a.kind}")
+        if (op == "and") != a.b:            # false and ... / true or ...: the right side isn't evaluated
+            return a
+        b = fold(&fo, q, r)
+        if b.kind != "bool":
+            cfail_compute(fo, q, f"`{op}` needs bools, not {b.kind}")
+        return b
+    b = fold(&fo, q, r)
+    if op == "in" and a.kind == "str" and b.kind == "str":
+        return CV("bool", 0, 0.0, "", b.s.contains(a.s))
+    if op == "*" and a.kind == "str" and b.kind == "int":
+        return CV("str", 0, 0.0, a.s * max(b.i, 0), false)
+    if a.kind != b.kind or op == "in":
+        cfail_compute(fo, q, f"`{op}` doesn't work on {a.kind} and {b.kind}")
+    t = a.kind
+    if op == "==" or op == "!=":
+        same = cv_text(a) == cv_text(b)
+        if t == "float":
+            same = a.f == b.f
+        return CV("bool", 0, 0.0, "", same == (op == "=="))
+    if op == "<" or op == "<=" or op == ">" or op == ">=":
+        if t == "bool":
+            cfail_compute(fo, q, f"`{op}` doesn't work on bool and bool")
+        c = 0
+        if t == "int":
+            c = 1 if a.i > b.i else 0 - 1 if a.i < b.i else 0
+        elif t == "float":
+            c = 1 if a.f > b.f else 0 - 1 if a.f < b.f else 0
+        else:
+            c = 1 if a.s > b.s else 0 - 1 if a.s < b.s else 0
+        res = (op == "<" and c < 0) or (op == "<=" and c <= 0) or (op == ">" and c > 0) or (op == ">=" and c >= 0)
+        return CV("bool", 0, 0.0, "", res)
+    if t == "str" and op == "+":
+        return CV("str", 0, 0.0, a.s + b.s, false)
+    if t == "float" and (op == "+" or op == "-" or op == "*" or op == "/"):
+        if op == "/" and b.f == 0.0:
+            cfail_compute(fo, q, "the result isn't a finite number")
+        v = a.f + b.f
+        if op == "-":
+            v = a.f - b.f
+        elif op == "*":
+            v = a.f * b.f
+        elif op == "/":
+            v = a.f / b.f
+        if not finite(v):
+            cfail_compute(fo, q, "the result isn't a finite number")
+        if v != 0.0 and v < 2.2250738585072014e-308 and v > -2.2250738585072014e-308:
+            cfail_compute(fo, q, "the result is too close to zero (a subnormal float)")
+        return CV("float", 0, v, "", false)
+    if t != "int":
+        cfail_compute(fo, q, f"`{op}` doesn't work on {a.kind} and {b.kind}")
+    x = a.i
+    y = b.i
+    if op == "/" or op == "%":
+        if y == 0:
+            cfail_compute(fo, q, "division by zero")
+        if op == "/":
+            return CV("int", x / y, 0.0, "", false)
+        return CV("int", x % y, 0.0, "", false)
+    if op == "<<" or op == ">>" or op == ">>>":
+        if y < 0 or y > 63:
+            cfail_compute(fo, q, f"can't shift by {y}")
+        if op == "<<":
+            return CV("int", x << y, 0.0, "", false)
+        if op == ">>":
+            return CV("int", x >> y, 0.0, "", false)
+        return CV("int", x >>> y, 0.0, "", false)
+    v = x + y
+    if op == "-":
+        v = x - y
+    elif op == "*":
+        v = x * y
+    elif op == "&":
+        v = x & y
+    elif op == "|":
+        v = x | y
+    elif op == "^":
+        v = x ^ y
+    return CV("int", v, 0.0, "", false)
+
+# ---------------------------------------------------------------- loading a program
+
+fn load_program(root: str, main_path: str) Program:
+    l = Loader(root, dirname(main_path), [], {}, [])
+    load(&l, "", [main_path])
+    types: {str: TypeDecl} = {}
+    type_order: [str] = []
+    fnset: {str: bool} = {}
+    for name in l.order:
+        m = l.modules[name]
+        for n in m.type_names:
+            types[m.prefix + n] = m.types[n]
+            type_order.push(m.prefix + n)
+        for n in m.fn_names:
+            fnset[m.prefix + n] = true
+    fo = Folder(l.modules, types, fnset, {}, {}, {}, {})
+    for name in l.order:
+        m = l.modules[name]
+        for n in m.const_names:
+            fo.decls[m.prefix + n] = m.consts[n]
+            fo.mod_of[m.prefix + n] = name
+    for name in l.order:                    # constants first: every use becomes its value
+        m = l.modules[name]
+        for n in m.const_names:
+            fold_const(&fo, m.prefix + n)
+    cvals = fo.done
+    prog = Program([], [], [])
+    for name in l.order:
+        m = l.modules[name]
+        for n in m.type_names:
+            t = m.types[n]
+            r = Resolver(m, t.file, types, fnset, cvals)
+            fields: [Field] = []
+            for f in t.fields:
+                fields.push(Field(f.name, resolve_type(r, f.ty, t.line)))
+            vs: [Variant] = []
+            for v in t.variants:
+                vf: [Field] = []
+                for f in v.fields:
+                    vf.push(Field(f.name, resolve_type(r, f.ty, t.line)))
+                vs.push(Variant(v.name, vf))
+            prog.types.push(TypeDecl(t.kind, t.line, m.prefix + n, fields, vs, t.file, [], t.cstruct, t.cheader))
+        for n in m.fn_names:
+            f = m.fns[n]
+            r = Resolver(m, f.file, types, fnset, cvals)
+            g = resolve_func(r, f)
+            g.name = m.prefix + n
+            prog.fns.push(g)
+    return prog

@@ -24,59 +24,74 @@ tern run prog.tn                        # compile and run; runtime errors exit w
 
 ## Repository layout
 
+Everything is Tern (plus the C runtime); there is no Python compiler. Like rustc, the compiler
+builds itself: `./install.sh` builds `bin/tern` with the previous `bin/tern`, or on a fresh
+checkout from `bootstrap/ternc.c` (the compiler as one C file; see bootstrap/README.md).
+
 ```text
-ternc.py             the Python bootstrap compiler's entry point (python3 ternc.py run|build|...)
-install.sh           builds bin/tern from selfhost/ternc.tn and links it into ~/.local/bin
-compiler/            the bootstrap compiler in Python; compiler/__init__.py lists each file's job
-  hints.py           hints for compile errors (habits from other languages, close spellings)
-runtime/             the C runtime (headers); tern_rt.h lists them
-std/                 standard-library modules, documented at the top of each file
-selfhost/            the compiler written in Tern: the `tern` command (ternc.tn is its driver)
+compiler/            the compiler, in Tern: the `tern` command. Each directory is one module:
+  main.tn            the driver: commands, flags, build cache, `tern test`, `tern get`
+  syntax/            lexer, parser, AST (ast.tn), AST printer (astdump.tn)
+  resolve/           module loader: imports, tern.mod / deps/
+  checker/           types, builtin tables (tables.tn: every builtin and std C function), checker
+  codegen/           C code generator (cgen*.tn)
+  targets/           native, wasm, linux, ios, android...: toolchains, running, the wasm JS loader
+  diag/              error reporting; hints.tn: hints for habits from other languages
+  lsp/, format/      language server; formatter
+runtime/             the C runtime (headers; tern_rt.h lists them); runtime/js/: wasm hosts
+library/std/         the standard library, documented at the top of each file
+library/web/, queue/, pg/   first-party packages, imported by name like std (`import web`)
+bootstrap/ternc.c    stage 0: the compiler as C, for a checkout with no `tern` binary
 docs/                the documentation: reference.md (the language on one page), grammar.md (EBNF),
                      tour/ (tutorial), guides/, std/ (one page per module), builtins.md, errors.md,
                      cli.md; _nav.md orders the site; _site/ holds its CSS and JS
-tests/               run.py (main suite), docs.py (doc examples), hints.py, selfhost.py
-tools/gen_llms.py    regenerates llms-full.txt
+tests/               run/ reject/ embed/ (golden files), runner/ (the test suites, in Tern), cli.py
+tools/llms.tn        regenerates llms-full.txt
 tools/build_docs.py  builds the docs website into build/site/ (--check: broken links)
 examples/, bench/    example programs; benchmarks against Go and Rust
 ```
 
 ## Testing
 
-Run these before finishing a change; all must pass:
+Run these before finishing a change; all must pass. After changing `compiler/`, rebuild the
+compiler first (`./install.sh`, or `bin/tern build compiler/main.tn -o bin/tern`).
 
 ```text
-python3 tests/run.py                  # programs + expected output (zero leaks), rejects + exact errors, embedding
-python3 tests/docs.py                 # every ```tern block in the docs runs and prints its ```output; llms-full.txt is current
-python3 tools/build_docs.py --check   # no broken links between doc pages
-python3 tests/hints.py                # other-language habits get the right hint
-python3 tests/selfhost.py             # the self-hosted stages agree with the Python compiler
-python3 tests/cli.py                  # the tern command: test/fmt/get/lsp/cache/-g, both compilers
-python3 tests/run.py --target=wasm    # when touching codegen/runtime (needs the wasm toolchain, see README)
+tern run tests/runner/main.tn -- run       # programs + expected output (zero leaks), rejects + exact errors, embedding
+tern run tests/runner/main.tn -- docs      # every ```tern block in the docs runs and prints its ```output; llms-full.txt is current
+tern run tests/runner/main.tn -- hints     # other-language habits get the right hint
+tern run tests/runner/main.tn -- bootstrap # stage 0 builds the compiler, which reaches a fixed point
+python3 tests/cli.py                       # the tern command: test/fmt/get/lsp/cache/-g (being ported to Tern)
+python3 tools/build_docs.py --check        # no broken links between doc pages (being ported to Tern)
+tern run tests/runner/main.tn -- run --target=wasm   # when touching codegen/runtime (needs the wasm toolchain, see README)
 ```
 
 - `tests/run/NAME.tn` + `NAME.out`: a program and its exact stdout. `tests/reject/NAME.tn` +
   `NAME.err`: a program that must fail with exactly those errors (and hints).
-  `python3 tests/run.py --update` rewrites the `.out`/`.err` files; review the diff.
+  `-- run --update` rewrites the `.out`/`.err` files; review the diff.
+- `run` and `all` (every suite) test `$TERN`, else `bin/tern`.
 - Needs `clang` (Xcode command-line tools on macOS). SQLite comes from the system.
+- A new builtin can't be used by `compiler/` itself in the same change that adds it: the
+  compiler is built by the previous compiler. Add it, rebuild `bin/tern`, then use it
+  (and regenerate `bootstrap/ternc.c` if stage 0 can no longer build the compiler).
 
 ## Conventions for compiler changes
 
 - **Error messages** say what is wrong and how to fix it, in plain words, naming the
   variable/function involved: "can't modify parameter `n`: parameters are read-only unless
-  declared `mut`". Keep them identical in meaning to what the self-hosted port prints
-  (`selfhost/`), so don't put hints or suggestions that depend on the source text in
-  `checker.py`; put those in `compiler/hints.py` with a case in `tests/hints.py`.
+  declared `mut`". Hints or suggestions that depend on the source text go in
+  `compiler/diag/hints.tn` (not the checker), with a case in `tests/runner/hint_cases.tn`.
 - **New language features or builtins**: document them in `docs/reference.md` with a
   runnable ` ```tern ` example and its ` ```output `, add them to the grammar if the syntax
-  changed, add a run test, then `python3 tools/gen_llms.py`.
+  changed, add a run test, then `tern run tools/llms.tn`.
 - **Docs**: every ` ```tern ` block runs (add ` ```output ` after it with the exact stdout);
   ` ```tern check ` only compiles (servers); ` ```tern error ` must fail, with the exact
-  ` ```error ` lines after it. `python3 tests/docs.py docs/page.md` checks one page, and
+  ` ```error ` lines after it. `tern run tests/runner/main.tn -- docs docs/page.md` checks one page, and
   `python3 tools/build_docs.py --check` checks links. New pages go in `docs/_nav.md`.
-- **New std modules**: a header comment listing each function with its signature (that
-  comment is what LLMs read), a row in the reference's standard-library table, then
-  `python3 tools/gen_llms.py`.
+- **New std modules** (`library/std/`) or packages (`library/NAME/`): a header comment listing
+  each function with its signature (that comment is what LLMs read), a row in the reference's
+  standard-library table, then `tern run tools/llms.tn`. C functions behind them are
+  registered in `compiler/checker/tables.tn`.
 - If a builtin name is added, add it to the reserved list in reference §20.
 - Match the surrounding code: short functions, a comment only where the reason isn't obvious.
 - Performance claims go in `bench/` with a Go and Rust comparison; report losses too.

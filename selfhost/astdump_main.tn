@@ -1,5 +1,0 @@
-# Prints the AST of one Tern file (the same format as `python3 -m compiler.astdump`).
-from astdump import dump_main
-
-fn main():
-    dump_main()

@@ -1,8 +1,0 @@
-# The formatter as a program of its own: `fmt_main [--check] [paths...]` is `tern fmt`.
-# The Python compiler builds and runs it for `python3 ternc.py fmt`.
-import os
-from fmt_source import fmt_command
-
-fn main():
-    args = os.args()
-    os.exit(fmt_command(args[1..]))

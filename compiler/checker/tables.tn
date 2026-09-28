@@ -1,0 +1,1532 @@
+# The builtin tables: parameter modes, standard-library signatures and C templates. This is
+# the source: a new builtin or std C function (runtime/*.h) is registered here.
+
+struct Spec:                # a builtin's parameter types and result
+    params: [str]
+    ret: str
+
+# parameter modes of each builtin; ["*"] = variadic (all read-only); [] = not a builtin
+# or no parameters (see is_builtin)
+fn builtin_modes(name: str) [str]:
+    if name == "print":
+        return ["*"]
+    if name == "len":
+        return ["let"]
+    if name == "push":
+        return ["inout", "sink"]
+    if name == "pop":
+        return ["inout"]
+    if name == "chr":
+        return ["let"]
+    if name == "copy":
+        return ["let"]
+    if name == "float":
+        return ["let"]
+    if name == "int":
+        return ["let"]
+    if name == "sqrt":
+        return ["let"]
+    if name == "abs":
+        return ["let"]
+    if name == "min":
+        return ["let", "let"]
+    if name == "max":
+        return ["let", "let"]
+    if name == "str":
+        return ["let"]
+    if name == "join":
+        return ["let", "let"]
+    if name == "split":
+        return ["let", "let"]
+    if name == "find":
+        return ["let", "let"]
+    if name == "contains":
+        return ["let", "let"]
+    if name == "starts_with":
+        return ["let", "let"]
+    if name == "ends_with":
+        return ["let", "let"]
+    if name == "replace":
+        return ["let", "let", "let"]
+    if name == "trim":
+        return ["let"]
+    if name == "upper":
+        return ["let"]
+    if name == "lower":
+        return ["let"]
+    if name == "to_int":
+        return ["let", "let"]
+    if name == "to_float":
+        return ["let", "let"]
+    if name == "byte":
+        return ["let", "let"]
+    if name == "repeat":
+        return ["let", "let"]
+    if name == "get":
+        return ["let", "let", "let"]
+    if name == "remove":
+        return ["inout", "let"]
+    if name == "keys":
+        return ["let"]
+    if name == "values":
+        return ["let"]
+    if name == "is_null":
+        return ["let"]
+    if name == "map":
+        return ["let", "let"]
+    if name == "filter":
+        return ["let", "let"]
+    if name == "sort_by":
+        return ["let", "let"]
+    if name == "url_decode":
+        return ["let"]
+    if name == "json_quote":
+        return ["let"]
+    if name == "http.serve":
+        return ["*"]
+    if name == "json.encode":
+        return ["let"]
+    if name == "json.decode":
+        return ["let", "inout"]
+    if name == "db.query_into":
+        return ["let", "let", "let", "inout"]
+    if name == "task.spawn":
+        return ["let"]
+    if name == "task.channel":
+        return ["let"]
+    if name == "task.shared":
+        return ["let"]
+    if name == "task.blocking":
+        return ["let"]
+    if name == "task.yield_now":
+        return []
+    if name == "task.sleep":
+        return ["let"]
+    if name == "task.send":
+        return ["let", "let"]
+    if name == "task.recv":
+        return ["let"]
+    if name == "task.next":
+        return ["let", "inout"]
+    if name == "task.try_recv":
+        return ["let", "inout"]
+    if name == "task.recv_timeout":
+        return ["let", "inout", "let"]
+    if name == "task.close":
+        return ["let"]
+    if name == "task.select":
+        return ["let", "inout", "let"]
+    if name == "task.join":
+        return ["let"]
+    if name == "task.done":
+        return ["let"]
+    if name == "task.cancel":
+        return ["let"]
+    if name == "task.get":
+        return ["let"]
+    if name == "task.set":
+        return ["let", "let"]
+    if name == "task.update":
+        return ["let", "let"]
+    if name == "fs.read":
+        return ["let"]
+    if name == "fs.write":
+        return ["let", "let"]
+    if name == "fs.append":
+        return ["let", "let"]
+    if name == "fs.exists":
+        return ["let"]
+    if name == "fs.remove":
+        return ["let"]
+    if name == "fs.mkdir":
+        return ["let"]
+    if name == "fs.list":
+        return ["let"]
+    if name == "os.env":
+        return ["let", "let"]
+    if name == "os.args":
+        return []
+    if name == "os.exit":
+        return ["let"]
+    if name == "time.now":
+        return []
+    if name == "time.now_ms":
+        return []
+    if name == "time.sleep":
+        return ["let"]
+    if name == "math.sqrt":
+        return ["let"]
+    if name == "math.floor":
+        return ["let"]
+    if name == "math.ceil":
+        return ["let"]
+    if name == "math.round":
+        return ["let"]
+    if name == "math.log":
+        return ["let"]
+    if name == "math.exp":
+        return ["let"]
+    if name == "math.sin":
+        return ["let"]
+    if name == "math.cos":
+        return ["let"]
+    if name == "math.tan":
+        return ["let"]
+    if name == "math.pow":
+        return ["let", "let"]
+    if name == "math.pi":
+        return []
+    if name == "random.int":
+        return ["let", "let"]
+    if name == "random.float":
+        return []
+    if name == "db.open":
+        return ["let"]
+    if name == "db.exec":
+        return ["let", "let", "let"]
+    if name == "db.query":
+        return ["let", "let", "let"]
+    if name == "net.listen":
+        return ["let"]
+    if name == "net.listen_on":
+        return ["let", "let"]
+    if name == "net.port":
+        return ["let"]
+    if name == "net.accept":
+        return ["let"]
+    if name == "net.stop":
+        return ["let"]
+    if name == "net.connect":
+        return ["let", "let"]
+    if name == "net.ok":
+        return ["let"]
+    if name == "net.error":
+        return []
+    if name == "net.read":
+        return ["let", "let"]
+    if name == "net.read_line":
+        return ["let"]
+    if name == "net.read_exact":
+        return ["let", "let"]
+    if name == "net.write":
+        return ["let", "let"]
+    if name == "net.close":
+        return ["let"]
+    if name == "net.peer":
+        return ["let"]
+    if name == "web._server_new":
+        return []
+    if name == "web._server_route":
+        return ["let", "let", "let", "let", "let", "let"]
+    if name == "web._server_listen":
+        return ["let", "let", "let", "let"]
+    if name == "web._server_wait":
+        return ["let"]
+    if name == "web._server_stop":
+        return ["let"]
+    if name == "web._header":
+        return ["let", "let"]
+    if name == "web._param":
+        return ["let", "let"]
+    if name == "web._param_count":
+        return ["let"]
+    if name == "web._param_at":
+        return ["let", "let", "let"]
+    if name == "web._form":
+        return ["let", "let"]
+    if name == "web._form_count":
+        return ["let"]
+    if name == "web._form_at":
+        return ["let", "let", "let"]
+    if name == "web._cookie":
+        return ["let", "let"]
+    if name == "web._ct_eq":
+        return ["let", "let"]
+    if name == "web._ws_accept":
+        return ["let"]
+    if name == "web._ws_recv":
+        return ["let", "let"]
+    if name == "web._ws_closed":
+        return ["let", "let"]
+    if name == "web._ws_binary":
+        return ["let", "let"]
+    if name == "web._ws_send":
+        return ["let", "let", "let", "let"]
+    if name == "web._ws_close":
+        return ["let", "let"]
+    if name == "web._ws_connect":
+        return ["let", "let"]
+    if name == "web._sse_send":
+        return ["let", "let", "let", "let", "let"]
+    if name == "web._sse_queue":
+        return ["let", "let", "let"]
+    if name == "web._sse_flush":
+        return ["let", "let"]
+    if name == "web._sse_forward":
+        return ["let", "let", "let"]
+    if name == "web._fetch":
+        return ["let", "let", "let", "let", "let"]
+    if name == "web._gzip":
+        return ["let"]
+    if name == "web._log":
+        return ["let"]
+    if name == "web._request_id":
+        return []
+    if name == "web._now_us":
+        return []
+    if name == "web.url_encode":
+        return ["let"]
+    if name == "web.error":
+        return []
+    if name == "crypto.sha256":
+        return ["let"]
+    if name == "crypto.sha512":
+        return ["let"]
+    if name == "crypto.hmac_sha256":
+        return ["let", "let"]
+    if name == "crypto.hmac_sha512":
+        return ["let", "let"]
+    if name == "crypto.pbkdf2_sha256":
+        return ["let", "let", "let", "let"]
+    if name == "crypto.argon2id":
+        return ["let", "let", "let", "let", "let", "let"]
+    if name == "crypto.hash_password":
+        return ["let"]
+    if name == "crypto.verify_password":
+        return ["let", "let"]
+    if name == "crypto.random_bytes":
+        return ["let"]
+    if name == "crypto.random_int":
+        return ["let", "let"]
+    if name == "crypto.equal":
+        return ["let", "let"]
+    if name == "crypto.hex":
+        return ["let"]
+    if name == "crypto.unhex":
+        return ["let"]
+    if name == "crypto.base64":
+        return ["let"]
+    if name == "crypto.base64url":
+        return ["let"]
+    if name == "crypto.base64_decode":
+        return ["let"]
+    if name == "crypto.base64url_decode":
+        return ["let"]
+    if name == "crypto.uuid4":
+        return []
+    if name == "crypto.uuid7":
+        return []
+    if name == "crypto.error":
+        return []
+    if name == "tls._client":
+        return ["let", "let", "let", "let"]
+    if name == "tls._server_ctx":
+        return ["let", "let"]
+    if name == "tls._accept":
+        return ["let", "let", "let"]
+    if name == "tls._version":
+        return ["let"]
+    if name == "tls.trust":
+        return ["let"]
+    if name == "pg._connect":
+        return ["let"]
+    if name == "pg._close":
+        return ["let"]
+    if name == "pg._broken":
+        return ["let"]
+    if name == "pg._in_tx":
+        return ["let"]
+    if name == "pg._exec":
+        return ["let", "let", "let"]
+    if name == "pg._query":
+        return ["let", "let", "let", "let"]
+    if name == "pg._pool_new":
+        return []
+    if name == "pg._bound":
+        return ["let"]
+    if name == "pg._bind":
+        return ["let", "let"]
+    if name == "pg._unbind":
+        return ["let"]
+    if name == "pg.error":
+        return []
+    if name == "time.mono_ns":
+        return []
+    if name == "time.mono_ms":
+        return []
+    if name == "time.format":
+        return ["let", "let"]
+    if name == "time.format_local":
+        return ["let", "let"]
+    if name == "time.rfc3339":
+        return ["let"]
+    if name == "time.rfc3339_local":
+        return ["let"]
+    if name == "time.parse_rfc3339":
+        return ["let"]
+    if name == "time.parse":
+        return ["let", "let"]
+    if name == "time.parse_local":
+        return ["let", "let"]
+    if name == "time.offset":
+        return ["let"]
+    if name == "time.date":
+        return ["let", "let", "let", "let", "let", "let"]
+    if name == "time._fields":
+        return ["let", "let"]
+    if name == "time.duration":
+        return ["let"]
+    if name == "time.parse_duration":
+        return ["let"]
+    if name == "time.error":
+        return []
+    if name == "log._enabled":
+        return ["let"]
+    if name == "log._write":
+        return ["let", "let", "let"]
+    if name == "log.set_level":
+        return ["let"]
+    if name == "log.set_format":
+        return ["let"]
+    if name == "os.wait_signal":
+        return []
+    if name == "os.eprint":
+        return ["let"]
+    if name == "os.run_input":
+        return ["let", "let", "let"]
+    if name == "os.read_line":
+        return []
+    if name == "os.read_all":
+        return []
+    if name == "fs.error":
+        return []
+    if name == "fs.rename":
+        return ["let", "let"]
+    if name == "fs.stat":
+        return ["let"]
+    if name == "fs._open":
+        return ["let", "let"]
+    if name == "fs._read_line":
+        return ["let"]
+    if name == "fs._read":
+        return ["let", "let"]
+    if name == "fs._write":
+        return ["let", "let"]
+    if name == "fs._close":
+        return ["let"]
+    if name == "web._find_from":
+        return ["let", "let", "let"]
+    if name == "web._route_stream":
+        return ["let"]
+    if name == "web._server_limit":
+        return ["let", "let"]
+    if name == "web._body_read":
+        return ["let"]
+    if name == "web._body_save":
+        return ["let", "let"]
+    if name == "web._part_next":
+        return []
+    if name == "web._part_read":
+        return ["let"]
+    if name == "web._static":
+        return ["let", "let", "let"]
+    if name == "web._server_listen_tls":
+        return ["let", "let", "let", "let", "let", "let"]
+    return []
+
+fn is_builtin(name: str) bool:
+    if name == "print":
+        return true
+    if name == "len":
+        return true
+    if name == "push":
+        return true
+    if name == "pop":
+        return true
+    if name == "chr":
+        return true
+    if name == "copy":
+        return true
+    if name == "float":
+        return true
+    if name == "int":
+        return true
+    if name == "sqrt":
+        return true
+    if name == "abs":
+        return true
+    if name == "min":
+        return true
+    if name == "max":
+        return true
+    if name == "str":
+        return true
+    if name == "join":
+        return true
+    if name == "split":
+        return true
+    if name == "find":
+        return true
+    if name == "contains":
+        return true
+    if name == "starts_with":
+        return true
+    if name == "ends_with":
+        return true
+    if name == "replace":
+        return true
+    if name == "trim":
+        return true
+    if name == "upper":
+        return true
+    if name == "lower":
+        return true
+    if name == "to_int":
+        return true
+    if name == "to_float":
+        return true
+    if name == "byte":
+        return true
+    if name == "repeat":
+        return true
+    if name == "get":
+        return true
+    if name == "remove":
+        return true
+    if name == "keys":
+        return true
+    if name == "values":
+        return true
+    if name == "is_null":
+        return true
+    if name == "map":
+        return true
+    if name == "filter":
+        return true
+    if name == "sort_by":
+        return true
+    if name == "url_decode":
+        return true
+    if name == "json_quote":
+        return true
+    if name == "http.serve":
+        return true
+    if name == "json.encode":
+        return true
+    if name == "json.decode":
+        return true
+    if name == "db.query_into":
+        return true
+    if name == "task.spawn":
+        return true
+    if name == "task.channel":
+        return true
+    if name == "task.shared":
+        return true
+    if name == "task.blocking":
+        return true
+    if name == "task.yield_now":
+        return true
+    if name == "task.sleep":
+        return true
+    if name == "task.send":
+        return true
+    if name == "task.recv":
+        return true
+    if name == "task.next":
+        return true
+    if name == "task.try_recv":
+        return true
+    if name == "task.recv_timeout":
+        return true
+    if name == "task.close":
+        return true
+    if name == "task.select":
+        return true
+    if name == "task.join":
+        return true
+    if name == "task.done":
+        return true
+    if name == "task.cancel":
+        return true
+    if name == "task.get":
+        return true
+    if name == "task.set":
+        return true
+    if name == "task.update":
+        return true
+    if name == "fs.read":
+        return true
+    if name == "fs.write":
+        return true
+    if name == "fs.append":
+        return true
+    if name == "fs.exists":
+        return true
+    if name == "fs.remove":
+        return true
+    if name == "fs.mkdir":
+        return true
+    if name == "fs.list":
+        return true
+    if name == "os.env":
+        return true
+    if name == "os.args":
+        return true
+    if name == "os.exit":
+        return true
+    if name == "time.now":
+        return true
+    if name == "time.now_ms":
+        return true
+    if name == "time.sleep":
+        return true
+    if name == "math.sqrt":
+        return true
+    if name == "math.floor":
+        return true
+    if name == "math.ceil":
+        return true
+    if name == "math.round":
+        return true
+    if name == "math.log":
+        return true
+    if name == "math.exp":
+        return true
+    if name == "math.sin":
+        return true
+    if name == "math.cos":
+        return true
+    if name == "math.tan":
+        return true
+    if name == "math.pow":
+        return true
+    if name == "math.pi":
+        return true
+    if name == "random.int":
+        return true
+    if name == "random.float":
+        return true
+    if name == "db.open":
+        return true
+    if name == "db.exec":
+        return true
+    if name == "db.query":
+        return true
+    if name == "net.listen":
+        return true
+    if name == "net.listen_on":
+        return true
+    if name == "net.port":
+        return true
+    if name == "net.accept":
+        return true
+    if name == "net.stop":
+        return true
+    if name == "net.connect":
+        return true
+    if name == "net.ok":
+        return true
+    if name == "net.error":
+        return true
+    if name == "net.read":
+        return true
+    if name == "net.read_line":
+        return true
+    if name == "net.read_exact":
+        return true
+    if name == "net.write":
+        return true
+    if name == "net.close":
+        return true
+    if name == "net.peer":
+        return true
+    if name == "web._server_new":
+        return true
+    if name == "web._server_route":
+        return true
+    if name == "web._server_listen":
+        return true
+    if name == "web._server_wait":
+        return true
+    if name == "web._server_stop":
+        return true
+    if name == "web._header":
+        return true
+    if name == "web._param":
+        return true
+    if name == "web._param_count":
+        return true
+    if name == "web._param_at":
+        return true
+    if name == "web._form":
+        return true
+    if name == "web._form_count":
+        return true
+    if name == "web._form_at":
+        return true
+    if name == "web._cookie":
+        return true
+    if name == "web._ct_eq":
+        return true
+    if name == "web._ws_accept":
+        return true
+    if name == "web._ws_recv":
+        return true
+    if name == "web._ws_closed":
+        return true
+    if name == "web._ws_binary":
+        return true
+    if name == "web._ws_send":
+        return true
+    if name == "web._ws_close":
+        return true
+    if name == "web._ws_connect":
+        return true
+    if name == "web._sse_send":
+        return true
+    if name == "web._sse_queue":
+        return true
+    if name == "web._sse_flush":
+        return true
+    if name == "web._sse_forward":
+        return true
+    if name == "web._fetch":
+        return true
+    if name == "web._gzip":
+        return true
+    if name == "web._log":
+        return true
+    if name == "web._request_id":
+        return true
+    if name == "web._now_us":
+        return true
+    if name == "web.url_encode":
+        return true
+    if name == "web.error":
+        return true
+    if name == "crypto.sha256":
+        return true
+    if name == "crypto.sha512":
+        return true
+    if name == "crypto.hmac_sha256":
+        return true
+    if name == "crypto.hmac_sha512":
+        return true
+    if name == "crypto.pbkdf2_sha256":
+        return true
+    if name == "crypto.argon2id":
+        return true
+    if name == "crypto.hash_password":
+        return true
+    if name == "crypto.verify_password":
+        return true
+    if name == "crypto.random_bytes":
+        return true
+    if name == "crypto.random_int":
+        return true
+    if name == "crypto.equal":
+        return true
+    if name == "crypto.hex":
+        return true
+    if name == "crypto.unhex":
+        return true
+    if name == "crypto.base64":
+        return true
+    if name == "crypto.base64url":
+        return true
+    if name == "crypto.base64_decode":
+        return true
+    if name == "crypto.base64url_decode":
+        return true
+    if name == "crypto.uuid4":
+        return true
+    if name == "crypto.uuid7":
+        return true
+    if name == "crypto.error":
+        return true
+    if name == "tls._client":
+        return true
+    if name == "tls._server_ctx":
+        return true
+    if name == "tls._accept":
+        return true
+    if name == "tls._version":
+        return true
+    if name == "tls.trust":
+        return true
+    if name == "pg._connect":
+        return true
+    if name == "pg._close":
+        return true
+    if name == "pg._broken":
+        return true
+    if name == "pg._in_tx":
+        return true
+    if name == "pg._exec":
+        return true
+    if name == "pg._query":
+        return true
+    if name == "pg._pool_new":
+        return true
+    if name == "pg._bound":
+        return true
+    if name == "pg._bind":
+        return true
+    if name == "pg._unbind":
+        return true
+    if name == "pg.error":
+        return true
+    if name == "time.mono_ns":
+        return true
+    if name == "time.mono_ms":
+        return true
+    if name == "time.format":
+        return true
+    if name == "time.format_local":
+        return true
+    if name == "time.rfc3339":
+        return true
+    if name == "time.rfc3339_local":
+        return true
+    if name == "time.parse_rfc3339":
+        return true
+    if name == "time.parse":
+        return true
+    if name == "time.parse_local":
+        return true
+    if name == "time.offset":
+        return true
+    if name == "time.date":
+        return true
+    if name == "time._fields":
+        return true
+    if name == "time.duration":
+        return true
+    if name == "time.parse_duration":
+        return true
+    if name == "time.error":
+        return true
+    if name == "log._enabled":
+        return true
+    if name == "log._write":
+        return true
+    if name == "log.set_level":
+        return true
+    if name == "log.set_format":
+        return true
+    if name == "os.wait_signal":
+        return true
+    if name == "os.eprint":
+        return true
+    if name == "os.run_input":
+        return true
+    if name == "os.read_line":
+        return true
+    if name == "os.read_all":
+        return true
+    if name == "fs.error":
+        return true
+    if name == "fs.rename":
+        return true
+    if name == "fs.stat":
+        return true
+    if name == "fs._open":
+        return true
+    if name == "fs._read_line":
+        return true
+    if name == "fs._read":
+        return true
+    if name == "fs._write":
+        return true
+    if name == "fs._close":
+        return true
+    if name == "web._find_from":
+        return true
+    if name == "web._route_stream":
+        return true
+    if name == "web._server_limit":
+        return true
+    if name == "web._body_read":
+        return true
+    if name == "web._body_save":
+        return true
+    if name == "web._part_next":
+        return true
+    if name == "web._part_read":
+        return true
+    if name == "web._static":
+        return true
+    if name == "web._server_listen_tls":
+        return true
+    return false
+
+fn is_task_fn(name: str) bool:
+    return name.starts_with("task.") and is_builtin(name)
+
+fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
+    if name == "fs.read":
+        return [Spec(["str"], "str")]
+    if name == "fs.write":
+        return [Spec(["str", "str"], "bool")]
+    if name == "fs.append":
+        return [Spec(["str", "str"], "bool")]
+    if name == "fs.exists":
+        return [Spec(["str"], "bool")]
+    if name == "fs.remove":
+        return [Spec(["str"], "bool")]
+    if name == "fs.mkdir":
+        return [Spec(["str"], "bool")]
+    if name == "fs.list":
+        return [Spec(["str"], "[str]")]
+    if name == "os.env":
+        return [Spec(["str", "str"], "str")]
+    if name == "os.args":
+        return [Spec([], "[str]")]
+    if name == "os.exit":
+        return [Spec(["int"], "void")]
+    if name == "time.now":
+        return [Spec([], "float")]
+    if name == "time.now_ms":
+        return [Spec([], "int")]
+    if name == "time.sleep":
+        return [Spec(["int"], "void")]
+    if name == "math.sqrt":
+        return [Spec(["float"], "float")]
+    if name == "math.floor":
+        return [Spec(["float"], "float")]
+    if name == "math.ceil":
+        return [Spec(["float"], "float")]
+    if name == "math.round":
+        return [Spec(["float"], "float")]
+    if name == "math.log":
+        return [Spec(["float"], "float")]
+    if name == "math.exp":
+        return [Spec(["float"], "float")]
+    if name == "math.sin":
+        return [Spec(["float"], "float")]
+    if name == "math.cos":
+        return [Spec(["float"], "float")]
+    if name == "math.tan":
+        return [Spec(["float"], "float")]
+    if name == "math.pow":
+        return [Spec(["float", "float"], "float")]
+    if name == "math.pi":
+        return [Spec([], "float")]
+    if name == "random.int":
+        return [Spec(["int", "int"], "int")]
+    if name == "random.float":
+        return [Spec([], "float")]
+    if name == "db.open":
+        return [Spec(["str"], "db.Db")]
+    if name == "db.exec":
+        return [Spec(["db.Db", "str", "[str]"], "int")]
+    if name == "db.query":
+        return [Spec(["db.Db", "str", "[str]"], "[{str:str}]")]
+    if name == "net.listen":
+        return [Spec(["int"], "net.Listener")]
+    if name == "net.listen_on":
+        return [Spec(["str", "int"], "net.Listener")]
+    if name == "net.port":
+        return [Spec(["net.Listener"], "int")]
+    if name == "net.accept":
+        return [Spec(["net.Listener"], "net.Conn")]
+    if name == "net.stop":
+        return [Spec(["net.Listener"], "void")]
+    if name == "net.connect":
+        return [Spec(["str", "int"], "net.Conn")]
+    if name == "net.ok":
+        return [Spec(["net.Conn"], "bool")]
+    if name == "net.error":
+        return [Spec([], "str")]
+    if name == "net.read":
+        return [Spec(["net.Conn", "int"], "str")]
+    if name == "net.read_line":
+        return [Spec(["net.Conn"], "str")]
+    if name == "net.read_exact":
+        return [Spec(["net.Conn", "int"], "str")]
+    if name == "net.write":
+        return [Spec(["net.Conn", "str"], "bool")]
+    if name == "net.close":
+        return [Spec(["net.Conn"], "void")]
+    if name == "net.peer":
+        return [Spec(["net.Conn"], "str")]
+    if name == "web._server_new":
+        return [Spec([], "int")]
+    if name == "web._server_route":
+        return [Spec(["int", "str", "str", "fn(web.Request)web.Response", "fn(web.Request,web.Socket)", "fn(web.Request,web.Stream)"], "void")]
+    if name == "web._server_listen":
+        return [Spec(["int", "str", "int", "fn(web.Request)web.Response"], "int")]
+    if name == "web._server_wait":
+        return [Spec(["int"], "void")]
+    if name == "web._server_stop":
+        return [Spec(["int"], "void")]
+    if name == "web._header":
+        return [Spec(["str", "str"], "str")]
+    if name == "web._param":
+        return [Spec(["str", "str"], "str")]
+    if name == "web._param_count":
+        return [Spec(["str"], "int")]
+    if name == "web._param_at":
+        return [Spec(["str", "int", "bool"], "str")]
+    if name == "web._form":
+        return [Spec(["str", "str"], "str")]
+    if name == "web._form_count":
+        return [Spec(["str"], "int")]
+    if name == "web._form_at":
+        return [Spec(["str", "int", "bool"], "str")]
+    if name == "web._cookie":
+        return [Spec(["str", "str"], "str")]
+    if name == "web._ct_eq":
+        return [Spec(["str", "str"], "bool")]
+    if name == "web._ws_accept":
+        return [Spec(["str"], "str")]
+    if name == "web._ws_recv":
+        return [Spec(["int", "int"], "str")]
+    if name == "web._ws_closed":
+        return [Spec(["int", "int"], "bool")]
+    if name == "web._ws_binary":
+        return [Spec(["int", "int"], "bool")]
+    if name == "web._ws_send":
+        return [Spec(["int", "int", "str", "int"], "bool")]
+    if name == "web._ws_close":
+        return [Spec(["int", "int"], "void")]
+    if name == "web._ws_connect":
+        return [Spec(["str", "str"], "web.Socket")]
+    if name == "web._sse_send":
+        return [Spec(["int", "int", "str", "str", "bool"], "bool")]
+    if name == "web._sse_queue":
+        return [Spec(["int", "int", "str"], "bool")]
+    if name == "web._sse_flush":
+        return [Spec(["int", "int"], "bool")]
+    if name == "web._sse_forward":
+        return [Spec(["int", "int", "chan[str]"], "bool")]
+    if name == "web._fetch":
+        return [Spec(["str", "str", "str", "str", "int"], "web.Response")]
+    if name == "web._gzip":
+        return [Spec(["str"], "str")]
+    if name == "web._log":
+        return [Spec(["str"], "void")]
+    if name == "web._request_id":
+        return [Spec([], "str")]
+    if name == "web._now_us":
+        return [Spec([], "int")]
+    if name == "web.url_encode":
+        return [Spec(["str"], "str")]
+    if name == "web.error":
+        return [Spec([], "str")]
+    if name == "crypto.sha256":
+        return [Spec(["str"], "str")]
+    if name == "crypto.sha512":
+        return [Spec(["str"], "str")]
+    if name == "crypto.hmac_sha256":
+        return [Spec(["str", "str"], "str")]
+    if name == "crypto.hmac_sha512":
+        return [Spec(["str", "str"], "str")]
+    if name == "crypto.pbkdf2_sha256":
+        return [Spec(["str", "str", "int", "int"], "str")]
+    if name == "crypto.argon2id":
+        return [Spec(["str", "str", "int", "int", "int", "int"], "str")]
+    if name == "crypto.hash_password":
+        return [Spec(["str"], "str")]
+    if name == "crypto.verify_password":
+        return [Spec(["str", "str"], "bool")]
+    if name == "crypto.random_bytes":
+        return [Spec(["int"], "str")]
+    if name == "crypto.random_int":
+        return [Spec(["int", "int"], "int")]
+    if name == "crypto.equal":
+        return [Spec(["str", "str"], "bool")]
+    if name == "crypto.hex":
+        return [Spec(["str"], "str")]
+    if name == "crypto.unhex":
+        return [Spec(["str"], "str")]
+    if name == "crypto.base64":
+        return [Spec(["str"], "str")]
+    if name == "crypto.base64url":
+        return [Spec(["str"], "str")]
+    if name == "crypto.base64_decode":
+        return [Spec(["str"], "str")]
+    if name == "crypto.base64url_decode":
+        return [Spec(["str"], "str")]
+    if name == "crypto.uuid4":
+        return [Spec([], "str")]
+    if name == "crypto.uuid7":
+        return [Spec([], "str")]
+    if name == "crypto.error":
+        return [Spec([], "str")]
+    if name == "tls._client":
+        return [Spec(["int", "str", "bool", "int"], "bool")]
+    if name == "tls._server_ctx":
+        return [Spec(["str", "str"], "int")]
+    if name == "tls._accept":
+        return [Spec(["int", "int", "int"], "bool")]
+    if name == "tls._version":
+        return [Spec(["int"], "str")]
+    if name == "tls.trust":
+        return [Spec(["str"], "bool")]
+    if name == "pg._connect":
+        return [Spec(["str"], "int")]
+    if name == "pg._close":
+        return [Spec(["int"], "void")]
+    if name == "pg._broken":
+        return [Spec(["int"], "bool")]
+    if name == "pg._in_tx":
+        return [Spec(["int"], "bool")]
+    if name == "pg._exec":
+        return [Spec(["int", "str", "[str]"], "int")]
+    if name == "pg._query":
+        return [Spec(["int", "str", "[str]", "int"], "str")]
+    if name == "pg._pool_new":
+        return [Spec([], "int")]
+    if name == "pg._bound":
+        return [Spec(["int"], "int")]
+    if name == "pg._bind":
+        return [Spec(["int", "int"], "void")]
+    if name == "pg._unbind":
+        return [Spec(["int"], "void")]
+    if name == "pg.error":
+        return [Spec([], "str")]
+    if name == "time.mono_ns":
+        return [Spec([], "int")]
+    if name == "time.mono_ms":
+        return [Spec([], "int")]
+    if name == "time.format":
+        return [Spec(["float", "str"], "str")]
+    if name == "time.format_local":
+        return [Spec(["float", "str"], "str")]
+    if name == "time.rfc3339":
+        return [Spec(["float"], "str")]
+    if name == "time.rfc3339_local":
+        return [Spec(["float"], "str")]
+    if name == "time.parse_rfc3339":
+        return [Spec(["str"], "float")]
+    if name == "time.parse":
+        return [Spec(["str", "str"], "float")]
+    if name == "time.parse_local":
+        return [Spec(["str", "str"], "float")]
+    if name == "time.offset":
+        return [Spec(["float"], "int")]
+    if name == "time.date":
+        return [Spec(["int", "int", "int", "int", "int", "int"], "float")]
+    if name == "time._fields":
+        return [Spec(["float", "bool"], "time.Date")]
+    if name == "time.duration":
+        return [Spec(["float"], "str")]
+    if name == "time.parse_duration":
+        return [Spec(["str"], "float")]
+    if name == "time.error":
+        return [Spec([], "str")]
+    if name == "log._enabled":
+        return [Spec(["int"], "bool")]
+    if name == "log._write":
+        return [Spec(["int", "str", "[str]"], "void")]
+    if name == "log.set_level":
+        return [Spec(["str"], "bool")]
+    if name == "log.set_format":
+        return [Spec(["str"], "bool")]
+    if name == "os.wait_signal":
+        return [Spec([], "str")]
+    if name == "os.eprint":
+        return [Spec(["str"], "void")]
+    if name == "os.run_input":
+        return [Spec(["str", "[str]", "str"], "os.Output")]
+    if name == "os.read_line":
+        return [Spec([], "str")]
+    if name == "os.read_all":
+        return [Spec([], "str")]
+    if name == "fs.error":
+        return [Spec([], "str")]
+    if name == "fs.rename":
+        return [Spec(["str", "str"], "bool")]
+    if name == "fs.stat":
+        return [Spec(["str"], "fs.Info")]
+    if name == "fs._open":
+        return [Spec(["str", "int"], "int")]
+    if name == "fs._read_line":
+        return [Spec(["int"], "str")]
+    if name == "fs._read":
+        return [Spec(["int", "int"], "str")]
+    if name == "fs._write":
+        return [Spec(["int", "str"], "bool")]
+    if name == "fs._close":
+        return [Spec(["int"], "bool")]
+    if name == "web._find_from":
+        return [Spec(["str", "str", "int"], "int")]
+    if name == "web._route_stream":
+        return [Spec(["int"], "void")]
+    if name == "web._server_limit":
+        return [Spec(["int", "int"], "void")]
+    if name == "web._body_read":
+        return [Spec(["int"], "str")]
+    if name == "web._body_save":
+        return [Spec(["str", "bool"], "int")]
+    if name == "web._part_next":
+        return [Spec([], "web.Part")]
+    if name == "web._part_read":
+        return [Spec(["int"], "str")]
+    if name == "web._static":
+        return [Spec(["str", "str", "str"], "web.Response")]
+    if name == "web._server_listen_tls":
+        return [Spec(["int", "str", "int", "fn(web.Request)web.Response", "str", "str"], "int")]
+    return []
+
+# the C call ({0}, {1}, ... are the arguments, {line} the source line; `{{` / `}}` are braces)
+fn std_template(name: str) str:
+    if name == "fs.read":
+        return "tern_fs_read({0})"
+    if name == "fs.write":
+        return "tern_fs_write({0}, {1}, false)"
+    if name == "fs.append":
+        return "tern_fs_write({0}, {1}, true)"
+    if name == "fs.exists":
+        return "tern_fs_exists({0})"
+    if name == "fs.remove":
+        return "tern_fs_remove({0})"
+    if name == "fs.mkdir":
+        return "tern_fs_mkdir({0})"
+    if name == "fs.list":
+        return "((As_t*)tern_fs_list({0}))"
+    if name == "os.env":
+        return "tern_os_env({0}, {1})"
+    if name == "os.args":
+        return "((As_t*)tern_os_args())"
+    if name == "os.exit":
+        return "(fflush(stdout), exit((int){0}))"
+    if name == "time.now":
+        return "tern_time_now()"
+    if name == "time.now_ms":
+        return "tern_time_now_ms()"
+    if name == "time.sleep":
+        return "tern_time_sleep({0})"
+    if name == "math.sqrt":
+        return "sqrt({0})"
+    if name == "math.floor":
+        return "floor({0})"
+    if name == "math.ceil":
+        return "ceil({0})"
+    if name == "math.round":
+        return "round({0})"
+    if name == "math.log":
+        return "log({0})"
+    if name == "math.exp":
+        return "exp({0})"
+    if name == "math.sin":
+        return "sin({0})"
+    if name == "math.cos":
+        return "cos({0})"
+    if name == "math.tan":
+        return "tan({0})"
+    if name == "math.pow":
+        return "pow({0}, {1})"
+    if name == "math.pi":
+        return "M_PI"
+    if name == "random.int":
+        return "tern_rand_int({0}, {1})"
+    if name == "random.float":
+        return "tern_rand_float()"
+    if name == "db.open":
+        return "((Sdb__Db_t){{ .handle = tern_db_open({0}) }})"
+    if name == "db.exec":
+        return "tern_db_exec(({0}).handle, {1}, (StrArr_t*){2})"
+    if name == "db.query":
+        return "tern_db_query(({0}).handle, {1}, (StrArr_t*){2})"
+    if name == "net.listen":
+        return "((Snet__Listener_t){{ .fd = tern_net_listen(NULL, {0}, {line}) }})"
+    if name == "net.listen_on":
+        return "((Snet__Listener_t){{ .fd = tern_net_listen({0}, {1}, {line}) }})"
+    if name == "net.port":
+        return "tern_net_port(({0}).fd)"
+    if name == "net.accept":
+        return "((Snet__Conn_t){{ .fd = tern_net_accept(({0}).fd, {line}) }})"
+    if name == "net.stop":
+        return "tern_net_close(({0}).fd)"
+    if name == "net.connect":
+        return "((Snet__Conn_t){{ .fd = tern_net_connect({0}, {1}) }})"
+    if name == "net.ok":
+        return "(({0}).fd >= 0)"
+    if name == "net.error":
+        return "tern_net_error()"
+    if name == "net.read":
+        return "tern_net_read(({0}).fd, {1}, {line})"
+    if name == "net.read_line":
+        return "tern_net_read_line(({0}).fd, {line})"
+    if name == "net.read_exact":
+        return "tern_net_read_exact(({0}).fd, {1}, {line})"
+    if name == "net.write":
+        return "tern_net_write(({0}).fd, {1}, {line})"
+    if name == "net.close":
+        return "tern_net_close(({0}).fd)"
+    if name == "net.peer":
+        return "tern_net_peer(({0}).fd)"
+    if name == "web._server_new":
+        return "web_server_new()"
+    if name == "web._server_route":
+        return "web_server_route({0}, {1}, {2}, {3}, {4}, {5}, {line})"
+    if name == "web._server_listen":
+        return "web_server_listen({0}, {1}, {2}, {3}, {line})"
+    if name == "web._server_wait":
+        return "web_server_wait({0}, {line})"
+    if name == "web._server_stop":
+        return "web_server_stop({0}, {line})"
+    if name == "web._header":
+        return "web_header_get({0}, {1})"
+    if name == "web._param":
+        return "web_param_get({0}, {1})"
+    if name == "web._param_count":
+        return "web_param_count({0})"
+    if name == "web._param_at":
+        return "web_param_at({0}, {1}, {2})"
+    if name == "web._form":
+        return "web_form_get({0}, {1})"
+    if name == "web._form_count":
+        return "web_form_count({0})"
+    if name == "web._form_at":
+        return "web_form_part({0}, {1}, {2})"
+    if name == "web._cookie":
+        return "web_cookie_get({0}, {1})"
+    if name == "web._ct_eq":
+        return "web_ct_eq({0}, {1})"
+    if name == "web._ws_accept":
+        return "web_ws_accept({0})"
+    if name == "web._ws_recv":
+        return "web_ws_recv({0}, {1})"
+    if name == "web._ws_closed":
+        return "web_ws_is_closed({0}, {1})"
+    if name == "web._ws_binary":
+        return "web_ws_binary({0}, {1})"
+    if name == "web._ws_send":
+        return "web_ws_send({0}, {1}, {2}, {3})"
+    if name == "web._ws_close":
+        return "web_ws_close_any({0}, {1})"
+    if name == "web._ws_connect":
+        return "({{ int64_t _g; int64_t _fd = web_ws_connect({0}, {1}, &_g); (Sweb__Socket_t){{ .fd = _fd, .gen = _g }}; }})"
+    if name == "web._sse_send":
+        return "web_sse_send({0}, {1}, {2}, {3}, {4})"
+    if name == "web._sse_queue":
+        return "web_sse_queue({0}, {1}, {2})"
+    if name == "web._sse_flush":
+        return "web_sse_flush({0}, {1})"
+    if name == "web._sse_forward":
+        return "web_sse_forward({0}, {1}, {2}, {line})"
+    if name == "web._fetch":
+        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}); (Sweb__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
+    if name == "web._gzip":
+        return "web_gzip({0})"
+    if name == "web._log":
+        return "web_log({0})"
+    if name == "web._request_id":
+        return "web_request_id()"
+    if name == "web._now_us":
+        return "web_now_us()"
+    if name == "web.url_encode":
+        return "web_url_encode({0})"
+    if name == "web.error":
+        return "web_error()"
+    if name == "crypto.sha256":
+        return "tern_sha256_s({0})"
+    if name == "crypto.sha512":
+        return "tern_sha512_s({0})"
+    if name == "crypto.hmac_sha256":
+        return "tern_hmac_sha256_s({0}, {1})"
+    if name == "crypto.hmac_sha512":
+        return "tern_hmac_sha512_s({0}, {1})"
+    if name == "crypto.pbkdf2_sha256":
+        return "tern_pbkdf2_sha256_s({0}, {1}, {2}, {3}, {line})"
+    if name == "crypto.argon2id":
+        return "tern_argon2id_s({0}, {1}, {2}, {3}, {4}, {5}, {line})"
+    if name == "crypto.hash_password":
+        return "tern_hash_password({0})"
+    if name == "crypto.verify_password":
+        return "tern_verify_password({0}, {1})"
+    if name == "crypto.random_bytes":
+        return "tern_random_bytes_s({0}, {line})"
+    if name == "crypto.random_int":
+        return "tern_crypto_rand_int({0}, {1}, {line})"
+    if name == "crypto.equal":
+        return "tern_ct_equal({0}, {1})"
+    if name == "crypto.hex":
+        return "tern_hex_encode({0})"
+    if name == "crypto.unhex":
+        return "tern_hex_decode({0})"
+    if name == "crypto.base64":
+        return "tern_b64_encode({0}, false)"
+    if name == "crypto.base64url":
+        return "tern_b64_encode({0}, true)"
+    if name == "crypto.base64_decode":
+        return "tern_b64_decode({0}, false)"
+    if name == "crypto.base64url_decode":
+        return "tern_b64_decode({0}, true)"
+    if name == "crypto.uuid4":
+        return "tern_uuid4()"
+    if name == "crypto.uuid7":
+        return "tern_uuid7()"
+    if name == "crypto.error":
+        return "tern_crypto_error()"
+    if name == "tls._client":
+        return "tern_tls_client({0}, {1}, {2}, {3})"
+    if name == "tls._server_ctx":
+        return "tern_tls_server_ctx({0}, {1}, {line})"
+    if name == "tls._accept":
+        return "tern_tls_accept({0}, {1}, {2})"
+    if name == "tls._version":
+        return "tern_tls_version({0})"
+    if name == "tls.trust":
+        return "tern_tls_trust({0})"
+    if name == "pg._connect":
+        return "tern_pg_connect({0})"
+    if name == "pg._close":
+        return "tern_pg_close({0})"
+    if name == "pg._broken":
+        return "tern_pg_broken({0})"
+    if name == "pg._in_tx":
+        return "tern_pg_in_tx({0})"
+    if name == "pg._exec":
+        return "tern_pg_exec({0}, {1}, (StrArr_t*){2})"
+    if name == "pg._query":
+        return "tern_pg_query({0}, {1}, (StrArr_t*){2}, {3})"
+    if name == "pg._pool_new":
+        return "tern_pg_pool_new()"
+    if name == "pg._bound":
+        return "tern_pg_bound({0})"
+    if name == "pg._bind":
+        return "tern_pg_bind({0}, {1})"
+    if name == "pg._unbind":
+        return "tern_pg_unbind({0})"
+    if name == "pg.error":
+        return "tern_pg_error()"
+    if name == "time.mono_ns":
+        return "tern_mono_now_ns()"
+    if name == "time.mono_ms":
+        return "(tern_mono_now_ns() / 1000000)"
+    if name == "time.format":
+        return "tern_time_format({0}, {1}, false)"
+    if name == "time.format_local":
+        return "tern_time_format({0}, {1}, true)"
+    if name == "time.rfc3339":
+        return "tern_time_rfc3339({0}, false)"
+    if name == "time.rfc3339_local":
+        return "tern_time_rfc3339({0}, true)"
+    if name == "time.parse_rfc3339":
+        return "tern_time_parse_rfc3339({0})"
+    if name == "time.parse":
+        return "tern_time_parse({0}, {1}, false)"
+    if name == "time.parse_local":
+        return "tern_time_parse({0}, {1}, true)"
+    if name == "time.offset":
+        return "tern_time_offset({0})"
+    if name == "time.date":
+        return "tern_time_date({0}, {1}, {2}, {3}, {4}, {5})"
+    if name == "time._fields":
+        return "({{ tern_date _d = tern_time_fields({0}, {1}); (Stime__Date_t){{ .year = _d.year, .month = _d.month, .day = _d.day, .hour = _d.hour, .minute = _d.minute, .second = _d.second, .nano = _d.nano, .weekday = _d.weekday, .yday = _d.yday, .offset = _d.offset }}; }})"
+    if name == "time.duration":
+        return "tern_duration_str({0})"
+    if name == "time.parse_duration":
+        return "tern_duration_parse({0})"
+    if name == "time.error":
+        return "tern_time_error()"
+    if name == "log._enabled":
+        return "tern_log_enabled({0})"
+    if name == "log._write":
+        return "tern_log_write({0}, {1}, (StrArr_t*){2})"
+    if name == "log.set_level":
+        return "tern_log_set_level({0})"
+    if name == "log.set_format":
+        return "tern_log_set_format({0})"
+    if name == "os.wait_signal":
+        return "tern_os_wait_signal()"
+    if name == "os.eprint":
+        return "tern_os_eprint({0})"
+    if name == "os.run_input":
+        return "({{ tern_proc _p = tern_os_run({0}, (StrArr_t*){1}, {2}); (Sos__Output_t){{ .status = _p.status, .out = tern_enc(_p.out), .err = tern_enc(_p.err) }}; }})"
+    if name == "os.read_line":
+        return "tern_os_read_line()"
+    if name == "os.read_all":
+        return "tern_os_read_all()"
+    if name == "fs.error":
+        return "tern_fs_error()"
+    if name == "fs.rename":
+        return "tern_fs_rename({0}, {1})"
+    if name == "fs.stat":
+        return "({{ tern_fs_info _i = tern_fs_stat({0}); (Sfs__Info_t){{ .exists = _i.exists, .is_dir = _i.is_dir, .size = _i.size, .modified = _i.modified }}; }})"
+    if name == "fs._open":
+        return "tern_fs_open({0}, {1})"
+    if name == "fs._read_line":
+        return "tern_file_read_line({0}, {line})"
+    if name == "fs._read":
+        return "tern_file_read({0}, {1}, {line})"
+    if name == "fs._write":
+        return "tern_file_write({0}, {1}, {line})"
+    if name == "fs._close":
+        return "tern_file_close({0})"
+    if name == "web._find_from":
+        return "web_find_from({0}, {1}, {2})"
+    if name == "web._route_stream":
+        return "web_route_stream({0}, {line})"
+    if name == "web._server_limit":
+        return "web_server_limit({0}, {1}, {line})"
+    if name == "web._body_read":
+        return "web_body_read({0}, {line})"
+    if name == "web._body_save":
+        return "web_body_save({0}, {1}, {line})"
+    if name == "web._part_next":
+        return "({{ web_part _p = web_part_next({line}); (Sweb__Part_t){{ .name = tern_enc(_p.name), .filename = tern_enc(_p.filename), .content_type = tern_enc(_p.ct), .data = tern_enc(TERN_EMPTY_STR) }}; }})"
+    if name == "web._part_read":
+        return "web_part_read({0}, {line})"
+    if name == "web._static":
+        return "({{ web_sres _s = web_static({0}, {1}, {2}); (Sweb__Response_t){{ .status = _s.status, .content_type = tern_enc(_s.ct), .body = tern_enc(_s.body), .headers = tern_enc(_s.headers), .upgrade = _s.up }}; }})"
+    if name == "web._server_listen_tls":
+        return "web_server_listen_tls({0}, {1}, {2}, {3}, {4}, {5}, {line})"
+    return ""
+
+fn str_spec(name: str) [Spec]:      # STR_FNS; [] if not one
+    if name == "find":
+        return [Spec(["str", "str"], "int")]
+    if name == "contains":
+        return [Spec(["str", "str"], "bool")]
+    if name == "starts_with":
+        return [Spec(["str", "str"], "bool")]
+    if name == "ends_with":
+        return [Spec(["str", "str"], "bool")]
+    if name == "replace":
+        return [Spec(["str", "str", "str"], "str")]
+    if name == "trim":
+        return [Spec(["str"], "str")]
+    if name == "upper":
+        return [Spec(["str"], "str")]
+    if name == "lower":
+        return [Spec(["str"], "str")]
+    if name == "to_int":
+        return [Spec(["str", "int"], "int")]
+    if name == "to_float":
+        return [Spec(["str", "float"], "float")]
+    if name == "byte":
+        return [Spec(["str", "int"], "int")]
+    if name == "repeat":
+        return [Spec(["str", "int"], "str")]
+    if name == "split":
+        return [Spec(["str", "str"], "[str]")]
+    if name == "join":
+        return [Spec(["str", "[str]"], "str")]
+    if name == "url_decode":
+        return [Spec(["str"], "str")]
+    if name == "json_quote":
+        return [Spec(["str"], "str")]
+    return []
+
+fn method_alias(recv: str, name: str) str:      # METHOD_ALIASES; "" if none
+    if recv == "web.Router" and name == "get":
+        return "web.route_get"
+    if recv == "web.Router" and name == "post":
+        return "web.route_post"
+    if recv == "web.Router" and name == "put":
+        return "web.route_put"
+    if recv == "web.Router" and name == "delete":
+        return "web.route_delete"
+    if recv == "web.Router" and name == "patch":
+        return "web.route_patch"
+    if recv == "web.Stream" and name == "send":
+        return "web.sse_send"
+    if recv == "web.Request" and name == "json":
+        return "json.decode"
+    return ""

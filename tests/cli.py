@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Tests of the `tern` command itself, run against both compilers: flags and commands,
-`tern test`, `tern fmt`, the build cache, debug builds, `tern get`, and the language server.
+"""Tests of the `tern` command itself: flags and commands, `tern test`, `tern fmt`, the
+build cache, debug builds, `tern get`, and the language server.
 
-    python3 tests/cli.py                   ternc.py, and bin/tern if it exists
-    python3 tests/cli.py --tern PATH       ternc.py and the tern binary at PATH
-    python3 tests/cli.py --python-only
+    python3 tests/cli.py                   bin/tern
+    python3 tests/cli.py --tern PATH       the tern binary at PATH
 
 Prints one line per check and exits with status 1 if any failed."""
 import glob
@@ -172,12 +171,10 @@ def lsp(label, cmd):
 
 def main():
     args = sys.argv[1:]
-    compilers = [('python', [sys.executable, os.path.join(ROOT, 'ternc.py')])]
     tern = os.path.join(ROOT, 'bin', 'tern')
     if '--tern' in args:
         tern = args[args.index('--tern') + 1]
-    if '--python-only' not in args and os.path.exists(tern):
-        compilers.append(('tern', [tern]))
+    compilers = [('tern', [tern])]
     tmp = tempfile.mkdtemp(prefix='terncli')
     try:
         for label, cmd in compilers:
@@ -187,7 +184,6 @@ def main():
             cache_and_debug(label, cmd, tmp)
             packages(label, cmd, tmp)
             lsp(label, cmd)
-        link_lines(compilers, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"{'FAIL' if failed else 'ok'}: {failed} failed")

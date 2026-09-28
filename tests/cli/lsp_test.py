@@ -125,11 +125,9 @@ def main():
     work = tempfile.mkdtemp(prefix="ternlsp")
     cmd = sys.argv[1:]
     if not cmd:
-        cmd = [os.path.join(work, "lsp")]
-        subprocess.run([sys.executable, os.path.join(ROOT, "ternc.py"), "build",
-                        os.path.join(ROOT, "selfhost", "lsp_main.tn"), "-o", cmd[0]], check=True)
+        cmd = [os.path.join(ROOT, "bin", "tern"), "lsp"]
     env = dict(os.environ, TERN_ROOT=ROOT)
-    env.setdefault("TERN_LSP_CHECK", f"{sys.executable} {os.path.join(ROOT, 'ternc.py')} check --json")
+    env.setdefault("TERN_LSP_CHECK", f"{os.path.join(ROOT, 'bin', 'tern')} check --json")
     helper = os.path.join(work, "shapes.tn")
     with open(helper, "w") as fh:
         fh.write("# The area of a w by h rectangle.\nfn area(w: int, h: int) int:\n    return w * h\n")

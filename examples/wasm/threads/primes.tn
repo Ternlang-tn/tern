@@ -1,5 +1,5 @@
 # A threaded Tern library for JavaScript: `parallel for` runs on Web Workers.
-#   python3 ../../../ternc.py build --lib --target wasm-threads primes.tn -o primes.wasm
+#   tern build --lib --target wasm-threads primes.tn -o primes.wasm
 #   node demo.mjs             (Node)
 #   python3 serve.py          (browser: http://localhost:8766, served with the COOP/COEP headers)
 

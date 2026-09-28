@@ -1,0 +1,250 @@
+# Type helpers and builtin tables for the self-hosted checker (a port of compiler/types.py).
+#
+# Types are strings, as in the Python compiler: int float bool str ptr void, "[T]",
+# "{K:V}", struct/enum names ("http.Request"), and function types "fn(int,mut Point)bool".
+from syntax import Expr, expr_line, Stmt
+
+struct KV:
+    k: str
+    v: str
+
+struct FnParts:
+    modes: [str]            # let / inout / sink
+    types: [str]
+    ret: str                # "void" when there is no result
+
+struct Path:                # a.b[i].c -> root "a", segs ["b", "*", "c"]
+    ok: bool
+    root: str
+    segs: [str]
+
+fn prims() [str]:
+    return ["int", "float", "bool", "str", "ptr"]
+
+fn is_arr(t: str) bool:
+    return t.starts_with("[")
+
+fn is_map(t: str) bool:
+    return t.starts_with("{")
+
+fn is_fn(t: str) bool:
+    return t.starts_with("fn(")
+
+fn elem(t: str) str:
+    return t[1..len(t) - 1]
+
+fn map_kv(t: str) KV:
+    depth = 0
+    for i in 1..len(t) - 1:
+        c = t.byte(i)
+        if c == 91 or c == 123:
+            depth += 1
+        elif c == 93 or c == 125:
+            depth -= 1
+        elif c == 58 and depth == 0:
+            return KV(t[1..i], t[i + 1..len(t) - 1])
+    return KV("?", "?")
+
+fn is_heap(t: str) bool:       # refcounted heap blocks (compressed references inside structs)
+    return is_arr(t) or t == "str" or is_map(t) or is_fn(t) or is_handle(t)
+
+# handles: chan[T], task[T], shared[T]. Copying one shares the same channel / task / cell
+# (the one place values are shared; all three are internally synchronized)
+fn is_handle(t: str) bool:
+    if not t.ends_with("]"):
+        return false
+    k = t.find("[")
+    if k < 0:
+        return false
+    kind = t[..k]
+    return kind == "chan" or kind == "task" or kind == "shared"
+
+fn handle_parts(t: str) KV:          # "chan[[int]]" -> ("chan", "[int]")
+    k = t.find("[")
+    return KV(t[..k], t[k + 1..len(t) - 1])
+
+fn split_top(inner: str) [str]:
+    parts: [str] = []
+    depth = 0
+    cur = ""
+    for i in 0..len(inner):
+        c = inner.byte(i)
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+        if c == 44 and depth == 0:
+            parts.push(cur)
+            cur = ""
+        else:
+            cur += chr(c)
+    if cur != "":
+        parts.push(cur)
+    return parts
+
+fn fn_parts(t: str) FnParts:
+    depth = 0
+    close = len(t) - 1
+    for i in 0..len(t):
+        c = t.byte(i)
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+            if depth == 0:
+                close = i
+                break
+    ret = t[close + 1..]
+    if ret == "":
+        ret = "void"
+    fp = FnParts([], [], ret)
+    for p in split_top(t[3..close]):
+        sp = p.find(" ")
+        word = ""
+        if sp >= 0:
+            word = p[..sp]
+        if sp >= 0 and word == "mut":
+            fp.modes.push("inout")
+            fp.types.push(p[sp + 1..])
+        elif sp >= 0 and word == "take":
+            fp.modes.push("sink")
+            fp.types.push(p[sp + 1..])
+        elif sp >= 0 and word == "":
+            fp.modes.push("let")
+            fp.types.push(p[sp + 1..])
+        else:
+            fp.modes.push("let")
+            fp.types.push(p)
+    return fp
+
+fn fn_type(modes: [str], types: [str], ret: str) str:
+    parts: [str] = []
+    for i in 0..len(types):
+        w = ""
+        if modes[i] == "inout":
+            w = "mut "
+        elif modes[i] == "sink":
+            w = "take "
+        parts.push(w + types[i])
+    r = ret
+    if ret == "void":
+        r = ""
+    return "fn(" + ",".join(parts) + ")" + r
+
+fn compat(a: str, b: str) bool:
+    if a == b or a == "?" or b == "?":
+        return true
+    if is_fn(a) and is_fn(b) and (a.find("?") >= 0 or b.find("?") >= 0):
+        pa = fn_parts(a)
+        pb = fn_parts(b)
+        if len(pa.types) != len(pb.types) or len(pa.modes) != len(pb.modes):
+            return false
+        for i in 0..len(pa.modes):
+            if pa.modes[i] != pb.modes[i]:
+                return false
+        for i in 0..len(pa.types):
+            if not compat(pa.types[i], pb.types[i]):
+                return false
+        return compat(pa.ret, pb.ret)
+    return false
+
+fn place_path(e: Expr) Path:
+    match e:
+        Field(l, t, o, n):
+            p = place_path(o)
+            p.segs.push(n)
+            return p
+        Index(l, t, o, i):
+            p = place_path(o)
+            p.segs.push("*")
+            return p
+        Name(l, t, n, q):
+            return Path(true, n, [])
+        _:
+            return Path(false, "", [])
+
+fn root_index(e: Expr) [Expr]:      # for x[i]...: the index applied directly to the root variable
+    match e:
+        Field(l, t, o, n):
+            return root_index(o)
+        Index(l, t, o, i):
+            match o:
+                Name(l2, t2, n2, q2):
+                    return [i]
+                _:
+                    return root_index(o)
+        _:
+            return []
+
+fn overlaps(p: Path, q: Path) bool:
+    if p.root != q.root:
+        return false
+    n = min(len(p.segs), len(q.segs))
+    for i in 0..n:
+        a = p.segs[i]
+        b = q.segs[i]
+        if a != b and a != "*" and b != "*":
+            return false
+    return true
+
+fn show(e: Expr) str:
+    match e:
+        Name(l, t, n, q):
+            return n
+        Field(l, t, o, n):
+            return show(o) + "." + n
+        Index(l, t, o, i):
+            match i:
+                Name(l2, t2, n2, q2):
+                    return show(o) + "[" + n2 + "]"
+                _:
+                    return show(o) + "[..]"
+        _:
+            return "..."
+
+fn always_returns(ss: [Stmt]) bool:
+    if len(ss) == 0:
+        return false
+    match ss[len(ss) - 1]:
+        Return(l, e):
+            return true
+        If(l, c, t, e):
+            return always_returns(t) and always_returns(e)
+        Match(l, s, arms, ex):
+            if not ex:
+                return false
+            for a in arms:
+                if not always_returns(a.body):
+                    return false
+            return true
+        _:
+            return false
+
+# ---------------------------------------------------------------- the C boundary (extern / export)
+
+fn c_scalar(t: str) bool:
+    return t == "int" or t == "float" or t == "bool" or t == "ptr"
+
+fn c_buffer(t: str) bool:
+    return t == "[int]" or t == "[float]"
+
+fn c_callback_ok(t: str) bool:
+    if not is_fn(t):
+        return false
+    p = fn_parts(t)
+    for i in 0..len(p.types):
+        if p.modes[i] != "let" or not c_scalar(p.types[i]):
+            return false
+    return p.ret == "void" or c_scalar(p.ret)
+
+fn c_param_ok(t: str, mode: str) bool:
+    if mode == "let" and c_callback_ok(t):
+        return true
+    if mode == "let":
+        return c_scalar(t) or t == "str" or c_buffer(t)
+    if mode == "inout":
+        return c_scalar(t) or c_buffer(t)
+    return false
+
+fn c_return_ok(t: str) bool:
+    return t == "void" or t == "str" or c_scalar(t)

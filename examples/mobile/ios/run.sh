@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p build
-python3 ../../../ternc.py build --lib --target ios-sim ../../embed/lib.tn -o build/libstats.a
+"${TERN:-../../../bin/tern}" build --lib --target ios-sim ../../embed/lib.tn -o build/libstats.a
 xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios15.0-simulator \
     -import-objc-header build/stats.h main.swift build/libstats.a -o build/host
 booted=$(xcrun simctl list devices booted | grep -c Booted || true)

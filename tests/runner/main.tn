@@ -3,17 +3,19 @@
 #     tern run tests/runner/main.tn -- run [--target=wasm] [--flags="--portable"] [--update] [--mobile]
 #     tern run tests/runner/main.tn -- hints
 #     tern run tests/runner/main.tn -- docs [-v] [--update] [--flags="--target wasm"] [docs/x.md ...]
-#     tern run tests/runner/main.tn -- all          run, hints, and docs
+#     tern run tests/runner/main.tn -- bootstrap    stage 0 builds the compiler; it reaches a fixed point
+#     tern run tests/runner/main.tn -- all          run, hints, docs, and bootstrap
 #
 # The compiler under test is $TERN, else bin/tern.
 import os
 from common import Ctx, setup, sh, q
+from suite_bootstrap import bootstrap_suite
 from suite_docs import docs_suite
 from suite_hints import hints_suite
 from suite_run import run_suite
 
 fn usage():
-    os.eprint("usage: tern run tests/runner/main.tn -- run|hints|docs|all [options]")
+    os.eprint("usage: tern run tests/runner/main.tn -- run|hints|docs|bootstrap|all [options]")
     os.exit(64)
 
 fn main():
@@ -32,8 +34,10 @@ fn main():
         status = hints_suite(c)
     elif suite == "docs":
         status = docs_suite(c)
+    elif suite == "bootstrap":
+        status = bootstrap_suite(c)
     elif suite == "all":
-        for s in [run_suite(c), hints_suite(c), docs_suite(c)]:
+        for s in [run_suite(c), hints_suite(c), docs_suite(c), bootstrap_suite(c)]:
             if s != 0:
                 status = s
     else:

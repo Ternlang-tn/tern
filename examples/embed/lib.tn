@@ -1,5 +1,5 @@
 # A Tern library called from C (see host.c and run.sh).
-#   python3 ../../ternc.py build --lib lib.tn -o build/libstats.a   -> build/libstats.a + build/stats.h
+#   tern build --lib lib.tn -o build/libstats.a   -> build/libstats.a + build/stats.h
 
 struct Summary:
     count: int

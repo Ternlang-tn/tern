@@ -8,7 +8,7 @@ mkdir -p build
 NDK=${ANDROID_NDK_HOME:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* | tail -1)}
 CC="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang --target=aarch64-linux-android24"
 # the Tern static library (+ build/stats.h), then one .so with the JNI glue
-python3 ../../../ternc.py build --lib --target android ../../embed/lib.tn -o build/libstats.a
+"${TERN:-../../../bin/tern}" build --lib --target android ../../embed/lib.tn -o build/libstats.a
 $CC -O2 -shared -fPIC -Ibuild tern_jni.c -Wl,--whole-archive build/libstats.a -Wl,--no-whole-archive -lm -o build/libstats.so
 $CC -O2 host.c -o build/host
 ADB=${ADB:-$(command -v adb || echo "$HOME/Library/Android/sdk/platform-tools/adb")}
