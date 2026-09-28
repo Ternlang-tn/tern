@@ -1,0 +1,738 @@
+# C code generation (self-hosted compiler, stage 4): generated glue for the standard
+# library (JSON codecs, SQLite rows) and for calling C / being called from C (extern and
+# export). A port of compiler/codegen/stdlib.py (except gen_serve, in the core) and
+# compiler/codegen/ffi.py.
+import os
+from ast import Arm, Expr, FPart, Field, Func, Kw, Param, Pattern, Stmt, Task, TypeDecl
+from types import c_buffer, c_callback_ok, c_scalar, elem, fn_parts, is_arr, is_heap, is_map, map_kv
+from cgen_base import Gen, c_lit, cfn, ctype, dec, enc, fn_sig, is_rc, mangle, sorted_keys, stype
+
+# ---------------------------------------------------------------- JSON: one encoder and one decoder per type
+
+fn need_json(g: mut Gen, t: str, decode: bool):
+    if decode:
+        if t in g.json_dec:
+            return
+        g.json_dec[t] = true
+    else:
+        if t in g.json_enc:
+            return
+        g.json_enc[t] = true
+    if is_arr(t):
+        need_json(&g, elem(t), decode)
+    elif is_map(t):
+        need_json(&g, map_kv(t).v, decode)
+    elif t in g.tix:
+        fields = g.types[g.tix[t]].fields
+        for f in fields:
+            need_json(&g, f.ty, decode)
+
+fn zero(g: Gen, t: str) str:
+    if is_heap(t):
+        return f"(({ctype(t)})tern_base)"
+    if t in g.tix:
+        return f"(({ctype(t)}){{0}})"
+    if t == "int":
+        return "0"
+    if t == "float":
+        return "0.0"
+    if t == "bool":
+        return "false"
+    return "NULL"
+
+fn je_body(g: Gen, t: str) str:
+    m = mangle(t)
+    if t == "int":
+        return "str_append_int(o, v);"
+    if t == "float":
+        return "str_append_json_float(o, v);"
+    if t == "bool":
+        return "str_append_bool(o, v);"
+    if t == "str":
+        return "str_append_json(o, v);"
+    if t == "[bool]":
+        return "str_append_raw(o, \"[\", 1); for (int64_t i = 0; i < v->len; i++) { if (i) str_append_raw(o, \",\", 1); str_append_bool(o, Ab_bit(v, i)); } str_append_raw(o, \"]\", 1);"
+    if is_arr(t):
+        et = elem(t)
+        return "str_append_raw(o, \"[\", 1); for (uint32_t i = 0; i < v->len; i++) { if (i) str_append_raw(o, \",\", 1); je_" + mangle(et) + "(o, " + dec("v->data[i]", et) + "); } str_append_raw(o, \"]\", 1);"
+    if is_map(t):
+        kv = map_kv(t)
+        key = "str_append_raw(o, \"\\\"\", 1); str_append_int(o, e->key); str_append_raw(o, \"\\\"\", 1);"
+        if kv.k == "str":
+            key = "str_append_json(o, (Str_t*)tern_dec(e->key));"
+        return "str_append_raw(o, \"{\", 1); bool first = true; for (uint32_t i = 0; i < v->used; i++) { " + m + "_e* e = &v->e[i]; if (!e->h) continue; if (!first) str_append_raw(o, \",\", 1); first = false; " + key + " str_append_raw(o, \":\", 1); je_" + mangle(kv.v) + "(o, " + dec("e->val", kv.v) + "); } str_append_raw(o, \"}\", 1);"
+    parts = ["str_append_raw(o, \"{\", 1);"]
+    fields = g.types[g.tix[t]].fields
+    for i in 0..len(fields):
+        f = fields[i]
+        sep = ","
+        if i == 0:
+            sep = ""
+        text = sep + "\"" + f.name + "\":"
+        parts.push("str_append_raw(o, " + c_lit(text) + ", " + str(len(text)) + "); je_" + mangle(f.ty) + "(o, " + dec("v." + f.name, f.ty) + ");")
+    parts.push("str_append_raw(o, \"}\", 1);")
+    return " ".join(parts)
+
+fn jd_body(g: Gen, t: str) str:
+    m = mangle(t)
+    ct = ctype(t)
+    if t == "int":
+        return "return jp_int(j, out);"
+    if t == "float":
+        return "return jp_float(j, out);"
+    if t == "bool":
+        return "return jp_bool(j, out);"
+    if t == "str":
+        return "Str_t* s; if (!jp_str(j, &s)) return false; rl_s(*out); *out = s; return true;"
+    if is_arr(t):
+        et = elem(t)
+        em = mangle(et)
+        drop = ""
+        if is_rc(g, et):
+            drop = "rl_" + em + "(e);"
+        return "if (!jp_eat(j, '[')) return false; " + ct + " a = " + m + "_new(0); if (!jp_eat(j, ']')) { do { " + ctype(et) + " e = " + zero(g, et) + "; if (!jd_" + em + "(j, &e)) { " + drop + " rl_" + m + "(a); return false; } " + m + "_push(&a, e); } while (jp_eat(j, ',')); if (!jp_eat(j, ']')) { rl_" + m + "(a); return false; } } rl_" + m + "(*out); *out = a; return true;"
+    if is_map(t):
+        kv = map_kv(t)
+        vm = mangle(kv.v)
+        drop = ""
+        if is_rc(g, kv.v):
+            drop = "rl_" + vm + "(v);"
+        key = "int64_t key = str_to_int(k, INT64_MIN); rl_s(k); if (key == INT64_MIN) { rl_" + m + "(mp); return false; }"
+        if kv.k == "str":
+            key = "Str_t* key = k;"
+        return "if (!jp_eat(j, '{')) return false; " + ct + " mp = " + m + "_new(0); if (!jp_eat(j, '}')) { do { Str_t* k; if (!jp_str(j, &k)) { rl_" + m + "(mp); return false; } if (!jp_eat(j, ':')) { rl_s(k); rl_" + m + "(mp); return false; } " + ctype(kv.v) + " v = " + zero(g, kv.v) + "; if (!jd_" + vm + "(j, &v)) { " + drop + " rl_s(k); rl_" + m + "(mp); return false; } " + key + " " + m + "_put(&mp, key, v); } while (jp_eat(j, ',')); if (!jp_eat(j, '}')) { rl_" + m + "(mp); return false; } } rl_" + m + "(*out); *out = mp; return true;"
+    arms: [str] = []
+    for f in g.types[g.tix[t]].fields:
+        fm = mangle(f.ty)
+        target = "ok = jd_" + fm + "(j, &out->" + f.name + ");"
+        if is_heap(f.ty):
+            target = "{ " + ctype(f.ty) + " cur = " + dec("out->" + f.name, f.ty) + "; ok = jd_" + fm + "(j, &cur); out->" + f.name + " = tern_enc(cur); }"
+        arms.push("else if (str_eq_lit(k, " + c_lit(f.name) + ", " + str(len(f.name)) + ")) " + target)
+    return "if (!jp_eat(j, '{')) return false; if (jp_eat(j, '}')) return true; do { Str_t* k; if (!jp_str(j, &k)) return false; if (!jp_eat(j, ':')) { rl_s(k); return false; } bool ok; if (jp_null(j)) ok = true; " + " ".join(arms) + " else ok = jp_skip(j); rl_s(k); if (!ok) return false; } while (jp_eat(j, ',')); return jp_eat(j, '}');"
+
+fn gen_json(g: Gen) [str]:
+    protos: [str] = []
+    defs: [str] = []
+    for t in sorted_keys(g.json_enc):
+        m = mangle(t)
+        ct = ctype(t)
+        protos.push("static void je_" + m + "(Str_t** o, " + ct + " v);")
+        defs.push("static void je_" + m + "(Str_t** o, " + ct + " v) { " + je_body(g, t) + " }")
+    for t in sorted_keys(g.json_dec):
+        m = mangle(t)
+        ct = ctype(t)
+        protos.push("static bool jd_" + m + "(tern_jp* j, " + ct + "* out);")
+        defs.push("static bool jd_" + m + "(tern_jp* j, " + ct + "* out) { " + jd_body(g, t) + " }")
+    for d in defs:
+        protos.push(d)
+    return protos
+
+# ---------------------------------------------------------------- SQLite rows
+
+# db.query returns [{str: str}]: one map per row, column name -> text
+fn db_query_glue(g: Gen) str:
+    am = mangle("[{str:str}]")
+    mm = mangle("{str:str}")
+    lines = [
+        "static " + am + "_t* tern_db_query(int64_t h, const Str_t* sql, const StrArr_t* params) {",
+        "    sqlite3_stmt* st = tern_db_prepare(h, sql, params);",
+        "    " + am + "_t* rows = " + am + "_new(0);",
+        "    int rc, ncol = sqlite3_column_count(st);",
+        "    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {",
+        "        " + mm + "_t* row = " + mm + "_new((uint32_t)ncol);",
+        "        for (int i = 0; i < ncol; i++) {",
+        "            const char* name = sqlite3_column_name(st, i);",
+        "            const unsigned char* v = sqlite3_column_text(st, i);",
+        "            " + mm + "_put(&row, str_from(name, (int64_t)strlen(name)),",
+        "                     v ? str_from((const char*)v, sqlite3_column_bytes(st, i)) : TERN_EMPTY_STR);",
+        "        }",
+        "        " + am + "_push(&rows, row);",
+        "    }",
+        "    if (rc != SQLITE_DONE) { rl_" + am + "(rows); tern_db_error(h, st); }",
+        "    tern_db_done(st);",
+        "    return rows;",
+        "}"]
+    return "\n".join(lines)
+
+fn replace_once(s: str, old: str, new: str) str:
+    i = s.find(old)
+    if i < 0:
+        return s
+    return s[..i] + new + s[i + len(old)..]
+
+# db.query_into: read rows straight into structs (columns matched to fields by name)
+fn db_rows_glue(g: Gen, t: str) str:
+    row = t
+    if is_arr(t):
+        row = elem(t)
+    fields = g.types[g.tix[row]].fields
+    sm = mangle(row)
+    ct = ctype(row)
+    matches: [str] = []
+    reads: [str] = []
+    single: [str] = []
+    for i in 0..len(fields):
+        f = fields[i]
+        matches.push(f"if (!strcmp(nm, \"{f.name}\")) col[{i}] = c;")
+        get_ = f"sqlite3_column_int64(st, col[{i}])"
+        if f.ty == "float":
+            get_ = f"sqlite3_column_double(st, col[{i}])"
+        elif f.ty == "bool":
+            get_ = f"sqlite3_column_int64(st, col[{i}]) != 0"
+        elif f.ty == "str":
+            get_ = f"tern_enc(str_from((const char*)sqlite3_column_text(st, col[{i}]), sqlite3_column_bytes(st, col[{i}])))"
+        r = f"if (col[{i}] >= 0) v.{f.name} = {get_};"
+        # filling an existing struct: a replaced string field releases its old value
+        reads.push(copy(r))
+        if f.ty == "str":
+            single.push(replace_once(r, "v.", "{ rl_s((Str_t*)tern_dec(v." + f.name + ")); v.") + " }")
+        else:
+            single.push(r)
+    ncols = len(fields)
+    if ncols < 1:
+        ncols = 1
+    head = "static int64_t tern_dbq_" + mangle(t) + "(int64_t h, const Str_t* sql, const StrArr_t* params, " + ctype(t) + "* out) {\n" + "    sqlite3_stmt* st = tern_db_prepare(h, sql, params);\n" + f"    int col[{ncols}], ncol = sqlite3_column_count(st);\n" + f"    for (int i = 0; i < {len(fields)}; i++) col[i] = -1;\n" + "    for (int c = 0; c < ncol; c++) { const char* nm = sqlite3_column_name(st, c); " + " ".join(matches) + " }\n" + "    int rc; int64_t n = 0;"
+    if is_arr(t):
+        am = mangle(t)
+        body = "\n    " + am + "_t* a = " + am + "_new(0);\n" + "    while ((rc = sqlite3_step(st)) == SQLITE_ROW) { " + ct + " v = {0}; " + " ".join(reads) + " " + am + "_push(&a, v); n++; }\n" + "    if (rc != SQLITE_DONE) { rl_" + am + "(a); tern_db_error(h, st); }\n" + "    tern_db_done(st);\n" + "    rl_" + am + "(*out); *out = a;\n" + "    return n;\n}"
+        return head + body
+    rel = ""
+    keep = ""
+    if is_rc(g, row):
+        rel = "rl_" + sm + "(*out);"
+        keep = "rt_" + sm + "(v);"
+    body = "\n    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {\n" + "        if (n++ == 0) { " + ct + " v = *out; " + keep + " " + " ".join(single) + " " + rel + " *out = v; }\n" + "    }\n" + "    if (rc != SQLITE_DONE) tern_db_error(h, st);\n" + "    tern_db_done(st);\n" + "    return n;\n}"
+    return head + body
+
+# ---------------------------------------------------------------- calling C: `extern` functions
+
+fn c_scalar_type(t: str) str:
+    if t == "int":
+        return "int64_t"
+    if t == "float":
+        return "double"
+    if t == "bool":
+        return "bool"
+    if t == "ptr":
+        return "void*"
+    return "None"
+
+fn c_buffer_elem(t: str) str:
+    if t == "[int]":
+        return "int64_t"
+    return "double"
+
+fn c_return_type(t: str) str:
+    if t == "void":
+        return "void"
+    if t == "str":
+        return "const char*"
+    return c_scalar_type(t)
+
+# fn(int, float) bool -> 'bool (*)(void*, int64_t, double)': C calls it with the user-data pointer first
+fn c_callback_type(t: str) str:
+    p = fn_parts(t)
+    ps = ["void*"]
+    for x in p.types:
+        ps.push(c_scalar_type(x))
+    return c_return_type(p.ret) + " (*)(" + ", ".join(ps) + ")"
+
+fn c_param_type(t: str, mode: str) str:        # "None" if t can't cross the C boundary
+    if mode == "let" and c_callback_ok(t):
+        return c_callback_type(t) + ", void*"
+    if mode == "let":
+        if c_scalar(t):
+            return c_scalar_type(t)
+        if t == "str":
+            return "const char*"
+        if c_buffer(t):
+            return "const " + c_buffer_elem(t) + "*"
+    elif mode == "inout":
+        if c_scalar(t):
+            return c_scalar_type(t) + "*"
+        if c_buffer(t):
+            return c_buffer_elem(t) + "*"
+    return "None"
+
+fn externs(g: Gen) [Func]:
+    out: [Func] = []
+    for f in g.fns:
+        if f.is_extern:
+            out.push(f)
+    return out
+
+fn c_decl_param(p: Param) str:
+    if c_callback_ok(p.ty):
+        fp = fn_parts(p.ty)
+        ps = ["void*"]
+        for x in fp.types:
+            ps.push(c_scalar_type(x))
+        return c_return_type(fp.ret) + " (*" + p.name + ")(" + ", ".join(ps) + "), void* " + p.name + "_ud"
+    return c_param_type(p.ty, p.mode)
+
+fn extern_decls(g: Gen) [str]:
+    out = ["#define TERN_STR_(x) #x", "#define TERN_STR(x) TERN_STR_(x)", "#define TERN_SYM(n) TERN_STR(__USER_LABEL_PREFIX__) n"]
+    headers: [str] = []
+    for f in externs(g):
+        if f.has_header and not (f.header in headers):
+            headers.push(f.header)
+    for h in headers:
+        if h.starts_with("<"):
+            out.push("#include <" + h[1..len(h) - 1] + ">")
+        else:
+            out.push("#include \"" + h + "\"")
+    for f in externs(g):
+        if not f.has_header:
+            # no header: declare it under a private name bound to the C symbol, so it
+            # can't clash with a declaration some other header already made
+            ps: [str] = []
+            for p in f.params:
+                ps.push(c_decl_param(p))
+            params = ", ".join(ps)
+            if params == "":
+                params = "void"
+            out.push("extern " + c_return_type(f.ret) + " tx_" + cfn(f.name)[3..] + "(" + params + ") __asm__(TERN_SYM(\"" + f.cname + "\"));")
+    return out
+
+# C calls a Tern function value through this: the value is the user-data pointer
+fn trampoline(g: mut Gen, t: str) str:
+    name = "tern_tramp_" + mangle(t)
+    if not (name in g.tramps):
+        p = fn_parts(t)
+        ps = ["void* ud"]
+        cargs = ""
+        for i in 0..len(p.types):
+            ps.push(c_scalar_type(p.types[i]) + " a" + str(i))
+            cargs += ", a" + str(i)
+        call = "((" + mangle(t) + "_code)((tern_fnv*)ud)->code)((tern_fnv*)ud" + cargs + ")"
+        ret = "return "
+        if p.ret == "void":
+            ret = ""
+        g.tramps[name] = "static " + c_return_type(p.ret) + " " + name + "(" + ", ".join(ps) + ") { " + ret + call + "; }"
+        g.tramp_names.push(copy(name))
+    return name
+
+fn extern_wrapper(g: mut Gen, f: Func) str:
+    callee = "tx_" + cfn(f.name)[3..]
+    if f.has_header:
+        callee = f.cname
+    pre: [str] = []
+    args: [str] = []
+    post: [str] = []
+    for p in f.params:
+        v = p.name + "_p"
+        if c_callback_ok(p.ty):
+            args.push(trampoline(&g, p.ty))
+            args.push("(void*)" + v)
+        elif p.mode == "inout" and c_buffer(p.ty):
+            # the C side writes the elements: make the array unique first (copy-on-write)
+            args.push(mangle(p.ty) + "_unique(" + v + ")->data")
+        elif p.mode == "inout":
+            args.push(v)
+        elif p.ty == "str":
+            c = p.name + "_c"
+            pre.push("char* " + c + "_copy; const char* " + c + " = tern_cstr_view(" + v + ", &" + c + "_copy);")
+            post.push("free(" + c + "_copy);")
+            args.push(c)
+        elif c_buffer(p.ty):
+            args.push("(" + v + ")->data")
+        else:
+            args.push(v)
+    call = callee + "(" + ", ".join(args) + ")"
+    body = pre
+    if f.ret == "void":
+        body.push(call + ";")
+        for x in post:
+            body.push(x)
+    elif f.ret == "str":
+        body.push("const char* _r = " + call + ";")
+        for x in post:
+            body.push(x)
+        body.push("return _r ? str_from(_r, (int64_t)strlen(_r)) : TERN_EMPTY_STR;")
+    else:
+        body.push(ctype(f.ret) + " _r = (" + ctype(f.ret) + ")(" + call + ");")
+        for x in post:
+            body.push(x)
+        body.push("return _r;")
+    lines: [str] = []
+    for b in body:
+        lines.push("    " + b)
+    return fn_sig(g, f, false) + " {\n" + "\n".join(lines) + "\n}"
+
+fn dir_of(p: str) str:
+    i = len(p) - 1
+    while i >= 0 and p.byte(i) != 47:
+        i -= 1
+    if i < 0:
+        return ""
+    if i == 0:
+        return "/"
+    return p[..i]
+
+fn abs_path(p: str) str:           # os.path.abspath, using $PWD for the working directory
+    q = p
+    if not q.starts_with("/"):
+        q = os.env("PWD", "") + "/" + q
+    parts: [str] = []
+    for s in q.split("/"):
+        if s == "" or s == ".":
+            continue
+        if s == "..":
+            if len(parts) > 0:
+                parts.pop()
+            continue
+        parts.push(s)
+    return "/" + "/".join(parts)
+
+struct BuildInputs:
+    sources: [str]
+    incs: [str]
+    links: [str]
+
+fn same_block(a: Func, b: Func) bool:
+    if a.file != b.file or a.has_header != b.has_header or a.header != b.header:
+        return false
+    if len(a.sources) != len(b.sources) or len(a.links) != len(b.links):
+        return false
+    for i in 0..len(a.sources):
+        if a.sources[i] != b.sources[i]:
+            return false
+    for i in 0..len(a.links):
+        if a.links[i] != b.links[i]:
+            return false
+    return true
+
+# (C sources to compile alongside, -I dirs, linker flags) needed by extern blocks.
+# An extern block is approximated as a run of consecutive extern functions from the
+# same file with the same header, sources and links (Python keeps the block object).
+fn c_build_inputs(g: Gen) BuildInputs:
+    out = BuildInputs([], [], [])
+    ex = externs(g)
+    for i in 0..len(ex):
+        f = ex[i]
+        if i > 0 and same_block(ex[i - 1], f):
+            continue
+        for s0 in f.sources:
+            s = abs_path(s0)              # Python's loader makes these absolute
+            if not (s in out.sources):
+                out.sources.push(s)
+        inc = dir_of(abs_path(f.file))
+        if not (inc in out.incs):
+            out.incs.push(inc)
+        for lib in f.links:
+            flags: [str] = []
+            if lib.starts_with("-"):
+                for w in lib.split(" "):
+                    if w != "":
+                        flags.push(w)
+            else:
+                flags.push("-l" + lib)
+            for fl in flags:
+                if not (fl in out.links) or (fl.starts_with("-") and not fl.starts_with("-l")):
+                    out.links.push(fl)
+    return out
+
+# ---------------------------------------------------------------- being called from C: `export fn` and library builds
+
+# builtins that can end in a runtime error (others can't, short of running out of memory
+# or passing 4 billion elements, which end the process in any case)
+fn panicky(name: str) bool:
+    return name in ["pop", "byte", "random.int", "http.serve", "db.open", "db.exec", "db.query", "db.query_into"]
+
+fn fails_exprs(g: mut Gen, xs: [Expr], visiting: [str]) bool:
+    for x in xs:
+        if fails_expr(&g, x, visiting):
+            return true
+    return false
+
+fn fails_kws(g: mut Gen, kw: [Kw], visiting: [str]) bool:
+    for k in kw:
+        if fails_expr(&g, k.val, visiting):
+            return true
+    return false
+
+fn fails_expr(g: mut Gen, e: Expr, visiting: [str]) bool:
+    match e:
+        Index(l, t, o, i):
+            return true
+        Slice(l, t, o, a, b):
+            return true
+        CallV(l, t, c, a, md, ft):
+            return true
+        Lit(l, t, k, x):
+            return false
+        Name(l, t, n, q):
+            return false
+        FStr(l, t, parts):
+            for p in parts:
+                if not p.is_lit and fails_expr(&g, p.e[0], visiting):
+                    return true
+            return false
+        Field(l, t, o, n):
+            return fails_expr(&g, o, visiting)
+        Method(l, t, o, n, a, k):
+            return fails_expr(&g, o, visiting) or fails_exprs(&g, a, visiting) or fails_kws(&g, k, visiting)
+        Call(l, t, f, a, k, lc, md):
+            if can_fail_v(&g, f, visiting):
+                return true
+            return fails_exprs(&g, a, visiting) or fails_kws(&g, k, visiting)
+        New(l, t, s, pos, k):
+            return fails_exprs(&g, pos, visiting) or fails_kws(&g, k, visiting)
+        Variant(l, t, en, n, a, k, vals, ck):
+            return fails_exprs(&g, a, visiting) or fails_kws(&g, k, visiting) or fails_exprs(&g, vals, visiting)
+        Bin(l, t, op, a, b):
+            if (op == "/" or op == "%") and t == "int":
+                return true
+            return fails_expr(&g, a, visiting) or fails_expr(&g, b, visiting)
+        Neg(l, t, x):
+            return fails_expr(&g, x, visiting)
+        Not(l, t, x):
+            return fails_expr(&g, x, visiting)
+        Ref(l, t, p):
+            return fails_expr(&g, p, visiting)
+        Array(l, t, xs):
+            return fails_exprs(&g, xs, visiting)
+        Map(l, t, ks, vs):
+            for i in 0..len(ks):
+                if fails_expr(&g, ks[i], visiting) or fails_expr(&g, vs[i], visiting):
+                    return true
+            return false
+        Fill(l, t, v, n):
+            match n:
+                Lit(nl, nt, nk, nx):
+                    if nk == "int" and not nx.starts_with("-"):
+                        return fails_expr(&g, v, visiting)
+                _:
+                    pass
+            return true
+        Lambda(l, t, ps, b, caps, r):
+            return fails_expr(&g, b, visiting)
+
+fn fails_body(g: mut Gen, ss: [Stmt], visiting: [str]) bool:
+    for s in ss:
+        if fails_stmt(&g, s, visiting):
+            return true
+    return false
+
+fn fails_stmt(g: mut Gen, s: Stmt, visiting: [str]) bool:
+    match s:
+        Decl(l, n, a, e, t):
+            return fails_expr(&g, e, visiting)
+        Assign(l, target, e):
+            return fails_expr(&g, target, visiting) or fails_expr(&g, e, visiting)
+        ExprStmt(l, e):
+            return fails_expr(&g, e, visiting)
+        Return(l, es):
+            return fails_exprs(&g, es, visiting)
+        If(l, c, th, el):
+            return fails_expr(&g, c, visiting) or fails_body(&g, th, visiting) or fails_body(&g, el, visiting)
+        While(l, c, b):
+            return fails_expr(&g, c, visiting) or fails_body(&g, b, visiting)
+        For(l, v, lo, hi, b):
+            return fails_expr(&g, lo, visiting) or fails_expr(&g, hi, visiting) or fails_body(&g, b, visiting)
+        Foreach(l, v, v2, it, b, ts):
+            return fails_expr(&g, it, visiting) or fails_body(&g, b, visiting)
+        Parallel(l, tasks, h):
+            for t in tasks:
+                if fails_exprs(&g, t.lo, visiting) or fails_exprs(&g, t.hi, visiting) or fails_body(&g, t.body, visiting):
+                    return true
+            return false
+        Do(l, b):
+            return fails_body(&g, b, visiting)
+        Match(l, subj, arms, ex):
+            return true
+        FnDecl(l, f, caps, t):
+            return fails_body(&g, f.body, visiting)
+        _:
+            return false
+
+# Can calling this function end in a runtime error (bad index, missing key, division by
+# zero, pop() of []...)? Exported functions that can't skip the error-catching setup.
+fn can_fail(g: mut Gen, name: str) bool:
+    return can_fail_v(&g, name, [])
+
+fn can_fail_v(g: mut Gen, name: str, visiting: [str]) bool:
+    if name in g.can_fail_memo:
+        return g.can_fail_memo[name]
+    if not (name in g.fix):
+        return panicky(name)
+    f = g.fns[g.fix[name]]
+    if f.is_extern:
+        return false                      # C code doesn't raise Tern runtime errors
+    if name in visiting:
+        return false                      # a cycle adds no new ways to fail
+    vs = visiting
+    vs.push(copy(name))
+    r = fails_body(&g, f.body, vs)
+    g.can_fail_memo[name] = r
+    return r
+
+fn exports(g: Gen) [Func]:
+    out: [Func] = []
+    for f in g.fns:
+        if f.exported:
+            out.push(f)
+    return out
+
+# the C prototype a host program sees (str results are malloc'd: free with tern_free)
+fn export_c_sig(f: Func) str:
+    ret = c_return_type(f.ret)
+    if f.ret == "str":
+        ret = "char*"
+    ps: [str] = []
+    for p in f.params:
+        ps.push(c_param_type(p.ty, "let") + " " + p.name)
+    params = ", ".join(ps)
+    if params == "":
+        params = "void"
+    return ret + " " + f.name + "(" + params + ")"
+
+fn lib_prelude() str:
+    lines = [
+        "",
+        "#if defined(__wasm__)",
+        "#define TERN_EXPORT(n) __attribute__((export_name(n), visibility(\"default\"), used))",
+        "#else",
+        "#define TERN_EXPORT(n) __attribute__((visibility(\"default\"), used))",
+        "#endif",
+        "static __thread char tern_last_err[256];",
+        "static bool tern_lib_ready;",
+        "#ifdef TERN_NO_THREADS",
+        "static void tern_lib_enter(void) {",
+        "    if (!tern_lib_ready) { tern_lib_ready = true; tern_init(); tern_init_chars(); tern_init_lits(); }",
+        "}",
+        "#else",
+        "static pthread_once_t tern_lib_once = PTHREAD_ONCE_INIT;",
+        "static void tern_lib_start(void) {",
+        "    tern_init(); tern_init_chars(); tern_init_lits();",
+        "    __atomic_store_n(&tern_lib_ready, true, __ATOMIC_RELEASE);",
+        "}",
+        "static inline void tern_lib_enter(void) {      // after the first call: one load, no call",
+        "    if (TERN_UNLIKELY(!__atomic_load_n(&tern_lib_ready, __ATOMIC_ACQUIRE))) pthread_once(&tern_lib_once, tern_lib_start);",
+        "}",
+        "#endif",
+        "TERN_EXPORT(\"tern_last_error\") const char* tern_last_error(void) { return tern_last_err[0] ? tern_last_err : NULL; }",
+        "TERN_EXPORT(\"tern_free\") void tern_free(void* p) { free(p); }",
+        "TERN_EXPORT(\"tern_alloc\") void* tern_alloc(int64_t n) { return malloc(n > 0 ? (size_t)n : 1); }",
+        "TERN_EXPORT(\"tern_stats\") void tern_stats(void) { tern_finish(); }",
+        ""]
+    return "\n".join(lines)
+
+# Library builds have no main(): the runtime starts on the first call into it, on whatever
+# thread makes it (portable mode), and a runtime error inside an exported function returns
+# to the caller (see tern_last_error) instead of ending the process.
+fn lib_entry_points(g: mut Gen) [str]:
+    out = [lib_prelude()]
+    for f in exports(g):
+        pre: [str] = []
+        args: [str] = []
+        post: [str] = []
+        strs: [str] = []
+        for p in f.params:
+            if p.ty == "str":
+                v = p.name + "_s"
+                strs.push(copy(v))
+                pre.push(v + " = " + p.name + " ? str_from(" + p.name + ", (int64_t)strlen(" + p.name + ")) : TERN_EMPTY_STR;")
+                post.push("rl_s(" + v + "); " + v + " = NULL;")
+                args.push(v)
+            else:
+                args.push(p.name)
+        call = cfn(f.name) + "(" + ", ".join(args) + ")"
+        body: [str] = []
+        decl: [str] = []
+        ret: [str] = []
+        if f.ret == "void":
+            body.push(call + ";")
+        else:
+            cret = c_return_type(f.ret)
+            if f.ret == "str":
+                cret = "char*"
+            decl.push(cret + " _out = 0;")
+            if f.ret == "str":
+                body.push("Str_t* _r = " + call + ";")
+                body.push("_out = tern_cstr(_r);")
+                body.push("rl_s(_r);")
+            else:
+                body.push("_out = " + call + ";")
+            ret.push("return _out;")
+        steps: [str] = []
+        for x in pre:
+            steps.push(x)
+        for x in body:
+            steps.push(x)
+        for x in post:
+            steps.push(x)
+        lines = ["TERN_EXPORT(\"" + f.name + "\") " + export_c_sig(f) + " {", "    tern_lib_enter();"]
+        if not can_fail(&g, f.name):
+            # can't fail: no error bookkeeping, just the call
+            for d in decl:
+                lines.push("    " + d)
+            for v in strs:
+                lines.push("    Str_t* " + v + ";")
+            for x in steps:
+                lines.push("    " + x)
+            for r in ret:
+                lines.push("    " + r)
+            lines.push("}")
+            out.push("\n".join(lines))
+            continue
+        lines.push("    tern_last_err[0] = 0;")
+        for d in decl:
+            lines.push("    " + d)
+        for v in strs:
+            lines.push("    Str_t* volatile " + v + " = NULL;")     # released if a runtime error unwinds
+        lines.push("    tern_jmp_buf _jb, *_saved = tern_catch;")
+        lines.push("    tern_catch = &_jb;")
+        lines.push("    if (!tern_setjmp(_jb)) {")
+        for x in steps:
+            lines.push("        " + x)
+        lines.push("    } else {")
+        lines.push("        snprintf(tern_last_err, sizeof tern_last_err, \"%s\", tern_panic_msg);")
+        for v in strs:
+            lines.push("        if (" + v + ") rl_s(" + v + ");")
+        lines.push("    }")
+        lines.push("    tern_catch = _saved;")
+        for r in ret:
+            lines.push("    " + r)
+        lines.push("}")
+        out.push("\n".join(lines))
+    return out
+
+fn is_alnum(b: int) bool:
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+fn c_header(g: mut Gen, name: str) str:
+    guard = "TERN_"
+    for i in 0..len(name):
+        b = name.byte(i)
+        if b >= 97 and b <= 122:
+            guard += chr(b - 32)
+        elif is_alnum(b):
+            guard += chr(b)
+        else:
+            guard += "_"
+    guard += "_H"
+    lines = ["// " + name + ".h: generated by ternc. Functions exported from a Tern library.",
+             "#ifndef " + guard, "#define " + guard,
+             "#include <stdint.h>", "#include <stdbool.h>",
+             "#ifdef __cplusplus", "extern \"C\" {", "#endif", ""]
+    for f in exports(g):
+        notes: [str] = []
+        if can_fail(&g, f.name):
+            notes.push("can fail: check tern_last_error()")
+        if f.ret == "str":
+            notes.push("returns a malloc'd string: free it with tern_free()")
+        line = export_c_sig(f) + ";"
+        if len(notes) > 0:
+            line += "   // " + "; ".join(notes)
+        lines.push(line)
+    for x in ["",
+              "// After a call to a function marked \"can fail\": the message of its runtime error, or NULL.",
+              "// (A runtime error returns 0 / NULL / false from the call instead of ending the process.)",
+              "const char* tern_last_error(void);",
+              "void tern_free(void* p);",
+              "void* tern_alloc(int64_t n);",
+              "void tern_stats(void);      // print memory statistics (builds made with TERN_STATS=1)",
+              "", "#ifdef __cplusplus", "}", "#endif", "#endif", ""]:
+        lines.push(x)
+    return "\n".join(lines)

@@ -1,0 +1,37 @@
+# Compiles a Tern program to C, printing exactly what `python3 -m compiler.astdump --c`
+# prints (self-hosting, stage 4): load, check, generate. A rejected program prints its
+# errors and exits 3.
+import os
+from ast import Program
+from checker import check, new_checker
+from cgen import program
+from cgen_base import new_gen
+from modules import load_program
+
+fn basename(p: str) str:
+    i = len(p) - 1
+    while i >= 0 and p.byte(i) != 47:
+        i -= 1
+    return p[i + 1..]
+
+fn main():
+    args = os.args()
+    if len(args) < 3:
+        print("usage: emitc <tern root> file.tn [--lib]")
+        os.exit(2)
+    lib = len(args) > 3 and args[3] == "--lib"
+    prog = load_program(args[1], args[2])
+    c = new_checker(args[1], prog)
+    c.lib = lib
+    errors = check(&c)
+    if len(errors) > 0:
+        out = ""
+        for e in errors:
+            out += f"(error {basename(e.file)} {e.line} {e.msg})\n"
+        print(out[..len(out) - 1])
+        os.exit(3)
+    g = new_gen(args[1], Program(prog.imports, c.types, c.fns), c.array_types, c.map_types, c.fn_types)
+    g.lib = lib
+    if lib:
+        g.modes.push("TERN_PORTABLE")
+    print(program(&g))

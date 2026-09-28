@@ -887,7 +887,7 @@ fn place_type(c: mut Checker, e: Expr) Placed:
     match e:
         Name(l, t, n, q):
             v = lookup(&c, n, l)
-            return Placed(e, var_ty(c, v))
+            return Placed(Expr.Name(l, t, n, ""), var_ty(c, v))      # a variable, not a function value
         Field(l, t, obj, n):
             p = place_type(&c, obj)
             ft = field_type(&c, p.ty, n, l)
@@ -1003,7 +1003,7 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
                     v = lookup(&c, on, l)
                     read(&c, v, l, idx_var(c, [idx]))
                     t = var_ty(c, v)
-                    o = Expr.Name(ol, t, on, oq)
+                    o = Expr.Name(ol, t, on, "")
                 _:
                     o = expr(&c, obj, "")
                     t = expr_ty(o)

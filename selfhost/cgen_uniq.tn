@@ -1,0 +1,634 @@
+# Static uniqueness (self-hosted compiler, stage 4): proving arrays are never shared so
+# copy-on-write checks vanish. A port of compiler/codegen/uniqueness.py, plus the AST
+# walkers the generator needs (names_in, assigned_names).
+from ast import Arm, Capture, Expr, FPart, Func, Kw, Param, Pattern, Program, Stmt, Task
+from types import Path, is_arr, place_path
+from cgen_base import Gen, bodies, fdecl, new_gen, nkey
+
+fn analyze_uniqueness(g: mut Gen):
+    # C functions (extern) only see an array's data during the call: they can't keep
+    # it or change its length, so their array parameters count as non-escaping
+    noesc: {str: bool} = {}
+    for f in g.fns:
+        for p in f.params:
+            if is_arr(p.ty) and (p.mode == "let" or p.mode == "inout"):
+                noesc[nkey(f.name, p.name)] = true
+    g.noesc = noesc
+    fs = bodies(g)
+    changed = true
+    while changed:
+        changed = false
+        for f in fs:
+            names: {str: bool} = {}
+            for p in f.params:
+                if get(g.noesc, nkey(f.name, p.name), false):
+                    names[p.name] = true
+            for n in keys(escaping_uses(g, f.body, names)):
+                g.noesc[nkey(f.name, n)] = false
+                changed = true
+    g.lenkeep = g.noesc
+    changed = true
+    while changed:
+        changed = false
+        for f in fs:
+            for p in f.params:
+                k = nkey(f.name, p.name)
+                if get(g.lenkeep, k, false) and p.name in length_changers(g, f.body):
+                    g.lenkeep[k] = false
+                    changed = true
+    uv: {str: bool} = {}
+    for f in fs:
+        for p in f.params:
+            if p.mode == "inout" and get(g.noesc, nkey(f.name, p.name), false):
+                uv[f.name] = true
+    g.u_variant = uv
+
+# ---------------------------------------------------------------- escaping uses
+
+fn escaping_uses(g: Gen, body: [Stmt], names: {str: bool}) {str: bool}:
+    bad: {str: bool} = {}
+    eu_stmts(g, body, names, &bad)
+    return bad
+
+fn eu_place(g: Gen, e: Expr, names: {str: bool}, bad: mut {str: bool}):
+    match e:
+        Field(l, t, o, n):
+            eu_place(g, o, names, &bad)
+        Index(l, t, o, i):
+            eu_walk(g, i, names, &bad)
+            eu_place(g, o, names, &bad)
+        _:
+            pass
+
+fn eu_walk(g: Gen, e: Expr, names: {str: bool}, bad: mut {str: bool}):
+    match e:
+        Name(l, t, n, q):
+            if n in names:
+                bad[n] = true
+        Index(l, t, obj, idx):
+            match obj:
+                Name(l2, t2, n2, q2):
+                    pass
+                _:
+                    eu_walk(g, obj, names, &bad)
+            eu_walk(g, idx, names, &bad)
+        Field(l, t, obj, n):
+            eu_walk(g, obj, names, &bad)
+        Bin(l, t, op, a, b):
+            eu_walk(g, a, names, &bad)
+            eu_walk(g, b, names, &bad)
+        Neg(l, t, x):
+            eu_walk(g, x, names, &bad)
+        Not(l, t, x):
+            eu_walk(g, x, names, &bad)
+        Array(l, t, items):
+            for x in items:
+                eu_walk(g, x, names, &bad)
+        Fill(l, t, v, n):
+            eu_walk(g, v, names, &bad)
+            eu_walk(g, n, names, &bad)
+        New(l, t, s, pos, kw):
+            for k in kw:
+                eu_walk(g, k.val, names, &bad)
+        Variant(l, t, en, n, args, kw, vals, ck):      # an array stored into an enum value escapes
+            for x in args:
+                eu_walk(g, x, names, &bad)
+            for k in kw:
+                eu_walk(g, k.val, names, &bad)
+        Map(l, t, ks, vs):
+            for i in 0..len(ks):
+                eu_walk(g, ks[i], names, &bad)
+                eu_walk(g, vs[i], names, &bad)
+        Lambda(l, t, ps, b, caps, r):                  # a closure keeps its own copy of what it captures
+            for c in caps:
+                if c.name in names:
+                    bad[c.name] = true
+        CallV(l, t, callee, args, md, ft):             # calling a function value: its parameters are unknown
+            eu_walk(g, callee, names, &bad)
+            for a in args:
+                match a:
+                    Ref(rl, rt, place):
+                        match place:
+                            Name(pl, pt, pn, pq):
+                                if pn in names:
+                                    bad[pn] = true
+                            _:
+                                eu_place(g, place, names, &bad)
+                    _:
+                        eu_walk(g, a, names, &bad)
+        Call(l, t, fname, args, kw, lc, md):
+            has_callee = fname in g.fix
+            for n in 0..len(args):
+                a = args[n]
+                match a:
+                    Ref(rl, rt, place):
+                        match place:
+                            Name(pl, pt, pn, pq):
+                                ok = fname == "push" and n == 0
+                                if not ok and has_callee:
+                                    ok = get(g.noesc, nkey(fname, fdecl(g, fname).params[n].name), false)
+                                if not ok and pn in names:
+                                    bad[pn] = true
+                            _:
+                                eu_place(g, place, names, &bad)
+                    Name(al, at, an, aq):
+                        skip = fname == "len" or fname == "print"
+                        if not skip and has_callee:
+                            p = fdecl(g, fname).params[n]
+                            skip = p.mode == "let" and get(g.noesc, nkey(fname, p.name), false)
+                        if not skip:
+                            eu_walk(g, a, names, &bad)
+                    _:
+                        eu_walk(g, a, names, &bad)
+        _:
+            pass
+
+fn eu_stmts(g: Gen, ss: [Stmt], names: {str: bool}, bad: mut {str: bool}):
+    for st in ss:
+        match st:
+            Decl(l, name, annot, e, ty):
+                eu_walk(g, e, names, &bad)
+                if name in names and not (f"{l}:{name}" in g.su_cands):
+                    bad[name] = true              # shadowed: keep it simple, give up
+            Assign(l, target, e):
+                eu_walk(g, e, names, &bad)
+                match target:
+                    Name(nl, nt, n, nq):
+                        if n in names:
+                            bad[n] = true
+                    _:
+                        eu_place(g, target, names, &bad)
+            If(l, c, th, el):
+                eu_walk(g, c, names, &bad)
+                eu_stmts(g, th, names, &bad)
+                eu_stmts(g, el, names, &bad)
+            While(l, c, b):
+                eu_walk(g, c, names, &bad)
+                eu_stmts(g, b, names, &bad)
+            For(l, var, lo, hi, b):
+                eu_walk(g, lo, names, &bad)
+                eu_walk(g, hi, names, &bad)
+                if var in names:
+                    bad[var] = true
+                eu_stmts(g, b, names, &bad)
+            Foreach(l, var, var2, it, b, ts):
+                match it:
+                    Name(il, itt, iname, iq):
+                        pass                      # looping over a variable only borrows it
+                    _:
+                        eu_walk(g, it, names, &bad)
+                if var in names:
+                    bad[var] = true
+                eu_stmts(g, b, names, &bad)
+            Return(l, es):
+                for x in es:
+                    eu_walk(g, x, names, &bad)
+            ExprStmt(l, e):
+                eu_walk(g, e, names, &bad)
+            Parallel(l, tasks, h):
+                for t in tasks:
+                    if t.kind == "spawnfor":
+                        eu_walk(g, t.lo[0], names, &bad)
+                        eu_walk(g, t.hi[0], names, &bad)
+                        if t.var in names:
+                            bad[t.var] = true
+                    eu_stmts(g, t.body, names, &bad)
+            Match(l, subj, arms, ex):
+                eu_walk(g, subj, names, &bad)
+                for a in arms:
+                    match a.pat:
+                        PVariant(pl, vn, qual, binds):
+                            for b in binds:
+                                if b in names:
+                                    bad[b] = true     # shadowed by a binding
+                        _:
+                            pass
+                    eu_stmts(g, a.body, names, &bad)
+            FnDecl(l, f, caps, ty):
+                for c in caps:
+                    if c.name in names:
+                        bad[c.name] = true
+                if f.name in names:
+                    bad[f.name] = true
+            _:
+                pass
+
+# ---------------------------------------------------------------- statically unique locals
+
+fn count(counts: mut {str: int}, name: str):
+    counts[name] = get(counts, name, 0) + 1
+
+fn su_visit(ss: [Stmt], in_task: bool, counts: mut {str: int}, cands: mut {str: str}, marks: mut {str: bool}):
+    for st in ss:
+        match st:
+            Decl(l, name, annot, e, ty):
+                count(&counts, name)
+                if not in_task and is_arr(ty):
+                    lit = false
+                    match e:
+                        Array(al, at, items):
+                            lit = true
+                        Fill(fl, ft, v, n):
+                            lit = true
+                        _:
+                            pass
+                    if lit:
+                        key = f"{l}:{name}"
+                        cands[name] = key
+                        marks[key] = true
+            If(l, c, th, el):
+                su_visit(th, in_task, &counts, &cands, &marks)
+                su_visit(el, in_task, &counts, &cands, &marks)
+            While(l, c, b):
+                su_visit(b, in_task, &counts, &cands, &marks)
+            For(l, var, lo, hi, b):
+                count(&counts, var)
+                su_visit(b, in_task, &counts, &cands, &marks)
+            Foreach(l, var, var2, it, b, ts):
+                count(&counts, var)
+                if var2 != "":
+                    count(&counts, var2)
+                su_visit(b, in_task, &counts, &cands, &marks)
+            Do(l, b):
+                su_visit(b, in_task, &counts, &cands, &marks)
+            Parallel(l, tasks, h):
+                for t in tasks:
+                    if t.kind == "spawnfor":
+                        count(&counts, t.var)
+                    su_visit(t.body, true, &counts, &cands, &marks)
+            Match(l, subj, arms, ex):
+                for a in arms:
+                    match a.pat:
+                        PVariant(pl, vn, qual, binds):
+                            for b in binds:
+                                count(&counts, b)
+                        _:
+                            pass
+                    su_visit(a.body, in_task, &counts, &cands, &marks)
+            _:
+                pass
+
+fn static_unique_locals(g: mut Gen, f: Func):
+    counts: {str: int} = {}
+    cands: {str: str} = {}
+    marks: {str: bool} = {}
+    su_visit(f.body, false, &counts, &cands, &marks)
+    g.su_cands = marks
+    for p in f.params:
+        count(&counts, p.name)
+    names: {str: bool} = {}
+    for n in keys(cands):
+        if counts[n] == 1:
+            names[n] = true
+    bad = escaping_uses(g, f.body, names)
+    pushed = length_changers(g, f.body)
+    for n in keys(names):
+        if not (n in bad):
+            key = f.name + "|" + cands[n]
+            g.su[key] = true
+            if not (n in pushed):
+                g.fixed[key] = true
+
+# ---------------------------------------------------------------- generic walks
+#
+# Python walks every attribute of every node for these (see length_changers,
+# assigned_names, names_in); mode picks what is collected:
+#   "len"   names passed whole as `&x` to push or to a param that may change its length
+#   "asg"   names assigned to, or passed as `&name`
+#   "names" every name (names_in: kw dicts and the serve handler aren't walked)
+
+fn length_changers(g: Gen, body: [Stmt]) {str: bool}:
+    out: {str: bool} = {}
+    gw_stmts(g, body, "len", &out)
+    return out
+
+fn assigned_names(g: Gen, body: [Stmt]) {str: bool}:
+    out: {str: bool} = {}
+    gw_stmts(g, body, "asg", &out)
+    return out
+
+fn names_in(e: Expr) {str: bool}:
+    out: {str: bool} = {}
+    g0 = new_gen("", Program([], [], []), {}, {}, {})
+    gw_expr(g0, e, "names", &out)
+    return out
+
+fn gw_stmts(g: Gen, ss: [Stmt], mode: str, out: mut {str: bool}):
+    for st in ss:
+        gw_stmt(g, st, mode, &out)
+
+fn gw_exprs(g: Gen, xs: [Expr], mode: str, out: mut {str: bool}):
+    for x in xs:
+        gw_expr(g, x, mode, &out)
+
+fn gw_stmt(g: Gen, st: Stmt, mode: str, out: mut {str: bool}):
+    match st:
+        Decl(l, name, annot, e, ty):
+            gw_expr(g, e, mode, &out)
+        Assign(l, target, e):
+            if mode == "asg":
+                match target:
+                    Name(nl, nt, n, nq):
+                        out[n] = true
+                    _:
+                        pass
+            gw_expr(g, target, mode, &out)
+            gw_expr(g, e, mode, &out)
+        ExprStmt(l, e):
+            gw_expr(g, e, mode, &out)
+        Return(l, es):
+            gw_exprs(g, es, mode, &out)
+        If(l, c, th, el):
+            gw_expr(g, c, mode, &out)
+            gw_stmts(g, th, mode, &out)
+            gw_stmts(g, el, mode, &out)
+        While(l, c, b):
+            gw_expr(g, c, mode, &out)
+            gw_stmts(g, b, mode, &out)
+        For(l, var, lo, hi, b):
+            gw_expr(g, lo, mode, &out)
+            gw_expr(g, hi, mode, &out)
+            gw_stmts(g, b, mode, &out)
+        Foreach(l, var, var2, it, b, ts):
+            gw_expr(g, it, mode, &out)
+            gw_stmts(g, b, mode, &out)
+        Parallel(l, tasks, h):
+            for t in tasks:
+                gw_exprs(g, t.lo, mode, &out)
+                gw_exprs(g, t.hi, mode, &out)
+                gw_stmts(g, t.body, mode, &out)
+        Do(l, b):
+            gw_stmts(g, b, mode, &out)
+        Match(l, subj, arms, ex):
+            gw_expr(g, subj, mode, &out)
+            for a in arms:
+                match a.pat:
+                    PLit(pl, pe):
+                        gw_expr(g, pe, mode, &out)
+                    _:
+                        pass
+                gw_stmts(g, a.body, mode, &out)
+        FnDecl(l, f, caps, ty):
+            gw_stmts(g, f.body, mode, &out)
+        _:
+            pass
+
+fn gw_ref_names(args: [Expr], out: mut {str: bool}):
+    for a in args:
+        match a:
+            Ref(rl, rt, place):
+                match place:
+                    Name(pl, pt, pn, pq):
+                        out[pn] = true
+                    _:
+                        pass
+            _:
+                pass
+
+fn gw_expr(g: Gen, e: Expr, mode: str, out: mut {str: bool}):
+    walk_kw = mode != "names"
+    match e:
+        FStr(l, t, parts):
+            for p in parts:
+                if not p.is_lit:
+                    gw_expr(g, p.e[0], mode, &out)
+        Name(l, t, n, q):
+            if mode == "names":
+                out[n] = true
+        Field(l, t, obj, n):
+            gw_expr(g, obj, mode, &out)
+        Index(l, t, obj, idx):
+            gw_expr(g, obj, mode, &out)
+            gw_expr(g, idx, mode, &out)
+        Slice(l, t, obj, lo, hi):
+            gw_expr(g, obj, mode, &out)
+            gw_exprs(g, lo, mode, &out)
+            gw_exprs(g, hi, mode, &out)
+        Method(l, t, obj, n, args, kw):
+            gw_expr(g, obj, mode, &out)
+            gw_exprs(g, args, mode, &out)
+            if walk_kw:
+                for k in kw:
+                    gw_expr(g, k.val, mode, &out)
+        Call(l, t, fname, args, kw, lc, md):
+            if mode == "len":
+                has_callee = fname in g.fix
+                for n in 0..len(args):
+                    match args[n]:
+                        Ref(rl, rt, place):
+                            match place:
+                                Name(pl, pt, pn, pq):
+                                    keeps = false
+                                    if has_callee:
+                                        keeps = get(g.lenkeep, nkey(fname, fdecl(g, fname).params[n].name), false)
+                                    if not keeps:
+                                        out[pn] = true
+                                _:
+                                    pass
+                        _:
+                            pass
+            gw_exprs(g, args, mode, &out)
+            if walk_kw:
+                for k in kw:
+                    gw_expr(g, k.val, mode, &out)
+                if fname == "http.serve" and len(args) > 1:     # the handler node hangs off the call
+                    match args[1]:
+                        Name(hl, ht, hn, hq):
+                            if hn in g.fix:
+                                gw_stmts(g, fdecl(g, hn).body, mode, &out)
+                        _:
+                            pass
+        New(l, t, s, pos, kw):
+            gw_exprs(g, pos, mode, &out)
+            if walk_kw:
+                for k in kw:
+                    gw_expr(g, k.val, mode, &out)
+        Variant(l, t, en, n, args, kw, vals, ck):
+            gw_exprs(g, args, mode, &out)
+            if walk_kw:
+                for k in kw:
+                    gw_expr(g, k.val, mode, &out)
+            gw_exprs(g, vals, mode, &out)
+        Bin(l, t, op, a, b):
+            gw_expr(g, a, mode, &out)
+            gw_expr(g, b, mode, &out)
+        Neg(l, t, x):
+            gw_expr(g, x, mode, &out)
+        Not(l, t, x):
+            gw_expr(g, x, mode, &out)
+        Ref(l, t, place):
+            if mode == "asg":
+                match place:
+                    Name(pl, pt, pn, pq):
+                        out[pn] = true
+                    _:
+                        pass
+            gw_expr(g, place, mode, &out)
+        Array(l, t, items):
+            gw_exprs(g, items, mode, &out)
+        Map(l, t, ks, vs):
+            gw_exprs(g, ks, mode, &out)
+            gw_exprs(g, vs, mode, &out)
+        Fill(l, t, v, n):
+            gw_expr(g, v, mode, &out)
+            gw_expr(g, n, mode, &out)
+        Lambda(l, t, ps, b, caps, r):
+            gw_expr(g, b, mode, &out)
+        CallV(l, t, callee, args, md, ft):
+            if mode == "len":                 # a function value may change any `&` array's length
+                gw_ref_names(args, &out)
+            gw_expr(g, callee, mode, &out)
+            gw_exprs(g, args, mode, &out)
+        _:
+            pass
+
+# ---------------------------------------------------------------- arrays hoisted out of loops
+
+# names of arrays written element-wise in a loop whose sharing can't change inside it:
+# never copied, reassigned, or passed whole. One uniqueness check before the loop then
+# covers every write in it.
+fn hoistable_arrays(g: Gen, body: [Stmt], extra: [Expr]) {str: bool}:
+    written: {str: bool} = {}
+    whole: {str: bool} = {}
+    has_scope = false
+    ha_stmts(g, body, &written, &whole, &has_scope)
+    for e in extra:
+        ha_walk(g, e, &written, &whole)
+    out: {str: bool} = {}
+    if has_scope:
+        return out
+    for n in keys(written):
+        if not (n in whole):
+            out[n] = true
+    return out
+
+fn ha_place_idx(g: Gen, e: Expr, written: mut {str: bool}, whole: mut {str: bool}):
+    match e:
+        Field(l, t, o, n):
+            ha_place_idx(g, o, &written, &whole)
+        Index(l, t, o, i):
+            ha_walk(g, i, &written, &whole)
+            ha_place_idx(g, o, &written, &whole)
+        _:
+            pass
+
+fn ha_place_write(g: Gen, e: Expr, written: mut {str: bool}, whole: mut {str: bool}):
+    path = place_path(e)
+    if not path.ok:
+        return
+    if len(path.segs) > 0 and path.segs[0] == "*":
+        written[path.root] = true
+    elif len(path.segs) == 0:
+        whole[path.root] = true
+    ha_place_idx(g, e, &written, &whole)
+
+fn ha_walk(g: Gen, e: Expr, written: mut {str: bool}, whole: mut {str: bool}):
+    match e:
+        Name(l, t, n, q):
+            whole[n] = true
+        Index(l, t, obj, idx):
+            match obj:
+                Name(l2, t2, n2, q2):
+                    pass            # element read: doesn't copy the array
+                _:
+                    ha_walk(g, obj, &written, &whole)
+            ha_walk(g, idx, &written, &whole)
+        Field(l, t, obj, n):
+            ha_walk(g, obj, &written, &whole)
+        Bin(l, t, op, a, b):
+            ha_walk(g, a, &written, &whole)
+            ha_walk(g, b, &written, &whole)
+        Neg(l, t, x):
+            ha_walk(g, x, &written, &whole)
+        Not(l, t, x):
+            ha_walk(g, x, &written, &whole)
+        Array(l, t, items):
+            for x in items:
+                ha_walk(g, x, &written, &whole)
+        Fill(l, t, v, n):
+            ha_walk(g, v, &written, &whole)
+            ha_walk(g, n, &written, &whole)
+        New(l, t, s, pos, kw):
+            for k in kw:
+                ha_walk(g, k.val, &written, &whole)
+        Map(l, t, ks, vs):
+            for i in 0..len(ks):
+                ha_walk(g, ks[i], &written, &whole)
+                ha_walk(g, vs[i], &written, &whole)
+        Lambda(l, t, ps, b, caps, r):
+            for c in caps:
+                whole[c.name] = true
+        CallV(l, t, callee, args, md, ft):
+            ha_walk(g, callee, &written, &whole)
+            for a in args:
+                match a:
+                    Ref(rl, rt, place):
+                        ha_place_write(g, place, &written, &whole)
+                    _:
+                        ha_walk(g, a, &written, &whole)
+        Variant(l, t, en, n, args, kw, vals, ck):     # an array stored into an enum value escapes
+            for x in args:
+                ha_walk(g, x, &written, &whole)
+            for k in kw:
+                ha_walk(g, k.val, &written, &whole)
+        Call(l, t, fname, args, kw, lc, md):
+            for n in 0..len(args):
+                a = args[n]
+                match a:
+                    Ref(rl, rt, place):
+                        pushed = false
+                        if fname == "push" and n == 0:
+                            match place:
+                                Name(pl, pt, pn, pq):
+                                    written[pn] = true   # push keeps the array unique
+                                    pushed = true
+                                _:
+                                    pass
+                        if not pushed:
+                            ha_place_write(g, place, &written, &whole)
+                    Name(al, at, an, aq):
+                        if fname != "len":
+                            ha_walk(g, a, &written, &whole)
+                    _:
+                        ha_walk(g, a, &written, &whole)
+        _:
+            pass
+
+fn ha_stmts(g: Gen, ss: [Stmt], written: mut {str: bool}, whole: mut {str: bool}, has_scope: mut bool):
+    for st in ss:
+        match st:
+            Decl(l, name, annot, e, ty):
+                ha_walk(g, e, &written, &whole)
+            Assign(l, target, e):
+                ha_walk(g, e, &written, &whole)
+                ha_place_write(g, target, &written, &whole)
+            If(l, c, th, el):
+                ha_walk(g, c, &written, &whole)
+                ha_stmts(g, th, &written, &whole, &has_scope)
+                ha_stmts(g, el, &written, &whole, &has_scope)
+            While(l, c, b):
+                ha_walk(g, c, &written, &whole)
+                ha_stmts(g, b, &written, &whole, &has_scope)
+            For(l, var, lo, hi, b):
+                ha_walk(g, lo, &written, &whole)
+                ha_walk(g, hi, &written, &whole)
+                ha_stmts(g, b, &written, &whole, &has_scope)
+            Foreach(l, var, var2, it, b, ts):
+                ha_walk(g, it, &written, &whole)
+                ha_stmts(g, b, &written, &whole, &has_scope)
+            Return(l, es):
+                for x in es:
+                    ha_walk(g, x, &written, &whole)
+            ExprStmt(l, e):
+                ha_walk(g, e, &written, &whole)
+            Parallel(l, tasks, h):
+                has_scope = true
+            FnDecl(l, f, caps, ty):
+                for c in caps:
+                    whole[c.name] = true
+            Match(l, subj, arms, ex):
+                ha_walk(g, subj, &written, &whole)
+                for a in arms:
+                    ha_stmts(g, a.body, &written, &whole, &has_scope)
+            _:
+                pass

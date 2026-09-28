@@ -9,6 +9,7 @@ exactly what the Python compiler prints:
   stage 3a selfhost/modules.tn   the resolved program  (compiler/astdump.py --resolved)
   stage 3b selfhost/checker.tn   the checked, typed program and its errors
                                                       (compiler/astdump.py --typed)
+  stage 4  selfhost/cgen*.tn     the generated C       (compiler/astdump.py --c / --c-lib)
 
 Exit status 3 from either side means "this program is rejected" (both must agree);
 any other failure of the Python side is a test failure, never a skip.
@@ -81,6 +82,13 @@ def main():
         build('checked.tn', os.path.join(tmp, 'checked'))
         failed += compare('stage 3b (checker)', files, lambda f: PY + ['compiler.astdump', '--typed', f],
                           lambda f: [os.path.join(tmp, 'checked'), ROOT, f])
+    if (not only or '4' in only) and os.path.exists(os.path.join(ROOT, 'selfhost', 'emitc.tn')):
+        build('emitc.tn', os.path.join(tmp, 'emitc'))
+        failed += compare('stage 4 (C code)', files, lambda f: PY + ['compiler.astdump', '--c', f],
+                          lambda f: [os.path.join(tmp, 'emitc'), ROOT, f])
+        libs = [f for f in files if 'export fn' in open(f).read()]
+        failed += compare('stage 4 (C code, --lib)', libs, lambda f: PY + ['compiler.astdump', '--c-lib', f],
+                          lambda f: [os.path.join(tmp, 'emitc'), ROOT, f, '--lib'])
     return 1 if failed else 0
 
 

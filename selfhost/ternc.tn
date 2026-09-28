@@ -1,0 +1,123 @@
+# ternc written in Tern: the self-hosted compiler. Compiles Tern -> C -> native code (clang),
+# producing exactly the C the Python bootstrap compiler produces.
+#
+#     ternc build prog.tn -o prog    compile to a binary
+#     ternc run   prog.tn            compile and run
+#     ternc emit  prog.tn            print the generated C
+#     ternc check prog.tn            only type/safety check
+#
+# The Tern root (runtime/ and std/) comes from $TERN_ROOT, else the directory above this
+# compiler's source when it was built (see ROOT below).
+import fs
+import os
+import time
+from ast import Program
+from checker import Err, check, new_checker
+from cgen import program
+from cgen_base import Gen, new_gen
+from cgen_glue import c_build_inputs
+from modules import load_program
+
+extern "stdlib.h":
+    fn c_system(cmd: str) int = "system"
+
+fn usage():
+    print("usage: ternc build prog.tn [-o out] | run prog.tn [-- args] | emit prog.tn | check prog.tn")
+    os.exit(64)
+
+fn quote(s: str) str:                  # a shell word
+    return "'" + s.replace("'", "'\\''") + "'"
+
+fn tern_root() str:
+    r = os.env("TERN_ROOT", "")
+    if r != "":
+        return r
+    return "."
+
+fn report(errors: [Err], path: str):
+    for e in errors:
+        f = e.file
+        if f == "?" or f == "":
+            f = path
+        print(f"{f}:{e.line}: error: {e.msg}")
+    print(f"{len(errors)} error(s); not compiled.")
+
+fn is_arm() bool:
+    return c_system("case \"$(uname -m)\" in arm64|aarch64) exit 0;; *) exit 1;; esac") == 0
+
+fn main():
+    args = os.args()
+    if len(args) < 3:
+        usage()
+    cmd = args[1]
+    path = ""
+    out = ""
+    run_args: [str] = []
+    i = 2
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            for k in i + 1..len(args):
+                run_args.push(quote(args[k]))
+            break
+        if a == "-o" and i + 1 < len(args):
+            out = args[i + 1]
+            i += 2
+            continue
+        path = a
+        i += 1
+    if path == "" or not (cmd == "build" or cmd == "run" or cmd == "emit" or cmd == "check"):
+        usage()
+    if not fs.exists(path):
+        print(f"ternc: can't open {path}")
+        os.exit(66)
+    root = tern_root()
+    prog = load_program(root, path)
+    c = new_checker(root, prog)
+    errors = check(&c)
+    if len(errors) > 0:
+        report(errors, path)
+        os.exit(1)
+    if cmd == "check":
+        print(f"{path}: ok")
+        return
+    g = new_gen(root, Program(prog.imports, c.types, c.fns), c.array_types, c.map_types, c.fn_types)
+    csrc = program(&g)
+    if cmd == "emit":
+        print(csrc)
+        return
+    if out == "":
+        if cmd == "run":
+            out = f"/tmp/ternc_run_{time.now_ms()}"
+        else:
+            out = path.replace(".tn", "")
+    cfile = out + ".tern.c"
+    fs.write(cfile, csrc)
+    bi = c_build_inputs(g)
+    cc = os.env("CC", "clang")
+    flags = "-O3"
+    if is_arm():
+        flags += " -mcpu=native"
+    else:
+        flags += " -march=native"
+    flags += " -std=gnu11 -w"
+    for d in bi.incs:
+        flags += " " + quote("-I" + d)
+    srcs = ""
+    for s in bi.sources:
+        srcs += " " + quote(s)
+    links = ""
+    for l in bi.links:
+        links += " " + quote(l)
+    links += " -lm -lpthread"
+    if g.uses_sqlite:
+        links += " -lsqlite3"
+    line = f"{cc} {flags} {quote(cfile)}{srcs} -o {quote(out)}{links}"
+    if c_system(line) != 0:
+        print(f"C compiler failed; generated code is at {cfile}")
+        os.exit(1)
+    fs.remove(cfile)
+    if cmd == "run":
+        status = c_system(quote(out) + " " + " ".join(run_args))
+        fs.remove(out)
+        os.exit(status / 256)

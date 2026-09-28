@@ -4,6 +4,8 @@ and tests/selfhost.py checks both agree on every .tn file (self-hosting, stage 2
 
 With --tokens, it prints the lexer's tokens (self-hosting, stage 1).
 
+With --c (or --c-lib), it prints the generated C (self-hosting, stage 4).
+
 With --typed, it loads the whole program (imports included), runs the checker, and
 prints the checked AST: qualified names, rewritten nodes, a `:type` on every
 expression, and then every error (self-hosting, stage 3)."""
@@ -231,6 +233,17 @@ if __name__ == '__main__':
                 val = '_' if t.val is None else repr(t.val) if isinstance(t.val, float) else str(t.val)
                 val = val.replace('\\', '\\\\').replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r')
                 text += f"{t.line} {t.kind} {val}\n"
+        elif sys.argv[1] in ('--c', '--c-lib'):  # the generated C (self-hosting, stage 4)
+            from .driver import Options, compile_source
+            opts = Options()
+            if sys.argv[1] == '--c-lib':
+                opts.kind = 'lib'
+            _, csrc, errors = compile_source(sys.argv[2], opts)
+            if errors:
+                for file, line, msg in errors:
+                    print(f"(error {os.path.basename(file)} {line} {msg})")
+                sys.exit(3)
+            text = csrc + '\n'
         elif sys.argv[1] in ('--typed', '--resolved'):
             text = typed_dump(sys.argv[2], check=sys.argv[1] == '--typed')
         else:

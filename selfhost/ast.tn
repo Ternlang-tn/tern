@@ -26,7 +26,7 @@ struct Capture:             # a variable a closure copies when it is created
 enum Expr:
     Lit(line: int, ty: str, kind: str, text: str)          # kind: int float str bool ptr
     FStr(line: int, ty: str, parts: [FPart])
-    Name(line: int, ty: str, name: str, fnq: str)          # fnq: the function this name may refer to
+    Name(line: int, ty: str, name: str, fnq: str)          # fnq: the function this name may refer to (after checking: set only for a function used as a value)
     Field(line: int, ty: str, obj: Expr, name: str)
     Index(line: int, ty: str, obj: Expr, idx: Expr)
     Slice(line: int, ty: str, obj: Expr, lo: [Expr], hi: [Expr])      # optional bounds: 0 or 1 items
