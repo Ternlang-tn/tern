@@ -59,6 +59,9 @@ class Checker:
         for st in self.structs.values():
             for _, ft in st.fields:
                 self.note_type(ft, st.line)
+            for _, fs in (getattr(st, 'variants', None) or []):
+                for _, ft in fs:
+                    self.note_type(ft, st.line)
         self.check_struct_cycles()
         if 'main' not in self.fns and not getattr(self, 'lib', False):
             self.err(1, "no `fn main()` found (building a library? use `ternc build --lib`)")
@@ -166,11 +169,12 @@ class Checker:
 
     def _check_fn(self, f):
         """`xs = []` / `m = {}` take their type from the first push / m[k] = v, so a
-        function whose empty collections got inferred is checked a second time."""
+        function whose empty collections got inferred is checked again, until no more
+        get inferred (one inference can enable another: `for k in m: names.push(k)`)."""
         self.pending = []
         n_err = len(self.errors)
         self.check_fn_once(f)
-        if any(getattr(st, 'inferred', None) for st in self.pending):
+        while any(getattr(st, 'inferred', None) for st in self.pending):
             del self.errors[n_err:]
             self.pending = []
             self.check_fn_once(f)

@@ -1,0 +1,17 @@
+extern "math.h":
+    fn cos(x: float) float
+    fn bad1(x: take int) int
+    fn bad2(x: mut str) int
+    fn bad3(x: [str]) [int]
+    fn bad4(f: fn(str) int) int
+    fn good(f: fn(int, float) bool, xs: [float], ys: mut [int]) ptr
+
+export fn ok(x: int, s: str) str:
+    return s
+
+export fn nope(x: mut int, y: [int]) [int]:
+    return [x]
+
+fn main():
+    f = cos
+    print(cos(1.0), ok(1, "a"), len(nope(&f, [])))

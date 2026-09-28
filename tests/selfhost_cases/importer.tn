@@ -1,0 +1,41 @@
+import shapes
+
+fn twice(x: int) int:
+    return x * 2
+
+fn main():
+    p = shapes.Pt(1, 2, twice)
+    print(p.norm(), p.cb(3), p._hidden())
+    p.shift(1)
+    q = shapes.Pt(1, 2, fn(x) x + 1)
+    q.shift("a")
+    shapes.Pt(1, 2, twice).shift(1)
+    print(shapes.nope(1), shapes.norm(p, 1))
+    a = [1]
+    b = [2]
+    c = [3]
+    for i in 0..2:
+        keep(c, b)
+        keep(a, b)
+    k = 1
+    outer = fn(x: int) fn(y: int) x + y + k
+    fn make() fn(int) int:
+        fn add(z: int) int:
+            return z + k + len(a)
+        return add
+    print(outer(1)(2), make()(3))
+    s = 0
+    t = 0
+    parallel:
+        do:
+            s = 1
+            t = 2
+        do:
+            u = s + t
+            v = t
+    parallel:
+        w = 1 + "a"
+        z = print(1)
+
+fn keep(xs: take [int], ys: take [int]):
+    print(xs, ys)

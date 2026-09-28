@@ -29,7 +29,7 @@ fn is_alpha(c: int) bool:             # letters and underscore
 
 fn fail(line: int, msg: str):
     print(f"{line}: error: {msg}")
-    os.exit(1)
+    os.exit(3)
 
 fn last_kind(toks: [Token]) str:
     if len(toks) == 0:

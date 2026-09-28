@@ -1,0 +1,10 @@
+# One inferred empty collection enables another (counts, then names).
+fn main():
+    counts = {}
+    for w in ["a", "b", "a"]:
+        counts[w] = get(counts, w, 0) + 1
+    names = []
+    for k, v in counts:
+        if v > 1:
+            names.push(k)
+    print(names, len(counts))

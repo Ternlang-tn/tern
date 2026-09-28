@@ -1,0 +1,20 @@
+# An enum field's array type ([Pt]) is only named in the enum itself: the
+# compiler must still generate its helpers (regression).
+struct Pt:
+    x: int
+    y: int
+
+enum Shape:
+    Poly(name: str, pts: [Pt])
+    Dot(p: Pt)
+
+fn describe(s: Shape) str:
+    match s:
+        Dot(p):
+            return f"dot {p.x},{p.y}"
+        _:
+            return "other"
+
+fn main():
+    s = Shape.Dot(Pt(1, 2))
+    print(describe(s))

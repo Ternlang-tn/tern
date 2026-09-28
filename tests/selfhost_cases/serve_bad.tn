@@ -1,0 +1,31 @@
+import http
+
+struct App:
+    n: int
+
+fn h1(req: http.Request) http.Response:
+    return http.Response(200, "ok", "text/plain")
+
+fn h2(req: http.Request, app: App) http.Response:
+    return http.Response(200, "ok", "text/plain")
+
+fn h3(req: http.Request, app: mut App) http.Response:
+    app.n += 1
+    return http.Response(200, "ok", "text/plain")
+
+fn wrongsig(x: int) int:
+    return x
+
+fn main():
+    app = App(0)
+    http.serve(8080, h1)
+    http.serve("x", h1)
+    http.serve(8080, h2, app)
+    http.serve(8080, h2, &app)
+    http.serve(8080, h3, app)
+    http.serve(8080, h3, &app)
+    http.serve(8080, h3, &app.n)
+    http.serve(8080, wrongsig)
+    http.serve(8080, 5)
+    http.serve(8080)
+    http.serve(8080, h2, 5)

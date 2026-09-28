@@ -1,0 +1,55 @@
+struct A:
+    b: B
+
+struct B:
+    a: A
+
+struct C:
+    m: {float: int}
+    u: Unknown
+
+enum Tree:
+    Leaf
+    Node(l: Tree, r: Tree, v: int)
+
+enum List:
+    Nil
+    Cons(head: int, tail: List)
+
+fn len(x: int) int:
+    return x
+
+fn noreturn(x: int) int:
+    if x > 0:
+        return 1
+
+fn retvoid():
+    return 1
+
+fn needs() int:
+    return
+
+fn wrong() int:
+    return "a"
+
+fn main():
+    t = Tree.Node(Tree.Leaf, Tree.Leaf, 1)
+    l = List.Cons(1, List.Nil)
+    x: int = "a"
+    y: {float: int} = {}
+    z: Mystery = 1
+    break
+    continue
+    while 1:
+        break
+    if "a":
+        pass
+    for i in 0..2.5:
+        pass
+    for c in 5:
+        pass
+    for k, v in {"a": 1}:
+        print(k, v)
+    for i, ch in "abc":
+        print(i, ch)
+    http.serve(8080, main)

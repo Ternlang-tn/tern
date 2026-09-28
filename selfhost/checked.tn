@@ -1,0 +1,233 @@
+# Prints a whole program after loading and checking it: qualified names, rewritten nodes,
+# a `:type` on every expression, and then every error (the same format as
+# `python3 -m compiler.astdump --typed`; self-hosting, stage 3b).
+import os
+from ast import Arm, Capture, Expr, FPart, Field, Func, Kw, Pattern, Program, Stmt, Task, TypeDecl, expr_ty
+from astdump import dash, fields, q
+from checker import check, new_checker
+from modules import load_program
+
+fn ty(e: Expr) str:
+    t = expr_ty(e)
+    if t == "":
+        return " :_"
+    return " :" + t
+
+fn opt(xs: [Expr]) str:
+    if len(xs) == 0:
+        return "-"
+    return expr(xs[0])
+
+fn kws(kw: [Kw]) str:
+    out = "(kw"
+    for k in kw:
+        out += f" ({k.name} {expr(k.val)})"
+    return out + ")"
+
+fn exprs(xs: [Expr]) str:
+    parts: [str] = []
+    for x in xs:
+        parts.push(expr(x))
+    return "(" + " ".join(parts) + ")"
+
+fn modes(md: [str]) str:
+    if len(md) == 1 and md[0] == "?":
+        return ""
+    return " [" + " ".join(md) + "]"
+
+fn caps(cs: [Capture]) str:
+    out = "(caps"
+    for x in cs:
+        out += f" ({x.name} {x.ty})"
+    return out + ")"
+
+fn expr(e: Expr) str:
+    match e:
+        Lit(line, t0, kind, text):
+            if kind == "none":
+                return "-"
+        _:
+            pass
+    s = untyped(e)
+    return s[..len(s) - 1] + ty(e) + ")"
+
+fn untyped(e: Expr) str:
+    match e:
+        Lit(line, t0, kind, text):
+            if kind == "str":
+                return f"(lit {line} str {q(text)})"
+            return f"(lit {line} {kind} {text})"
+        FStr(line, t0, parts):
+            out = f"(fstr {line}"
+            for part in parts:
+                if part.is_lit:
+                    out += " " + q(part.text)
+                else:
+                    out += " " + expr(part.e[0])
+            return out + ")"
+        Name(line, t0, name, q0):
+            return f"(name {line} {name})"
+        Field(line, t0, obj, name):
+            return f"(field {line} {expr(obj)} {name})"
+        Index(line, t0, obj, idx):
+            return f"(index {line} {expr(obj)} {expr(idx)})"
+        Slice(line, t0, obj, lo, hi):
+            return f"(slice {line} {expr(obj)} {opt(lo)} {opt(hi)})"
+        Method(line, t0, obj, name, args, kw):
+            return f"(method {line} {expr(obj)} {name} {exprs(args)} {kws(kw)})"
+        Call(line, t0, fname, args, kw, lc, md):
+            return f"(call {line} {fname} {exprs(args)} {kws(kw)}{modes(md)})"
+        New(line, t0, sname, pos, kw):
+            return f"(new {line} {sname} {exprs(pos)} {kws(kw)})"
+        Variant(line, t0, ename, name, args, kw, vals, ck):
+            if ck:
+                parts: [str] = []
+                for v in vals:
+                    parts.push(expr(v))
+                return f"(variant {line} {ename} {name} ({" ".join(parts)}))"
+            return f"(variant {line} {ename} {name} {exprs(args)} {kws(kw)})"
+        Bin(line, t0, op, l, r):
+            return f"(bin {line} {op} {expr(l)} {expr(r)})"
+        Neg(line, t0, x):
+            return f"(neg {line} {expr(x)})"
+        Not(line, t0, x):
+            return f"(not {line} {expr(x)})"
+        Ref(line, t0, place):
+            return f"(ref {line} {expr(place)})"
+        Array(line, t0, items):
+            out = f"(array {line}"
+            for x in items:
+                out += " " + expr(x)
+            return out + ")"
+        Map(line, t0, keys, vals):
+            out = f"(map {line}"
+            for i in 0..len(keys):
+                out += f" ({expr(keys[i])} {expr(vals[i])})"
+            return out + ")"
+        Fill(line, t0, v, n):
+            return f"(fill {line} {expr(v)} {expr(n)})"
+        Lambda(line, t0, params, b, cps, rt):
+            ps: [str] = []
+            for x in params:
+                ps.push(f"(p {x.line} {x.name} {dash(x.mode)} {dash(x.ty)})")
+            return f"(lambda {line} ({" ".join(ps)}) {expr(b)} {caps(cps)} {dash(rt)})"
+        CallV(line, t0, callee, args, md, ft):
+            return f"(callv {line} {expr(callee)} {exprs(args)}{modes(md)})"
+
+fn body(ss: [Stmt]) str:
+    parts: [str] = []
+    for s in ss:
+        parts.push(stmt(s))
+    return "(" + " ".join(parts) + ")"
+
+fn pattern(pat: Pattern) str:
+    match pat:
+        PAny(line):
+            return f"(any {line})"
+        PLit(line, e):
+            return f"(plit {line} {expr(e)})"
+        PVariant(line, name, qual, binds):
+            return f"(pvariant {line} {name} {dash(qual)} ({" ".join(binds)}))"
+
+fn tyd(t: str) str:
+    if t == "":
+        return "_"
+    return t
+
+fn stmt(st: Stmt) str:
+    match st:
+        Decl(line, name, annot, e, t0):
+            return f"(decl {line} {name} {dash(annot)} {expr(e)} :{tyd(t0)})"
+        Assign(line, target, e):
+            return f"(assign {line} {expr(target)} {expr(e)})"
+        ExprStmt(line, e):
+            return f"(expr {line} {expr(e)})"
+        Return(line, e):
+            return f"(return {line} {opt(e)})"
+        Break(line):
+            return f"(break {line})"
+        Continue(line):
+            return f"(continue {line})"
+        Pass(line):
+            return f"(pass {line})"
+        If(line, cond, then, els):
+            return f"(if {line} {expr(cond)} {body(then)} {body(els)})"
+        While(line, cond, b):
+            return f"(while {line} {expr(cond)} {body(b)})"
+        For(line, v, lo, hi, b):
+            return f"(for {line} {v} {expr(lo)} {expr(hi)} {body(b)})"
+        Foreach(line, v, v2, iter, b, ts):
+            extra = ""
+            if len(ts) > 0:
+                extra = " :" + " ".join(ts)
+            return f"(foreach {line} {v} {dash(v2)} {expr(iter)} {body(b)}{extra})"
+        Parallel(line, tasks, hs):
+            out = f"(parallel {line}"
+            for t in tasks:
+                u = f" (unique {" ".join(t.unique_names)})"
+                if t.kind == "spawnfor":
+                    out += f" (task spawnfor {t.line} {t.var} {expr(t.lo[0])} {expr(t.hi[0])} {body(t.body)}{u})"
+                else:
+                    out += f" (task spawn {t.line} - - - {body(t.body)}{u})"
+            return out + " " + caps(hs) + ")"
+        Do(line, b):
+            return f"(do {line} {body(b)})"
+        Match(line, subject, arms, ex):
+            out = f"(match {line} {expr(subject)}"
+            for a in arms:
+                out += f" (arm {pattern(a.pat)} {body(a.body)})"
+            if ex:
+                return out + " exhaustive)"
+            return out + " partial)"
+        FnDecl(line, f, cps, t0):
+            return f"(fndecl {line} {func(f)} {caps(cps)} :{tyd(t0)})"
+
+fn func(f: Func) str:
+    ps: [str] = []
+    for p in f.params:
+        ps.push(f"(p {p.line} {p.name} {p.mode} {p.ty})")
+    params = " ".join(ps)
+    if f.is_extern:
+        header = "-"
+        if f.has_header:
+            header = q(f.header)
+        srcs: [str] = []
+        for x in f.sources:
+            srcs.push(q(x))
+        libs: [str] = []
+        for x in f.links:
+            libs.push(q(x))
+        return f"(extern-fn {f.line} {f.name} {f.cname} {header} ({" ".join(srcs)}) ({" ".join(libs)}) ({params}) {f.ret})"
+    flag = "-"
+    if f.exported:
+        flag = "export"
+    return f"(fn {f.line} {f.name} {flag} ({params}) {f.ret} {body(f.body)})"
+
+fn basename(p: str) str:
+    i = len(p) - 1
+    while i >= 0 and p.byte(i) != 47:
+        i -= 1
+    return p[i + 1..]
+
+fn main():
+    args = os.args()
+    if len(args) < 3:
+        print("usage: checked <tern root> file.tn")
+        os.exit(2)
+    prog = load_program(args[1], args[2])
+    c = new_checker(args[1], prog)
+    errors = check(&c)
+    out = ""
+    for t in c.types:
+        if t.kind == "enum":
+            out += f"(enum {t.line} {t.name}"
+            for v in t.variants:
+                out += f" ({v.name} {fields(v.fields)})"
+            out += " (boxed " + " ".join(sort_by(t.boxed, fn(x) x)) + "))\n"
+        else:
+            out += f"(struct {t.line} {t.name} {fields(t.fields)})\n"
+    for f in c.fns:
+        out += func(f) + "\n"
+    for e in errors:
+        out += f"(error {basename(e.file)} {e.line} {e.msg})\n"
+    print(out[..len(out) - 1])

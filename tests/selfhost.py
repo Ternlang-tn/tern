@@ -4,7 +4,7 @@
 For every .tn file in the repository, each stage's Tern-written program must print
 exactly what the Python compiler prints:
 
-  stage 1  selfhost/lexer.tn     tokens                (ternc.py tokens)
+  stage 1  selfhost/lexer.tn     tokens                (compiler/astdump.py --tokens)
   stage 2  selfhost/parser.tn    the AST               (compiler/astdump.py)
   stage 3a selfhost/modules.tn   the resolved program  (compiler/astdump.py --resolved)
   stage 3b selfhost/checker.tn   the checked, typed program and its errors
@@ -67,7 +67,7 @@ def main():
     failed = 0
     if not only or '1' in only:
         build('tokens.tn', os.path.join(tmp, 'tokens'))
-        failed += compare('stage 1 (lexer)', files, lambda f: TERNC + ['tokens', f],
+        failed += compare('stage 1 (lexer)', files, lambda f: PY + ['compiler.astdump', '--tokens', f],
                           lambda f: [os.path.join(tmp, 'tokens'), f])
     if not only or '2' in only:
         build('astdump_main.tn', os.path.join(tmp, 'astdump'))

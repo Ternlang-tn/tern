@@ -1,0 +1,39 @@
+struct Btn:
+    label: str
+    on_click: fn(int) int
+
+fn apply(f: fn(int) int, x: int) int:
+    return f(x)
+
+fn main():
+    k = 3
+    f = fn(x) x * k
+    g = fn(x: int) x * k
+    h: fn(int) int = fn(x) x + k
+    i: fn(int) int = fn(x, y) x
+    j: fn(int) int = fn(x: str) 1
+    counter = 0
+    inc = fn(x: int) x + counter
+    fn bump(x: int) int:
+        counter += 1
+        return x
+    fn rec(n: int) int:
+        if n == 0:
+            return 0
+        return rec(n - 1) + k
+    fn noret(n: int) int:
+        print(n)
+    b = Btn("a", fn(x) x + 1)
+    print(b.on_click(2), apply(g, 1), apply(fn(x) x * 2, 3), h(1), rec(3))
+    rec = 5
+    xs = [1, 2, 3]
+    ys = map(xs, fn(x) x * 2)
+    zs = filter(xs, fn(x) x)
+    ws = sort_by(xs, fn(x) [x])
+    print(ys, zs, ws, map(xs, 1), map(xs, fn(x: str) 1))
+    s = 1
+    s(2)
+    print(apply(print, 1))
+    later = []
+    cl = fn(x: int) x + len(later)
+    later.push(1)

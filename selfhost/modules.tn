@@ -279,11 +279,11 @@ fn call_or_new(r: Resolver, line: int, name: str, args: [Expr], kw: [Kw]) Expr:
                         a[1] = Expr.Name(l2, t2, hq, q2)
                 _:
                     pass
-        return Expr.Call(line, "", qn, a, [], name, [])
+        return Expr.Call(line, "", qn, a, [], name, ["?"])
     if qn.find(".") >= 0:
         k = qn.find(".")
         fail(r.file, line, f"module `{qn[..k]}` has no `{qn[k + 1..]}`")
-    return Expr.Call(line, "", qn, args, [], name, [])
+    return Expr.Call(line, "", qn, args, [], name, ["?"])
 
 fn resolve_exprs(r: Resolver, xs: [Expr]) [Expr]:
     out: [Expr] = []
@@ -323,7 +323,7 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
                     return Expr.Name(l, "", qn, qn)
             en = enum_ref(r, o)
             if en != "":                               # Shape.Empty
-                return Expr.Variant(l, "", en, n, [], [], [])
+                return Expr.Variant(l, "", en, n, [], [], [], false)
             return Expr.Field(l, t, o, n)
         Index(l, t, obj, idx):
             return Expr.Index(l, t, resolve_expr(r, obj), resolve_expr(r, idx))
@@ -335,7 +335,7 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
             k = resolve_kws(r, kw)
             en = enum_ref(r, o)
             if en != "":                               # Shape.Circle(2.0)
-                return Expr.Variant(l, "", en, n, a, k, [])
+                return Expr.Variant(l, "", en, n, a, k, [], false)
             alias = alias_of(r, o)
             if alias != "":                            # json.encode(x) / http.Response(...)
                 return call_or_new(r, l, alias + "." + n, a, k)
@@ -350,7 +350,7 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
             if not (qn in r.types):
                 fail(r.file, l, f"unknown struct `{qn}`")
             return Expr.New(l, t, qn, resolve_exprs(r, pos), resolve_kws(r, kw))
-        Variant(l, t, en, n, args, kw, vals):
+        Variant(l, t, en, n, args, kw, vals, ck):
             return e
         Bin(l, t, op, a, b):
             return Expr.Bin(l, t, op, resolve_expr(r, a), resolve_expr(r, b))
@@ -417,8 +417,8 @@ fn resolve_stmt(r: Resolver, s: Stmt) Stmt:
             return Stmt.While(l, resolve_expr(r, c), resolve_body(r, b))
         For(l, v, lo, hi, b):
             return Stmt.For(l, v, resolve_expr(r, lo), resolve_expr(r, hi), resolve_body(r, b))
-        Foreach(l, v, v2, it, b):
-            return Stmt.Foreach(l, v, v2, resolve_expr(r, it), resolve_body(r, b))
+        Foreach(l, v, v2, it, b, ts):
+            return Stmt.Foreach(l, v, v2, resolve_expr(r, it), resolve_body(r, b), ts)
         Parallel(l, tasks, h):
             ts: [Task] = []
             for t in tasks:

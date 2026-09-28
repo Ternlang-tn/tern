@@ -2,6 +2,8 @@
 """Prints the parser's AST as S-expressions. selfhost/parser.tn prints the same format,
 and tests/selfhost.py checks both agree on every .tn file (self-hosting, stage 2).
 
+With --tokens, it prints the lexer's tokens (self-hosting, stage 1).
+
 With --typed, it loads the whole program (imports included), runs the checker, and
 prints the checked AST: qualified names, rewritten nodes, a `:type` on every
 expression, and then every error (self-hosting, stage 3)."""
@@ -223,7 +225,13 @@ def typed_dump(path, check=True):
 if __name__ == '__main__':
     from .errors import CompileError
     try:
-        if sys.argv[1] in ('--typed', '--resolved'):
+        if sys.argv[1] == '--tokens':         # the token dump (`ternc.py tokens`), exiting 3 on a lex error
+            text = ''
+            for t in lex(open(sys.argv[2]).read(), sys.argv[2]):
+                val = '_' if t.val is None else repr(t.val) if isinstance(t.val, float) else str(t.val)
+                val = val.replace('\\', '\\\\').replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r')
+                text += f"{t.line} {t.kind} {val}\n"
+        elif sys.argv[1] in ('--typed', '--resolved'):
             text = typed_dump(sys.argv[2], check=sys.argv[1] == '--typed')
         else:
             text = dump(open(sys.argv[1]).read())

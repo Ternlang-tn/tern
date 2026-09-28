@@ -52,7 +52,7 @@ fn expr(e: Expr) str:
             return f"(call {line} {fname} {exprs(args)} {kws(kw)})"
         New(line, t0, sname, pos, kw):
             return f"(new {line} {sname} {exprs(pos)} {kws(kw)})"
-        Variant(line, t0, ename, name, args, kw, vals):
+        Variant(line, t0, ename, name, args, kw, vals, ck):
             return f"(variant {line} {ename} {name} {exprs(args)} {kws(kw)})"
         Bin(line, t0, op, l, r):
             return f"(bin {line} {op} {expr(l)} {expr(r)})"
@@ -124,7 +124,7 @@ fn stmt(st: Stmt) str:
             return f"(while {line} {expr(cond)} {body(b)})"
         For(line, v, lo, hi, b):
             return f"(for {line} {v} {expr(lo)} {expr(hi)} {body(b)})"
-        Foreach(line, v, v2, iter, b):
+        Foreach(line, v, v2, iter, b, ts):
             return f"(foreach {line} {v} {dash(v2)} {expr(iter)} {body(b)})"
         Parallel(line, tasks, hs):
             out = f"(parallel {line}"

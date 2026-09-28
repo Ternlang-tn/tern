@@ -23,7 +23,7 @@ fn new_parser(toks: [Token]) Parser:
 
 fn fail(line: int, msg: str):
     print(f"{line}: error: {msg}")
-    os.exit(1)
+    os.exit(3)
 
 fn peek(p: Parser, k: int) Token:
     j = min(p.i + k, len(p.toks) - 1)
@@ -328,7 +328,7 @@ fn parse_stmt(p: mut Parser) Stmt:
         if v2 == "" and accept(&p, ".."):
             hi = parse_expr(&p, 0)
             return Stmt.For(t.line, v, a, hi, parse_block(&p))
-        return Stmt.Foreach(t.line, v, v2, a, parse_block(&p))
+        return Stmt.Foreach(t.line, v, v2, a, parse_block(&p), [])
     if at(p, "parallel"):
         p.i += 1
         if accept(&p, "for"):
@@ -566,11 +566,11 @@ fn parse_postfix(p: mut Parser) Expr:
             if called == "":                              # calling a function value: fs[i](x)
                 if len(a.kw) > 0:
                     fail(expr_line(e), "named arguments are only for building structs")
-                e = Expr.CallV(expr_line(e), "", e, a.pos, [], "")
+                e = Expr.CallV(expr_line(e), "", e, a.pos, ["?"], "")
             elif called in p.structs:
                 e = Expr.New(expr_line(e), "", called, a.pos, a.kw)
             else:
-                e = Expr.Call(expr_line(e), "", called, a.pos, a.kw, called, [])
+                e = Expr.Call(expr_line(e), "", called, a.pos, a.kw, called, ["?"])
         else:
             return e
     return e

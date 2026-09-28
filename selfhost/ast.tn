@@ -31,9 +31,10 @@ enum Expr:
     Index(line: int, ty: str, obj: Expr, idx: Expr)
     Slice(line: int, ty: str, obj: Expr, lo: [Expr], hi: [Expr])      # optional bounds: 0 or 1 items
     Method(line: int, ty: str, obj: Expr, name: str, args: [Expr], kw: [Kw])
-    Call(line: int, ty: str, fname: str, args: [Expr], kw: [Kw], local: str, modes: [str])
+    Call(line: int, ty: str, fname: str, args: [Expr], kw: [Kw], local: str, modes: [str])     # modes ["?"]: not checked
     New(line: int, ty: str, sname: str, pos: [Expr], kw: [Kw])
-    Variant(line: int, ty: str, ename: str, name: str, args: [Expr], kw: [Kw], values: [Expr])
+    Variant(line: int, ty: str, ename: str, name: str, args: [Expr], kw: [Kw], values: [Expr], checked: bool)
+                            # values: the field values in declaration order (set by the checker)
     Bin(line: int, ty: str, op: str, l: Expr, r: Expr)
     Neg(line: int, ty: str, e: Expr)
     Not(line: int, ty: str, e: Expr)
@@ -73,7 +74,7 @@ enum Stmt:
     If(line: int, cond: Expr, then: [Stmt], els: [Stmt])
     While(line: int, cond: Expr, body: [Stmt])
     For(line: int, var: str, lo: Expr, hi: Expr, body: [Stmt])
-    Foreach(line: int, var: str, var2: str, iter: Expr, body: [Stmt])
+    Foreach(line: int, var: str, var2: str, iter: Expr, body: [Stmt], tys: [str])      # tys: loop variable types
     Parallel(line: int, tasks: [Task], hoisted: [Capture])
     Do(line: int, body: [Stmt])
     Match(line: int, subject: Expr, arms: [Arm], exhaustive: bool)
@@ -148,7 +149,7 @@ fn expr_line(e: Expr) int:
             return line
         New(line, t, s, a, k):
             return line
-        Variant(line, t, en, n, a, k, v):
+        Variant(line, t, en, n, a, k, v, c):
             return line
         Bin(line, t, op, l, r):
             return line
@@ -189,7 +190,7 @@ fn expr_ty(e: Expr) str:
             return ty
         New(l, ty, s, a, k):
             return ty
-        Variant(l, ty, en, n, a, k, v):
+        Variant(l, ty, en, n, a, k, v, c):
             return ty
         Bin(l, ty, op, x, r):
             return ty
@@ -232,7 +233,7 @@ fn stmt_line(s: Stmt) int:
             return line
         For(line, v, a, b, body):
             return line
-        Foreach(line, v, w, i, b):
+        Foreach(line, v, w, i, b, ts):
             return line
         Parallel(line, ts, h):
             return line
