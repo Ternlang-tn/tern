@@ -3,7 +3,7 @@
 # italics. Anchors follow GitHub's rules, so the same links work on GitHub and the site.
 import fs
 import highlight
-from textutil import escape, strip, lstrip, lower, indent_of, drop_ends, is_space, is_space_at, is_digit
+from textutil import escape, strip, lstrip, py_lower, indent_of, drop_ends, is_space, is_space_at, is_digit
 from textutil import is_word_at, is_word_before, find_from, cp_at, cp_len, is_word_cp
 from paths import normpath, path_join, dirname, relpath
 
@@ -109,7 +109,7 @@ fn strip_tags(s: str) str:               # re.sub(r'<[^>]+>', '', s)
 
 # GitHub's anchor rules: lowercase, drop punctuation, spaces to hyphens, dedupe with -1, -2
 fn slug(text: str, used: mut {str: bool}) str:
-    t = lower(strip(strip_tags(text)))
+    t = py_lower(strip(strip_tags(text)))
     s = ""
     i = 0
     while i < len(t):

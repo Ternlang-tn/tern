@@ -49,6 +49,8 @@ fn usage() str:
         "    tern guide [topic]               print the language reference (docs/reference.md),",
         "                                     or only the sections matching topic (e.g. strings)",
         "    tern version                     print the version and where the runtime is",
+        "    tern x <task>                    the Tern checkout's own tasks (tools/x.tn): test, build,",
+        "                                     bootstrap, docs, llms",
         "",
         "    --json          with check/run/build: report compile errors as JSON on stdout",
         "    -o out          output file         -- args     arguments for `run`",
@@ -66,7 +68,7 @@ fn usage() str:
         "    -v              with test: show the output of passing tests too"])
 
 fn commands() [str]:
-    return ["run", "build", "check", "emit", "test", "fmt", "get", "lsp", "guide", "version", "help"]
+    return ["run", "build", "check", "emit", "test", "fmt", "get", "lsp", "guide", "version", "help", "x"]
 
 fn value_flags() [str]:
     return ["-o", "-l", "-L", "-I", "--target", "--filter"]
@@ -668,6 +670,9 @@ fn main():
         rest.push(args[k])
     if cmd == "guide":
         os.exit(guide(root, rest))
+    if cmd == "x":                     # `tern run ROOT/tools/x.tn -- args`
+        line = quote(cli_exe()) + " run " + quote(root + "/tools/x.tn") + " --" + words(rest)
+        os.exit(exit_status(c_system(line)))
     if cmd == "lsp":
         os.exit(lsp_serve(quote(cli_exe()) + " check --json"))
     if cmd == "get":

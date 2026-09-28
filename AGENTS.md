@@ -54,21 +54,25 @@ examples/, bench/    example programs; benchmarks against Go and Rust
 ## Testing
 
 Run these before finishing a change; all must pass. After changing `compiler/`, rebuild the
-compiler first (`./install.sh`, or `bin/tern build compiler/main.tn -o bin/tern`).
+compiler first (`tern x build`, or `./install.sh`).
 
 ```text
-tern run tests/runner/main.tn -- run       # programs + expected output (zero leaks), rejects + exact errors, embedding
-tern run tests/runner/main.tn -- docs      # every ```tern block in the docs runs and prints its ```output; llms-full.txt is current
-tern run tests/runner/main.tn -- hints     # other-language habits get the right hint
-tern run tests/runner/main.tn -- bootstrap # stage 0 builds the compiler, which reaches a fixed point
-tern run tests/runner/main.tn -- cli       # the tern command: test/fmt/get/lsp/cache/-g
-tern run tools/site/main.tn -- --check    # no broken links between doc pages
-tern run tests/runner/main.tn -- run --target=wasm   # when touching codegen/runtime (needs the wasm toolchain, see README)
+tern x test                  # every suite: run, hints, docs, cli, bootstrap
+tern x test run              # programs + expected output (zero leaks), rejects + exact errors, embedding
+tern x test docs             # every ```tern block in the docs runs and prints its ```output; llms-full.txt is current
+tern x test hints            # other-language habits get the right hint
+tern x test cli              # the tern command: test/fmt/get/lsp/cache/-g
+tern x test bootstrap        # stage 0 builds the compiler, which reaches a fixed point
+tern x docs --check          # no broken links between doc pages
+tern x test run --target=wasm   # when touching codegen/runtime (needs the wasm toolchain, see README)
 ```
+
+`tern x` runs `tools/x.tn`; the suites themselves are `tests/runner/` (`tern run
+tests/runner/main.tn -- SUITE` also works).
 
 - `tests/run/NAME.tn` + `NAME.out`: a program and its exact stdout. `tests/reject/NAME.tn` +
   `NAME.err`: a program that must fail with exactly those errors (and hints).
-  `-- run --update` rewrites the `.out`/`.err` files; review the diff.
+  `tern x test run --update` rewrites the `.out`/`.err` files; review the diff.
 - `run` and `all` (every suite) test `$TERN`, else `bin/tern`.
 - Needs `clang` (Xcode command-line tools on macOS). SQLite comes from the system.
 - The compiler is built by the previous compiler, so a new builtin can't be used by

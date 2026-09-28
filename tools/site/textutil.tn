@@ -98,7 +98,7 @@ fn lower_cp(c: int) int:
         return c + 63
     return c
 
-fn lower(s: str) str:
+fn py_lower(s: str) str:
     out = ""
     i = 0
     last = 0

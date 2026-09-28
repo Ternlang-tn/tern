@@ -64,7 +64,7 @@ fn temp_dir(prefix: str) str:
     return sh("mktemp -d -t " + prefix).out.trim()
 
 fn cores() int:
-    return sh("getconf _NPROCESSORS_ONLN").out.trim().to_int(4)
+    return os.cpu_count()
 
 # Parses the command line: -v, --update, --target=T, --flags="...", and positional words.
 fn setup(args: [str]) Ctx:

@@ -45,6 +45,7 @@ tern <command> <file.tn> [flags] [-- program arguments]
 | `get [NAME URL@VERSION]` | Fetches the packages listed in `tern.mod` into `deps/` (see [Packages](#packages)). |
 | `lsp` | Runs the language server on standard input and output (see [Editors](#editors)). |
 | `guide [TOPIC...]` | Prints the [language reference](reference.md), or only its sections about a topic. |
+| `x TASK` | In a Tern checkout: its own tasks (`tools/x.tn`): `test [suite]`, `build`, `bootstrap`, `docs [--check]`, `llms`. See [Tests](#tests). |
 | `version`, `--version` | Prints the version and the directory the runtime and standard library come from. |
 | `help`, `-h`, `--help` | Prints a usage summary with every command and flag. |
 
