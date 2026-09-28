@@ -1,0 +1,75 @@
+# qcrash: the client side of bench/queue/crash.py, which kills brokers with kill -9
+# while this publishes and consumes, and then checks that no acked message was lost.
+#
+#   qcrash produce ADDRS TOKEN QUEUE N [RATE]   publish "0".."N-1", 64 in flight (at most RATE
+#                                               a second); prints "acked <i>" for each acked one
+#   qcrash consume ADDRS TOKEN QUEUE GROUP MS [SKIP]   consume and ack until nothing comes
+#                                               for MS; prints "done <body>" for each one acked.
+#                                               With SKIP, every SKIP-th message is left unacked
+#                                               the first time (it must come back: the broker's
+#                                               visibility timeout)
+#
+# ADDRS is a primary and its followers, "127.0.0.1:7070,127.0.0.1:7071"; TOKEN "-" for none.
+import os
+import queue
+import task
+import time
+
+fn main():
+    a = os.args()
+    if len(a) < 6:
+        print("usage: see the top of qcrash.tn")
+        os.exit(2)
+    token = a[3]
+    if token == "-":
+        token = ""
+    c = queue.connect_auth([a[2]], token)
+    if not c.ok:
+        print("can't connect")
+        os.exit(1)
+    if a[1] == "produce":
+        rate = 0
+        if len(a) > 6:
+            rate = a[6].to_int(0)
+        produce(c, a[4], a[5].to_int(0), rate)
+    else:
+        skip = 0
+        if len(a) > 7:
+            skip = a[7].to_int(0)
+        consume(c, a[4], a[5], a[6].to_int(3000), skip)
+    c.close()
+
+fn produce(c: queue.Client, q: str, n: int, rate: int):
+    inflight: [chan[bool]] = []
+    ids: [int] = []
+    out = ""
+    t0 = time.now_ms()
+    for i in 0..n:
+        inflight.push(c.publish_async(q, str(i)))
+        ids.push(i)
+        if len(inflight) >= 64:
+            drain(&inflight, &ids, &out)
+            if rate > 0:
+                ahead = i * 1000 / rate - (time.now_ms() - t0)
+                if ahead > 0:
+                    time.sleep(ahead)
+    drain(&inflight, &ids, &out)
+    print(out)
+
+fn drain(inflight: mut [chan[bool]], ids: mut [int], out: mut str):
+    for k, r in inflight:
+        if r.recv():
+            out += f"acked {ids[k]}\n"
+    inflight = []
+    ids = []
+
+fn consume(c: queue.Client, q: str, group: str, idle: int, skip: int):
+    s = c.subscribe(q, group, 256)
+    m = queue.empty_msg()
+    out = ""
+    while s.next_timeout(&m, idle):
+        if skip > 0 and m.attempt == 1 and m.body.to_int(0) % skip == 0:
+            continue
+        out += f"done {m.body}\n"
+        c.ack(m)
+    print(out)

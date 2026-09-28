@@ -1,0 +1,100 @@
+# ternq: a durable message queue broker. See README.md next to this file.
+#
+#   tern build examples/queue/ternq.tn -o ternq
+#   ./ternq --port 7070 --data ./qdata --sync batch
+#
+# Options (defaults in brackets):
+#   --host H            address to listen on [127.0.0.1]; 0.0.0.0 for every interface
+#   --token T           clients must present this token (I <epoch> <token>); also enables
+#                       the admin commands (X, R) on brokers reachable from other machines.
+#                       [$TERNQ_TOKEN]
+#   --port N            [7070]
+#   --data DIR          where the logs live [./ternq-data]
+#   --sync MODE         batch: fsync every group-commit batch, acks after it [batch]
+#                       interval: fsync every --interval ms, acks after it
+#                       none: never fsync, ack after write(2)
+#   --interval MS       [10]
+#   --full              use F_FULLFSYNC on macOS (flushes the drive cache; much slower)
+#   --segment-mb N      segment size [64]
+#   --visibility-ms N   redeliver an unacked message after this long [30000]
+#   --max-attempts N    deliveries before a message goes to <queue>.dlq [5]
+#   --follow HOST:PORT  run as a follower of that primary: mirror its log into --data,
+#                       and when it's been gone for --promote-ms, promote (serve on
+#                       --port from that data, as the next epoch)
+#   --promote-ms N      [3000]
+#   --replicas N        ack publishes only once N followers have them on disk too [0]
+import os
+import task
+import broker
+
+fn main():
+    cfg = broker.defaults("./ternq-data")
+    cfg.verbose = true
+    cfg.token = os.env("TERNQ_TOKEN", "")
+    args = os.args()
+    follow = ""
+    i = 1
+    while i < len(args):
+        a = args[i]
+        v = ""
+        if i + 1 < len(args):
+            v = args[i + 1]
+        if a == "--full":
+            cfg.full = 1
+            i += 1
+            continue
+        if a == "--host":
+            cfg.host = v
+        elif a == "--port":
+            cfg.port = v.to_int(7070)
+        elif a == "--data":
+            cfg.dir = v
+        elif a == "--sync":
+            if v == "none":
+                cfg.sync = 0
+            elif v == "batch":
+                cfg.sync = 1
+            elif v == "interval":
+                cfg.sync = 2
+            else:
+                print("--sync: none, batch, or interval")
+                os.exit(2)
+        elif a == "--interval":
+            cfg.interval_ms = v.to_int(10)
+        elif a == "--segment-mb":
+            cfg.segment_bytes = v.to_int(64) * 1024 * 1024
+        elif a == "--visibility-ms":
+            cfg.visibility_ms = v.to_int(30000)
+        elif a == "--max-attempts":
+            cfg.max_attempts = v.to_int(5)
+        elif a == "--follow":
+            follow = v
+        elif a == "--token":
+            cfg.token = v
+        elif a == "--promote-ms":
+            cfg.promote_ms = v.to_int(3000)
+        elif a == "--replicas":
+            cfg.replicas = v.to_int(0)
+        else:
+            print("unknown option " + a + " (see the top of ternq.tn)")
+            os.exit(2)
+        i += 2
+    if cfg.token == "" and not broker.is_loopback(cfg.host):
+        broker.say("ternq: warning: listening on " + cfg.host + " with no --token: anyone who can reach it can " +
+              "publish and consume (admin commands are off)")
+    started: chan[int] = task.channel(0)
+    task.spawn(fn() announce(started))
+    if follow == "":
+        broker.serve(cfg, started)
+    else:
+        k = follow.find(":")
+        if k < 0:
+            print("--follow HOST:PORT")
+            os.exit(2)
+        broker.follow(cfg, follow[..k], follow[k + 1..].to_int(7070), started)
+
+fn announce(started: chan[int]):
+    port = started.recv()
+    if port < 0:
+        os.exit(1)
+    broker.say(f"ternq: listening on port {port}")

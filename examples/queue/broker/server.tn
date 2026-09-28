@@ -1,0 +1,631 @@
+# The server: accepts connections, parses the protocol, and routes commands to the
+# queues' tasks (actor.tn).
+#
+# Protocol. Each frame is one line of space-separated ASCII fields, followed by raw
+# body bytes when the line says how many. Like Redis, memcached, and NATS: a line is
+# as short as a binary header for typical numbers, bodies are never escaped or
+# copied through an encoder, it's parsed with one pass over the line, and it can be
+# typed into `nc` for debugging. Everything may be pipelined; replies to P/B/T/L/H
+# carry the request's id, so they can come back in any order.
+#
+# client -> broker
+#   I <epoch> [<token>]\n                          hello: required first when the broker has
+#                                                  --token; epoch is the highest the client
+#                                                  has seen (see "Epochs" below)
+#   P <id> <queue> <delay_ms> <len>\n<body>        publish one message
+#   B <id> <queue> <delay_ms> <n> <len>...\n<bodies>   publish n messages (one ack)
+#   S <sid> <queue> <group> <prefetch>\n          subscribe; sid is the client's number for
+#                                                  it; prefetch 0: only pull with F
+#   F <sid> <max> [<wait_ms>]\n                    pull up to max messages now (with wait_ms,
+#                                                  wait that long for some if there are none)
+#   A <sid> <seq> <seq> ...\n                      ack
+#   N <sid> <seq> <seq> ...\n                      nack: redeliver now
+#   U <sid>\n                                      unsubscribe (unacked messages go back)
+#   T <id> <queue>\n                               stats (JSON)
+#   L <id>\n                                       list queues (JSON)
+#   H <id>\n                                       ping
+#   Q\n                                            close this connection
+#   X\n                                            shut the broker down gracefully (admin)
+#   R\n                                            replicate: this connection becomes a follower (admin)
+# Admin commands need --token, unless the broker only listens on the loopback address.
+# broker -> follower (replication; see follow() below)
+#   W <queue> <segment> <upto> <len>\n<records>   append records to that segment file; if
+#                                                  upto > 0, confirm with "O <queue> <upto>"
+#   Y <queue> <len>\n<lines>                       append to acks.log
+#   C <queue> <len>\n<text>                        a new groups.ckpt (acks.log starts over)
+#   D <queue> <low>\n                              delete segments wholly below seq low
+#   Z -\n                                          heartbeat (every 250 ms), so a follower can
+#                                                  tell a frozen primary from a quiet one
+# broker -> client
+#   K <id>\n                                       done (for P and B: durable, per the sync mode)
+#   E <id> <message>\n                             failed
+#   M <sid> <seq> <attempt> <len>\n<body>          a message for subscription sid
+#   F <sid> <count>\n                              end of a pull's messages
+#   J <id> <len>\n<json>                           stats / list
+#   V <epoch>\n                                    the answer to I
+# follower -> broker
+#   O <queue> <upto>\n                             every record below seq upto is on my disk
+#
+# Epochs. Every broker's data directory has an epoch; a follower takes its primary's,
+# and when it promotes itself it takes the next one. A broker that hears of a higher
+# epoch (in an I from a client, or from the promoted follower, which keeps knocking)
+# knows it has been replaced: it stops acking, shuts down, and won't start again
+# until it's made a follower of the new primary. So an old primary that was only cut
+# off, not dead, can't go on taking writes that the new one will never see.
+
+import net
+import task
+import fs
+import time
+
+struct Sub:
+    inbox: chan[Cmd]
+    cid: int
+
+# Every queue's inbox, and the followers (replicas) every queue streams its log to.
+struct Registry:
+    queues: {str: chan[Cmd]}
+    followers: {int: chan[str]}
+    epoch: int
+
+# the inbox of a queue, starting its task the first time
+fn queue_inbox(reg: shared[Registry], name: str, cfg: Config) chan[Cmd]:
+    r = reg.get()
+    if name in r.queues:
+        return r.queues[name]
+    fn add(rg: mut Registry) chan[Cmd]:
+        if not (name in rg.queues):
+            inbox: chan[Cmd] = task.channel(0)
+            ready: chan[int] = task.channel(0)
+            task.spawn(fn() run_queue(name, cfg, reg, inbox, ready))
+            rg.queues[name] = inbox
+            for fid, out in rg.followers:
+                inbox.send(Cmd.Follow(fid, out))
+        return rg.queues[name]
+    return reg.update(add)
+
+# a follower connected: every queue (now and later) streams its log to `out`
+fn add_follower(rg: mut Registry, fid: int, out: chan[str]):
+    rg.followers[fid] = out
+    for name, inbox in rg.queues:
+        inbox.send(Cmd.Follow(fid, out))
+
+fn drop_follower(rg: mut Registry, fid: int):
+    rg.followers.remove(fid)
+    for name, inbox in rg.queues:
+        inbox.send(Cmd.Unfollow(fid))
+
+fn lookup(cache: mut {str: chan[Cmd]}, reg: shared[Registry], name: str, cfg: Config) chan[Cmd]:
+    if name in cache:
+        return cache[name]
+    q = queue_inbox(reg, name, cfg)
+    cache[name] = q
+    return q
+
+# the connection's outgoing frames, written in as few writes as possible ("" stops it)
+fn writer(c: net.Conn, out: chan[str]):
+    s = ""
+    ok = true
+    more = ""
+    while out.next(&s):
+        if len(s) == 0:
+            return
+        stop = false
+        for round in 0..2:
+            while out.try_recv(&more):
+                if len(more) == 0:
+                    stop = true
+                    break
+                s += more
+            if stop or round == 1:
+                break
+            task.yield_now()             # let other tasks add to this write
+        if ok:
+            ok = c.write(s)
+        if stop:
+            return
+
+# n bytes of body ("" plus ok = false if the connection ends first). The queue may keep
+# the string for a while, so when it comes in pieces they're joined into one of exactly
+# n bytes (growing it by += would leave up to half of it unused).
+fn read_body(c: net.Conn, n: int, ok: mut bool) str:
+    b = c.read(n)
+    if len(b) == n:
+        return b
+    parts = [b]
+    got = len(b)
+    while got < n:
+        more = c.read(n - got)
+        if more == "":
+            ok = false
+            return ""
+        got += len(more)
+        parts.push(more)
+    return "".join(parts)
+
+fn is_loopback(host: str) bool:
+    return host == "127.0.0.1" or host == "localhost" or host == "::1"
+
+# compare without stopping at the first difference (no timing hint about the token)
+fn same_secret(a: str, b: str) bool:
+    if len(a) != len(b):
+        return false
+    d = 0
+    for i in 0..len(a):
+        if a.byte(i) != b.byte(i):
+            d += 1
+    return d == 0
+
+# a higher epoch exists: stop acking anything, remember it on disk, and shut down
+fn fence(reg: shared[Registry], cfg: Config, epoch: int, ctl: chan[int]):
+    for name, inbox in reg.get().queues:
+        inbox.send(Cmd.Fence)
+    write_small(cfg.dir + "/fenced", f"{epoch}\n")
+    say(f"ternq: a newer primary exists (epoch {epoch}); shutting down. Restart this broker with --follow.")
+    ctl.send(2)
+
+fn serve_conn(c: net.Conn, conn: int, reg: shared[Registry], cfg: Config, ctl: chan[int],
+              conns: shared[{int: net.Conn}]):
+    out: chan[str] = task.channel(0)
+    w = task.spawn(fn() writer(c, out))
+    cache: {str: chan[Cmd]} = {}
+    subs: {int: Sub} = {}
+    ok = true
+    follower = false
+    beating = task.shared(false)
+    authed = cfg.token == ""
+    admin = cfg.token != "" or is_loopback(cfg.host)
+    while ok:
+        line = c.read_line()
+        if len(line) < 2 or not line.ends_with("\n"):
+            break
+        op = line.byte(0)
+        pos = 1
+        if not authed and op != 73:
+            out.send("E 0 unauthorized: send I <epoch> <token> first\n")
+            break
+        if op == 73:                                   # I epoch token
+            ep = read_int(line, &pos)
+            tok = read_word(line, &pos)
+            if cfg.token != "" and not same_secret(tok, cfg.token):
+                out.send("E 0 unauthorized\n")
+                break
+            authed = true
+            mine = reg.get().epoch
+            if ep > mine:
+                out.send("E 0 fenced\n")
+                fence(reg, cfg, ep, ctl)
+                break
+            out.send(f"V {mine}\n")
+        elif op == 80:                                 # P id queue delay len
+            id = read_int(line, &pos)
+            q = read_word(line, &pos)
+            delay = read_int(line, &pos)
+            n = read_int(line, &pos)
+            if id < 0 or delay < 0 or n < 0 or not valid_name(q):
+                out.send(f"E {id} bad publish\n")
+                break
+            body = read_body(c, n, &ok)
+            if not ok:
+                break
+            at = 0
+            if delay > 0:
+                at = time.now_ms() + delay
+            crc = qio_crc32(body, n)
+            lookup(&cache, reg, q, cfg).send(Cmd.Pub(conn, out, id, body, crc, at))
+        elif op == 66:                                 # B id queue delay n len...
+            id = read_int(line, &pos)
+            q = read_word(line, &pos)
+            delay = read_int(line, &pos)
+            k = read_int(line, &pos)
+            if id < 0 or delay < 0 or k < 0 or not valid_name(q):
+                out.send(f"E {id} bad batch\n")
+                break
+            lens: [int] = []
+            total = 0
+            for i in 0..k:
+                l = read_int(line, &pos)
+                if l < 0:
+                    ok = false
+                    break
+                lens.push(l)
+                total += l
+            if not ok:
+                out.send(f"E {id} bad batch\n")
+                break
+            blob = read_body(c, total, &ok)
+            if not ok:
+                break
+            crcs = [0] * k
+            qio_crc32_many(blob, lens, k, &crcs)
+            at = 0
+            if delay > 0:
+                at = time.now_ms() + delay
+            lookup(&cache, reg, q, cfg).send(Cmd.Batch(conn, out, id, blob, lens, crcs, at))
+        elif op == 65 or op == 78:                     # A / N sid seq...
+            sid = read_int(line, &pos)
+            seqs: [int] = []
+            while true:
+                s = read_int(line, &pos)
+                if s < 0:
+                    break
+                seqs.push(s)
+            if sid in subs:
+                sb = subs[sid]
+                if op == 65:
+                    sb.inbox.send(Cmd.Ack(sb.cid, seqs))
+                else:
+                    sb.inbox.send(Cmd.Nack(sb.cid, seqs))
+        elif op == 83:                                 # S sid queue group prefetch
+            sid = read_int(line, &pos)
+            q = read_word(line, &pos)
+            g = read_word(line, &pos)
+            pf = read_int(line, &pos)
+            if sid < 0 or sid >= 100000 or pf < 0 or not valid_name(q) or not valid_name(g) or sid in subs:
+                out.send(f"E {sid} bad subscribe\n")
+                continue
+            inbox = lookup(&cache, reg, q, cfg)
+            cid = conn * 100000 + sid
+            subs[sid] = Sub(inbox, cid)
+            inbox.send(Cmd.Sub(cid, sid, out, g, pf))
+        elif op == 70:                                 # F sid max [wait]
+            sid = read_int(line, &pos)
+            mx = read_int(line, &pos)
+            wait = max(read_int(line, &pos), 0)
+            if sid in subs and mx >= 0:
+                subs[sid].inbox.send(Cmd.Fetch(subs[sid].cid, mx, wait))
+            else:
+                out.send(f"F {sid} 0\n")
+        elif op == 85:                                 # U sid
+            sid = read_int(line, &pos)
+            if sid in subs:
+                subs[sid].inbox.send(Cmd.Unsub(subs[sid].cid))
+                subs.remove(sid)
+        elif op == 84:                                 # T id queue
+            id = read_int(line, &pos)
+            q = read_word(line, &pos)
+            if q in reg.get().queues:
+                lookup(&cache, reg, q, cfg).send(Cmd.Stats(out, id))
+            else:
+                out.send(f"E {id} no such queue\n")
+        elif op == 76:                                 # L id
+            id = read_int(line, &pos)
+            names = reg.get().queues.keys()
+            txt = "["
+            for i, nm in names:
+                if i > 0:
+                    txt += ","
+                txt += json_quote(nm)
+            txt += "]"
+            out.send(f"J {id} {len(txt)}\n" + txt)
+        elif op == 72:                                 # H id
+            id = read_int(line, &pos)
+            out.send(f"K {id}\n")
+        elif op == 88 and admin:                       # X
+            ctl.send(1)
+        elif op == 81:                                 # Q
+            break
+        elif op == 82 and admin and not follower:      # R: this connection is a follower
+            follower = true
+            reg.update(fn(rg: mut Registry) add_follower(&rg, conn, out))
+            beating.set(true)
+            task.spawn(fn() heartbeat(out, beating))
+        elif op == 79 and follower:                    # O queue upto
+            q = read_word(line, &pos)
+            upto = read_int(line, &pos)
+            if valid_name(q) and upto > 0:
+                lookup(&cache, reg, q, cfg).send(Cmd.RepAck(conn, upto))
+        elif op == 88 or op == 82:
+            out.send("E 0 admin commands need --token (or a broker listening on 127.0.0.1 only)\n")
+        else:
+            out.send("E 0 unknown command\n")
+            break
+    if follower:
+        reg.update(fn(rg: mut Registry) drop_follower(&rg, conn))
+        beating.set(false)
+        time.sleep(300)              # the heartbeat task sees it and stops sending to out
+    for sid, sb in subs:
+        sb.inbox.send(Cmd.Unsub(sb.cid))
+    out.send("")
+    w.join()
+    c.close()
+    conns.update(fn(m: mut {int: net.Conn}) m.remove(conn))
+
+fn heartbeat(out: chan[str], beating: shared[bool]):
+    while true:
+        time.sleep(250)
+        if not beating.get():
+            return
+        out.send("Z -\n")
+
+fn accept_loop(l: net.Listener, reg: shared[Registry], cfg: Config, ctl: chan[int],
+               conns: shared[{int: net.Conn}], stop: shared[bool]):
+    conn = 0
+    while true:
+        c = l.accept()
+        if stop.get():
+            c.close()
+            return
+        conn += 1
+        id = conn
+        conns.update(fn(m: mut {int: net.Conn}) add_conn(&m, id, c))
+        task.spawn(fn() serve_conn(c, id, reg, cfg, ctl, conns))
+
+fn add_conn(m: mut {int: net.Conn}, id: int, c: net.Conn):
+    m[id] = c
+
+fn watch_signals(fd: int, ctl: chan[int]):
+    if fd < 0:
+        return
+    s = net.Conn(fd)
+    if s.read(1) != "":
+        ctl.send(1)
+    s.close()
+
+# Run the broker until a signal or an X command, then shut down gracefully: every
+# queue writes out and fsyncs what it has, checkpoints its groups, and stops; then
+# the connections are closed. `started` gets the port once the broker accepts
+# connections.
+fn serve(cfg: Config, started: chan[int]):
+    t0 = time.now_ms()
+    fs.mkdir(cfg.dir)
+    if fs.exists(cfg.dir + "/fenced"):
+        say("ternq: " + cfg.dir + " belongs to a replaced primary (epoch " + fs.read(cfg.dir + "/fenced").trim() +
+              " took over); start this broker with --follow <the new primary>")
+        started.send(-1)
+        return
+    epoch = read_epoch(cfg.dir)
+    if epoch == 0:
+        epoch = 1
+        write_epoch(cfg.dir, epoch, cfg.full)
+    reg = task.shared(Registry({}, {}, epoch))
+    readies: [chan[int]] = []
+    for name in fs.list(cfg.dir).sort_by(fn(n) n):
+        if valid_name(name) and fs.exists(cfg.dir + "/" + name + "/acks.log"):
+            ready: chan[int] = task.channel(0)
+            add_queue(reg, name, cfg, ready)
+            readies.push(ready)
+    kept = 0
+    for r in readies:
+        kept += r.recv()
+    if len(readies) > 0 and cfg.verbose:
+        say(f"ternq: recovered {len(readies)} queues ({kept} messages kept) in {time.now_ms() - t0} ms")
+    l = net.listen_on(cfg.host, cfg.port)
+    port = l.port()
+    ctl: chan[int] = task.channel(16)
+    noconns: {int: net.Conn} = {}
+    conns = task.shared(noconns)
+    stop = task.shared(false)
+    acc = task.spawn(fn() accept_loop(l, reg, cfg, ctl, conns, stop))
+    sigfd = qio_signals()
+    sig = task.spawn(fn() watch_signals(sigfd, ctl))
+    started.send(port)
+    why = ctl.recv()
+    if cfg.verbose and why == 1:
+        say("ternq: shutting down")
+    # 1. no new connections
+    stop.set(true)
+    wake = net.connect("127.0.0.1", port)
+    if wake.ok():
+        wake.close()
+    acc.join()
+    l.stop()
+    # 2. every queue flushes, fsyncs, checkpoints, and stops
+    done: chan[int] = task.channel(0)
+    qs = reg.get().queues
+    for name, inbox in qs:
+        inbox.send(Cmd.Shutdown(done))
+    for name, inbox in qs:
+        done.recv()
+    # 3. close the connections, and wait for their tasks
+    for id, c in conns.get():
+        qio_shutdown(c.fd)
+    for i in 0..300:
+        if len(conns.get()) == 0:
+            break
+        time.sleep(10)
+    qio_wake_signals(sigfd)
+    sig.join()
+    if cfg.verbose:
+        say(f"ternq: stopped ({len(qs)} queues flushed)")
+
+fn add_queue(reg: shared[Registry], name: str, cfg: Config, ready: chan[int]):
+    inbox: chan[Cmd] = task.channel(0)
+    task.spawn(fn() run_queue(name, cfg, reg, inbox, ready))
+    reg.update(fn(rg: mut Registry) set_inbox(&rg, name, inbox))
+
+fn set_inbox(rg: mut Registry, name: str, inbox: chan[Cmd]):
+    rg.queues[name] = inbox
+
+# ---------------------------------------------------------------- replication
+# A follower: connect to the primary, ask for its log ("R"), and write what it streams
+# into our own data directory, file for file, confirming each batch ("O"). When the
+# primary has been gone for --promote-ms (reconnecting meanwhile), promote: take the
+# next epoch and run as a broker on the same directory (recovery rebuilds the state
+# from the files). The old primary is told about the new epoch as soon as it can be
+# reached, which makes it stop. Without --replicas the primary acks publishes after its
+# own fsync, so a follower may miss the last moments before a crash; with --replicas N
+# it acks only once N followers confirmed them.
+struct Replica:
+    seg_fd: {str: int}       # queue -> the segment file being appended to
+    seg_base: {str: int}
+    ack_fd: {str: int}
+
+fn follow(cfg: Config, host: str, port: int, started: chan[int]):
+    fs.mkdir(cfg.dir)
+    mine = read_epoch(cfg.dir)
+    lost_at = -1                 # when we last lost the primary (-1: never had it)
+    said = false
+    while lost_at < 0 or time.now_ms() - lost_at < cfg.promote_ms:
+        c = net.connect(host, port)
+        got = -2
+        if c.ok():
+            got = replicate(cfg, c, mine)
+            c.close()
+        if got == -1:
+            started.send(-1)
+            return
+        if got >= 0:                 # a session ended (not just a connection that never answered)
+            mine = got
+            lost_at = time.now_ms()
+            if cfg.verbose:
+                say(f"ternq: lost the primary; promoting in {cfg.promote_ms} ms unless it comes back")
+        if got == -2 and lost_at < 0 and not said:
+            say(f"ternq: can't reach the primary {host}:{port} yet: " + net.error() + " (retrying)")
+            said = true
+        time.sleep(200)
+    mine += 1
+    write_epoch(cfg.dir, mine, cfg.full)
+    if cfg.verbose:
+        say(f"ternq: the primary is gone; promoting this follower (epoch {mine})")
+    quit = task.shared(false)
+    task.spawn(fn() fence_old(host, port, mine, cfg.token, quit))     # (not joined: a connect
+    serve(cfg, started)                                                # can take long to fail)
+    quit.set(true)
+
+# tell the old primary about our epoch whenever it can be reached (it then stops). A
+# frozen primary accepts but doesn't answer: give up after 2s and knock again later
+# (the hello waits in its socket, so it still stops the moment it thaws).
+fn fence_old(host: str, port: int, epoch: int, token: str, quit: shared[bool]):
+    while not quit.get():
+        c = net.connect(host, port)
+        if c.ok():
+            c.write(f"I {epoch} {token}\n")
+            got: chan[str] = task.channel(1)
+            task.spawn(fn() got.send(c.read_line()))
+            answer = ""
+            if not got.recv_timeout(&answer, 2000):
+                qio_shutdown(c.fd)
+                answer = got.recv()
+            c.close()
+            if answer.starts_with("E 0 fenced") or answer.starts_with("V "):
+                return               # it stopped (or it's a broker at least as new as us)
+        for i in 0..5:
+            if quit.get():
+                return
+            time.sleep(200)
+
+# one replication session: -> the primary's epoch, -1 if we must not follow it, or -2
+# if it never answered
+fn replicate(cfg: Config, c: net.Conn, mine: int) int:
+    heard = task.shared(time.now_ms())
+    done = task.shared(false)
+    silence = max(cfg.promote_ms, 500)
+    task.spawn(fn() watchdog(c, heard, done, silence))     # (a frozen primary still accepts)
+    c.write(f"I {mine} {cfg.token}\nR\n")
+    hello = c.read_line()
+    if not hello.starts_with("V "):
+        done.set(true)
+        if hello != "":
+            say("ternq: the primary refused: " + hello.trim())
+            return -1
+        return -2
+    pos = 2
+    theirs = read_int(hello, &pos)
+    write_epoch(cfg.dir, theirs, cfg.full)
+    if fs.exists(cfg.dir + "/fenced"):
+        fs.remove(cfg.dir + "/fenced")
+    wipe_queues(cfg.dir)         # the primary sends everything again
+    if cfg.verbose:
+        say(f"ternq: following (epoch {theirs})")
+    rp = Replica({}, {}, {})
+    ok = true
+    while ok:
+        line = c.read_line()
+        if len(line) < 2 or not line.ends_with("\n"):
+            break
+        heard.set(time.now_ms())
+        op = line.byte(0)
+        pos = 1
+        if op == 90:                               # Z: heartbeat
+            continue
+        q = read_word(line, &pos)
+        if not valid_name(q):
+            break
+        dir = cfg.dir + "/" + q
+        if op == 87:                               # W queue segment upto len
+            base = read_int(line, &pos)
+            upto = read_int(line, &pos)
+            n = read_int(line, &pos)
+            data = read_body(c, n, &ok)
+            if not ok:
+                break
+            fd = replica_segment(&rp, cfg, q, base)
+            full = cfg.full
+            sync = cfg.sync != 0
+            if not task.blocking(fn() append_sync(fd, data, sync, full)):
+                fail("follower: writing the log failed")
+            if upto > 0:
+                c.write(f"O {q} {upto}\n")
+        elif op == 89:                             # Y queue len
+            n = read_int(line, &pos)
+            data = read_body(c, n, &ok)
+            if not ok:
+                break
+            write_all(replica_acks(&rp, cfg, q), data)
+        elif op == 67:                             # C queue len
+            n = read_int(line, &pos)
+            data = read_body(c, n, &ok)
+            if not ok:
+                break
+            replica_acks(&rp, cfg, q)
+            lg = Log(dir, -1, 0, 0, [], rp.ack_fd[q], 0)
+            checkpoint(&lg, data, cfg.full)
+            rp.ack_fd[q] = lg.ack_fd
+        elif op == 68:                             # D queue low
+            low = read_int(line, &pos)
+            names = fs.list(dir).filter(fn(n) n.ends_with(".log") and n != "acks.log").sort_by(fn(n) n)
+            for i in 0..len(names) - 1:
+                if names[i + 1][..len(names[i + 1]) - 4].to_int(-1) <= low:
+                    fs.remove(dir + "/" + names[i])
+    done.set(true)
+    for q, fd in rp.seg_fd:
+        qio_close(fd)
+    for q, fd in rp.ack_fd:
+        qio_close(fd)
+    return theirs
+
+# a primary that says nothing (not even heartbeats) for this long counts as gone: end
+# the connection, so the follower starts its countdown to promotion
+fn watchdog(c: net.Conn, heard: shared[int], done: shared[bool], silence: int):
+    while not done.get():
+        time.sleep(100)
+        if time.now_ms() - heard.get() > silence:
+            qio_shutdown(c.fd)
+            return
+
+# remove every queue's files (a follower starting over from the primary's copy)
+fn wipe_queues(dir: str):
+    for name in fs.list(dir):
+        if valid_name(name) and fs.exists(dir + "/" + name + "/acks.log"):
+            for f in fs.list(dir + "/" + name):
+                fs.remove(dir + "/" + name + "/" + f)
+
+fn append_sync(fd: int, data: str, sync: bool, full: int) bool:
+    if qio_write(fd, data, len(data)) != 0:
+        return false
+    return not sync or qio_sync(fd, full) == 0
+
+fn replica_segment(rp: mut Replica, cfg: Config, q: str, base: int) int:
+    if q in rp.seg_fd and rp.seg_base[q] == base:
+        return rp.seg_fd[q]
+    if q in rp.seg_fd:
+        qio_close(rp.seg_fd[q])
+    dir = cfg.dir + "/" + q
+    fs.mkdir(cfg.dir)
+    fs.mkdir(dir)
+    qio_truncate(seg_path(dir, base), 0)          # the primary sends each segment from its start
+    fd = qio_open_append(seg_path(dir, base))
+    if fd < 0:
+        fail("follower: can't create " + seg_path(dir, base))
+    qio_fsync_dir(dir)
+    rp.seg_fd[q] = fd
+    rp.seg_base[q] = base
+    return fd
+
+fn replica_acks(rp: mut Replica, cfg: Config, q: str) int:
+    if not (q in rp.ack_fd):
+        fs.mkdir(cfg.dir)
+        fs.mkdir(cfg.dir + "/" + q)
+        rp.ack_fd[q] = qio_open_append(cfg.dir + "/" + q + "/acks.log")
+    return rp.ack_fd[q]

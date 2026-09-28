@@ -1,0 +1,95 @@
+# qcheck: std/queue against a running broker (ternq, or rustq / goq, which speak the
+# same protocol). Publishes n messages from several tasks sharing one client, consumes
+# them with several consumers in one group, acks each one, and checks that every
+# message arrived. Prints the throughput.
+#
+#   tern build examples/queue/qcheck.tn -o qcheck
+#   ./qcheck 127.0.0.1 7070 100000
+import queue
+import task
+import time
+import os
+
+fn produce(c: queue.Client, q: str, lo: int, hi: int) int:
+    ok = 0
+    pending: [chan[bool]] = []
+    for i in lo..hi:
+        pending.push(c.publish_async(q, f"msg-{i}"))
+        if len(pending) == 256:
+            for p in pending:
+                if p.recv():
+                    ok += 1
+            pending = []
+    for p in pending:
+        if p.recv():
+            ok += 1
+    return ok
+
+fn bump(n: mut int):
+    n += 1
+
+fn consume(c: queue.Client, s: queue.Sub, total: shared[int], want: int) [int]:
+    seen: [int] = []
+    m = queue.empty_msg()
+    while total.get() < want:
+        if not s.next_timeout(&m, 200):
+            continue
+        c.ack(m)
+        seen.push(m.body[4..].to_int(-1))
+        total.update(bump)
+    return seen
+
+fn main():
+    args = os.args()
+    host = "127.0.0.1"
+    port = 7070
+    n = 100000
+    if len(args) > 1:
+        host = args[1]
+    if len(args) > 2:
+        port = args[2].to_int(7070)
+    if len(args) > 3:
+        n = args[3].to_int(n)
+    q = f"check-{time.now_ms()}"
+    c = queue.connect(host, port)
+    if not c.ok:
+        print("can't connect")
+        os.exit(1)
+    t0 = time.now_ms()
+    total = task.shared(0)
+    subs: [queue.Sub] = []
+    for i in 0..4:
+        subs.push(c.subscribe(q, "check", 128))
+    cs: [task[[int]]] = []
+    for s in subs:
+        cs.push(task.spawn(fn() consume(c, s, total, n)))
+    ps: [task[int]] = []
+    per = n / 4
+    for p in 0..4:
+        lo = p * per
+        hi = lo + per
+        if p == 3:
+            hi = n
+        ps.push(task.spawn(fn() produce(c, q, lo, hi)))
+    acked = 0
+    for h in ps:
+        acked += h.join()
+    t1 = time.now_ms()
+    got = [false] * n
+    dups = 0
+    for h in cs:
+        for k in h.join():
+            if k >= 0 and k < n:
+                if got[k]:
+                    dups += 1
+                got[k] = true
+    t2 = time.now_ms()
+    missing = 0
+    for g in got:
+        if not g:
+            missing += 1
+    print(f"published {acked}/{n} in {t1 - t0} ms; consumed and acked all in {t2 - t0} ms " +
+          f"({n * 1000 / max(1, t2 - t0)} msg/s); missing {missing}, redelivered {dups}")
+    c.close()
+    if missing > 0 or acked != n:
+        os.exit(1)
