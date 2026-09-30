@@ -106,18 +106,6 @@ fn locate_module(l: Loader, name: str) [str]:
             return files
     return []
 
-# `import db` was the standard library's SQLite module; it is now the `sqlite` package. The
-# old name still works (as `sqlite`, under the alias `db`), with a warning, unless the program
-# has a `db` module of its own. Likewise `import web`, the framework now called `roost`.
-fn renamed_module(l: Loader, name: str, line: int, path: str) str:
-    if name == "db" and len(locate_module(l, "db")) == 0:
-        warn_at(path, line, "module `db` is now `sqlite` (SQLite moved out of the standard library into its own package): write `import sqlite`, and `sqlite.` for `db.`; the old name still works for now")
-        return "sqlite"
-    if name == "web" and len(locate_module(l, "web")) == 0:
-        warn_at(path, line, "module `web` is now `roost` (the same framework, renamed): write `import roost`, and `roost.` for `web.`; the old name still works for now")
-        return "roost"
-    return name
-
 struct Pending:             # an import to process after a module's files are read
     file: str
     imp: Import
@@ -179,7 +167,6 @@ fn load(l: mut Loader, name: str, files: [str]):
             pending.push(Pending(f, im))
     for pd in pending:
         im = pd.imp
-        im.mod = renamed_module(l, im.mod, im.line, pd.file)
         load(&l, im.mod, find_module(l, im.mod, im.line, pd.file))
         dep = l.modules[im.mod]
         if im.alias != "":

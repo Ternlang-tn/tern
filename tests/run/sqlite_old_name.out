@@ -1,3 +1,0 @@
-1 2 3
-3 [Row{id: 1, title: Some("a")}, Row{id: 2, title: None}, Row{id: 3, title: None}]
-Err("sqlite: script failed: near "nonsense": syntax error")

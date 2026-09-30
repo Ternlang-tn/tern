@@ -217,10 +217,6 @@ fn add(args: [str]) Result[int, str]:
     url = ""
     if len(args) == 2:
         url = args[1]
-    elif name == "web" or name == "db":            # built-in packages that were renamed
-        now = "roost" if name == "web" else "sqlite"
-        print(f"`{name}` is now `{now}`, which is built in: just `import {now}`, nothing to add")
-        return Ok(0)
     else:
         match find(name)?:
             Some(e):
@@ -400,15 +396,13 @@ fn std_names() [str]:
     out: [str] = []
     for e in builtins():
         out.push(e.name)
-    out.push("db")
-    out.push("web")
     return out
 
 # What a package's code can reach, from its imports: net, fs, os, db, c (an extern block), and
 # dep:NAME for each other package it imports. Sorted, comma-joined.
 fn caps_of(dir: str, files: [str]) str:
     known = std_names()
-    netmods = ["roost", "web", "http", "net", "tls", "grpc", "pg", "redis", "queue", "sentry"]
+    netmods = ["roost", "http", "net", "tls", "grpc", "pg", "redis", "queue", "sentry"]
     found: {str: bool} = {}
     for p in files:
         if not p.ends_with(".tn") or p.ends_with("_test.tn"):
@@ -427,7 +421,7 @@ fn caps_of(dir: str, files: [str]) str:
                 found["net"] = true
             elif m == "fs" or m == "os":
                 found[m] = true
-            elif m == "sqlite" or m == "db":
+            elif m == "sqlite":
                 found["db"] = true
             elif not (m in known):
                 found["dep:" + m] = true

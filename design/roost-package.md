@@ -56,4 +56,4 @@ take a Request, no scheduler internals). The Tern part of roost is ~940 lines.
    standard library pages cover `http`.
 
 strata (~/tern/strata) imports web/roost in ~40 files: its owner switches it (add roost to its
-tern.mod) after stage 4; `import web` stays an alias until then.
+tern.mod) after stage 4. (The `import web` alias was removed 2026-09-30.)

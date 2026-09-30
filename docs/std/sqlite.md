@@ -31,10 +31,6 @@ SQLite is linked only into programs that `import sqlite`. It is available on mac
 iOS, but not on Android (the NDK doesn't ship it) or WebAssembly; importing `sqlite` there is
 a compile error.
 
-This package was the standard library's `db` module. `import db` still compiles, meaning
-`import sqlite` (so `db.open`, `db.Db`, `db.NULL` keep working), with a warning that asks
-for the new name.
-
 ## The Db type
 
 ```text

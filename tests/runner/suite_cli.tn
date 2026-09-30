@@ -159,8 +159,6 @@ fn index_commands(c: Ctx, k: mut Check, pkg: str, app: str):
     check(&k, "search shows first-party packages as built in", r.out.contains("pg ") and r.out.contains("built in"), r.out + r.err)
     r = tern_in(c, app, env, ["add", "roost"], "")
     check(&k, "add of a built-in package says so", r.status == 0 and r.out.contains("built in") and fs.read(app + "/tern.mod") == "", r.out + r.err)
-    r = tern_in(c, app, env, ["add", "web"], "")
-    check(&k, "add of a renamed built-in package names the new one", r.status == 0 and r.out.contains("`roost`") and fs.read(app + "/tern.mod") == "", r.out + r.err)
     r = tern_in(c, app, env, ["add", "greet"], "")
     check(&k, "add picks the newest release tag", r.status == 0 and fs.read(app + "/tern.mod").contains("@v1\n"), r.out + r.err + fs.read(app + "/tern.mod"))
     r = tern_in(c, app, [], ["run", "main.tn"], "")

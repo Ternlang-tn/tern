@@ -1,4 +1,4 @@
-# A program's own module named `db` is that module, not the old name of the sqlite package.
+# A program's own module named `db` is just that module.
 import db
 
 fn main():

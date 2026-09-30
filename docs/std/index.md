@@ -73,7 +73,7 @@ And first-party packages, imported the same way:
 | [tls](tls.md) | TLS connections, `https://` in the web client, HTTPS servers |
 | [auth](auth.md) | JSON Web Tokens and signed-cookie sessions |
 | [sentry](sentry.md) | Error reporting to Sentry: runtime errors with stack traces, request data, breadcrumbs |
-| [sqlite](sqlite.md) | SQLite databases with bound parameters and typed row reading (was the std module `db`) |
+| [sqlite](sqlite.md) | SQLite databases with bound parameters and typed row reading |
 | [pg](pg.md) | A PostgreSQL client with a connection pool shared by tasks |
 | [redis](redis.md) | A Redis client with automatic pipelining |
 | [openapi](openapi.md) | OpenAPI 3.1 documents, Swagger UI and a typed TypeScript client from web routes described with Tern types |

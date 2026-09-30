@@ -518,8 +518,6 @@ fn module_files(root: str, dir: str, mod: str) [str]:
                     files.push(d + "/" + name)
             if len(files) > 0:
                 return files
-    if mod == "db":                     # the old name of the sqlite package (resolve/modules.tn)
-        return module_files(root, dir, "sqlite")
     return []
 
 fn search_files(files: [str], name: str) Loc:
