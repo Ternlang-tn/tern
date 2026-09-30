@@ -453,6 +453,7 @@ the number of cores).
 | `TERN_CACHE` | `off` turns the [build cache](#build-cache) off; a directory moves it. |
 | `TERN_SPLIT` | `0` compiles `tern run` / `tern test` programs as one unit; `1` uses the separate runtime object for `tern build` too (see [build cache](#build-cache)). |
 | `TERN_UNIT_BYTES` | A program whose generated C is over twice this (default 2000000 bytes) compiles as several units in parallel, linked with ThinLTO when the C compiler is clang (the compiler itself builds in about a third of the time and runs as fast). `TERN_SPLIT=0` turns it off; `TERN_UNIT_LTO=0` links without ThinLTO. |
+| `TERN_DCE` | `0` generates every function of every imported module; by default only the functions the program can reach (from `main`, a library's `export fn`s, or the tests) are compiled. |
 | `WASI_SDK_PATH` | A wasi-sdk install to use for `wasm` (otherwise `/opt/wasi-sdk`, then Homebrew's packages). |
 | `TERN_WASM_SIMD` | `0` builds `wasm` targets without wasm SIMD, for hosts that reject it (some blockchain VMs). Browsers, Node, and wasmtime all support it; it is on by default. |
 | `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` | The Android NDK (otherwise the newest under `$ANDROID_HOME/ndk/`, default `~/Library/Android/sdk`). |

@@ -121,10 +121,11 @@ struct Gen:
     pg_rows: {str: bool}    # row types pg.fetch decodes (tern_pgd_<m> glue)
     enum_names: {str: bool} # enums read from text (tern_ev_<m>: a variant by name)
     map_slots: {str: str}   # "m|k" -> C pointer to m[k]'s value inside `if k in m:` (see map_hit_if)
+    web_calls: bool         # the generated code calls the web server's builtins (roost._*)
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
     g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
-            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {})
+            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false)
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):

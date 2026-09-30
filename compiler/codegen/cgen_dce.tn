@@ -1,0 +1,127 @@
+# Dead-code elimination: only the functions reachable from the program's entry points are
+# generated (main, or a library's `export fn`s). What the generator adds on demand (closures,
+# string literals, `_o`/`_u` variants, function values, JSON and database glue, the web
+# runtime) then follows from what's left. TERN_DCE=0 generates every function.
+import os
+from syntax import Expr, Func, Pattern, Stmt
+from checker import order_children
+
+fn live_fns(g: Gen) {str: bool}:
+    live: {str: bool} = {}
+    todo: [str] = []
+    for f in g.fns:
+        if f.exported or (not g.lib and f.name == "main"):
+            dce_mark(g, f.name, &live, &todo)
+    if os.env("TERN_DCE", "") == "0" or (len(todo) == 0 and not g.lib):
+        for f in g.fns:
+            live[f.name] = true
+        return live
+    while len(todo) > 0:
+        f = fdecl(g, todo.pop())
+        dce_stmts(g, f.body, &live, &todo)
+    return live
+
+fn dce_mark(g: Gen, name: str, live: mut {str: bool}, todo: mut [str]):
+    if name in g.fix and not (name in live):
+        live[name] = true
+        todo.push(name)
+
+fn dce_stmts(g: Gen, ss: [Stmt], live: mut {str: bool}, todo: mut [str]):
+    for s in ss:
+        dce_stmt(g, s, &live, &todo)
+
+fn dce_stmt(g: Gen, s: Stmt, live: mut {str: bool}, todo: mut [str]):
+    match s:
+        Decl(l, name, annot, e, ty):
+            dce_expr(g, e, &live, &todo)
+        Assign(l, target, e):
+            dce_expr(g, target, &live, &todo)
+            dce_expr(g, e, &live, &todo)
+        ExprStmt(l, e):
+            dce_expr(g, e, &live, &todo)
+        Return(l, es):
+            for e in es:
+                dce_expr(g, e, &live, &todo)
+        If(l, c, th, el):
+            dce_expr(g, c, &live, &todo)
+            dce_stmts(g, th, &live, &todo)
+            dce_stmts(g, el, &live, &todo)
+        While(l, c, b):
+            dce_expr(g, c, &live, &todo)
+            dce_stmts(g, b, &live, &todo)
+        For(l, v, lo, hi, b):
+            dce_expr(g, lo, &live, &todo)
+            dce_expr(g, hi, &live, &todo)
+            dce_stmts(g, b, &live, &todo)
+        Foreach(l, v, v2, it, b, ts):
+            dce_expr(g, it, &live, &todo)
+            dce_stmts(g, b, &live, &todo)
+        Parallel(l, tasks, h):
+            for t in tasks:
+                for e in t.lo:
+                    dce_expr(g, e, &live, &todo)
+                for e in t.hi:
+                    dce_expr(g, e, &live, &todo)
+                dce_stmts(g, t.body, &live, &todo)
+        Do(l, b):
+            dce_stmts(g, b, &live, &todo)
+        Match(l, subj, arms, ex):
+            dce_expr(g, subj, &live, &todo)
+            for a in arms:
+                dce_pattern(g, a.pat, &live, &todo)
+                dce_stmts(g, a.body, &live, &todo)
+        FnDecl(l, f, caps, ty):
+            dce_stmts(g, f.body, &live, &todo)
+        Unpack(l, targets, e, nw):
+            for t in targets:
+                dce_expr(g, t, &live, &todo)
+            dce_expr(g, e, &live, &todo)
+        _:
+            pass
+
+fn dce_pattern(g: Gen, p: Pattern, live: mut {str: bool}, todo: mut [str]):
+    match p:
+        PLit(pl, pe):
+            dce_expr(g, pe, &live, &todo)
+        _:
+            pass
+
+# every function e names: calls, functions used as values (and a name the generator looks
+# up itself, like http.serve's handler), inside lambdas too
+fn dce_expr(g: Gen, e0: Expr, live: mut {str: bool}, todo: mut [str]):
+    stack = [e0]
+    while len(stack) > 0:
+        e = stack.pop()
+        match e:
+            Call(l, t, fname, args, kw, lc, md):
+                dce_mark(g, fname, &live, &todo)
+            Name(l, t, n, q):
+                dce_mark(g, q, &live, &todo)
+                dce_mark(g, n, &live, &todo)
+            Lambda(l, t, ps, body, caps, r):
+                stack.push(body)
+            Variant(l, t, en, n, args, kw, vals, ck):
+                for x in args:
+                    stack.push(x)
+                for k in kw:
+                    stack.push(k.val)
+            Is(l, t, x, pat, bind):
+                dce_pattern(g, pat, &live, &todo)
+            _:
+                pass
+        for x in order_children(e):
+            stack.push(x)
+
+# keeps only the live functions in g.fns (and g.fix)
+fn drop_dead_fns(g: mut Gen):
+    live = live_fns(g)
+    if len(live) == len(g.fns):
+        return
+    keep: [Func] = []
+    for f in g.fns:
+        if f.name in live:
+            keep.push(f)
+    g.fns = keep
+    g.fix = {}
+    for i in 0..len(keep):
+        g.fix[keep[i].name] = i

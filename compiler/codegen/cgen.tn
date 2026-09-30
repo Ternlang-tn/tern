@@ -2489,6 +2489,8 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
     if tmpl != "":
         ret = std_spec(f)[0].ret
         g.std_mods[f.split(".")[0]] = true
+        if f.starts_with("roost."):
+            g.web_calls = true
         if f.starts_with("sqlite."):
             g.uses_sqlite = true
         if f == "sqlite.query":
@@ -3223,6 +3225,7 @@ fn program(g: mut Gen) str:
     g.srcfiles = src_files(g)
     for i in 0..len(g.srcfiles):
         g.file_ix[g.srcfiles[i]] = i
+    drop_dead_fns(&g)
     analyze_uniqueness(&g)
     bs = bodies(g)
     for f in bs:
@@ -3262,7 +3265,7 @@ fn program(g: mut Gen) str:
     rt = inline_runtime(g.root + "/runtime/tern_rt.h")
     if len(g.handle_types) > 0:
         g.uses_async = true
-    g.uses_web = "roost.Request" in g.tix          # import web: runtime/web.h + glue (web_glue)
+    g.uses_web = g.web_calls and "roost.Request" in g.tix      # the server's builtins: runtime/web.h + glue (web_glue)
     if g.uses_web:
         g.uses_async = true
         g.task_defs.push(web_glue(g))
