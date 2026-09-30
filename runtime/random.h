@@ -1,6 +1,6 @@
 // Tern runtime: the random module.
 // ---- random numbers: xoshiro256** per thread, seeded from the clock and the thread
-static __thread uint64_t tern_rs[4];
+TERN_TLS(uint64_t tern_rs[4];)
 static inline uint64_t tern_rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
 static uint64_t tern_rand(void) {
     uint64_t *s = tern_rs;

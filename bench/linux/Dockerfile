@@ -1,6 +1,6 @@
 # Linux (epoll) benchmark environment: the same toolchain versions as the macOS runs.
 #   docker build -t tern-bench-linux bench/linux
-#   python3 bench/linux/run.py        (copies the repo into a container and runs the benchmarks)
+#   tern run bench/linux/run.tn      (copies the repo into a container and runs the benchmarks)
 FROM debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
         clang lld libsqlite3-dev python3 curl ca-certificates time git make pkg-config procps \

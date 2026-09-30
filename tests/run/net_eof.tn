@@ -1,0 +1,50 @@
+# The peer writes and closes right away, while the reader is parked. The reader must see
+# the data and then the end of the stream. A hang here is a lost wake-up: the data and the
+# end can arrive in one poller event, the read of the data is short, and a runtime that
+# then skips the next read(2) waits for an event that already came.
+import net
+import task
+import roost
+
+fn reader(c: net.Conn) int:
+    n = 0
+    while true:
+        line = c.read_line()
+        if line == "":
+            return n
+        n += 1
+    return n
+
+# a bare HTTP server: answer one request, then close at once
+fn serve_once(l: net.Listener):
+    s = l.accept()
+    while true:
+        line = s.read_line()
+        if line == "" or line == "\r\n":
+            break
+    s.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+    s.close()
+
+fn main():
+    l = net.listen_on("127.0.0.1", 0)
+    wrong = 0
+    for round in 0..1500:
+        acc = task.spawn(fn() l.accept())
+        c = net.connect("127.0.0.1", l.port())
+        s = acc.join()
+        r = task.spawn(fn() reader(c))
+        task.sleep(1)                  # the reader is parked by now
+        s.write("Z -\n")
+        s.close()
+        if r.join() != 1:
+            wrong += 1
+        c.close()
+    print("net:", wrong, "wrong")
+    bodies = 0
+    for round in 0..300:
+        srv = task.spawn(fn() serve_once(l))
+        res = roost.get(f"http://127.0.0.1:{l.port()}/")
+        if res.body == "hi":
+            bodies += 1
+        srv.join()
+    print("web:", bodies, "of 300")

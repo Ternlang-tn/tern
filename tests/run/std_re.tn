@@ -1,0 +1,64 @@
+# re: syntax, the API, UTF-8, empty matches, errors, and linear time on a pattern that
+# makes backtracking engines take exponential time
+import re
+import time
+
+fn show(p: str, s: str):
+    match re.compile(p):
+        Ok(r):
+            ms: [str] = []
+            for m in r.find_all(s):
+                ms.push(f"{m.start}-{m.end}:{m.text}")
+            print(p, "|", s, "->", ms)
+        Err(e):
+            print(p, "->", e)
+
+fn main():
+    show("a+", "caaab aa")
+    show("\\d{3}-\\d{4}", "call 555-1234 or 555-9876")
+    show("(?i)hello", "HeLLo hello HELLO")
+    show("colou?r", "color colour colouur")
+    show("^\\w+", "first second")
+    show("(?m)^\\w+", "first line\nsecond line")
+    show("\\bcat\\b", "cat concat cat's bobcat")
+    show("a.c", "abc a\nc aéc")
+    show("(?s)a.c", "a\nc")
+    show("[^aeiou\\s]+", "hello world")
+    show("[[:upper:]][[:lower:]]+", "Hello World FOO")
+    show("x*", "axxb")
+    show("a|ab|abc", "abc")
+    show("(a+?)(b*)", "aaabbb")
+    show("é+", "cafééé")
+    show("[à-ÿ]+", "garçon naïve")
+    show("\\x{1F600}", "hi 😀!")
+    show("(?x) \\d+  # digits\n  - \\d+", "10-20")
+    show("a{2,3}", "aaaaaaa")
+    show("(ab)+", "ababab abab")
+    show("", "abc")
+    show("$", "abc")
+    show("(a", "")
+    show("a)", "")
+    show("[z-a]", "")
+    show("(a)\\1", "")
+    show("(?=a)", "")
+    show("*a", "")
+    show("a{1001}", "")
+    r = re.must("(?P<user>[\\w.]+)@(?P<host>[\\w.]+)")
+    m = r.search("mail ada@acme.com now").unwrap_or(re.Match(0, 0, "", [], [], {}))
+    print(m.groups, m.starts, re.group(m, "host"), m.group("user"), r.names())
+    print(r.replace_all("ada@acme.com, bob@x.org", "${host}:$1 ($$)"))
+    print(r.replace_first("a@b c@d", "[$0]"), r.count("a@b c@d e"))
+    print(re.must("\\s*,\\s*").split_all("a , b,c ,d"), re.must(",").split_all(",a,,b,"))
+    print(re.must("\\d+").replace_with("a1b22c333", fn(m) str(len(m.text))))
+    print(re.must("\\d+").full("12345"), re.must("\\d+").full("123x"), re.must("a|ab").full("ab"))
+    print(re.must("b").test("abc"), re.must("z").test("abc"), re.escape("1+1=2? (yes) [a.b]"))
+    print(re.must(re.escape("a.b*c")).test("a.b*c"), re.must(re.escape("a.b*c")).test("axbbc"))
+    print(re.must("o").search_at("foo boo", 3))
+    # linear time: (a+)+b on 30 a's kills backtrackers
+    evil = re.must("(a+)+b")
+    t0 = time.mono_ms()
+    print(evil.test("a" * 50000), time.mono_ms() - t0 < 1000)
+    print(re.compile("a(b").is_err(), re.error())
+    # invalid UTF-8: a bad byte reads as one U+FFFD (like Go), whichever engine runs
+    bad = "a" + chr(255) + "b" + chr(192) + chr(128) + "c"
+    print(re.must("a.b").test(bad), re.must("\\W").count(bad), re.must("\\w+").count(bad), len(re.must("[^a-z]").replace_all(bad, "?")))

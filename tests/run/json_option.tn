@@ -1,0 +1,23 @@
+# Option[T] in JSON: null or the value; a missing key decodes as None; schema is anyOf with null
+import json
+struct Inner:
+    k: int
+struct R:
+    id: int
+    email: Option[str]
+    score: Option[float]
+    inner: Option[Inner]
+    tags: Option[[str]]
+fn main():
+    rows: [R] = []
+    print(json.decode("[{\"id\":1,\"email\":null,\"score\":2.5,\"inner\":{\"k\":3},\"tags\":[\"a\"]},{\"id\":2,\"email\":\"a@b\"}, {\"id\":3,\"email\":7}]", &rows), rows)
+    print(json.decode("[{\"id\":1,\"email\":null,\"score\":2.5,\"inner\":{\"k\":3},\"tags\":[\"a\"]},{\"id\":2,\"email\":\"a@b\"}]", &rows), rows)
+    print(json.encode(rows))
+    x: Option[int] = None
+    a = json.decode("5", &x)
+    print(a, x)
+    b = json.decode("null", &x)
+    print(b, x, json.encode(Some("hi")))
+    r = R(9, Some("keep"), None, None, None)
+    print(json.decode("{\"id\": 10}", &r), r)
+    print(json.schema[R]())

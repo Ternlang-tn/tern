@@ -1,0 +1,40 @@
+# enums in JSON: a variant without fields is its name, one with fields {"Name": payload};
+# names decode loosely (in_progress, ACTIVE); json.schema gives string enums / oneOf
+import json
+
+enum Status:
+    Active
+    InProgress
+    Banned
+
+enum Shape:
+    Circle(radius: float)
+    Rect(w: float, h: float)
+    Labeled(name: str, tags: [str], note: Option[str])
+    Empty
+
+struct Account:
+    name: str
+    status: Status
+    last: Option[Status]
+    shapes: [Shape]
+
+fn main():
+    a = Account("ada", Status.InProgress, None, [Shape.Circle(1.5), Shape.Rect(2.0, 3.0), Shape.Labeled("x", ["a", "b"], None), Shape.Empty])
+    text = json.encode(a)
+    print(text)
+    back = Account("", Status.Active, Some(Status.Banned), [])
+    print(json.decode(text, &back), back == a)
+    s = Status.Active
+    for t in [`"Banned"`, `"in_progress"`, `"ACTIVE"`, `"in progress"`, `"nope"`, "3", `{"Banned": 1}`]:
+        s = Status.Active
+        ok = json.decode(t, &s)
+        print(t, ok, s)
+    sh = Shape.Empty
+    for t in [`{"circle": 2}`, `{"Rect": {"h": 1, "w": 2, "extra": true}}`, `{"Labeled": {"name": "n"}}`, `{"Rect": 5}`, `{"Circle": "x"}`, `"Circle"`, `{"Nope": 1}`, `{"Circle": 1, "more": 2}`]:
+        sh = Shape.Empty
+        ok = json.decode(t, &sh)
+        print(t, ok, sh)
+    r: Result[int, str] = Err("bad")
+    print(json.encode(r), json.encode([Status.Active, Status.Banned]))
+    print(json.schema[Account]())

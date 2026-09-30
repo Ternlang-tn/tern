@@ -1,0 +1,36 @@
+# The app's settings and state. Everything a handler needs travels in an App value; its
+# fields are handles or strings, so copies are cheap and share one database.
+import sqlite
+import log
+import migrate
+import os
+
+struct Config:
+    port: int
+    db_path: str
+    migrations: str
+    public_dir: str
+    secret: str
+
+struct App:
+    store: sqlite.Db
+    public_dir: str
+    secret: str
+
+# Settings come from the environment, with defaults that work on a laptop.
+fn config() Config:
+    secret = os.env("APP_SECRET", "")
+    if secret == "":
+        log.warn("APP_SECRET is not set: using an insecure development secret")
+        secret = "dev-only-secret-change-me"
+    return Config(os.env("PORT", "8080").to_int(8080), os.env("DB_PATH", "app.db"),
+                  os.env("MIGRATIONS", "migrations"), os.env("PUBLIC_DIR", "public"), secret)
+
+# Opens the database and applies any migrations that haven't run yet.
+fn open(c: Config) Result[App, str]:
+    d = sqlite.open(c.db_path)
+    d.exec("PRAGMA journal_mode = WAL", [])
+    d.exec("PRAGMA foreign_keys = ON", [])
+    for m in migrate.sqlite(d).up(c.migrations)?:
+        log.info_with("migrated", {"migration": migrate.label(m)})
+    return Ok(App(d, c.public_dir, c.secret))

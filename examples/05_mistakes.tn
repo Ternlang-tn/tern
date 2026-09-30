@@ -15,8 +15,3 @@ fn main():
     names = [1, 2, 3]
     for n in names:
         names.push(n)        # refused: changing a list while looping over it
-
-    item = [1]
-    bag: [[int]] = []
-    for k in 0..3:
-        bag.push(item)       # refused: item is handed over on the first pass

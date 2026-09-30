@@ -1,0 +1,7 @@
+# A migration command for an app: `tern run migrate.tn -- up | down [N] | status | new NAME`.
+# DATABASE_URL picks the database: postgres://user:pass@host/db, or sqlite:PATH (the default).
+import migrate
+import os
+
+fn main() Result[int, str]:
+    return migrate.cli("migrations", os.env("DATABASE_URL", "sqlite:app.db"))

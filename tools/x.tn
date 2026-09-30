@@ -5,7 +5,7 @@
 #     tern x build                        rebuild bin/tern from compiler/ (with the current bin/tern)
 #     tern x bootstrap                    regenerate bootstrap/ternc.c from compiler/
 #     tern x docs [--check]               build the docs site into build/site/ (--check: links only)
-#     tern x llms                         regenerate llms-full.txt
+#     tern x llms                         regenerate llms-full.txt and llms.txt's module lists
 #
 # (`tern x ...` runs this file: `tern run tools/x.tn -- ...`.)
 import fs
@@ -65,7 +65,7 @@ fn main():
     elif cmd == "docs":
         status = step(root, "docs site", f"{tern} run tools/site/main.tn -- {" ".join(rest)}")
     elif cmd == "llms":
-        status = step(root, "llms-full.txt", f"{tern} run tools/llms.tn")
+        status = step(root, "llms.txt, llms-full.txt", f"{tern} run tools/llms.tn")
     else:
         usage()
     os.exit(status)

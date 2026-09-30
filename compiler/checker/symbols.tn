@@ -1,0 +1,476 @@
+# Symbols for editors (`tern check --json --symbols`): every definition (functions, types,
+# fields, variants, parameters, locals) and every reference to one, with file, line, and
+# column, as JSON:
+#   {"defs": [{"id", "kind", "name", "qualified", "file", "line", "col", "end_col", "type", "signature"}],
+#    "refs": [{"file", "line", "col", "end_col", "def"}]}
+# Columns are 1-based byte offsets. Builtins are referenced as "builtin:<name>" (a def with
+# kind "builtin" and its signature is listed for each one used).
+#
+# It walks the checked program, whose nodes know their line but not their column; the
+# column is the next token on that line with the name, taken in the order the walk visits
+# names (left to right), from the file's tokens. A name the walk can't place gets col 0.
+import fs
+from syntax import Arm, Expr, FPart, Field, Func, Kw, LParam, Param, Pattern, Program, Stmt, Task, Token, TypeDecl, Variant, lex
+
+struct SymDef:
+    id: str
+    kind: str
+    name: str
+    qualified: str
+    file: str
+    line: int
+    col: int
+    ty: str
+    sig: str
+
+struct SymRef:
+    file: str
+    line: int
+    col: int
+    len: int
+    def: str
+
+struct Syms:
+    defs: [SymDef]
+    have: {str: bool}           # def ids already listed
+    refs: [SymRef]
+    toks: {str: [Token]}        # file -> its tokens
+    by_line: {str: [int]}       # "file:line" -> indexes of that line's name tokens
+    cursor: {str: int}          # "file:line" -> how many of them the walk has used
+    scopes: [{str: str}]        # local name -> def id, innermost last
+    file: str
+    fnq: str                    # the function being walked
+
+fn symbols_json(c: Checker, prog: Program) str:
+    sy = Syms([], {}, [], {}, {}, {}, [], "", "")
+    for t in prog.types:
+        type_defs(&sy, t)
+    for f in prog.fns:
+        fn_def(&sy, c, f)
+    for f in prog.fns:
+        if f.is_extern or in_library(c, f.file):         # (the standard library's insides: defs only)
+            continue
+        body = checked_body(c, f)
+        if len(body) == 0 and len(f.body) > 0:
+            continue
+        sy.file = f.file
+        sy.fnq = f.name
+        sy.scopes = [{}]
+        for p in f.params:
+            sy.scopes[0][p.name] = param_id(f.name, p.name, p.line)
+        walk_stmts(&sy, c, body)
+    defs: [str] = []
+    for d in sy.defs:
+        defs.push("{\"id\":" + json_quote(d.id) + ",\"kind\":" + json_quote(d.kind) + ",\"name\":" + json_quote(d.name) +
+                  ",\"qualified\":" + json_quote(d.qualified) + ",\"file\":" + json_quote(d.file) + f",\"line\":{d.line},\"col\":{d.col},\"end_col\":{end_col(d.col, d.name)}" +
+                  ",\"type\":" + json_quote(shown_msg(d.ty)) + ",\"signature\":" + json_quote(shown_msg(d.sig)) + "}")
+    refs: [str] = []
+    for r in sy.refs:
+        refs.push("{\"file\":" + json_quote(r.file) + f",\"line\":{r.line},\"col\":{r.col},\"end_col\":{r.col + r.len if r.col > 0 else 0},\"def\":" + json_quote(r.def) + "}")
+    return "{\"defs\":[" + ",".join(defs) + "],\"refs\":[" + ",".join(refs) + "]}"
+
+fn end_col(col: int, name: str) int:
+    if col == 0:
+        return 0
+    return col + len(name)
+
+# a generic function's body is checked only in its instances: walk the first one
+fn checked_body(c: Checker, f: Func) [Stmt]:
+    if f.name in c.fix and len(c.fns[c.fix[f.name]].tparams) == 0:
+        return c.fns[c.fix[f.name]].body
+    for g in c.fns:
+        if g.name.starts_with(f.name + "["):
+            return g.body
+    return []
+
+fn short(q: str) str:                 # the name as written: util.helper -> helper, Pair[int] -> Pair
+    b = q
+    if b.find("[") > 0:
+        b = b[..b.find("[")]
+    k = b.len() - 1
+    while k >= 0 and b.byte(k) != 46:
+        k -= 1
+    s = b[k + 1..]
+    if b.starts_with("prelude.option_"):
+        return s[7..]
+    if b.starts_with("prelude.result_"):
+        return s[7..]
+    return s
+
+fn base_of(q: str) str:               # Pair[int,str] -> Pair
+    if q.find("[") > 0:
+        return q[..q.find("[")]
+    return q
+
+fn param_id(fnq: str, name: str, line: int) str:
+    return f"param:{fnq}/{name}@{line}"
+
+# ---- where names are: tokens
+
+fn line_toks(sy: mut Syms, file: str, line: int) [int]:
+    if not (file in sy.toks):
+        toks: [Token] = []
+        if file != "" and fs.exists(file):
+            toks = lex(fs.read(file))
+        sy.toks[file] = toks
+        for i in 0..len(toks):
+            if toks[i].kind == "name" or toks[i].kind == "kw":
+                key = file + ":" + str(toks[i].line)
+                if not (key in sy.by_line):
+                    sy.by_line[key] = []
+                sy.by_line[key].push(i)
+    none: [int] = []
+    return sy.by_line.get(file + ":" + str(line), none)
+
+# the column of the next `name` token on this line (the walk goes left to right); 0 if none
+fn place(sy: mut Syms, file: str, line: int, name: str) int:
+    idx = line_toks(&sy, file, line)
+    key = file + ":" + str(line)
+    start = sy.cursor.get(key, 0)
+    toks = sy.toks[file]
+    for k in start..len(idx):
+        if toks[idx[k]].val == name:
+            sy.cursor[key] = k + 1
+            return toks[idx[k]].col
+    for k in 0..min(start, len(idx)):            # (out of order: look from the start, keep the cursor)
+        if toks[idx[k]].val == name:
+            return toks[idx[k]].col
+    return 0
+
+# the column of `name=` (a named argument) on this line; 0 if it isn't written that way
+fn place_kw(sy: mut Syms, file: str, line: int, name: str) int:
+    idx = line_toks(&sy, file, line)
+    toks = sy.toks[file]
+    for k in idx:
+        if toks[k].val == name and k + 1 < len(toks) and toks[k + 1].kind == "sym" and toks[k + 1].val == "=":
+            return toks[k].col
+    return 0
+
+# the first `name` token after this line (a struct's field, an enum's variant)
+fn place_after(sy: mut Syms, file: str, line: int, name: str) Token:
+    line_toks(&sy, file, line)
+    for t in sy.toks[file]:
+        if t.line > line and t.kind == "name" and t.val == name:
+            return t
+    return Token("", "", 0, 0)
+
+fn place_here(sy: mut Syms, line: int, name: str) int:     # (in the file being walked)
+    f = sy.file
+    return place(&sy, f, line, name)
+
+fn place_kw_here(sy: mut Syms, line: int, name: str) int:
+    f = sy.file
+    return place_kw(&sy, f, line, name)
+
+fn add_def_here(sy: mut Syms, id: str, kind: str, name: str, q: str, line: int, col: int, ty: str, sig: str):
+    f = sy.file
+    add_def(&sy, id, kind, name, q, f, line, col, ty, sig)
+
+fn add_def(sy: mut Syms, id: str, kind: str, name: str, q: str, file: str, line: int, col: int, ty: str, sig: str):
+    if id in sy.have:
+        return
+    sy.have[id] = true
+    sy.defs.push(SymDef(id, kind, name, q, file, line, col, ty, sig))
+
+fn add_ref(sy: mut Syms, line: int, name: str, def: str):
+    col = place_here(&sy, line, name)
+    key = f"{sy.file}:{line}:{col}:{def}"
+    if col > 0 and key in sy.have:              # (x += 1 reads x twice in the tree)
+        return
+    sy.have[key] = true
+    sy.refs.push(SymRef(sy.file, line, col, len(name), def))
+
+# ---- definitions
+
+fn type_defs(sy: mut Syms, t: TypeDecl):
+    name = short(t.name)
+    col = place(&sy, t.file, t.line, name)
+    kind = "struct"
+    if t.kind == "enum":
+        kind = "enum"
+    add_def(&sy, "type:" + t.name, kind, name, t.name, t.file, t.line, col, t.name, t.kind + " " + name)
+    after = t.line
+    for f in t.fields:
+        tok = place_after(&sy, t.file, after, f.name)
+        if tok.line > 0:
+            after = tok.line - 1
+        add_def(&sy, "field:" + t.name + "." + f.name, "field", f.name, t.name + "." + f.name, t.file, tok.line, tok.col, f.ty, f.name + ": " + f.ty)
+    for v in t.variants:
+        tok = place_after(&sy, t.file, after, v.name)
+        if tok.line > 0:
+            after = tok.line
+        ps: [str] = []
+        for f in v.fields:
+            ps.push(f.name + ": " + f.ty)
+        sig = v.name
+        if len(ps) > 0:
+            sig += "(" + ", ".join(ps) + ")"
+        add_def(&sy, "variant:" + t.name + "." + v.name, "variant", v.name, t.name + "." + v.name, t.file, tok.line, tok.col, t.name, sig)
+
+fn fn_sig_text(f: Func) str:
+    ps: [str] = []
+    for p in f.params:
+        mode = ""
+        if p.mode == "inout":
+            mode = "mut "
+        elif p.mode == "sink":
+            mode = "take "
+        ps.push(p.name + ": " + mode + p.ty)
+    tp = ""
+    if len(f.tparams) > 0:
+        tp = "[" + ", ".join(f.tparams) + "]"
+    ret = ""
+    if f.ret != "void":
+        ret = " " + f.ret
+    return "fn " + short(f.name) + tp + "(" + ", ".join(ps) + ")" + ret
+
+fn fn_def(sy: mut Syms, c: Checker, f: Func):
+    name = short(f.name)
+    col = place(&sy, f.file, f.line, name)
+    add_def(&sy, "fn:" + f.name, "fn", name, f.name, f.file, f.line, col, "", fn_sig_text(f))
+    sy.file = f.file
+    if in_library(c, f.file):
+        return
+    for p in f.params:
+        pc = place(&sy, f.file, p.line, p.name)
+        add_def(&sy, param_id(f.name, p.name, p.line), "param", p.name, f.name + "." + p.name, f.file, p.line, pc, p.ty, p.name + ": " + p.ty)
+        type_refs(&sy, c, p.line, p.ty, f.tparams)
+    if f.ret != "void":
+        type_refs(&sy, c, f.line, f.ret, f.tparams)
+
+# references to the named types in a type written on this line
+fn type_refs(sy: mut Syms, c: Checker, line: int, t: str, tparams: [str]):
+    i = 0
+    n = len(t)
+    while i < n:
+        if not is_ident_byte(t.byte(i)):
+            i += 1
+            continue
+        j = i
+        while j < n and is_ident_byte(t.byte(j)):
+            j += 1
+        w = t[i..j]
+        if not (w in prims()) and not (w in tparams) and w != "void" and w != "chan" and w != "task" and w != "shared" and w != "mut" and w != "take":
+            add_ref(&sy, line, short(w), "type:" + w)
+        i = j
+
+# ---- the walk
+
+fn lookup_local(sy: Syms, name: str) str:
+    k = len(sy.scopes) - 1
+    while k >= 0:
+        if name in sy.scopes[k]:
+            return sy.scopes[k][name]
+        k -= 1
+    return ""
+
+fn def_local(sy: mut Syms, line: int, name: str, ty: str, kind: str):
+    if name == "_" or name == "":
+        return
+    col = place_here(&sy, line, name)
+    id = f"local:{sy.fnq}/{name}@{line}:{col}"
+    add_def_here(&sy, id, kind, name, sy.fnq + "." + name, line, col, ty, name + ": " + ty)
+    sy.scopes[len(sy.scopes) - 1][name] = id
+
+fn walk_stmts(sy: mut Syms, c: Checker, ss: [Stmt]):
+    for s in ss:
+        walk_stmt(&sy, c, s)
+
+fn walk_block(sy: mut Syms, c: Checker, ss: [Stmt]):
+    sy.scopes.push({})
+    walk_stmts(&sy, c, ss)
+    sy.scopes.pop()
+
+fn walk_stmt(sy: mut Syms, c: Checker, s: Stmt):
+    match s:
+        Decl(l, name, annot, e, ty):
+            col = place_here(&sy, l, name)
+            id = f"local:{sy.fnq}/{name}@{l}:{col}"
+            add_def_here(&sy, id, "local", name, sy.fnq + "." + name, l, col, ty, name + ": " + ty)
+            if annot != "":
+                type_refs(&sy, c, l, annot, [])
+            walk(&sy, c, e)
+            sy.scopes[len(sy.scopes) - 1][name] = id
+        Assign(l, target, e):
+            walk(&sy, c, target)
+            walk(&sy, c, e)
+        ExprStmt(l, e):
+            walk(&sy, c, e)
+        Return(l, es):
+            for x in es:
+                walk(&sy, c, x)
+        If(l, cond, th, el):
+            sy.scopes.push({})
+            walk(&sy, c, cond)
+            walk_block(&sy, c, th)
+            sy.scopes.pop()
+            walk_block(&sy, c, el)
+        While(l, cond, b):
+            sy.scopes.push({})
+            walk(&sy, c, cond)
+            walk_block(&sy, c, b)
+            sy.scopes.pop()
+        For(l, v, lo, hi, b):
+            sy.scopes.push({})
+            def_local(&sy, l, v, "int", "local")
+            walk(&sy, c, lo)
+            walk(&sy, c, hi)
+            walk_block(&sy, c, b)
+            sy.scopes.pop()
+        Foreach(l, v, v2, it, b, ts):
+            sy.scopes.push({})
+            t1 = ""
+            t2 = ""
+            if len(ts) > 0:
+                t1 = ts[0]
+            if len(ts) > 1:
+                t2 = ts[1]
+            def_local(&sy, l, v, t1, "local")
+            def_local(&sy, l, v2, t2, "local")
+            walk(&sy, c, it)
+            walk_block(&sy, c, b)
+            sy.scopes.pop()
+        Parallel(l, tasks, h):
+            for t in tasks:
+                sy.scopes.push({})
+                if t.kind == "spawnfor":
+                    def_local(&sy, t.line, t.var, "int", "local")
+                for x in t.lo:
+                    walk(&sy, c, x)
+                for x in t.hi:
+                    walk(&sy, c, x)
+                walk_stmts(&sy, c, t.body)
+                sy.scopes.pop()
+            for v in h:
+                if lookup_local(sy, v.name) == "":
+                    sy.scopes[len(sy.scopes) - 1][v.name] = f"local:{sy.fnq}/{v.name}@{l}:0"
+        Do(l, b):
+            walk_block(&sy, c, b)
+        Match(l, subj, arms, ex):
+            walk(&sy, c, subj)
+            st = expr_ty(subj)
+            for a in arms:
+                sy.scopes.push({})
+                pattern_syms(&sy, c, st, a.pat)
+                walk_stmts(&sy, c, a.body)
+                sy.scopes.pop()
+        FnDecl(l, f, caps, t):
+            name = f.name
+            col = place_here(&sy, l, name)
+            id = f"local:{sy.fnq}/{name}@{l}:{col}"
+            add_def_here(&sy, id, "fn", name, sy.fnq + "." + name, l, col, t, fn_sig_text(f))
+            sy.scopes[len(sy.scopes) - 1][name] = id
+            outer = sy.fnq
+            sy.fnq = outer + "." + name
+            sy.scopes.push({})
+            for p in f.params:
+                pc = place_here(&sy, p.line, p.name)
+                pid = param_id(sy.fnq, p.name, p.line)
+                add_def_here(&sy, pid, "param", p.name, sy.fnq + "." + p.name, p.line, pc, p.ty, p.name + ": " + p.ty)
+                sy.scopes[len(sy.scopes) - 1][p.name] = pid
+            walk_stmts(&sy, c, f.body)
+            sy.scopes.pop()
+            sy.fnq = outer
+        Unpack(l, targets, e, nw):
+            for i in 0..len(targets):
+                if i < len(nw) and nw[i]:
+                    match targets[i]:
+                        Name(nl, nt, n, q):
+                            def_local(&sy, l, n, nt, "local")
+                        _:
+                            pass
+                else:
+                    walk(&sy, c, targets[i])
+            walk(&sy, c, e)
+        _:
+            pass
+
+fn pattern_syms(sy: mut Syms, c: Checker, st: str, pat: Pattern):
+    match pat:
+        PVariant(pl, vname, qual, binds):
+            if st in c.tix:
+                node = c.types[c.tix[st]]
+                if qual != "":
+                    add_ref(&sy, pl, short(qual), "type:" + base_of(st))
+                add_ref(&sy, pl, vname, "variant:" + base_of(st) + "." + vname)
+                for v in node.variants:
+                    if v.name == vname:
+                        for i in 0..min(len(binds), len(v.fields)):
+                            def_local(&sy, pl, binds[i], v.fields[i].ty, "local")
+        PLit(pl, pe):
+            walk(&sy, c, pe)
+        _:
+            pass
+
+fn fn_ref_id(c: Checker, f: str) str:
+    if is_builtin(f):
+        return "builtin:" + f
+    return "fn:" + base_of(f)
+
+fn walk(sy: mut Syms, c: Checker, e: Expr):
+    match e:
+        Name(l, t, n, q):
+            if q != "" and not q.starts_with("="):
+                add_ref(&sy, l, short(n), fn_ref_id(c, q))
+                return
+            id = lookup_local(sy, n)
+            if id != "":
+                add_ref(&sy, l, n, id)
+            return
+        Field(l, t, o, n):
+            walk(&sy, c, o)
+            ot = expr_ty(o)
+            if ot in c.tix and not ot.starts_with("(") and not n.starts_with("_"):
+                add_ref(&sy, l, n, "field:" + base_of(ot) + "." + n)
+            return
+        Call(l, t, f, args, kw, lc, md):
+            name = short(f)
+            if is_builtin(f):
+                add_def(&sy, "builtin:" + f, "builtin", f, f, "", 0, 0, t, builtin_sig(f))
+            add_ref(&sy, l, name, fn_ref_id(c, f))
+            for a in args:
+                walk(&sy, c, a)
+            return
+        New(l, t, s, pos, kw):
+            if not s.starts_with("("):
+                add_ref(&sy, l, short(s), "type:" + base_of(s))
+                for k in kw:
+                    col = place_kw_here(&sy, l, k.name)
+                    if col > 0:
+                        sy.refs.push(SymRef(sy.file, l, col, len(k.name), "field:" + base_of(s) + "." + k.name))
+            for x in pos:
+                walk(&sy, c, x)
+            for k in kw:
+                walk(&sy, c, k.val)
+            return
+        Variant(l, t, en, n, args, kw, vals, ck):
+            add_ref(&sy, l, n, "variant:" + base_of(en) + "." + n)
+            for x in vals:
+                walk(&sy, c, x)
+            return
+        Lambda(l, t, params, body, caps, ret):
+            sy.scopes.push({})
+            for p in params:
+                pc = place_here(&sy, p.line, p.name)
+                pid = param_id(sy.fnq + ".<fn>", p.name, p.line) + f":{pc}"
+                add_def_here(&sy, pid, "param", p.name, sy.fnq + ".<fn>." + p.name, p.line, pc, p.ty, p.name + ": " + p.ty)
+                sy.scopes[len(sy.scopes) - 1][p.name] = pid
+            walk(&sy, c, body)
+            sy.scopes.pop()
+            return
+        Is(l, t, x, pat, bind):
+            walk(&sy, c, x)
+            pattern_syms(&sy, c, expr_ty(x), pat)
+            return
+        _:
+            pass
+    for x in order_children(e):
+        walk(&sy, c, x)
+
+fn builtin_sig(f: str) str:           # a builtin's signature, from its table entry
+    sp = std_spec(f)
+    if len(sp) == 0:
+        sp = str_spec(f)
+    if len(sp) == 0:
+        return f + "(...)"
+    return f + "(" + ", ".join(sp[0].params) + ") " + sp[0].ret

@@ -1,0 +1,2 @@
+2: error: unknown type `Cents` in `type Money = Cents`
+1 error(s); not compiled.

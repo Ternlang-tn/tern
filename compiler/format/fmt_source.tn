@@ -44,9 +44,10 @@ fn keywords() [str]:
             "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from",
             "extern", "export", "null", "enum"]
 
-fn symbols() [str]:
-    return ["->", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "(", ")", "[", "]", "{", "}",
-            ",", ":", ".", "=", "+", "-", "*", "/", "%", "<", ">", "&"]
+fn symbols() [str]:              # the lexer's (syntax/lexer.tn), longest first
+    return [">>>=", ">>>", "<<=", ">>=", "<<", ">>", "->", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=",
+            "%=", "&=", "|=", "^=", "&&", "||", "(", ")", "[", "]", "{", "}", ",", ":", ".", "=", "+", "-", "*", "/",
+            "%", "<", ">", "&", "|", "^", "~", "?"]
 
 fn is_digit(c: int) bool:
     return c >= 48 and c <= 57
@@ -110,12 +111,18 @@ fn lex_line(s: str, err: mut str) PLine:
             break
         if c == 92:
             kind = "cont"
-        elif is_digit(c):
+        elif is_digit(c):                   # 42, 1_000, 0xff, 0o17, 0b1010, 2.5, 1e9, 6.02e-23
             kind = "num"
-            while j < n and (is_digit(s.byte(j)) or s.byte(j) == 95):
+            radix = c == 48 and j < n and is_alpha(s.byte(j)) and s.byte(j) != 101 and s.byte(j) != 69
+            while j < n and (is_digit(s.byte(j)) or is_alpha(s.byte(j))):
                 j += 1
-            if j + 1 < n and s.byte(j) == 46 and is_digit(s.byte(j + 1)):
+            if not radix and j + 1 < n and s.byte(j) == 46 and is_digit(s.byte(j + 1)):
                 j += 1
+                while j < n and (is_digit(s.byte(j)) or is_alpha(s.byte(j))):
+                    j += 1
+            e = s.byte(j - 1)
+            if not radix and j + 1 < n and (e == 101 or e == 69) and (s.byte(j) == 43 or s.byte(j) == 45) and is_digit(s.byte(j + 1)):
+                j += 2
                 while j < n and is_digit(s.byte(j)):
                     j += 1
         elif c == 34 or (c == 102 and i + 1 < n and s.byte(i + 1) == 34):
@@ -254,7 +261,7 @@ fn is_kwarg(st: St) bool:              # `=` right after `(name` or `, name` ins
 
 fn space_before(st: St, t: Tok) bool:
     x = t.text
-    if t.kind == "sym" and (x == ")" or x == "]" or x == "}" or x == "," or x == "." or x == ".." or x == ":"):
+    if t.kind == "sym" and (x == ")" or x == "]" or x == "}" or x == "," or x == "." or x == ".." or x == ":" or x == "?"):
         return false
     if st.pk == "sym" and (st.pt == "(" or st.pt == "[" or st.pt == "{" or st.pt == "." or st.pt == ".."):
         return false
@@ -273,7 +280,7 @@ fn ends_operand(t: Tok) bool:
         return true
     if t.kind == "kw":
         return t.text == "true" or t.text == "false" or t.text == "null"
-    return is_close(t)
+    return is_close(t) or (t.kind == "sym" and t.text == "?")
 
 fn advance(st: mut St, t: Tok):
     x = t.text
@@ -283,7 +290,9 @@ fn advance(st: mut St, t: Tok):
     if t.kind == "sym":
         if x == "-":
             unary = not st.val_end or st.sig_close
-        elif x == "&":
+        elif x == "&":                  # &x (a mut argument) or a & b
+            unary = not st.val_end or st.sig_close
+        elif x == "~":
             unary = true
         elif x == "=":
             kwarg = is_kwarg(st)
@@ -395,7 +404,57 @@ fn insert_blank(xs: [str], at: int) [str]:
         out.push("")
     return out
 
+# """...""" and `...` literals may span lines, and their text is theirs: each is swapped for
+# a one-line placeholder before formatting and put back, exactly as written, afterwards.
+struct Folded:
+    src: str
+    lits: [str]
+
+fn fold_literals(src: str) Folded:
+    out = ""
+    lits: [str] = []
+    n = len(src)
+    i = 0
+    start = 0
+    while i < n:
+        c = src.byte(i)
+        end = -1
+        if c == 35:                                     # a comment, to the end of the line
+            while i < n and src.byte(i) != 10:
+                i += 1
+            continue
+        if c == 96:
+            k = src[i + 1..].find("`")
+            end = n if k < 0 else i + k + 2
+        elif (c == 34 and src[i..i + 3] == "\"\"\"") or (c == 102 and src[i + 1..i + 4] == "\"\"\"" and (i == 0 or not is_alpha(src.byte(i - 1)))):
+            k = i + (4 if c == 102 else 3)
+            while k < n and src[k..k + 3] != "\"\"\"":
+                k += 2 if src.byte(k) == 92 else 1
+            end = min(k + 3, n)
+        elif c == 34 or (c == 102 and i + 1 < n and src.byte(i + 1) == 34 and (i == 0 or not is_alpha(src.byte(i - 1)))):
+            e = str_end(src, i)
+            i = n if e < 0 else e
+            continue
+        if end < 0:
+            i += 1
+            continue
+        out += src[start..i] + "\"" + chr(1) + str(len(lits)) + chr(1) + "\""
+        lits.push(src[i..end])
+        i = end
+        start = end
+    return Folded(out + src[start..], lits)
+
 fn format_result(src: str) Formatted:
+    folded = fold_literals(src)
+    r = format_lines(folded.src)
+    if not r.ok:
+        return Formatted(false, src, r.err)
+    text = r.text
+    for k, lit in folded.lits:
+        text = text.replace("\"" + chr(1) + str(k) + chr(1) + "\"", lit)
+    return Formatted(true, text, "")
+
+fn format_lines(src: str) Formatted:
     lines: [PLine] = []
     err = ""
     for i, s in src.split("\n"):

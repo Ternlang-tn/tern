@@ -1,0 +1,32 @@
+# d.exec_later queues a write and returns at once; a background thread commits the queue in
+# order, one transaction at a time; d.flush() commits what's queued now; the rest commits at
+# exit. A queued write that fails is reported on stderr and the others still commit.
+import fs
+import sqlite
+import task
+
+fn clicks(d: sqlite.Db, n: int) int:
+    for i in 0..n:
+        d.exec_later("UPDATE hits SET n = n + 1 WHERE id = ?", ["1"])
+    return n
+
+fn main():
+    path = "/tmp/tern_std_sqlite_later.db"
+    for suffix in ["", "-wal", "-shm"]:
+        fs.remove(path + suffix)
+    d = sqlite.open(path)
+    d.exec("CREATE TABLE hits (id INTEGER PRIMARY KEY, n INTEGER); INSERT INTO hits VALUES (1, 0)", [])
+    d.exec("CREATE TABLE log (k INTEGER UNIQUE, v TEXT)", [])
+    hs: [task[int]] = []
+    for t in 0..100:
+        hs.push(task.spawn(fn() clicks(d, 100)))
+    for h in hs:
+        h.join()
+    d.flush()
+    print("after flush:", d.query("SELECT n FROM hits", [])[0]["n"])
+    d.exec_later("INSERT INTO log VALUES (?, ?)", ["1", "first"])
+    d.exec_later("INSERT INTO log VALUES (?, ?)", ["1", "duplicate"])         # fails: reported on stderr
+    d.exec_later("INSERT INTO log VALUES (?, ?)", ["2", sqlite.NULL])
+    d.flush()
+    print("log:", d.query("SELECT k, v FROM log ORDER BY k", []))
+    d.exec_later("UPDATE log SET v = 'at exit' WHERE k = 2", [])            # committed at exit

@@ -1,0 +1,34 @@
+# one arm for several patterns: `"a" | "b":` (literals, or variants that bind nothing)
+enum Shape:
+    Circle(r: float)
+    Square(s: float)
+    Dot
+    Point
+
+fn kind(s: str) str:
+    match s:
+        "cat" | "dog" | "fox":
+            return "animal"
+        "oak" | "fir":
+            return "tree"
+        _:
+            return "?"
+
+fn corners(sh: Shape) int:
+    match sh:
+        Dot | Point:
+            return 0
+        Square(s):
+            return 4
+        Circle(r):
+            return 0
+
+fn main():
+    print(kind("dog"), kind("fir"), kind("x"))
+    print(corners(Shape.Dot), corners(Shape.Point), corners(Shape.Square(2.0)))
+    n = 3
+    match n:
+        1 | 2 | 3:
+            print("small")
+        _:
+            print("big")

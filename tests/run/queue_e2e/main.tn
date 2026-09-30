@@ -9,15 +9,6 @@ import time
 import fs
 import net
 
-fn wipe(dir: str):
-    if not fs.exists(dir):
-        return
-    for q in fs.list(dir):
-        for f in fs.list(dir + "/" + q):
-            fs.remove(dir + "/" + q + "/" + f)
-        fs.remove(dir + "/" + q)
-    fs.remove(dir)
-
 fn start(cfg: broker.Config) int:
     started: chan[int] = task.channel(0)
     task.spawn(fn() broker.serve(cfg, started))
@@ -59,8 +50,8 @@ fn bodies(ms: [queue.Msg]) str:
     return ",".join(ms.map(fn(m) m.body))
 
 fn main():
-    dir = "/tmp/tern_queue_e2e"
-    wipe(dir)
+    base = fs.temp_dir("tern_queue_e2e")     # private: concurrent suite runs can't collide
+    dir = base + "/data"
     cfg = broker.defaults(dir)
     cfg.port = 0
     cfg.segment_bytes = 1024
@@ -184,4 +175,4 @@ fn main():
     print("dead-lettered after restart", bodies(grab(ad, 1)))
     c2.close()
     stop_broker(port2)
-    wipe(dir)
+    fs.remove_all(base)

@@ -1,0 +1,36 @@
+# Word frequency: build ~5M words of text, split it, count the words in a map, report the top 10.
+
+struct WC:
+    word: str
+    n: int
+
+fn main():
+    vocab: [str] = []
+    x = 12345
+    for i in 0..20000:                 # 20k distinct words, 3-10 letters
+        w = ""
+        x = x * 6364136223846793005 + 1442695040888963407
+        k = 3 + ((x >> 33) & 0x7fffffff) % 8
+        for j in 0..k:
+            x = x * 6364136223846793005 + 1442695040888963407
+            w += chr(97 + ((x >> 33) & 0x7fffffff) % 26)
+        vocab.push(w)
+    text = ""
+    for i in 0..5_000_000:             # skewed: low indexes are common
+        x = x * 6364136223846793005 + 1442695040888963407
+        r = ((x >> 33) & 0x7fffffff) % 20000
+        x = x * 6364136223846793005 + 1442695040888963407
+        r = r * (((x >> 33) & 0x7fffffff) % 20000) / 20000
+        text += vocab[r]
+        text += " "
+    counts: {str: int} = {}
+    for w in text.split(" "):
+        if w != "":
+            counts[w] = counts.get(w, 0) + 1
+    all: [WC] = []
+    for w, n in counts:
+        all.push(WC(w, n))
+    top = all.sort_by(fn(c) c.word).sort_by(fn(c) -c.n)
+    for i in 0..10:
+        print(top[i].word, top[i].n)
+    print(len(counts), len(text))

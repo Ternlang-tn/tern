@@ -1,0 +1,59 @@
+# The shop's state: the database pool, the Redis client, and the JWT secret. Everything a
+# handler needs travels in an App value (its fields are handles, so copies share them).
+import log
+import os
+import pg
+import redis
+
+struct App:
+    db: pg.Pool
+    cache: redis.Client
+    secret: str
+
+struct Config:
+    port: int
+    db_url: str
+    redis_url: str
+    secret: str
+    public_dir: str
+
+fn config() Config:
+    secret = os.env("SHOP_SECRET", "")
+    if secret == "":
+        log.warn("SHOP_SECRET is not set: using an insecure development secret")
+        secret = "dev-only-secret-change-me"
+    return Config(os.env("SHOP_PORT", "8080").to_int(8080),
+                  os.env("SHOP_DB", "postgres://postgres:tern@127.0.0.1:55432/postgres"),
+                  os.env("SHOP_REDIS", "redis://127.0.0.1:56379/3"),
+                  secret, os.env("SHOP_PUBLIC", "public"))
+
+# connect, create the tables if they're missing, and seed the catalog once. false (after
+# logging why) if the database or Redis can't be reached.
+fn open(c: Config) App:
+    db = pg.pool(c.db_url, os.env("SHOP_DB_POOL", "16").to_int(16))
+    cache = redis.pool(c.redis_url, 1)                     # one multiplexed connection, like redis-rs's ConnectionManager
+    return App(db, cache, c.secret)
+
+fn ready(app: App) bool:
+    if not app.db.ok():
+        log.error_with("can't reach the database", {"err": pg.error()})
+        return false
+    if not app.cache.ok():
+        log.error_with("can't reach redis", {"err": redis.error()})
+        return false
+    return migrate(app)
+
+fn migrate(app: App) bool:
+    stmts = ["CREATE TABLE IF NOT EXISTS users (id serial PRIMARY KEY, email text UNIQUE NOT NULL, name text NOT NULL, password_hash text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())",
+             "CREATE TABLE IF NOT EXISTS products (id serial PRIMARY KEY, name text NOT NULL, description text NOT NULL, price_cents int NOT NULL, stock int NOT NULL)",
+             "CREATE TABLE IF NOT EXISTS orders (id serial PRIMARY KEY, user_id int NOT NULL REFERENCES users(id), product_id int NOT NULL REFERENCES products(id), qty int NOT NULL, total_cents int NOT NULL, created_at timestamptz NOT NULL DEFAULT now())",
+             "CREATE INDEX IF NOT EXISTS orders_user ON orders (user_id, id DESC)"]
+    for s in stmts:
+        if app.db.exec(s, []) < 0:
+            log.error_with("migration failed", {"err": pg.error()})
+            return false
+    count = app.db.query("SELECT count(*) AS n FROM products", [])
+    if len(count) == 1 and count[0]["n"] == "0":
+        app.db.exec("INSERT INTO products (name, description, price_cents, stock) SELECT 'Product ' || i, 'A fine product, number ' || i, 100 + (i * 37) % 9900, 1000000 FROM generate_series(1, 1000) i", [])
+        log.info("seeded 1000 products")
+    return true

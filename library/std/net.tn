@@ -21,6 +21,9 @@
 # net.read(c Conn, max int) str   ("" at end) net.read_line(c Conn) str  (with its "\n"; "" at end)
 # net.read_exact(c Conn, n int) str           net.write(c Conn, data str) bool (false: peer gone)
 # net.close(c Conn)                           net.peer(c Conn) str  ("1.2.3.4:5678")
+# net.starttls(c Conn, host str, verify bool) bool   TLS on an open connection (needs `import tls`)
+# net.pending(c Conn) bool                    a read wouldn't wait (data, or the end, is there)
+# net.refill(c Conn, buf mut str, used int, max int) int    drop buf[..used], read onto buf's end
 #
 # A Conn is its socket: copies refer to the same connection, and close() closes it for
 # all of them (close it when you're done; the program's end closes the rest).
@@ -31,3 +34,29 @@ struct Conn:
 
 struct Listener:
     fd: int
+
+# with Result: c = net.dial("example.com", 80)?   (Err: "net: connect: Connection refused")
+fn dial(host: str, port: int) Result[Conn, str]:
+    c = connect(host, port)
+    if not c.ok():
+        return Err("net: " + error())
+    return Ok(c)
+
+# TLS on a connection that is already open, when the protocol says so first (PostgreSQL's
+# SSLRequest, SMTP's STARTTLS). verify: check the certificate and the host name. Needs
+# `import tls` in the program; without it (and when the handshake fails) false, and
+# net.error() says why.
+fn starttls(c: Conn, host: str, verify: bool) bool:
+    return _starttls(c.fd, host, verify)
+
+# Would a read return at once (data, or the end, is waiting)? A look without waiting: an idle
+# connection the other side closed says so here (a connection pool's health check).
+fn pending(c: Conn) bool:
+    return _pending(c.fd)
+
+# A buffered reader's step, for protocols: drops buf[..used] (what's been read), then reads up
+# to max more bytes onto the end of buf, in place: no new string per read. Returns the bytes
+# read (0: the end, or an error: net.error()).
+#   n = c.refill(&buf, at, 65536)     # (then at = 0: what was at buf[at] is at buf[0])
+fn refill(c: Conn, buf: mut str, used: int, max: int) int:
+    return _refill(c.fd, &buf, used, max)

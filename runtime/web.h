@@ -14,10 +14,17 @@
 // cookie, and path-parameter lookups).
 //
 // Idle and slow connections: a sweeper task per server shuts down connections idle
-// longer than TERN_WEB_IDLE_SEC (60) or stuck mid-request longer than
-// TERN_WEB_HEADER_SEC (10); the shutdown wakes the connection's task, which closes it.
+// longer than TERN_WEB_IDLE_SEC (60), or whose request's head hasn't all arrived within
+// TERN_WEB_HEADER_SEC (10) of its first byte, or whose body falls further behind than
+// that from a floor of 1000 bytes a second; the shutdown wakes the connection's task,
+// which closes it. Connections idle for a second give their buffers back.
 // Request bodies are limited to TERN_WEB_MAX_BODY_MB (16), headers to 64KB.
 #include <sys/uio.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 typedef struct { const char *p; uint32_t n; } web_slice;
 
@@ -39,6 +46,7 @@ static inline bool web_ieqn(const char *a, const char *b, size_t n) {
 static int64_t web_mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static int64_t web_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
 static int64_t web_now_ms = 0;              // coarse clock, advanced by the sweepers
+static uint32_t web_hash(const char *s, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 16777619u; return h; }
 
 // ---- SHA-1 and base64 (the WebSocket handshake)
 static void web_sha1_block(uint32_t h[5], const uint8_t *p) {
@@ -102,7 +110,7 @@ static Str_t *web_ws_accept(const Str_t *key) {
 }
 
 // ---- small per-thread random numbers (request ids, WebSocket masks and keys)
-static __thread uint64_t web_rng;
+TERN_TLS(uint64_t web_rng;)
 static uint64_t web_rand(void) {
     if (TERN_UNLIKELY(!web_rng)) web_rng = (uint64_t)web_now_us() * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uintptr_t)&web_rng ^ (uint64_t)getpid() << 32;
     uint64_t x = web_rng;
@@ -126,8 +134,8 @@ static Str_t *web_request_id(void) {           // a random (version 4) UUID
 }
 
 // ---- the Date header, formatted once a second per thread
-static __thread time_t web_date_sec;
-static __thread char web_date_buf[40];
+TERN_TLS(time_t web_date_sec;)
+TERN_TLS(char web_date_buf[40];)
 static const char *web_date(void) {
     time_t t = time(NULL);
     if (t != web_date_sec) {
@@ -475,7 +483,7 @@ static Str_t *web_gzip(const Str_t *s) {
     return out;
 }
 
-static __thread char web_err[200];        // web.error(): why the last client call failed
+TERN_TLS(char web_err[200];)       // web.error(): why the last client call failed
 
 // ---- writing to sockets from tasks
 // write everything (EAGAIN parks the task; timeout_ms < 0: no limit); false if the peer is gone
@@ -516,6 +524,7 @@ typedef struct web_fdx {
     tern_amutex wmu;
     char *rb; uint32_t rlen, roff, rcap;          // read buffer
     char *wb; uint32_t wlen, wcap;                // events queued by out.forward, written together
+    const char *route;                            // the route pattern of the request being handled
 } web_fdx;
 static web_fdx **web_fdxs;
 static int web_fdxs_lock;
@@ -650,7 +659,7 @@ static bool web_ws_fill(int fd, web_fdx *x, size_t need) {
         }
         size_t space = x->rcap - x->rlen;
         ssize_t r = tern_sock_read(fd, x->rb + x->rlen, space);
-        if (r > 0) { x->rlen += (uint32_t)r; x->drained = (size_t)r < space && !TERN_IS_TLS(fd); continue; }
+        if (r > 0) { x->rlen += (uint32_t)r; x->drained = tern_sock_drained(fd, r, space); continue; }
         if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { x->drained = true; continue; }
         if (r < 0 && errno == EINTR) continue;
         return false;
@@ -871,21 +880,29 @@ typedef struct web_route {
     char *pn[16]; uint8_t pnl[16];         // parameter names, in order
 } web_route;
 typedef struct web_node {
-    char *seg; uint32_t slen;
-    struct web_node **kids; int nkids;
+    char *seg; uint32_t slen, hash;
+    struct web_node **kids; int nkids, ckids;
+    uint32_t *tab, tmask;                  // over WEB_KID_SCAN kids: a hash index (kid number + 1; 0 empty)
     struct web_node *param, *wild;
     int *rix; int nr;
 } web_node;
 #define WEB_MAX_PARAMS 16
 
-enum { WEB_IDLE, WEB_PARTIAL, WEB_BUSY };
+// WEB_TRIM: the sweeper is freeing an idle connection's buffers
+enum { WEB_IDLE, WEB_PARTIAL, WEB_BUSY, WEB_BODY, WEB_TRIM };
 struct web_srv;
 typedef struct web_conn {
     struct web_srv *srv;
     int fd;
-    int state;                    // for the sweeper: idle, mid-request, or running a handler
-    int64_t since;                // coarse ms when the state last changed
+    int state;                    // for the sweeper: idle, in the head, in the body, or running a handler
+    int64_t since;                // coarse ms: when the idle wait or the request's deadline clock started
+    int64_t rsince;               // coarse ms: the pending request's first byte (or the previous response)
+    int64_t bsince;               // its body's clock: from the end of the head, plus 1 ms per byte received
     char *in; uint32_t ilen, icap;
+    uint32_t hscan;               // bytes of the pending request searched for the end of its head
+    uint32_t hlen;                // the pending request's head length, once it's all in (else 0)
+    Str_t *big;                   // a large body, read straight into the str that becomes req.body
+    uint32_t bneed;               //   (its Content-Length)
     char *out; uint32_t olen, ocap;
     uint32_t consumed;            // input used by the requests handled so far (for upgrades)
     bool closing, upgraded, sent_continue;
@@ -923,7 +940,7 @@ static Str_t *web_methods[8];              // GET POST PUT DELETE PATCH HEAD OPT
 static Str_t *web_500_ct, *web_500_msg;    // immortal, made when the first server starts
 
 static web_srv *web_srv_get(int64_t id, int line) {
-    if (id < 0 || id >= WEB_MAX_SERVERS || !web_srvs[id]) tern_panic(line, "web: that server isn't running");
+    if (id < 0 || id >= WEB_MAX_SERVERS || !web_srvs[id]) tern_panic(line, "roost: that server isn't running");
     return web_srvs[id];
 }
 static int64_t web_server_new(void) {
@@ -947,29 +964,66 @@ static int64_t web_server_new(void) {
     }
     int id = -1;
     for (int i = 0; i < WEB_MAX_SERVERS; i++) if (!web_srvs[i]) { id = i; break; }
-    if (id < 0) { tern_aunlock(&web_srvs_lock); tern_panic(0, "web: too many servers"); }
+    if (id < 0) { tern_aunlock(&web_srvs_lock); tern_panic(0, "roost: too many servers"); }
     s->id = id;
     web_srvs[id] = s;
     tern_aunlock(&web_srvs_lock);
     return id;
 }
+#define WEB_KID_SCAN 8
+static web_node *web_kid_find(const web_node *n, const char *seg, uint32_t len) {
+    if (!n->tab) {
+        for (int i = 0; i < n->nkids; i++)
+            if (n->kids[i]->slen == len && memcmp(n->kids[i]->seg, seg, len) == 0) return n->kids[i];
+        return NULL;
+    }
+    uint32_t h = web_hash(seg, len);
+    for (uint32_t i = h & n->tmask;; i = (i + 1) & n->tmask) {
+        uint32_t k = n->tab[i];
+        if (!k) return NULL;
+        web_node *c = n->kids[k - 1];
+        if (c->hash == h && c->slen == len && memcmp(c->seg, seg, len) == 0) return c;
+    }
+}
+static void web_kid_index(web_node *n, int k) {
+    uint32_t i = n->kids[k]->hash & n->tmask;
+    while (n->tab[i]) i = (i + 1) & n->tmask;
+    n->tab[i] = (uint32_t)k + 1;
+}
+static void web_kid_add(web_node *n, web_node *k) {
+    if (n->nkids == n->ckids) {
+        n->ckids = n->ckids ? n->ckids * 2 : 4;
+        n->kids = (web_node **)realloc(n->kids, sizeof(web_node *) * (size_t)n->ckids);
+        if (!n->kids) tern_oom();
+    }
+    n->kids[n->nkids++] = k;
+    if (n->nkids <= WEB_KID_SCAN) return;
+    if (n->tab && (uint32_t)n->nkids * 2 <= n->tmask + 1) { web_kid_index(n, n->nkids - 1); return; }
+    free(n->tab);                          // (re)build at a load of at most 1/4
+    uint32_t size = 64;
+    while (size < (uint32_t)n->nkids * 4) size *= 2;
+    n->tab = (uint32_t *)calloc(size, sizeof(uint32_t));
+    if (!n->tab) tern_oom();
+    n->tmask = size - 1;
+    for (int i = 0; i < n->nkids; i++) web_kid_index(n, i);
+}
 static web_node *web_node_kid(web_node *n, const char *seg, uint32_t len) {
-    for (int i = 0; i < n->nkids; i++)
-        if (n->kids[i]->slen == len && memcmp(n->kids[i]->seg, seg, len) == 0) return n->kids[i];
-    web_node *k = (web_node *)calloc(1, sizeof *k);
-    k->seg = (char *)malloc(len + 1);
+    web_node *k = web_kid_find(n, seg, len);
+    if (k) return k;
+    k = (web_node *)calloc(1, sizeof *k);
+    if (!k || !(k->seg = (char *)malloc(len + 1))) tern_oom();
     memcpy(k->seg, seg, len);
     k->seg[len] = 0;
     k->slen = len;
-    n->kids = (web_node **)realloc(n->kids, sizeof(web_node *) * (size_t)(n->nkids + 1));
-    n->kids[n->nkids++] = k;
+    k->hash = web_hash(seg, len);
+    web_kid_add(n, k);
     return k;
 }
 static void web_server_route(int64_t id, const Str_t *method, const Str_t *pattern, tern_fnv *h, tern_fnv *ws, tern_fnv *sse, int line) {
     web_srv *s = web_srv_get(id, line);
     char msg[300];
     if (pattern->len == 0 || pattern->data[0] != '/') {
-        snprintf(msg, sizeof msg, "web: route `%.*s` must start with /", (int)pattern->len, pattern->data);
+        snprintf(msg, sizeof msg, "roost: route `%.*s` must start with /", (int)pattern->len, pattern->data);
         tern_panic(line, msg);
     }
     if (s->nroutes == s->croutes) {
@@ -992,7 +1046,7 @@ static void web_server_route(int64_t id, const Str_t *method, const Str_t *patte
                 bool wild = p[1] == '*';
                 const char *nm = p + (wild ? 2 : 1);
                 uint32_t nl = len - (wild ? 3 : 2);
-                if (rt->np >= WEB_MAX_PARAMS) tern_panic(line, "web: at most 16 parameters in a route");
+                if (rt->np >= WEB_MAX_PARAMS) tern_panic(line, "roost: at most 16 parameters in a route");
                 rt->pn[rt->np] = (char *)malloc(nl + 1);
                 memcpy(rt->pn[rt->np], nm, nl);
                 rt->pn[rt->np][nl] = 0;
@@ -1000,7 +1054,7 @@ static void web_server_route(int64_t id, const Str_t *method, const Str_t *patte
                 rt->np++;
                 if (wild) {
                     if (e != end) {
-                        snprintf(msg, sizeof msg, "web: in `%s`, a {*wildcard} must be the last segment", rt->pattern);
+                        snprintf(msg, sizeof msg, "roost: in `%s`, a {*wildcard} must be the last segment", rt->pattern);
                         tern_panic(line, msg);
                     }
                     if (!n->wild) n->wild = (web_node *)calloc(1, sizeof(web_node));
@@ -1019,7 +1073,7 @@ static void web_server_route(int64_t id, const Str_t *method, const Str_t *patte
     for (int i = 0; i < n->nr; i++) {
         web_route *o = &s->routes[n->rix[i]];
         if (o->mlen == rt->mlen && memcmp(o->method, rt->method, rt->mlen) == 0) {
-            snprintf(msg, sizeof msg, "web: two routes for %.*s %s (the second is `%s`)", (int)rt->mlen, rt->method, o->pattern, rt->pattern);
+            snprintf(msg, sizeof msg, "roost: two routes for %.*s %s (the second is `%s`)", (int)rt->mlen, rt->method, o->pattern, rt->pattern);
             tern_panic(line, msg);
         }
     }
@@ -1036,13 +1090,10 @@ static web_node *web_walk(web_node *n, const char *s, const char *end, web_slice
     if (!e) e = end;
     const char *next = e < end ? e + 1 : NULL;
     uint32_t len = (uint32_t)(e - s);
-    for (int i = 0; i < n->nkids; i++) {
-        web_node *k = n->kids[i];
-        if (k->slen == len && memcmp(k->seg, s, len) == 0) {
-            web_node *r = web_walk(k, next, end, vals, nv, outnv);
-            if (r) return r;
-            break;
-        }
+    web_node *k = web_kid_find(n, s, len);
+    if (k) {
+        web_node *r = web_walk(k, next, end, vals, nv, outnv);
+        if (r) return r;
     }
     if (n->param && len > 0 && nv < WEB_MAX_PARAMS) {
         vals[nv] = (web_slice){ s, len };
@@ -1061,57 +1112,68 @@ static web_node *web_walk(web_node *n, const char *s, const char *end, web_slice
 typedef struct {
     web_slice method, path, query, head, body;
     bool close, head_only, expect, chunked;
+    bool keep10;                  // HTTP/1.0 with "Connection: keep-alive": the answer must say so too
     size_t clen;                 // Content-Length (0 if none)
     int8_t mid;                  // index into web_methods, or -1
-    char *body_buf;              // a decoded chunked body (malloc'd), or NULL
+    Str_t *body_str;             // the body as a str (chunked, or read straight into one), owned; or NULL
+    uint32_t hlen;               // bytes before the body once the head is complete (0: not yet)
 } web_req;
 
-// decode a chunked body from p (len bytes available): 1 done (*used, *out), 0 need more, -1 bad, -2 too large
-static int web_dechunk(const char *p, size_t len, size_t max, char **out, size_t *outn, size_t *used) {
-    size_t off = 0, total = 0, cap = 0;
-    char *buf = NULL;
+// walk a chunked body in p (len bytes available), copying its data to dst if not NULL:
+// 1 complete (*total data bytes, *used encoded bytes), 0 need more, -1 bad, -2 too large
+static int web_chunks(const char *p, size_t len, size_t max, char *dst, size_t *total, size_t *used) {
+    size_t off = 0, got = 0;
     for (;;) {
         const char *eol = (const char *)memmem(p + off, len - off, "\r\n", 2);
-        if (!eol) { free(buf); return len - off > 1024 ? -1 : 0; }
+        if (!eol) return len - off > 1024 ? -1 : 0;
         size_t sz = 0;
         const char *q = p + off;
         int digits = 0;
-        while (q < eol && web_hexval(*q) >= 0) { sz = sz * 16 + (size_t)web_hexval(*q); q++; if (++digits > 12) { free(buf); return -1; } }
-        if (!digits) { free(buf); return -1; }
+        while (q < eol && web_hexval(*q) >= 0) { sz = sz * 16 + (size_t)web_hexval(*q); q++; if (++digits > 12) return -1; }
+        if (!digits) return -1;
         size_t data = (size_t)(eol - p) + 2;
         if (sz == 0) {
             // trailers until an empty line
             size_t t = data;
             for (;;) {
                 const char *te = (const char *)memmem(p + t, len - t, "\r\n", 2);
-                if (!te) { free(buf); return 0; }
+                if (!te) return 0;
                 if (te == p + t) { t += 2; break; }
                 t = (size_t)(te - p) + 2;
             }
-            *out = buf; *outn = total; *used = t;
+            *total = got; *used = t;
             return 1;
         }
-        if (total + sz > max) { free(buf); return -2; }
-        if (len < data + sz + 2) { free(buf); return 0; }
-        if (total + sz > cap) {
-            cap = (total + sz) * 2;
-            char *nb = (char *)realloc(buf, cap);
-            if (!nb) tern_oom();
-            buf = nb;
-        }
-        memcpy(buf + total, p + data, sz);
-        total += sz;
+        if (got + sz > max) return -2;
+        if (len < data + sz + 2) return 0;
+        if (dst) memcpy(dst + got, p + data, sz);
+        got += sz;
         off = data + sz + 2;
     }
 }
+// decode a chunked body: sized first, then copied once into a str of exactly that size
+static int web_dechunk(const char *p, size_t len, size_t max, Str_t **out, size_t *used) {
+    size_t total = 0;
+    int st = web_chunks(p, len, max, NULL, &total, used);
+    if (st <= 0) return st;
+    Str_t *s = str_new((int64_t)total);
+    if (total) web_chunks(p, len, max, s->data, &total, used);
+    s->len = (uint32_t)total;
+    *out = s;
+    return 1;
+}
 // 1: a complete request (sets *used); 0: need more bytes; -1 malformed; -2 body too
-// large; -3 headers too large; -4 unsupported (HTTP/2 preface, bad version)
-static int web_parse(const char *buf, size_t len, size_t max_body, web_req *r, size_t *used) {
+// large; -3 headers too large; -4 unsupported (HTTP/2 preface, bad version).
+// scan: bytes at the start of buf already searched for the end of the head, in vain.
+static int web_parse(const char *buf, size_t len, size_t max_body, web_req *r, size_t *used, size_t scan) {
+    r->body_str = NULL;
+    r->hlen = 0;
     // skip empty lines between pipelined requests
     size_t lead = 0;
     while (lead + 1 < len && buf[lead] == '\r' && buf[lead + 1] == '\n') lead += 2;
     buf += lead; len -= lead;
-    const char *end = (const char *)memmem(buf, len, "\r\n\r\n", 4);
+    size_t from = scan > lead + 3 ? scan - lead - 3 : 0;
+    const char *end = (const char *)memmem(buf + from, len - from, "\r\n\r\n", 4);
     if (!end) return len > 65536 ? -3 : 0;
     if ((size_t)(end - buf) > 65536) return -3;
     const char *eol = (const char *)memchr(buf, '\r', (size_t)(end - buf) + 1);
@@ -1134,8 +1196,8 @@ static int web_parse(const char *buf, size_t len, size_t max_body, web_req *r, s
     r->query = q ? (web_slice){ q + 1, (uint32_t)(sp2 - q - 1) } : (web_slice){ "", 0 };
     r->head = (web_slice){ eol + 2, (uint32_t)(end + 2 - (eol + 2)) };
     r->close = http10;
+    r->keep10 = false;
     r->expect = false;
-    r->body_buf = NULL;
     const char *m = r->method.p;
     uint32_t ml = r->method.n;
     r->mid = -1;
@@ -1168,7 +1230,7 @@ static int web_parse(const char *buf, size_t len, size_t max_body, web_req *r, s
                 const char *v = p + 11;
                 while (v < e && *v == ' ') v++;
                 if (web_ieq(v, (size_t)(e - v), "close")) r->close = true;
-                else if (web_ieq(v, (size_t)(e - v), "keep-alive")) r->close = false;
+                else if (web_ieq(v, (size_t)(e - v), "keep-alive")) { r->close = false; r->keep10 = http10; }
                 else if ((size_t)(e - v) >= 5 && memmem(v, (size_t)(e - v), "lose", 4)) r->close = true;
             }
             break;
@@ -1189,13 +1251,14 @@ static int web_parse(const char *buf, size_t len, size_t max_body, web_req *r, s
     size_t head = (size_t)(end - buf) + 4;
     r->chunked = chunked;
     r->clen = clen;
+    r->hlen = (uint32_t)(lead + head);
     if (chunked) {
         if (has_clen) return -1;
-        char *b = NULL; size_t bn = 0, u = 0;
-        int st = web_dechunk(buf + head, len - head, max_body, &b, &bn, &u);
+        Str_t *b = NULL; size_t u = 0;
+        int st = web_dechunk(buf + head, len - head, max_body, &b, &u);
         if (st <= 0) return st;
-        r->body_buf = b;
-        r->body = (web_slice){ b ? b : "", (uint32_t)bn };
+        r->body_str = b;
+        r->body = (web_slice){ b->data, b->len };
         *used = lead + head + u;
         return 1;
     }
@@ -1260,6 +1323,35 @@ static Str_t *web_pack_params(const web_route *rt, const web_slice *vals, int nv
     return s;
 }
 
+// Input buffers up to WEB_IN_HEAP bytes come from malloc; bigger ones are Tern heap
+// blocks, whose pages go back to the OS when they're freed (malloc keeps them resident).
+#define WEB_IN_HEAP 65536
+static void web_in_free(web_conn *c) {
+    if (c->icap > WEB_IN_HEAP) tern_block_free_grown(c->in - offsetof(Str_t, data));
+    else free(c->in);
+    c->in = NULL; c->icap = 0;
+}
+static void web_in_resize(web_conn *c, size_t cap) {
+    char *nb;
+    if (cap <= WEB_IN_HEAP && c->icap <= WEB_IN_HEAP) {
+        nb = (char *)realloc(c->in, cap);
+        if (!nb) tern_oom();
+    } else {
+        nb = cap <= WEB_IN_HEAP ? (char *)malloc(cap) : str_new((int64_t)cap)->data;
+        if (!nb) tern_oom();
+        memcpy(nb, c->in, c->ilen);
+        web_in_free(c);
+    }
+    c->in = nb; c->icap = (uint32_t)cap;
+}
+static bool web_in_grow(web_conn *c) {
+    size_t cap = c->icap ? (size_t)c->icap * 2 : 8192;
+    if (cap > c->srv->max_body + 131072) cap = c->srv->max_body + 131072;
+    if (cap <= c->icap) return false;
+    web_in_resize(c, cap);
+    return true;
+}
+
 // ---------------------------------------------------------------- responses
 static void web_out_grow(web_conn *c, size_t need) {
     size_t cap = c->ocap ? c->ocap : 4096;
@@ -1302,7 +1394,7 @@ static bool web_send_file(web_conn *c, const char *path, size_t pn, int64_t off,
 static void web_respond(web_conn *c, const web_req *r, int64_t status, const Str_t *ct, const Str_t *hdrs, const Str_t *body, int64_t up) {
     if (status < 100 || status > 999) status = 500;
     c->last_status = (int)status;
-    size_t need = 160 + ct->len + hdrs->len;
+    size_t need = 176 + ct->len + hdrs->len;
     if (TERN_UNLIKELY(c->olen + need > c->ocap)) web_out_grow(c, need);
     char *o = c->out + c->olen;
     memcpy(o, "HTTP/1.1 ", 9); o += 9;
@@ -1343,6 +1435,7 @@ static void web_respond(web_conn *c, const web_req *r, int64_t status, const Str
         memcpy(o, "\r\n", 2); o += 2;
     }
     if (r->close && up != 1) { memcpy(o, "Connection: close\r\n", 19); o += 19; }
+    else if (r->keep10 && up != 1) { memcpy(o, "Connection: keep-alive\r\n", 24); o += 24; }
     memcpy(o, "\r\n", 2); o += 2;
     c->olen = (uint32_t)(o - c->out);
     if (up == 3) {
@@ -1360,7 +1453,7 @@ static void web_respond(web_conn *c, const web_req *r, int64_t status, const Str
 }
 static void web_fail_500(web_conn *c, const web_req *r) {
     fflush(stdout);
-    fprintf(stderr, "web: %.*s %.*s failed: %s\n", (int)r->method.n, r->method.p, (int)r->path.n, r->path.p, tern_panic_msg);
+    fprintf(stderr, "roost: %.*s %.*s failed: %s\n", (int)r->method.n, r->method.p, (int)r->path.n, r->path.p, tern_panic_msg);
     web_respond(c, r, 500, web_500_ct, TERN_EMPTY_STR, web_500_msg, 0);
 }
 static void web_bad_request(web_conn *c, int st) {
@@ -1375,6 +1468,13 @@ static void web_bad_request(web_conn *c, int st) {
 // the glue that calls Tern handlers (generated for the program's types by web_glue in compiler/codegen/cgen.tn)
 static void tern_web_invoke(web_conn *c, web_req *r, web_route *rt, tern_fnv *h, Str_t *params);
 static void tern_web_session(web_conn *c);
+// req.body: the str the body was read into (handed over), else a copy of the bytes
+static Str_t *web_req_body(web_req *r) {
+    Str_t *s = r->body_str;
+    if (!s) return str_from(r->body.p, r->body.n);
+    r->body_str = NULL;
+    return s;
+}
 
 // after a 101 / event-stream response: send it, and start the socket session
 static uint32_t web_upgrade_begin(web_conn *c, int kind) {
@@ -1422,7 +1522,7 @@ static web_body *web_body_of(int line) {
     tern_alock(&web_bodies_lock);
     for (int i = 0; i < 256; i++) if (web_bodies[i] && web_bodies[i]->task == me) { b = web_bodies[i]; break; }
     tern_aunlock(&web_bodies_lock);
-    if (!b) tern_panic(line, "web: req.read_body / next_part work in a post_stream or put_stream handler (in its own task)");
+    if (!b) tern_panic(line, "roost: req.read_body / next_part work in a post_stream or put_stream handler (in its own task)");
     return b;
 }
 // read more of the socket into c->in (after compacting away what's used); false: gone
@@ -1433,12 +1533,7 @@ static bool web_body_recv(web_body *b) {
         c->ilen -= b->pos;
         b->pos = 0;
     }
-    if (c->icap - c->ilen < 16384) {
-        size_t cap = c->icap ? c->icap * 2 : 65536;
-        char *nb = (char *)realloc(c->in, cap);
-        if (!nb) tern_oom();
-        c->in = nb; c->icap = (uint32_t)cap;
-    }
+    if (c->icap - c->ilen < 16384) web_in_resize(c, c->icap ? (size_t)c->icap * 2 : 65536);
     for (;;) {
         ssize_t r = tern_sock_read(c->fd, c->in + c->ilen, c->icap - c->ilen);
         if (r > 0) { c->ilen += (uint32_t)r; return true; }
@@ -1788,12 +1883,23 @@ static Str_t *web_metrics_text(void) {
     return o;
 }
 
+// req's matched route pattern ("/users/{id}"; "" if none), once web_track_routes was called
+// (Sentry's middleware does): recorded per connection, only then
+static int web_routes_tracked;
+static void web_track_routes(void) { __atomic_store_n(&web_routes_tracked, 1, __ATOMIC_RELEASE); }
+static Str_t *web_route_of(int64_t fd) {
+    web_fdx *x = web_fdx_get((int)fd);
+    const char *p = x ? x->route : NULL;
+    return p ? str_from(p, (int64_t)strlen(p)) : TERN_EMPTY_STR;
+}
 static void web_handle(web_conn *c, web_req *r) {
     web_srv *s = c->srv;
     web_slice vals[WEB_MAX_PARAMS];
     int nv = 0;
     web_route *rt = web_route_find(s, r, vals, &nv);
     Str_t *params = rt && rt->np && nv ? web_pack_params(rt, vals, nv) : TERN_EMPTY_STR;
+    if (TERN_UNLIKELY(__atomic_load_n(&web_routes_tracked, __ATOMIC_RELAXED)))
+        web_fdx_get(c->fd)->route = rt ? rt->pattern : NULL;
     if (TERN_UNLIKELY(__atomic_load_n(&web_metrics_on, __ATOMIC_RELAXED))) {
         int64_t t0 = web_now_us();
         tern_web_invoke(c, r, rt, rt ? rt->h : s->fallback, params);
@@ -1805,22 +1911,22 @@ static void web_handle(web_conn *c, web_req *r) {
 
 // A request for a streaming route: run its handler now (with an empty req.body), then skip
 // whatever of the body it didn't read. 1: handled (*off is past it), 0: not one, -1: close.
-static int web_try_stream(web_conn *c, size_t *off) {
+static int web_try_stream(web_conn *c, size_t *off, size_t scan) {
     const char *start = c->in + *off;
-    size_t avail = c->ilen - *off;
-    const char *end = (const char *)memmem(start, avail, "\r\n\r\n", 4);
+    size_t avail = c->ilen - *off, from = scan > 3 ? scan - 3 : 0;
+    const char *end = (const char *)memmem(start + from, avail - from, "\r\n\r\n", 4);
     if (!end) return 0;
     size_t hl = (size_t)(end + 4 - start);
     web_req r;
     size_t used = 0;
-    int st = web_parse(start, hl, (size_t)1 << 62, &r, &used);
-    if (st < 0 || !(r.clen || r.chunked)) { free(r.body_buf); return 0; }
+    int st = web_parse(start, hl, (size_t)1 << 62, &r, &used, 0);
+    if (st < 0 || !(r.clen || r.chunked)) { rl_s(r.body_str); return 0; }
     web_slice vals[WEB_MAX_PARAMS];
     int nv = 0;
     web_route *rt = web_route_find(c->srv, &r, vals, &nv);
-    if (!rt || !rt->stream) { free(r.body_buf); return 0; }
-    free(r.body_buf);
-    r.body_buf = NULL;
+    if (!rt || !rt->stream) { rl_s(r.body_str); return 0; }
+    rl_s(r.body_str);
+    r.body_str = NULL;
     r.body = (web_slice){ "", 0 };
     if (r.expect) { web_out(c, "HTTP/1.1 100 Continue\r\n\r\n", 25); if (!web_flush(c)) return -1; }
     web_body *b = (web_body *)calloc(1, sizeof *b);
@@ -1867,36 +1973,59 @@ static int web_try_stream(web_conn *c, size_t *off) {
     if (c->olen && !web_flush(c)) return -1;
     return ok ? 1 : -1;
 }
+// Bodies from WEB_BIG_BODY bytes (Content-Length) are read straight into the str that
+// becomes req.body, allocated once at their size, instead of growing the input buffer.
+#define WEB_BIG_BODY 65536
+// a request at off isn't all in yet: remember how far its head was searched, answer
+// "Expect: 100-continue", and start reading a big body into its str
+static void web_pending(web_conn *c, const web_req *r, size_t off) {
+    size_t avail = c->ilen - off;
+    c->hscan = (uint32_t)(r->hlen ? r->hlen - 1 : avail);
+    if (!r->hlen) return;
+    if (!c->hlen) c->bsince = __atomic_load_n(&web_now_ms, __ATOMIC_RELAXED);
+    c->hlen = r->hlen;
+    if (r->expect && !c->sent_continue) {
+        web_out(c, "HTTP/1.1 100 Continue\r\n\r\n", 25);
+        c->sent_continue = true;
+    }
+    if (r->chunked || r->clen < WEB_BIG_BODY || c->big) return;
+    size_t have = avail - r->hlen;
+    Str_t *b = str_new((int64_t)r->clen);
+    memcpy(b->data, c->in + off + r->hlen, have);
+    b->len = (uint32_t)have;
+    c->big = b;
+    c->bneed = (uint32_t)r->clen;
+    c->ilen = (uint32_t)(off + r->hlen);
+}
+// the big body is all in: it's the request's body
+static int web_big_done(web_conn *c, web_req *r, size_t off, size_t *used) {
+    if (off || r->hlen != c->ilen || r->chunked || r->clen != c->bneed || c->big->len != c->bneed) return -1;
+    r->body_str = c->big;
+    r->body = (web_slice){ c->big->data, c->big->len };
+    c->big = NULL;
+    *used = r->hlen;
+    return 1;
+}
 // handle every complete request in the input buffer; false: close the connection
 static bool web_process(web_conn *c) {
-    size_t off = 0;
+    size_t off = 0, scan = c->hscan;    // (scan: for the request at offset 0)
     while (off < c->ilen && !c->closing) {
         web_req r;
         size_t used = 0;
         if (c->srv->nstream) {
-            int sst = web_try_stream(c, &off);
+            int sst = web_try_stream(c, &off, off ? 0 : scan);
             if (sst < 0) return false;
-            if (sst > 0) continue;
+            if (sst > 0) { c->hscan = c->hlen = 0; continue; }
         }
-        int st = web_parse(c->in + off, c->ilen - off, c->srv->max_body, &r, &used);
-        if (st == 0) {
-            // a client waiting for "100 Continue" before sending its body
-            if (!c->sent_continue && c->ilen - off > 4) {
-                web_req h2;
-                size_t u2;
-                const char *e = (const char *)memmem(c->in + off, c->ilen - off, "\r\n\r\n", 4);
-                if (e && web_parse(c->in + off, (size_t)(e + 4 - (c->in + off)), c->srv->max_body, &h2, &u2) == 0 && h2.expect) {
-                    web_out(c, "HTTP/1.1 100 Continue\r\n\r\n", 25);
-                    c->sent_continue = true;
-                }
-            }
-            break;
-        }
+        int st = web_parse(c->in + off, c->ilen - off, c->srv->max_body, &r, &used, off ? 0 : scan);
+        if (st == 0 && c->big) st = web_big_done(c, &r, off, &used);
+        if (st == 0) { web_pending(c, &r, off); break; }
         if (st < 0) { web_bad_request(c, st); break; }
         c->sent_continue = false;
+        c->hscan = c->hlen = 0;
         c->consumed = (uint32_t)(off + used);
         web_handle(c, &r);
-        free(r.body_buf);
+        rl_s(r.body_str);
         off += used;
         if (c->pend_kind) return false;               // web_conn_main runs the session
         if (r.close) c->closing = true;
@@ -1904,7 +2033,10 @@ static bool web_process(web_conn *c) {
     }
     if (c->upgraded) return false;
     if (off) {
-        if (off < c->ilen) memmove(c->in, c->in + off, c->ilen - off);
+        if (off < c->ilen) {
+            memmove(c->in, c->in + off, c->ilen - off);
+            c->rsince = __atomic_load_n(&web_now_ms, __ATOMIC_RELAXED);
+        }
         c->ilen -= (uint32_t)off;
     }
     return true;
@@ -1913,6 +2045,57 @@ static bool web_process(web_conn *c) {
 // ---------------------------------------------------------------- connection tasks
 typedef struct { tern_fnv h; web_srv *srv; web_conn *c; } web_task_fn;
 
+// n bytes arrived; body bytes buy the body's clock time (a floor of 1000 bytes a second)
+static inline void web_got(web_conn *c, size_t n) {
+    if (c->big) c->big->len += (uint32_t)n;
+    else {
+        if (!c->ilen) c->rsince = __atomic_load_n(&web_now_ms, __ATOMIC_RELAXED);
+        c->ilen += (uint32_t)n;
+    }
+    if (c->hlen) c->bsince += (int64_t)n;
+}
+// before waiting for input: what the sweeper holds the connection to. Idle: the keep-alive
+// timeout from now. Mid-head: the header timeout from the request's first byte. Mid-body:
+// the header timeout from the body's clock, which can't run ahead of now.
+static void web_park(web_conn *c) {
+    int64_t now = __atomic_load_n(&web_now_ms, __ATOMIC_RELAXED);
+    int st;
+    if (!c->ilen && !c->big) {
+        c->since = now; st = WEB_IDLE;
+    } else if (c->hlen) {
+        if (c->bsince > now) c->bsince = now;
+        c->since = c->bsince; st = WEB_BODY;
+    } else {
+        c->since = c->rsince; st = WEB_PARTIAL;
+    }
+    __atomic_store_n(&c->state, st, __ATOMIC_RELEASE);
+}
+// after the wait: take the connection back from the sweeper (which may be trimming it)
+static inline void web_unpark(web_conn *c) {
+    int st = WEB_IDLE;
+    while (!__atomic_compare_exchange_n(&c->state, &st, WEB_BUSY, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        if (st != WEB_IDLE && st != WEB_TRIM) return;
+        st = WEB_IDLE;
+    }
+}
+// the sweeper: a connection idle for a while gives back its buffers (reallocated on its next read)
+static size_t web_trim(web_conn *c) {
+    int st = WEB_IDLE;
+    if (!__atomic_compare_exchange_n(&c->state, &st, WEB_TRIM, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
+    size_t freed = 0;
+    if (!c->ilen) { freed += c->icap; web_in_free(c); }
+    if (!c->olen) { freed += c->ocap; free(c->out); c->out = NULL; c->ocap = 0; }
+    __atomic_store_n(&c->state, WEB_IDLE, __ATOMIC_RELEASE);
+    return freed;
+}
+// many buffers were just freed: have malloc give their pages back (it keeps them otherwise)
+static void web_malloc_relief(void) {
+#ifdef __APPLE__
+    malloc_zone_pressure_relief(NULL, 0);
+#elif defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
 static void web_conn_close(web_conn *c) {
     web_srv *s = c->srv;
     tern_alock(&s->lock);
@@ -1920,7 +2103,8 @@ static void web_conn_close(web_conn *c) {
     if (c->next) c->next->prev = c->prev;
     tern_aunlock(&s->lock);
     tern_net_close(c->fd);
-    free(c->in);
+    web_in_free(c);
+    rl_s(c->big);
     free(c->out);
     free(c);
     __atomic_fetch_sub(&s->live, 1, __ATOMIC_ACQ_REL);
@@ -1937,26 +2121,27 @@ static void web_conn_main(tern_fnv *f, void *out) {
 #endif
     for (;;) {
         if (drained) {
-            c->state = c->ilen ? WEB_PARTIAL : WEB_IDLE;
-            c->since = __atomic_load_n(&web_now_ms, __ATOMIC_RELAXED);
+            web_park(c);
             tern_fd_wait(c->fd, false, -1);
+            web_unpark(c);
             drained = false;
         }
-        if (c->icap - c->ilen < 2048) {
-            size_t cap = c->icap ? c->icap * 2 : 8192;
-            if (cap > c->srv->max_body + 131072) cap = c->srv->max_body + 131072;
-            if (cap <= c->icap) break;
-            char *nb = (char *)realloc(c->in, cap);
-            if (!nb) tern_oom();
-            c->in = nb; c->icap = (uint32_t)cap;
+        char *dst;
+        size_t space;
+        if (c->big) {
+            dst = c->big->data + c->big->len;
+            space = c->bneed - c->big->len;
+        } else {
+            if (c->icap - c->ilen < 2048 && !web_in_grow(c)) break;
+            dst = c->in + c->ilen;
+            space = c->icap - c->ilen;
         }
-        size_t space = c->icap - c->ilen;
-        ssize_t n = tern_sock_read(c->fd, c->in + c->ilen, space);
+        ssize_t n = tern_sock_read(c->fd, dst, space);
         if (n > 0) {
-            c->ilen += (uint32_t)n;
+            web_got(c, (size_t)n);
             // a short read means the socket is drained: skip the read() that would only
             // say EAGAIN (the edge-triggered event fires again when more data arrives)
-            drained = (size_t)n < space && !TERN_IS_TLS(c->fd);
+            drained = tern_sock_drained(c->fd, n, space);
         } else if (n == 0) {
             break;
         } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -1967,6 +2152,7 @@ static void web_conn_main(tern_fnv *f, void *out) {
         } else {
             break;
         }
+        if (c->big && c->big->len < c->bneed) continue;
         c->state = WEB_BUSY;
         if (!web_process(c)) {
             if (c->pend_kind) tern_web_session(c);
@@ -1974,7 +2160,10 @@ static void web_conn_main(tern_fnv *f, void *out) {
         }
         if (c->olen && !web_flush(c)) break;
         if (c->closing || __atomic_load_n(&c->srv->draining, __ATOMIC_ACQUIRE)) break;
-        if (c->icap > 65536 && c->ilen == 0) { free(c->in); c->in = NULL; c->icap = 0; }
+        if (c->icap > WEB_IN_HEAP && c->ilen == 0) web_in_free(c);
+        // more requests may be waiting (pipelined): let this worker's other ready tasks go
+        // first, so one busy connection can't hold up the others
+        if (!drained && tern_worker_has_ready()) tern_yield();
     }
     if (c->olen && !c->upgraded) web_flush(c);
     web_conn_close(c);
@@ -2000,14 +2189,13 @@ static void web_accept_main(tern_fnv *f, void *out) {
             tern_async_sleep(1);                     // at the limit: leave new ones in the backlog
             continue;
         }
-        int fd = accept(lfd, NULL, NULL);
+        int fd = tern_accept_nb(lfd);
         if (fd < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) { tern_fd_wait(lfd, false, 100); continue; }
             if (errno == EINTR || errno == ECONNABORTED) continue;
             if (errno == EMFILE || errno == ENFILE) { tern_async_sleep(10); continue; }
             break;
         }
-        tern_net_nonblock(fd);
         tern_net_tcp_opts(fd);
         tern_fd *st = tern_fdst(fd);
         st->kind = 2;
@@ -2024,7 +2212,10 @@ static void web_accept_main(tern_fnv *f, void *out) {
         if (s->conns) s->conns->prev = c;
         s->conns = c;
         tern_aunlock(&s->lock);
-        rl_h(web_spawn(s, c, web_conn_main, tern_nw > 1));
+        web_task_fn *cf = (web_task_fn *)tern_fn_new(sizeof(web_task_fn), NULL, NULL);
+        cf->srv = s;
+        cf->c = c;
+        rl_h(tern_spawn_conn(fd, &cf->h, web_conn_main, NULL));   // (on the worker with the fewest connections)
     }
     tern_net_close(lfd);
 }
@@ -2039,14 +2230,18 @@ static void web_sweep_main(tern_fnv *f, void *out) {
         __atomic_store_n(&web_now_ms, now, __ATOMIC_RELAXED);
         web_log_flush();
         if (++ticks % 10) continue;
+        size_t trimmed = 0;
         tern_alock(&s->lock);
         for (web_conn *c = s->conns; c; c = c->next) {
             int st = __atomic_load_n(&c->state, __ATOMIC_RELAXED);
             int64_t since = __atomic_load_n(&c->since, __ATOMIC_RELAXED);
-            if ((st == WEB_IDLE && now - since > s->idle_ms) || (st == WEB_PARTIAL && now - since > s->header_ms))
+            if ((st == WEB_IDLE && now - since > s->idle_ms) || ((st == WEB_PARTIAL || st == WEB_BODY) && now - since > s->header_ms))
                 shutdown(c->fd, SHUT_RDWR);
+            else if (st == WEB_IDLE && now - since >= 1000)
+                trimmed += web_trim(c);
         }
         tern_aunlock(&s->lock);
+        if (trimmed >= ((size_t)1 << 20)) web_malloc_relief();
     }
 }
 // web.serve_tls: the same, over TLS with this certificate chain and key (PEM files)
@@ -2064,7 +2259,7 @@ static int64_t web_server_listen_tls(int64_t id, const Str_t *host, int64_t port
 // listen and start serving; returns the port (useful with port 0)
 static int64_t web_server_listen(int64_t id, const Str_t *host, int64_t port, tern_fnv *fallback, int line) {
     web_srv *s = web_srv_get(id, line);
-    if (s->lfd >= 0) tern_panic(line, "web: this server is already running");
+    if (s->lfd >= 0) tern_panic(line, "roost: this server is already running");
     __atomic_store_n(&web_now_ms, web_mono_ms(), __ATOMIC_RELAXED);
     rt_fn(fallback);
     s->fallback = fallback;
@@ -2077,6 +2272,7 @@ static int64_t web_server_listen(int64_t id, const Str_t *host, int64_t port, te
 static void web_node_free(web_node *n, bool self) {
     for (int i = 0; i < n->nkids; i++) web_node_free(n->kids[i], true);
     free(n->kids);
+    free(n->tab);
     if (n->param) web_node_free(n->param, true);
     if (n->wild) web_node_free(n->wild, true);
     free(n->rix);
@@ -2408,20 +2604,31 @@ static web_sres web_static(const Str_t *dir, const Str_t *rel, const Str_t *head
 
 // ---------------------------------------------------------------- HTTP client
 // web.fetch: HTTP/1.1, over TLS for https:// (programs that import tls). Idle keep-alive
-// connections are pooled per scheme, host and port, and reused by any task.
+// connections are pooled per scheme, host and port, and reused by any task; a task takes one
+// its worker's poller already watches if there is one (the most recently used first), so
+// the reply wakes it without a hand-off from another thread (see tern_poll_register).
 typedef struct { int64_t status; Str_t *ct, *headers, *body; } web_cres;
 #define WEB_POOL_BUCKETS 64
 #define WEB_POOL_PER_HOST 64
 typedef struct web_pool { char key[256]; int nfd; int fds[WEB_POOL_PER_HOST]; struct web_pool *next; } web_pool;
 static web_pool *web_pools[WEB_POOL_BUCKETS];
 static int web_pool_lock;
-static uint32_t web_hash(const char *s, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 16777619u; return h; }
 static int web_pool_take(const char *key) {
     uint32_t b = web_hash(key, strlen(key)) % WEB_POOL_BUCKETS;
     int fd = -1;
     tern_alock(&web_pool_lock);
     for (web_pool *p = web_pools[b]; p; p = p->next)
-        if (!strcmp(p->key, key)) { if (p->nfd) fd = p->fds[--p->nfd]; break; }
+        if (!strcmp(p->key, key)) {
+            if (p->nfd) {
+                int k = p->nfd - 1, me = tern_w ? tern_w->id + 1 : 0;
+                for (int i = k; me && i >= 0; i--)
+                    if (__atomic_load_n(&tern_fdst(p->fds[i])->regw, __ATOMIC_RELAXED) == me) { k = i; break; }
+                fd = p->fds[k];
+                memmove(&p->fds[k], &p->fds[k + 1], sizeof(int) * (size_t)(p->nfd - 1 - k));
+                p->nfd--;
+            }
+            break;
+        }
     tern_aunlock(&web_pool_lock);
     return fd;
 }
@@ -2587,9 +2794,9 @@ static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hd
             consumed = head;
         } else if (chunked) {
             for (;;) {
-                char *out = NULL; size_t outn = 0, used = 0;
-                int dst = web_dechunk(buf + head, len - head, (size_t)1 << 31, &out, &outn, &used);
-                if (dst == 1) { b = str_from(out ? out : "", (int64_t)outn); free(out); consumed = head + used; break; }
+                size_t used = 0;
+                int dst = web_dechunk(buf + head, len - head, (size_t)1 << 31, &b, &used);
+                if (dst == 1) { consumed = head + used; break; }
                 if (dst < 0) { ok = false; break; }
                 int fst = web_cfill(fd, &buf, &len, &cap, len + 1, deadline);
                 if (fst <= 0) { ok = false; break; }

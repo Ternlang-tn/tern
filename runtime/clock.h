@@ -1,7 +1,7 @@
 // Tern runtime: the C side of the time and log modules' newer functions (TERN_STD_TIME /
 // TERN_STD_LOG): formatting and parsing (RFC 3339, strftime layouts), calendar fields, time
 // zones (the system's local zone), durations, the monotonic clock, and structured logging.
-static __thread char tern_time_err[200];
+TERN_TLS(char tern_time_err[200];)
 static Str_t *tern_time_error(void) { return str_from(tern_time_err, (int64_t)strlen(tern_time_err)); }
 static int64_t tern_mono_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
 
@@ -170,7 +170,7 @@ static Str_t *tern_duration_str(double secs) {
     }
     return str_from(out, n);
 }
-// "1h30m", "2.5s", "300ms", "-1m" -> seconds; 0.0 and time.error() set if s isn't one
+// "1h30m", "2.5s", "300ms", "-1m", "7d", "2w" -> seconds; 0.0 and time.error() set if s isn't one
 static double tern_duration_parse(const Str_t *s) {
     const char *p = s->data, *e = p + s->len;
     tern_time_err[0] = 0;
@@ -187,7 +187,8 @@ static double tern_duration_parse(const Str_t *s) {
         while (p < e && !((*p >= '0' && *p <= '9') || *p == '.')) p++;
         size_t un = (size_t)(p - u);
         double mul;
-        if (un == 1 && *u == 'h') mul = 3600; else if (un == 1 && *u == 'm') mul = 60; else if (un == 1 && *u == 's') mul = 1;
+        if (un == 1 && *u == 'w') mul = 604800; else if (un == 1 && *u == 'd') mul = 86400;
+        else if (un == 1 && *u == 'h') mul = 3600; else if (un == 1 && *u == 'm') mul = 60; else if (un == 1 && *u == 's') mul = 1;
         else if (un == 2 && !memcmp(u, "ms", 2)) mul = -1e3; else if (un == 2 && !memcmp(u, "us", 2)) mul = -1e6;
         else if (un == 3 && !memcmp(u, "\xc2\xb5s", 3)) mul = -1e6; else if (un == 2 && !memcmp(u, "ns", 2)) mul = -1e9;
         else goto bad;
@@ -195,7 +196,7 @@ static double tern_duration_parse(const Str_t *s) {
     }
     return sign * total;
 bad:
-    snprintf(tern_time_err, sizeof tern_time_err, "not a duration: \"%.40s\" (write e.g. \"1h30m\", \"2.5s\", \"300ms\")", s->data);
+    snprintf(tern_time_err, sizeof tern_time_err, "not a duration: \"%.40s\" (write e.g. \"1h30m\", \"7d\", \"2.5s\", \"300ms\")", s->data);
     (void)s;
     return 0.0;
 }
@@ -203,6 +204,7 @@ bad:
 // ---- log: one line per call on stderr (a single write, so lines from threads don't mix)
 enum { TERN_LOG_DEBUG, TERN_LOG_INFO, TERN_LOG_WARN, TERN_LOG_ERROR, TERN_LOG_OFF };
 static int tern_log_level = -1, tern_log_format = -1;          // format: 0 logfmt, 1 json, 2 text
+static int tern_log_keep_level = -1;                            // log.recent keeps these (warn)
 static const char *tern_log_names[4] = { "debug", "info", "warn", "error" };
 static int tern_log_level_of(const char *s) {
     for (int i = 0; i < 4; i++) if (!strcasecmp(s, tern_log_names[i])) return i;
@@ -212,12 +214,14 @@ static int tern_log_level_of(const char *s) {
 }
 static void tern_log_init(void) {
     if (__atomic_load_n(&tern_log_level, __ATOMIC_RELAXED) >= 0) return;
+    if (tern_log_keep_level < 0) tern_log_keep_level = TERN_LOG_WARN;
     const char *l = getenv("TERN_LOG_LEVEL"), *f = getenv("TERN_LOG_FORMAT");
     int lv = l ? tern_log_level_of(l) : -1;
     __atomic_store_n(&tern_log_format, f && !strcasecmp(f, "json") ? 1 : f && !strcasecmp(f, "text") ? 2 : 0, __ATOMIC_RELAXED);
     __atomic_store_n(&tern_log_level, lv >= 0 ? lv : TERN_LOG_INFO, __ATOMIC_RELAXED);
 }
-static bool tern_log_enabled(int64_t level) { tern_log_init(); return level >= tern_log_level; }
+// worth formatting: printed, or kept for log.recent
+static bool tern_log_enabled(int64_t level) { tern_log_init(); return level >= tern_log_level || level >= tern_log_keep_level; }
 static bool tern_log_set_level(const Str_t *name) {
     char b[16];
     snprintf(b, sizeof b, "%.*s", (int)(name->len < 15 ? name->len : 15), name->data);
@@ -242,8 +246,67 @@ static void tern_logfmt_val(Str_t **o, const char *p, int64_t n) {
     str_append_json(o, tmp);                      // (JSON string escaping is what logfmt readers expect)
     rl_s(tmp);
 }
+// the most recent records at or above tern_log_keep_level (warn by default), for error
+// reporters (Sentry breadcrumbs): log.recent(n) returns them as JSON, oldest first
+#define TERN_LOG_RING 100
+static char *tern_log_ring[TERN_LOG_RING];
+static int tern_log_ring_next, tern_log_ring_lock;
+static void tern_log_remember(int64_t level, const Str_t *msg, const StrArr_t *kv) {
+    Str_t *j = TERN_EMPTY_STR;
+    char t[40];
+    int n = snprintf(t, sizeof t, "{\"time\":%.3f,\"level\":\"", tern_time_now());
+    str_append_raw(&j, t, n);
+    str_append_raw(&j, tern_log_names[level < 0 ? 0 : level > 3 ? 3 : level], (int64_t)strlen(tern_log_names[level < 0 ? 0 : level > 3 ? 3 : level]));
+    str_append_raw(&j, "\",\"msg\":", 8);
+    str_append_json(&j, msg);
+    str_append_raw(&j, ",\"fields\":{", 11);
+    for (uint32_t i = 0; i + 1 < kv->len; i += 2) {
+        if (i) str_append_raw(&j, ",", 1);
+        str_append_json(&j, (Str_t *)tern_dec(kv->data[i]));
+        str_append_raw(&j, ":", 1);
+        str_append_json(&j, (Str_t *)tern_dec(kv->data[i + 1]));
+    }
+    str_append_raw(&j, "}}", 2);
+    char *copy = (char *)malloc(j->len + 1);
+    if (!copy) tern_oom();
+    memcpy(copy, j->data, j->len);
+    copy[j->len] = 0;
+    rl_s(j);
+    tern_lock(&tern_log_ring_lock);
+    free(tern_log_ring[tern_log_ring_next]);
+    tern_log_ring[tern_log_ring_next] = copy;
+    tern_log_ring_next = (tern_log_ring_next + 1) % TERN_LOG_RING;
+    tern_unlock(&tern_log_ring_lock);
+}
+static Str_t *tern_log_recent(int64_t n) {
+    if (n > TERN_LOG_RING) n = TERN_LOG_RING;
+    Str_t *o = TERN_EMPTY_STR;
+    str_append_raw(&o, "[", 1);
+    bool first = true;
+    tern_lock(&tern_log_ring_lock);
+    for (int64_t k = n; k >= 1; k--) {
+        char *r = tern_log_ring[(tern_log_ring_next - k + TERN_LOG_RING * 2) % TERN_LOG_RING];
+        if (!r) continue;
+        if (!first) str_append_raw(&o, ",", 1);
+        first = false;
+        str_append_raw(&o, r, (int64_t)strlen(r));
+    }
+    tern_unlock(&tern_log_ring_lock);
+    str_append_raw(&o, "]", 1);
+    return o;
+}
+static bool tern_log_keep(const Str_t *name) {
+    char b[16];
+    snprintf(b, sizeof b, "%.*s", (int)(name->len < 15 ? name->len : 15), name->data);
+    int lv = tern_log_level_of(b);
+    if (lv < 0) return false;
+    tern_log_keep_level = lv;
+    return true;
+}
 static void tern_log_write(int64_t level, const Str_t *msg, const StrArr_t *kv) {
-    if (!tern_log_enabled(level)) return;
+    tern_log_init();
+    if (level >= tern_log_keep_level && tern_log_keep_level < TERN_LOG_OFF) tern_log_remember(level, msg, kv);
+    if (level < tern_log_level) return;
     double now = tern_time_now();
     Str_t *ts = tern_log_format == 2 ? tern_time_format_c(now, "%Y-%m-%d %H:%M:%S.%L", 20, false)
                                      : tern_time_rfc3339_ex(now, false, true);

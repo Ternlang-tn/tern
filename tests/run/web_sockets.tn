@@ -1,9 +1,9 @@
 # web: WebSockets (echo, binary, fragments of big messages, ping, close, a broadcast
 # hub) and server-sent events (events, named events, comments, fan-out over channels)
-import web
+import roost
 import task
 
-fn echo(req: web.Request, ws: web.Socket):
+fn echo(req: roost.Request, ws: roost.Socket):
     msg = ""
     while ws.next(&msg):
         if ws.is_binary():
@@ -14,13 +14,13 @@ fn echo(req: web.Request, ws: web.Socket):
         else:
             ws.send("echo: " + msg)
 
-fn events(req: web.Request, out: web.Stream):
+fn events(req: roost.Request, out: roost.Stream):
     out.comment("hello")
     for i in 0..3:
         out.send(f"tick {i}")
     out.event("done", "line one\nline two")
 
-fn subscriber(req: web.Request, out: web.Stream, hub: shared[[chan[str]]]):
+fn subscriber(req: roost.Request, out: roost.Stream, hub: shared[[chan[str]]]):
     ch: chan[str] = task.channel(16)
     hub.update(fn(xs: mut [chan[str]]) xs.push(ch))
     out.forward(ch)
@@ -41,14 +41,14 @@ fn waiting(hub: shared[[chan[str]]]) int:
 fn main():
     none: [chan[str]] = []
     hub = task.shared(none)
-    r = web.router()
+    r = roost.router()
     r.ws("/echo", echo)
     r.sse("/events", events)
     r.sse("/feed", fn(req, out) subscriber(req, out, hub))
-    s = web.start(r, 0)
+    s = roost.start(r, 0)
     base = f"127.0.0.1:{s.port}"
 
-    ws = web.ws_connect(f"ws://{base}/echo?name=ada")
+    ws = roost.ws_connect(f"ws://{base}/echo?name=ada")
     print("connected", ws.ok())
     ws.send("hello")
     print(ws.recv())
@@ -71,19 +71,19 @@ fn main():
     ws.close()
     print("send after close", ws.send("x"))
 
-    bad = web.ws_connect(f"ws://{base}/nowhere")
-    print("bad", bad.ok(), web.error())
-    res = web.get(f"http://{base}/echo")
+    bad = roost.ws_connect(f"ws://{base}/nowhere")
+    print("bad", bad.ok(), roost.error())
+    res = roost.get(f"http://{base}/echo")
     print("plain get", res.status)
 
-    res = web.get(f"http://{base}/events")
+    res = roost.get(f"http://{base}/events")
     print(res.status, res.content_type, res.get_header("cache-control"))
     print(res.body)
 
     # fan-out: three subscribers on one hub
     hs: [task[str]] = []
     for i in 0..3:
-        hs.push(task.spawn(fn() web.get(f"http://{base}/feed").body))
+        hs.push(task.spawn(fn() roost.get(f"http://{base}/feed").body))
     while waiting(hub) < 3:
         task.sleep(2)
     n = 0

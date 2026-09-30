@@ -69,5 +69,16 @@ fn main():
 true false
 ```
 
-For per-request lines in a web server, `web.logger()` middleware does the access log;
+For per-request lines in a web server, `roost.logger()` middleware does the access log;
 use `log` inside handlers for everything else.
+
+## Recent records
+
+```text
+fn recent(n: int) [Record]          the newest n kept records, oldest first
+fn keep(name: str) bool             keep records from this level up (default "warn")
+```
+
+Whatever the output level, the last 100 records at `warn` and above stay in memory, so an
+error reporter can attach what led up to a failure (the Sentry package sends them as
+breadcrumbs). `Record` has `time` (seconds since 1970), `level`, `msg` and `fields`.

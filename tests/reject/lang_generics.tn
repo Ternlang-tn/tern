@@ -1,0 +1,32 @@
+# mistakes with generics: constraints, conflicting and missing type arguments, errors inside an instance
+struct Pair[A, B]:
+    left: A
+    right: B
+struct Pt:
+    x: int
+fn largest[T: Ord](xs: [T]) T:
+    return xs[0]
+fn total[T](xs: [T]) T:
+    t = xs[0]
+    for x in xs:
+        t = t + x
+    return t
+fn same[T](a: T, b: T) bool:
+    return true
+fn make[T]() [T]:
+    return []
+fn bad[T: Sortable](x: T) T:
+    return x
+fn keep[T](x: T, xs: mut [T]):
+    xs.push(x)
+    print(x)
+fn main():
+    print(largest([Pt(1)]))
+    print(total([1, 2]), total([Pt(1)]))
+    print(same(1, "a"))
+    xs = make()
+    p: Pair = Pair(1, 2)
+    q = Pair[int](1, 2)
+    f = largest
+    ys: [int] = []
+    keep(5, &ys)

@@ -1,0 +1,5 @@
+# an alias of a type that does not exist
+type Money = Cents
+
+fn main():
+    pass

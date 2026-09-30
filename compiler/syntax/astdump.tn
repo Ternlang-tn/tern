@@ -78,6 +78,10 @@ fn expr(e: Expr) str:
             return f"(ifexpr {line} {expr(c)} {expr(a)} {expr(b)})"
         Tuple(line, t0, items):
             return f"(tuple {line}{items_of(items)})"
+        Is(line, t0, x, pat, b):
+            return f"(is {line} {expr(x)} {pattern(pat)})"
+        Try(line, t0, x):
+            return f"(try {line} {expr(x)})"
         Lambda(line, t0, params, b, cps, rt):
             ps = []
             for x in params:
@@ -171,12 +175,12 @@ fn dump(prog: Program) str:
             out += f"(const {f.line} {f.name} {dash(f.ret)} {expr(const_value(f))})\n"
     for t in prog.types:
         if t.kind == "enum":
-            out += f"(enum {t.line} {t.name}"
+            out += f"(enum {t.line} {t.name}{tparams(t.tparams, [])}"
             for v in t.variants:
                 out += f" ({v.name} {fields(v.fields)})"
             out += ")\n"
         else:
-            out += f"(struct {t.line} {t.name} {fields(t.fields)})\n"
+            out += f"(struct {t.line} {t.name}{tparams(t.tparams, [])} {fields(t.fields)})\n"
     for f in prog.fns:
         if not is_const(f):
             out += func(f) + "\n"
@@ -202,7 +206,18 @@ fn func(f: Func) str:
     flag = "-"
     if f.exported:
         flag = "export"
-    return f"(fn {f.line} {f.name} {flag} ({params}) {f.ret} {body(f.body)})"
+    return f"(fn {f.line} {f.name}{tparams(f.tparams, f.bounds)} {flag} ({params}) {f.ret} {body(f.body)})"
+
+fn tparams(names: [str], bounds: [str]) str:       # [T, K: Hash] ("" when not generic)
+    if len(names) == 0:
+        return ""
+    ps: [str] = []
+    for i in 0..len(names):
+        if i < len(bounds) and bounds[i] != "":
+            ps.push(names[i] + ": " + bounds[i])
+        else:
+            ps.push(names[i])
+    return "[" + ", ".join(ps) + "]"
 
 fn dump_main():
     args = os.args()

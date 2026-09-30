@@ -1,0 +1,83 @@
+# The HTTP API: routes, and one handler per route. Handlers are plain functions
+# fn(roost.Request) roost.Response; the App they need is captured when the routes are built.
+import auth
+import crypto
+import json
+import roost
+
+fn error_json(status: int, message: str) roost.Response:
+    return roost.with_status(roost.json("{\"error\":" + message.json_quote() + "}"), status)
+
+fn signup(a: App, req: roost.Request) roost.Response:
+    s = SignupReq("", "", "")
+    if not req.json(&s):
+        return error_json(400, "expected a JSON body")
+    v = check_signup(s)
+    if not v.valid():
+        return v.problems()
+    id = add_user(a, s.email.lower(), s.name, crypto.hash_password(s.password))
+    if id == 0:
+        return error_json(409, "that email is taken")
+    return roost.with_status(roost.json(json.encode(Created(id))), 201)
+
+fn login(a: App, req: roost.Request) roost.Response:
+    l = LoginReq("", "")
+    if not req.json(&l):
+        return error_json(400, "expected a JSON body")
+    u = UserRow(0, "")
+    if not find_user(a, l.email.lower(), &u) or not crypto.verify_password(l.password, u.password_hash):
+        return error_json(401, "wrong email or password")
+    return roost.json(json.encode(TokenRes(auth.jwt_for(str(u.id), a.secret, 86400))))
+
+# The routes below run behind auth.require_jwt, which puts the user id in "jwt.sub".
+fn list_notes(a: App, req: roost.Request) roost.Response:
+    return roost.json(json.encode(notes_of(a, req.ctx_value("jwt.sub"))))
+
+fn create_note(a: App, req: roost.Request) roost.Response:
+    n = NoteReq("", "")
+    if not req.json(&n):
+        return error_json(400, "expected a JSON body")
+    v = check_note(n)
+    if not v.valid():
+        return v.problems()
+    return roost.with_status(roost.json(json.encode(add_note(a, req.ctx_value("jwt.sub"), n))), 201)
+
+fn get_note(a: App, req: roost.Request) roost.Response:
+    n = Note(0, "", "", "")
+    if not find_note(a, req.ctx_value("jwt.sub"), req.param_int("id", 0), &n):
+        return error_json(404, "no such note")
+    return roost.json(json.encode(n))
+
+fn put_note(a: App, req: roost.Request) roost.Response:
+    n = NoteReq("", "")
+    if not req.json(&n):
+        return error_json(400, "expected a JSON body")
+    v = check_note(n)
+    if not v.valid():
+        return v.problems()
+    out = Note(0, "", "", "")
+    if not update_note(a, req.ctx_value("jwt.sub"), req.param_int("id", 0), n, &out):
+        return error_json(404, "no such note")
+    return roost.json(json.encode(out))
+
+fn remove_note(a: App, req: roost.Request) roost.Response:
+    if not delete_note(a, req.ctx_value("jwt.sub"), req.param_int("id", 0)):
+        return error_json(404, "no such note")
+    return roost.no_content()
+
+fn routes(a: App) roost.Router:
+    r = roost.router()
+    r.get("/healthz", fn(req) roost.text("ok"))
+    r.post("/api/signup", fn(req) signup(a, req))
+    r.post("/api/login", fn(req) login(a, req))
+    notes = roost.router()
+    notes.get("/", fn(req) list_notes(a, req))
+    notes.post("/", fn(req) create_note(a, req))
+    notes.get("/{id}", fn(req) get_note(a, req))
+    notes.put("/{id}", fn(req) put_note(a, req))
+    notes.delete("/{id}", fn(req) remove_note(a, req))
+    notes.layer(auth.require_jwt(a.secret))
+    r.nest("/api/notes", notes)
+    r.files("/", a.public_dir)                  # public/index.html and the rest
+    r.wrap(roost.logger())
+    return r

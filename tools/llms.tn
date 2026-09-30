@@ -1,10 +1,11 @@
 # Writes llms-full.txt: everything an LLM needs to write Tern, in one file. It is the
 # language reference, the grammar, the standard library's source, and a set of example
-# programs, concatenated. llms.txt (hand-written) points to it. Run this after changing
-# docs/, the standard library, or the examples; the docs suite fails while the file is stale.
+# programs, concatenated. llms.txt is hand-written except its module lists, which this
+# rewrites from library/; every link in it must point at a file that exists. Run this after
+# changing docs/, library/, or the examples; the docs suite fails while either file is stale.
 #
-#     tern run tools/llms.tn               rewrite llms-full.txt
-#     tern run tools/llms.tn -- --check    exit 1 if llms-full.txt is out of date
+#     tern run tools/llms.tn               rewrite llms-full.txt and llms.txt's module lists
+#     tern run tools/llms.tn -- --check    exit 1 if either is out of date or llms.txt has a broken link
 import fs
 import os
 
@@ -57,8 +58,8 @@ fn build(root: str) str:
         if n.ends_with(".tn"):
             rel = sd + "/" + n
             parts.push(f"## {rel}\n\n```tern\n{read(root, rel)}```\n")
-    if sd == "library/std":                # the first-party packages: library/web/, ...
-        parts.push("# First-party packages (library/)\n\nImported by name like the standard library (`import web`).\n")
+    if sd == "library/std":                # the first-party packages: library/roost/, ...
+        parts.push("# First-party packages (library/)\n\nImported by name like the standard library (`import roost`).\n")
         for p in fs.list(root + "/library").sort_by(fn(x) x):
             if p == "std" or not fs.stat(root + "/library/" + p).is_dir:
                 continue
@@ -79,16 +80,63 @@ fn build(root: str) str:
             parts.push(f"Output:\n\n```output\n{read(root, expected)}```\n")
     return "\n".join(parts)
 
+# the names of the .tn modules in dir (without .tn), sorted
+fn modules(root: str, dir: str) [str]:
+    names: [str] = []
+    for n in fs.list(root + "/" + dir).sort_by(fn(x) x):
+        if n.ends_with(".tn") and n != "prelude.tn":
+            names.push(n[..len(n) - 3])
+    return names
+
+fn packages(root: str) [str]:
+    names: [str] = []
+    for p in fs.list(root + "/library").sort_by(fn(x) x):
+        if p != "std" and fs.stat(root + "/library/" + p).is_dir:
+            names.push(p)
+    return names
+
+# llms.txt with its module-list lines rewritten from library/
+fn build_index(root: str, current: str) str:
+    lines = current.split("\n")
+    for i in 0..len(lines):
+        if lines[i].starts_with("- [Standard library](docs/std/index.md):"):
+            lines[i] = "- [Standard library](docs/std/index.md): one page per module (" + ", ".join(modules(root, "library/std")) + ")"
+        elif lines[i].starts_with("- [Packages](library/README.md):"):
+            lines[i] = "- [Packages](library/README.md): first-party packages, imported by name like std (" + ", ".join(packages(root)) + ")"
+    return "\n".join(lines)
+
+# the relative link targets in llms.txt that don't exist
+fn broken_links(root: str, text: str) [str]:
+    bad: [str] = []
+    at = text.find("](")
+    while at >= 0:
+        end = text.find_from(")", at)
+        target = text[at + 2..end]
+        if not target.contains("://") and not fs.exists(root + "/" + target):
+            bad.push(target)
+        at = text.find_from("](", end)
+    return bad
+
+# writes (or with check, compares) one generated file; true if it was current
+fn sync(root: str, name: str, text: str, check: bool) bool:
+    current = fs.read(root + "/" + name)
+    if current == text:
+        return true
+    if check:
+        print(f"{name} is out of date: run `tern x llms`")
+    else:
+        fs.write(root + "/" + name, text)
+        print(f"wrote {name} ({len(text) / 1024} KB)")
+    return false
+
 fn main():
     root = find_root()
-    out = root + "/llms-full.txt"
-    text = build(root)
-    current = fs.read(out)
-    if "--check" in os.args():
-        if current != text:
-            print("llms-full.txt is out of date: run `tern run tools/llms.tn`")
-            os.exit(1)
-        return
-    if current != text:
-        fs.write(out, text)
-        print(f"wrote llms-full.txt ({len(text) / 1024} KB)")
+    check = "--check" in os.args()
+    full_ok = sync(root, "llms-full.txt", build(root), check)
+    index = build_index(root, fs.read(root + "/llms.txt"))
+    index_ok = sync(root, "llms.txt", index, check)
+    bad = broken_links(root, index)
+    for b in bad:
+        print(f"llms.txt links to {b}, which doesn't exist")
+    if len(bad) > 0 or (check and not (full_ok and index_ok)):
+        os.exit(1)

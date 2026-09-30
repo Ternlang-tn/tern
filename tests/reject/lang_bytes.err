@@ -1,0 +1,9 @@
+3: error: 300 doesn't fit in a byte (0 to 255); byte(300) keeps its low 8 bits
+6: error: can't assign int to `b` of type byte: convert with byte(...), which keeps the low 8 bits
+7: error: can't assign int to `b` of type byte: convert with byte(...), which keeps the low 8 bits
+8: error: byte() converts an int to a byte (its low 8 bits), not str
+9: error: 256 doesn't fit in a byte (0 to 255); byte(256) keeps its low 8 bits
+10: error: argument 2 of `push` should be byte, not int
+11: error: `ys` is declared as [int] but the value is [byte]
+12: error: argument 1 of `byte` should be str, not int
+8 error(s); not compiled.

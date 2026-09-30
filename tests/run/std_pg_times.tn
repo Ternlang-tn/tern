@@ -1,0 +1,21 @@
+# timestamps, timestamptz and dates read into float fields as seconds since 1970 (UTC), equal
+# to what PostgreSQL computes itself, whatever the session time zone. Skipped without a server.
+import os
+import pg
+struct T:
+    t: float
+    want: float
+fn main():
+    p = pg.connect(os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres"))
+    if not p.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    print(p.run_script("SET TimeZone = 'America/Denver'"))
+    cases = ["'2026-09-28 20:10:30.123456+00'::timestamptz", "'1969-07-20 20:17:40'::timestamp", "'2000-02-29'::date", "'1900-01-01 00:00:00+05:30'::timestamptz", "now()", "'infinity'::timestamptz", "'2026-03-08 02:30:00 America/Denver'::timestamptz", "'1850-06-01 12:00:00+00:19:32'::timestamptz"]
+    for c in cases:
+        rr = p.fetch[T](f"SELECT {c} AS t, extract(epoch FROM {c})::float8 AS want", [])
+        if rr is Err(e):
+            print(c, e)
+            continue
+        r = rr.unwrap()
+        print(c, r[0].t == r[0].want)

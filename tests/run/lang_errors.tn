@@ -1,0 +1,39 @@
+# failures as values (Result, ?, context, map_err, ok_or) and on purpose (panic, assert),
+# and main returning a Result
+import task
+
+fn parse_port(s: str) Result[int, str]:
+    n = s.to_int(-1)
+    if n < 1 or n > 65535:
+        return Err(f"bad port `{s}`")
+    return Ok(n)
+
+fn config(text: str) Result[int, str]:
+    port = parse_port(text).context("reading the config")?
+    return Ok(port)
+
+fn half(n: int) int:
+    assert(n % 2 == 0, f"{n} is odd")
+    return n / 2
+
+fn level(name: str) int:
+    match name:
+        "low":
+            return 1
+        "high":
+            return 2
+        _:
+            panic(f"unknown level {name}")
+
+fn main() Result[int, str]:
+    print(config("8080"), config("x"))
+    r: Result[int, str] = Err("boom")
+    print(r.map_err(fn(e) len(e)), Some(2).ok_or("none"), Option[int].None.ok_or("none"))
+    h = task.spawn(fn() half(3))
+    while not h.done():
+        task.sleep(1)
+    h.cancel()                          # the task failed; its error is dropped
+    print(half(10), level("high"))
+    port = config("443")?
+    print("port", port)
+    return Ok(0)

@@ -1,0 +1,9 @@
+fn main():
+    a = 0xff+0XDEAD_beef
+    b = 0b1010_0101|0o17
+    c = 1_000_000*2
+    d = 1e9 + 6.02e-23-2.5E+3
+    e = x()?
+    f = ~a & b ^ c << 2
+    for i in 0..10:
+        print(i)

@@ -36,4 +36,18 @@ fn main() {
     let mut k = [0u8; 32];
     pbkdf2::pbkdf2_hmac::<Sha256>(b"password", b"somesalt", 600000, &mut k);
     println!("pbkdf2_600k_ms {} {}", (t.elapsed().as_secs_f64() * 1000.0 * 10.0) as i64, &hex::encode(k)[..8]);
+
+    {
+        use chacha20poly1305::{aead::{Aead, KeyInit}, ChaCha20Poly1305, Nonce};
+        let cipher = ChaCha20Poly1305::new_from_slice(&[b'k'; 32]).unwrap();
+        let nonce = Nonce::from_slice(&[b'n'; 12]);
+        let msg = "abcdefgh".repeat(131072);
+        let t = std::time::Instant::now();
+        let mut sealed = Vec::new();
+        for _ in 0..64 {
+            sealed = cipher.encrypt(nonce, msg.as_bytes()).unwrap();
+        }
+        let dt = t.elapsed().as_secs_f64();
+        println!("chacha20poly1305_MBps {} {}", (64.0 / dt) as i64, &hex::encode(&sealed[sealed.len() - 16..])[..8]);
+    }
 }

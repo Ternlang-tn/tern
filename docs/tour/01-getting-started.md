@@ -126,7 +126,7 @@ tern check --json prog.tn
   {
    "file": "prog.tn",
    "line": 1,
-   "message": "expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level",
+   "message": "expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level",
    "hint": "functions are written `fn name(x: int, y: str) int:` (return type after the `)`)",
    "source": "def greet(name: str):"
   }
@@ -182,8 +182,11 @@ Some mistakes can only be found while the program runs, such as reading past the
 array. These stop the program with a message on stderr and exit status 2:
 
 ```text
-runtime error (line 4): index 5 out of bounds (length 3)
+runtime error in main (hello.tn:4): index 5 out of bounds (length 3)
 ```
+
+The message names the function and the line; when the error happened in a function that
+others called, a second line shows the way it came, such as `  called from report <- main`.
 
 There are no exceptions to catch; a runtime error means the program has a bug. The
 [compiler errors page](../errors.md) explains the most common messages.

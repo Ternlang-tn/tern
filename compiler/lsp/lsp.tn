@@ -2,12 +2,15 @@
 #
 #   lsp_serve(check_cmd) int     serve until `exit`; 0 after a `shutdown` request, else 1
 #
-# Diagnostics come from running `check_cmd FILE` (a shell command prefix that prints
-# `check --json` output, e.g. "tern check --json"). An unsaved buffer is written to a
+# Diagnostics come from running `check_cmd --symbols FILE` (a shell command prefix that
+# prints `check --json` output, e.g. "tern check --json"). An unsaved buffer is written to a
 # hidden sibling file `.NAME.lsp.tn` (so its imports still resolve), checked, and removed.
-# Go-to-definition, hover, signature help, completion, and symbols are textual: names are
-# looked up as `fn`, `struct`, or `enum` lines in the file, then in the modules it imports.
-# Formatting is fmt_source's (the same as `tern fmt`).
+# The same run lists every definition and reference (see checker/symbols.tn); the last list
+# that parsed is kept per document, and go-to-definition, hover, references, rename, and
+# completion after `x.` use it. Where it has nothing (a syntax error, a name the checker
+# doesn't place), definition, hover, and signature help fall back to text: names are looked
+# up as `fn`, `struct`, or `enum` lines in the file, then in the modules it imports.
+# Document and workspace symbols are textual. Formatting is fmt_source's (as `tern fmt`).
 import fs
 import json
 import os
@@ -40,6 +43,9 @@ struct Pos:
     line: int
     character: int
 
+struct RefCtx:
+    includeDeclaration: bool
+
 struct Params:
     textDocument: TextDoc
     contentChanges: [Change]
@@ -47,6 +53,8 @@ struct Params:
     rootUri: str
     rootPath: str
     query: str
+    context: RefCtx
+    newName: str
 
 struct Msg:
     params: Params
@@ -57,9 +65,32 @@ struct CheckErr:
     message: str
     hint: str
 
+struct Def:                    # a definition from `check --symbols` (lines and columns 1-based)
+    id: str
+    kind: str
+    name: str
+    file: str
+    line: int
+    col: int
+    end_col: int
+    type: str
+    signature: str
+
+struct Ref:
+    file: str
+    line: int
+    col: int
+    end_col: int
+    def: str
+
+struct Syms:
+    defs: [Def]
+    refs: [Ref]
+
 struct CheckOut:
     ok: bool
     errors: [CheckErr]
+    symbols: Syms
 
 struct Server:
     check_cmd: str
@@ -68,6 +99,7 @@ struct Server:
     docs: {str: str}
     shut: bool
     workspace: str
+    syms: {str: Syms}          # uri -> the symbols of its last check that had them
 
 struct Word:
     qual: str                  # `json` in json.encode, else ""
@@ -85,7 +117,7 @@ fn no_id() int:
     return -4611686018427387904
 
 fn lsp_serve(check_cmd: str) int:
-    s = Server(check_cmd, os.env("TERN_ROOT", ""), lsp_cwd(), {}, false, lsp_cwd())
+    s = Server(check_cmd, os.env("TERN_ROOT", ""), lsp_cwd(), {}, false, lsp_cwd(), {})
     while true:
         n = lsp_read_header()
         if n < 0:
@@ -105,7 +137,7 @@ fn lsp_serve(check_cmd: str) int:
                 idj = json_quote(hs.id)
         if method == "exit":
             break
-        m = Msg(Params(TextDoc("", ""), [], Pos(0, 0), "", "", ""))
+        m = Msg(Params(TextDoc("", ""), [], Pos(0, 0), "", "", "", RefCtx(true), ""))
         json.decode(body, &m)
         handle(&s, method, idj, m.params)
     if s.shut:
@@ -125,17 +157,18 @@ fn handle(s: mut Server, method: str, idj: str, p: Params):
         respond(idj, "null")
     elif method == "textDocument/didOpen":
         s.docs[uri] = p.textDocument.text
-        diagnose(s, uri)
+        diagnose(&s, uri)
     elif method == "textDocument/didChange":
         if len(p.contentChanges) > 0:
             s.docs[uri] = p.contentChanges[len(p.contentChanges) - 1].text
-        diagnose(s, uri)
+        diagnose(&s, uri)
     elif method == "textDocument/didSave":
         if p.textDocument.text != "":
             s.docs[uri] = p.textDocument.text
-        diagnose(s, uri)
+        diagnose(&s, uri)
     elif method == "textDocument/didClose":
         s.docs.remove(uri)
+        s.syms.remove(uri)
         publish(uri, [])
     elif method == "textDocument/definition":
         loc = lookup(s, uri, p.position)
@@ -152,6 +185,10 @@ fn handle(s: mut Server, method: str, idj: str, p: Params):
             respond(idj, "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json_quote(value) + "}}")
         else:
             respond(idj, "null")
+    elif method == "textDocument/references":
+        respond(idj, references(s, uri, p.position, p.context.includeDeclaration))
+    elif method == "textDocument/rename":
+        rename(s, idj, uri, p.position, p.newName)
     elif method == "textDocument/formatting":
         respond(idj, formatting(doc_text(s, uri)))
     elif method == "textDocument/documentSymbol":
@@ -169,7 +206,7 @@ fn handle(s: mut Server, method: str, idj: str, p: Params):
 fn capabilities() str:
     caps = ["\"textDocumentSync\":1", "\"definitionProvider\":true", "\"hoverProvider\":true",
             "\"documentFormattingProvider\":true", "\"documentSymbolProvider\":true",
-            "\"workspaceSymbolProvider\":true",
+            "\"workspaceSymbolProvider\":true", "\"referencesProvider\":true", "\"renameProvider\":true",
             "\"completionProvider\":{\"triggerCharacters\":[\".\"]}",
             "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}"]
     return "{\"capabilities\":{" + ",".join(caps) + "},\"serverInfo\":{\"name\":\"tern\"}}"
@@ -197,7 +234,7 @@ fn diagnostic(line: int, width: int, msg: str) str:
 
 # ------------------------------------------------------------------ diagnostics
 
-fn diagnose(s: Server, uri: str):
+fn diagnose(s: mut Server, uri: str):
     path = uri_to_path(uri)
     text = s.docs.get(uri, "")
     target = path
@@ -206,12 +243,12 @@ fn diagnose(s: Server, uri: str):
         tmp = dirname(path) + "/." + stem(basename(path)) + ".lsp.tn"
         fs.write(tmp, text)
         target = tmp
-    out = lsp_capture(s.check_cmd + " " + shell_quote(target))
+    out = lsp_capture(s.check_cmd + " --symbols " + shell_quote(target))
     if tmp != "":
         fs.remove(tmp)
     lines = text.split("\n")
     diags: [str] = []
-    res = CheckOut(false, [])
+    res = CheckOut(false, [], Syms([], []))
     if not json.decode(out, &res):
         msg = "couldn't run `" + s.check_cmd + "`"
         if out.trim() != "":
@@ -219,6 +256,8 @@ fn diagnose(s: Server, uri: str):
         diags.push(diagnostic(0, 0, msg))
         publish(uri, diags)
         return
+    if len(res.symbols.defs) > 0:
+        s.syms[uri] = with_file(res.symbols, abs_path(s.cwd, target), path)
     want = abs_path(s.cwd, target)
     for e in res.errors:
         msg = e.message
@@ -244,7 +283,153 @@ fn lookup(s: Server, uri: str, pos: Pos) Loc:
     lines = text.split("\n")
     if pos.line < 0 or pos.line >= len(lines):
         return Loc(false, "", 0, 0, "", "")
+    d = def_at(s, uri, lines, pos)
+    if d.line > 0:
+        return def_loc(s, d)
     return find_word(s, uri_to_path(uri), text, word_at(lines[pos.line], pos.character))
+
+# ------------------------------------------------------------------ from the checker's symbols
+
+fn no_def() Def:
+    return Def("", "", "", "", 0, 0, 0, "", "")
+
+fn with_file(sy: Syms, old: str, path: str) Syms:  # (the temp file checked for an unsaved buffer)
+    out = Syms([], [])
+    for d in sy.defs:
+        e = d
+        if e.file == old:
+            e.file = path
+        out.defs.push(e)
+    for r in sy.refs:
+        e = r
+        if e.file == old:
+            e.file = path
+        out.refs.push(e)
+    return out
+
+fn def_by_id(sy: Syms, id: str) Def:
+    for d in sy.defs:
+        if d.id == id:
+            return d
+    return no_def()
+
+fn spans(line: int, col: int, end_col: int, pos: Pos) bool:    # (the cursor may be just past the name)
+    return col > 0 and line == pos.line + 1 and col <= pos.character + 1 and pos.character + 1 <= end_col
+
+# The definition of the name under the cursor, if the symbols have it and the text there
+# still spells it (an edit that didn't parse leaves the last symbols in place).
+fn def_at(s: Server, uri: str, lines: [str], pos: Pos) Def:
+    if not (uri in s.syms):
+        return no_def()
+    sy = s.syms[uri]
+    path = uri_to_path(uri)
+    for d in sy.defs:
+        if d.file == path and spans(d.line, d.col, d.end_col, pos):
+            return fresh(d, lines[pos.line], d.col, d.end_col)
+    for r in sy.refs:
+        if r.file == path and spans(r.line, r.col, r.end_col, pos):
+            return fresh(def_by_id(sy, r.def), lines[pos.line], r.col, r.end_col)
+    return no_def()
+
+fn fresh(d: Def, line: str, col: int, end_col: int) Def:
+    if d.id == "" or end_col - 1 > len(line) or line[col - 1..end_col - 1] != d.name:
+        return no_def()
+    return d
+
+fn file_text(s: Server, file: str) str:
+    u = path_to_uri(file)
+    if u in s.docs:
+        return s.docs[u]
+    if fs.exists(file):
+        return fs.read(file)
+    return ""
+
+fn owner_of(id: str) str:              # field:shapes.Point.x -> shapes.Point
+    a = id.find(":") + 1
+    k = len(id) - 1
+    while k > a and id.byte(k) != 46:
+        k -= 1
+    return id[a..k]
+
+fn def_loc(s: Server, d: Def) Loc:
+    lines = file_text(s, d.file).split("\n")
+    i = d.line - 1
+    sig = d.signature
+    if d.kind == "field":
+        sig = "struct " + owner_of(d.id) + ":\n    " + sig
+    elif d.kind == "variant":
+        sig = "enum " + owner_of(d.id) + ":\n    " + sig
+    elif (d.kind == "struct" or d.kind == "enum") and i < len(lines):
+        sig = strip_comment(signature(lines, i, d.kind + " "))
+    doc = ""
+    if i < len(lines):
+        doc = doc_above(lines, i)
+    return Loc(true, d.file, i, max(d.col - 1, 0), sig, doc)
+
+fn range_of(line: int, col: int, end_col: int) str:
+    return range_json(line - 1, col - 1, end_col - 1)
+
+fn loc_json(file: str, r: str) str:
+    return "{\"uri\":" + json_quote(path_to_uri(file)) + ",\"range\":" + r + "}"
+
+fn references(s: Server, uri: str, pos: Pos, decl: bool) str:
+    lines = doc_text(s, uri).split("\n")
+    if pos.line < 0 or pos.line >= len(lines):
+        return "null"
+    d = def_at(s, uri, lines, pos)
+    if d.id == "":
+        return "null"
+    out: [str] = []
+    if decl and d.line > 0 and d.col > 0:
+        out.push(loc_json(d.file, range_of(d.line, d.col, d.end_col)))
+    for r in s.syms[uri].refs:
+        if r.def == d.id and r.col > 0:
+            out.push(loc_json(r.file, range_of(r.line, r.col, r.end_col)))
+    return "[" + ",".join(out) + "]"
+
+fn respond_error(idj: str, code: int, msg: str):
+    if idj != "":
+        lsp_write("{\"jsonrpc\":\"2.0\",\"id\":" + idj + f",\"error\":{{\"code\":{code},\"message\":" + json_quote(msg) + "}}")
+
+fn is_name(t: str) bool:
+    if t == "" or (t.byte(0) >= 48 and t.byte(0) <= 57) or t in keyword_names():
+        return false
+    for i in 0..len(t):
+        if not is_ident(t.byte(i)):
+            return false
+    return true
+
+# The definition and every reference to it, as one edit list per file.
+fn rename(s: Server, idj: str, uri: str, pos: Pos, name: str):
+    lines = doc_text(s, uri).split("\n")
+    d = no_def()
+    if pos.line >= 0 and pos.line < len(lines):
+        d = def_at(s, uri, lines, pos)
+    if d.id == "" or d.line == 0 or d.col == 0:
+        respond_error(idj, -32602, "there's no name here that can be renamed")
+        return
+    if not is_name(name):
+        respond_error(idj, -32602, "`" + name + "` isn't a name: use letters, digits, and _, not starting with a digit")
+        return
+    if s.root != "" and d.file.starts_with(s.root + "/library/"):
+        respond_error(idj, -32602, "`" + d.name + "` is defined in the standard library, which can't be renamed")
+        return
+    files: [str] = [d.file]
+    edits: {str: [str]} = {}
+    edits[d.file] = ["{\"range\":" + range_of(d.line, d.col, d.end_col) + ",\"newText\":" + json_quote(name) + "}"]
+    for r in s.syms[uri].refs:
+        if r.def != d.id or r.col == 0:
+            continue
+        e = "{\"range\":" + range_of(r.line, r.col, r.end_col) + ",\"newText\":" + json_quote(name) + "}"
+        if not (r.file in edits):
+            files.push(r.file)
+            edits[r.file] = []
+        if not (e in edits[r.file]):
+            edits[r.file].push(e)
+    parts: [str] = []
+    for f in files:
+        parts.push(json_quote(path_to_uri(f)) + ":[" + ",".join(edits[f]) + "]")
+    respond(idj, "{\"changes\":{" + ",".join(parts) + "}}")
 
 fn find_word(s: Server, path: str, text: str, w: Word) Loc:
     none = Loc(false, "", 0, 0, "", "")
@@ -333,6 +518,8 @@ fn module_files(root: str, dir: str, mod: str) [str]:
                     files.push(d + "/" + name)
             if len(files) > 0:
                 return files
+    if mod == "db":                     # the old name of the sqlite package (resolve/modules.tn)
+        return module_files(root, dir, "sqlite")
     return []
 
 fn search_files(files: [str], name: str) Loc:
@@ -550,10 +737,10 @@ fn keyword_names() [str]:
             "struct", "take", "true", "while"]
 
 fn builtin_names() [str]:
-    return ["print", "len", "push", "pop", "chr", "copy", "float", "int", "sqrt", "abs", "min", "max", "str",
-            "join", "split", "find", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower",
+    return ["print", "len", "push", "pop", "chr", "copy", "float", "int", "sqrt", "abs", "sum", "min", "max", "reversed", "str",
+            "join", "split", "find", "find_from", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower",
             "to_int", "to_float", "byte", "repeat", "get", "remove", "keys", "values", "is_null", "map", "filter",
-            "sort_by", "url_decode", "json_quote"]
+            "sort_by", "url_decode", "json_quote", "string_at"]
 
 fn item(label: str, kind: int, detail: str) str:
     return "{\"label\":" + json_quote(label) + f",\"kind\":{kind},\"detail\":" + json_quote(detail) + "}"
@@ -585,8 +772,10 @@ fn completion(s: Server, uri: str, pos: Pos) str:
     mods = imports(text)
     if k > 0 and before.byte(k - 1) == 46:
         w = word_at(before, k - 2)
-        if w.name in mods:
+        if w.name in mods and w.qual == "":
             module_items(module_files(s.root, dirname(uri_to_path(uri)), w.name), w.name, &seen, &out)
+        elif uri in s.syms:
+            member_items(s.syms[uri], uri_to_path(uri), receiver(before, k - 1), pos.line + 1, &seen, &out)
         return "{\"isIncomplete\":false,\"items\":[" + ",".join(out) + "]}"
     for line in lines:
         t = line.trim()
@@ -600,6 +789,60 @@ fn completion(s: Server, uri: str, pos: Pos) str:
     for b in builtin_names():
         add_item(&seen, &out, b, 3, "builtin")
     return "{\"isIncomplete\":false,\"items\":[" + ",".join(out) + "]}"
+
+# `a.b.` -> ["a", "b"]: the names before the dot at `end`
+fn receiver(t: str, end: int) [str]:
+    a = end
+    while a > 0 and (is_ident(t.byte(a - 1)) or t.byte(a - 1) == 46):
+        a -= 1
+    return t[a..end].split(".")
+
+fn type_base(t: str) str:              # Pair[int, str] -> Pair; mut Point -> Point
+    b = t
+    for m in ["mut ", "take "]:
+        if b.starts_with(m):
+            b = b[len(m)..]
+    if b.find("[") > 0:
+        b = b[..b.find("[")]
+    return b
+
+# The type of `a.b.c` in a file's symbols: `a` is the nearest local or parameter of that name
+# defined at or above the line, each later name a field. "" if one isn't known.
+fn chain_type(sy: Syms, file: str, chain: [str], line: int) str:
+    if len(chain) == 0 or chain[0] == "":
+        return ""
+    best = no_def()
+    for d in sy.defs:
+        if (d.kind == "local" or d.kind == "param") and d.file == file and d.name == chain[0] and d.line <= line and d.line >= best.line:
+            best = d
+    t = best.type
+    for name in chain[1..]:
+        if t == "":
+            return ""
+        t = def_by_id(sy, "field:" + type_base(t) + "." + name).type
+    return t
+
+# The fields of the receiver's type, and the functions whose first parameter takes it
+# (called as methods: `p.norm()` is `norm(p)`).
+fn member_items(sy: Syms, file: str, chain: [str], line: int, seen: mut {str: bool}, out: mut [str]):
+    t = chain_type(sy, file, chain, line)
+    if t == "":
+        return
+    base = type_base(t)
+    for d in sy.defs:
+        if d.kind == "field" and d.id.starts_with("field:" + base + ".") and owner_of(d.id) == base:
+            add_item(&seen, &out, d.name, 5, d.signature)
+    for d in sy.defs:
+        if d.kind == "fn" and not d.name.starts_with("_"):
+            ps = params_of(d.signature)
+            k = 0
+            if len(ps) > 0:
+                k = ps[0].find(": ")
+            if k > 0 and type_base(ps[0][k + 2..]) == base:
+                add_item(&seen, &out, d.name, 2, d.signature)
+    if t == "str" or t.starts_with("[") or t.starts_with("{"):
+        for b in builtin_names():
+            add_item(&seen, &out, b, 2, "builtin")
 
 # The public definitions of a module, and the functions its header comment lists as
 # `mod.name` (those built into the compiler have no `fn` line).

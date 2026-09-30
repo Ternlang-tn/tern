@@ -17,6 +17,12 @@ fn boxed_ty(node: TypeDecl, v: str, f: Field) str:
         return "[" + f.ty + "]"
     return f.ty
 
+fn shown_name(n: str) str:          # how print shows a type: a generic one without its arguments
+    b = n.find("[")
+    if b > 0:
+        return n[..b]
+    return n
+
 fn gen_types(g: Gen) str:
     out: [str] = []
     for t in sorted_keys(g.array_types):
@@ -53,8 +59,21 @@ fn gen_types(g: Gen) str:
     for t in sorted_keys(g.map_types):
         m = mangle(t)
         kv = map_kv(t)
-        out.push(f"typedef struct {{ uint64_t h; {stype(kv.k)} key; {stype(kv.v)} val; }} {m}_e;")
-        out.push(f"struct {m}_t {{ int32_t rc; uint32_t len; uint32_t cap; uint32_t used; {m}_e e[]; }};")
+        if map_noh(kv.k):
+            # an int key is rehashed cheaply, so its entry doesn't store the hash (16 bytes, not
+            # 24: smaller copies and fewer cache lines); deleted entries are marked in a bitmap
+            # after the index instead, read only once the map has had a deletion
+            out.push(f"typedef struct {{ {stype(kv.k)} key; {stype(kv.v)} val; }} {m}_e;")
+            out.push(f"struct {m}_t {{ int32_t rc; uint32_t len; uint32_t cap; uint32_t used; {m}_e e[]; }};")
+            out.push(f"#define {m}_deadw(m) ((uint64_t*)((uint32_t*)&(m)->e[(m)->cap] + 2 * (size_t)(m)->cap + TERN_IX_PAD))")
+            out.push(f"#define {m}_live(m, i) ((m)->len == (m)->used || !(({m}_deadw(m)[(i) >> 6] >> ((i) & 63)) & 1))")
+            out.push(f"static inline uint64_t {m}_hash(int64_t k) {{ uint64_t h = {hash_of(kv.k, "k")}; h ^= h >> 32; return h | 1; }}")
+            out.push(f"#define {m}_ehash(m, e) {m}_hash((e)->key)")
+        else:
+            out.push(f"typedef struct {{ uint64_t h; {stype(kv.k)} key; {stype(kv.v)} val; }} {m}_e;")
+            out.push(f"struct {m}_t {{ int32_t rc; uint32_t len; uint32_t cap; uint32_t used; {m}_e e[]; }};")
+            out.push(f"#define {m}_live(m, i) ((m)->e[(i)].h != 0)")
+            out.push(f"#define {m}_ehash(m, e) ((e)->h)")
     # function types: the C signature of their code, and rc helpers shared by all of them
     for t in sorted_keys(g.fn_types):
         m = mangle(t)
@@ -86,10 +105,30 @@ fn gen_types(g: Gen) str:
         if is_rc(g, t):
             out.push(f"static inline void rt_{m}({ct} v); static inline void rl_{m}({ct} v);")
         out.push(f"static void pr_{m}({ct} v, bool nested);")
+    # structural == and map-key hashing, for the types that need them
+    eqs: {str: bool} = {}
+    for t in keys(g.eq_types):
+        eq_closure(g, t, &eqs)
+    for t in keys(g.contains_used):
+        eq_closure(g, elem(t), &eqs)
+    hashes: {str: bool} = {}
+    for t in keys(g.map_types):
+        kt = map_kv(t).k
+        if not simple_key(kt):
+            eq_closure(g, kt, &eqs)
+            hash_closure(g, kt, &hashes)
+    for t in sorted_keys(eqs):
+        out.push(f"static bool eq_{mangle(t)}({ctype(t)} a, {ctype(t)} b);")
+    for t in sorted_keys(hashes):
+        out.push(f"static uint64_t hash_{mangle(t)}({ctype(t)} k);")
     for t in sorted_keys(g.array_types):
         out.push(array_helpers(g, t))
     for t in sorted_keys(g.map_types):
         out.push(map_helpers(g, t))
+    for t in sorted_keys(eqs):
+        out.push(eq_fn(g, t))
+    for t in sorted_keys(hashes):
+        out.push(hash_fn(g, t))
     for node in g.types:
         n = node.name
         m = mangle(n)
@@ -108,7 +147,7 @@ fn gen_types(g: Gen) str:
             out.push(f"static inline void rt_{m}({ct} v) {{ " + " ".join(rts) + " }")
             out.push(f"static inline void rl_{m}({ct} v) {{ " + " ".join(rls) + " }")
         tup = n.starts_with("(")                 # a tuple prints as (1, "a")
-        parts: [str] = [f"fputs(\"{n}{{\", stdout);"]
+        parts: [str] = [f"fputs(\"{shown_name(n)}{{\", stdout);"]
         if tup:
             parts = ["putchar('(');"]
         for k in 0..len(node.fields):
@@ -125,7 +164,25 @@ fn gen_types(g: Gen) str:
         else:
             parts.push("fputs(\"}\", stdout);")
         out.push(f"static void pr_{m}({ct} v, bool nested) {{ (void)nested; {" ".join(parts)} }}")
+    # cleanups for owned locals: they release only while a runtime error unwinds (see panic.h)
+    drops: {str: bool} = {}
+    for t in keys(all):
+        drops[t] = true
+    for t in keys(g.fn_types):
+        drops[t] = true
+    for t in keys(g.handle_types):
+        drops[t] = true
+    for t in sorted_keys(drops):
+        if not is_rc(g, t):
+            continue
+        m = mangle(t)
+        ct = ctype(t)
+        if is_heap(t):
+            out.push(f"TERN_DROPS(tern_ud_{m}, {ct}, rl_{m})")
+        else:
+            out.push(f"static inline void tern_rlp_{m}({ct}* p) {{ rl_{m}(*p); }} TERN_DROPS_VAL(tern_ud_{m}, {ct}, tern_rlp_{m})")
     out.push("static void pr_i(int64_t v, bool nested) { (void)nested; printf(\"%lld\", (long long)v); }")
+    out.push("static void pr_y(uint8_t v, bool nested) { (void)nested; printf(\"%u\", (unsigned)v); }")
     out.push("static void pr_f(double v, bool nested) { (void)nested; char b[40]; tern_fmt_float(b, sizeof b, v); fputs(b, stdout); }")
     out.push("static void pr_b(bool v, bool nested) { (void)nested; fputs(v ? \"true\" : \"false\", stdout); }")
     out.push("static void pr_p(void* v, bool nested) { (void)nested; if (v) printf(\"ptr(%p)\", v); else fputs(\"null\", stdout); }")
@@ -151,7 +208,10 @@ fn enum_helpers(g: Gen, node: TypeDecl) [str]:
         if len(rts) > 0:
             cases_rt.push(f"case {i}: " + " ".join(rts) + " break;")
             cases_rl.push(f"case {i}: " + " ".join(rls) + " break;")
-        shown: [str] = [f"fputs(\"{n}.{v.name}\", stdout);"]
+        bare = shown_name(n) == "prelude.Option" or shown_name(n) == "prelude.Result"    # Some(3), not Option.Some(value: 3)
+        shown: [str] = [f"fputs(\"{shown_name(n)}.{v.name}\", stdout);"]
+        if bare:
+            shown = [f"fputs(\"{v.name}\", stdout);"]
         if len(v.fields) > 0:
             shown.push("putchar('(');")
             for k in 0..len(v.fields):
@@ -162,7 +222,10 @@ fn enum_helpers(g: Gen, node: TypeDecl) [str]:
                 sep = ""
                 if k > 0:
                     sep = ", "
-                shown.push(f"fputs(\"{sep}{f.name}: \", stdout); pr_{mangle(f.ty)}({val}, true);")
+                label = sep + f.name + ": "
+                if bare:
+                    label = sep
+                shown.push(f"fputs(\"{label}\", stdout); pr_{mangle(f.ty)}({val}, true);")
             shown.push("putchar(')');")
         cases_pr.push(f"case {i}: " + " ".join(shown) + " break;")
     if is_rc(g, n):
@@ -179,7 +242,7 @@ fn bool_array_helpers() str:
     s += "static inline size_t Ab_bytes(int64_t cap) { return sizeof(Ab_t) + (size_t)((cap + 63) / 64) * 8; }\n"
     s += "static inline int64_t Ab_cap(Ab_t* a) {\n"
     s += "    uint32_t c = tern_block_class(a);\n"
-    s += "    return c ? ((int64_t)c * 8 - (int64_t)sizeof(Ab_t)) / 8 * 64 : tern_block_big_cap(a);\n"
+    s += "    return c ? ((int64_t)tern_class_bytes(c) - (int64_t)sizeof(Ab_t)) / 8 * 64 : tern_block_big_cap(a);\n"
     s += "}\n"
     s += "static inline Ab_t* Ab_new(int64_t cap) {\n"
     s += "    if (cap < 1) return (Ab_t*)tern_base;\n"
@@ -199,7 +262,7 @@ fn bool_array_helpers() str:
     s += "    if (TERN_UNLIKELY(!tern_is_unique(&a->rc))) { Ab_t* b = Ab_copy(a); rl_Ab(a); *p = b; return b; }\n"
     s += "    return a;\n"
     s += "}\n"
-    s += "static inline Ab_t* Ab_unique_c(uint32_t* s) {\n"
+    s += "static inline Ab_t* Ab_unique_c(tern_ref* s) {\n"
     s += "    Ab_t* a = (Ab_t*)tern_dec(*s);\n"
     s += "    if (TERN_UNLIKELY(!tern_is_unique(&a->rc))) { Ab_t* b = Ab_copy(a); rl_Ab(a); *s = tern_enc(b); return b; }\n"
     s += "    return a;\n"
@@ -219,6 +282,30 @@ fn bool_array_helpers() str:
     s += "    Ab_put(a, i, v);\n"
     s += "}\n"
     s += "static inline void Ab_set(Ab_t* a, int64_t i, bool v, int line) { Ab_setn(a, i, a->len, v, line); }\n"
+    # `while j <= hi: xs[j] = v; j += step` and `for k in lo..hi: if xs[k]: c += 1` (cgen.tn
+    # bool_stride, bool_count), called only once every index is known to be in bounds.
+    # Setting bits one at a time made each store wait for the last one to the same word.
+    s += "static inline int64_t Ab_stride(Ab_t* a, int64_t j, int64_t hi, int64_t step, bool v) {\n"
+    s += "    while (j <= hi) {                      // one store per 64-bit word\n"
+    s += "        int64_t w = j >> 6, end = (w << 6) + 63;\n"
+    s += "        if (end > hi) end = hi;\n"
+    s += "        uint64_t m = 0;\n"
+    s += "        for (; j <= end; j += step) m |= (uint64_t)1 << (j & 63);\n"
+    s += "        if (v) a->data[w] |= m; else a->data[w] &= ~m;\n"
+    s += "    }\n"
+    s += "    return j;\n"
+    s += "}\n"
+    s += "static inline int64_t Ab_count(const Ab_t* a, int64_t lo, int64_t hi, bool v) {   // the v bits in lo..hi\n"
+    s += "    if (lo >= hi) return 0;\n"
+    s += "    int64_t w0 = lo >> 6, w1 = (hi - 1) >> 6, n = 0;\n"
+    s += "    uint64_t first = ~(uint64_t)0 << (lo & 63), last = ~(uint64_t)0 >> (63 - ((hi - 1) & 63));\n"
+    s += "    if (w0 == w1) n = __builtin_popcountll(a->data[w0] & first & last);\n"
+    s += "    else {\n"
+    s += "        n = __builtin_popcountll(a->data[w0] & first) + __builtin_popcountll(a->data[w1] & last);\n"
+    s += "        for (int64_t w = w0 + 1; w < w1; w++) n += __builtin_popcountll(a->data[w]);\n"
+    s += "    }\n"
+    s += "    return v ? n : (hi - lo) - n;\n"
+    s += "}\n"
     s += "static inline bool Ab_pop(Ab_t** p, int line) {\n"
     s += "    Ab_t* a = Ab_unique(p);\n"
     s += "    if (TERN_UNLIKELY(a->len == 0)) tern_panic(line, \"pop() from an empty array\");\n"
@@ -232,7 +319,7 @@ fn bool_array_helpers() str:
     s += "        Ab_t* b = Ab_new(Ab_cap(a) * 2);\n"
     s += "        memcpy(b->data, a->data, (size_t)((a->len + 63) / 64) * 8);\n"
     s += "        b->len = a->len;\n"
-    s += "        tern_block_free(a);\n"
+    s += "        tern_block_free_grown(a);\n"
     s += "        *p = a = b;\n"
     s += "    }\n"
     s += "    Ab_put(a, a->len++, v);\n"
@@ -270,19 +357,124 @@ fn rc_call(g: Gen, fname: str, what: str, t: str) str:     # "rt_X(dec(e->what))
 
 # an insertion-ordered hash map: entries in insertion order (deleted ones have h = 0)
 # followed by a power-of-two index of entry numbers (0 = empty slot)
+# ---------------------------------------------------------------- structural == and hashing
+
+fn simple_key(t: str) bool:        # map keys hashed inline
+    return t == "int" or t == "str" or t == "bool" or t == "byte"
+
+# C for a == b on values of type t (both expressions already decoded)
+fn eq_of(t: str, a: str, b: str) str:
+    if t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "byte":
+        return f"({a} == {b})"
+    if t == "str":
+        return f"str_eq({a}, {b})"
+    return f"eq_{mangle(t)}({a}, {b})"
+
+fn hash_of(t: str, x: str) str:   # C for a 64-bit hash of x
+    if t == "int" or t == "bool" or t == "byte":
+        return f"((uint64_t)({x}) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)({x}) >> 29))"
+    if t == "str":
+        return f"str_hash({x})"
+    return f"hash_{mangle(t)}({x})"
+
+fn parts_of(g: Gen, t: str) [str]:        # the types stored inside t
+    out: [str] = []
+    if is_arr(t):
+        out.push(elem(t))
+    elif is_map(t):
+        out.push(map_kv(t).k)
+        out.push(map_kv(t).v)
+    elif t in g.tix:
+        for f in fields_of(g, t):
+            out.push(f.ty)
+    return out
+
+fn eq_closure(g: Gen, t: str, out: mut {str: bool}):
+    if t in out or t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "str" or t == "byte":
+        return
+    out[t] = true
+    for p in parts_of(g, t):
+        eq_closure(g, p, &out)
+
+fn hash_closure(g: Gen, t: str, out: mut {str: bool}):
+    if t in out or simple_key(t):
+        return
+    out[t] = true
+    for p in parts_of(g, t):
+        hash_closure(g, p, &out)
+
+fn eq_fn(g: Gen, t: str) str:
+    m = mangle(t)
+    ct = ctype(t)
+    head = f"static bool eq_{m}({ct} a, {ct} b) {{ "
+    if t == "[bool]":
+        return head + "if (a == b) return true; if (a->len != b->len) return false; for (int64_t i = 0; i < a->len; i++) if (Ab_bit(a, i) != Ab_bit(b, i)) return false; return true; }"
+    if is_arr(t):
+        et = elem(t)
+        return head + f"if (a == b) return true; if (a->len != b->len) return false; for (uint32_t i = 0; i < a->len; i++) if (!{eq_of(et, dec("a->data[i]", et), dec("b->data[i]", et))}) return false; return true; }}"
+    if is_map(t):
+        kv = map_kv(t)
+        return head + f"if (a == b) return true; if (a->len != b->len) return false; for (uint32_t i = 0; i < a->used; i++) {{ {m}_e* e = &a->e[i]; if (!{m}_live(a, i)) continue; int64_t j = {m}_find(b, {dec("e->key", kv.k)}, {m}_ehash(a, e)); if (j < 0 || !{eq_of(kv.v, dec("e->val", kv.v), dec("b->e[j].val", kv.v))}) return false; }} return true; }}"
+    node = tdecl(g, t)
+    if node.kind == "enum":
+        cases: [str] = []
+        for i in 0..len(node.variants):
+            v = node.variants[i]
+            tests: [str] = []
+            for f in v.fields:
+                st = boxed_ty(node, v.name, f)
+                path = f".u.{cf(v.name)}.{cf(f.name)}"
+                tests.push(eq_of(st, dec("a" + path, st), dec("b" + path, st)))
+            if len(tests) > 0:
+                cases.push(f"case {i}: return " + " && ".join(tests) + ";")
+        return head + "if (a.tag != b.tag) return false; switch (a.tag) { " + " ".join(cases) + " default: return true; } }"
+    tests: [str] = []
+    for f in node.fields:
+        tests.push(eq_of(f.ty, dec("a." + cf(f.name), f.ty), dec("b." + cf(f.name), f.ty)))
+    if len(tests) == 0:
+        return head + "(void)a; (void)b; return true; }"
+    return head + "return " + " && ".join(tests) + "; }"
+
+fn hash_fn(g: Gen, t: str) str:
+    m = mangle(t)
+    ct = ctype(t)
+    head = f"static uint64_t hash_{m}({ct} k) {{ uint64_t h = 0x84222325cbf29ce4ull; "
+    if t == "[bool]":
+        return head + "for (int64_t i = 0; i < k->len; i++) h = (h ^ (uint64_t)Ab_bit(k, i)) * 0x100000001b3ull; return h ^ k->len; }"
+    if is_arr(t):                           # (a recursive enum's boxed field)
+        et = elem(t)
+        return head + f"for (uint32_t i = 0; i < k->len; i++) h = (h ^ {hash_of(et, dec("k->data[i]", et))}) * 0x100000001b3ull; return h; }}"
+    node = tdecl(g, t)
+    if node.kind == "enum":
+        cases: [str] = []
+        for i in 0..len(node.variants):
+            v = node.variants[i]
+            steps: [str] = []
+            for f in v.fields:
+                st = boxed_ty(node, v.name, f)
+                steps.push(f"h = (h ^ {hash_of(st, dec("k.u." + cf(v.name) + "." + cf(f.name), st))}) * 0x100000001b3ull;")
+            if len(steps) > 0:
+                cases.push(f"case {i}: " + " ".join(steps) + " break;")
+        return head + "h = (h ^ k.tag) * 0x100000001b3ull; switch (k.tag) { " + " ".join(cases) + " default: break; } return h; }"
+    steps: [str] = []
+    for f in node.fields:
+        steps.push(f"h = (h ^ {hash_of(f.ty, dec("k." + cf(f.name), f.ty))}) * 0x100000001b3ull;")
+    return head + " ".join(steps) + " (void)k; return h; }"
+
 fn map_helpers(g: Gen, t: str) str:
     m = mangle(t)
     kvt = map_kv(t)
     kt = kvt.k
     vt = kvt.v
+    noh = map_noh(kt)             # no stored hash: deleted entries are marked in a bitmap (see the map typedefs)
+    dead_bytes = ""
+    if noh:
+        dead_bytes = " + ((size_t)cap + 63) / 64 * 8"
     ct = ctype(t)
     kv = ctype(kt)
     vv = ctype(vt)
-    hash_ = "(uint64_t)k * 0x9E3779B97F4A7C15ull ^ ((uint64_t)k >> 29)"
-    keq = "e->key == k"
-    if kt == "str":
-        hash_ = "str_hash(k)"
-        keq = "str_eq((Str_t*)tern_dec(e->key), k)"
+    hash_ = hash_of(kt, "k")
+    keq = eq_of(kt, dec("e->key", kt), "k")
     rels: [str] = []
     rets: [str] = []
     if is_rc(g, kt):
@@ -305,7 +497,7 @@ fn map_helpers(g: Gen, t: str) str:
     if ("[" + kt + "]") in g.array_types:
         keys_fn += "static " + ak + "_t* " + m + "_keys(" + ct + " m) {\n"
         keys_fn += "    " + ak + "_t* a = " + ak + "_new(m->len);\n"
-        keys_fn += "    for (uint32_t i = 0; i < m->used; i++) { " + m + "_e* e = &m->e[i]; if (!e->h) continue;\n"
+        keys_fn += "    for (uint32_t i = 0; i < m->used; i++) { " + m + "_e* e = &m->e[i]; if (!" + m + "_live(m, i)) continue;\n"
         keys_fn += "        " + keys_rt + " a->data[a->len++] = e->key; }\n"
         keys_fn += "    return a;\n"
         keys_fn += "}"
@@ -313,64 +505,103 @@ fn map_helpers(g: Gen, t: str) str:
     if ("[" + vt + "]") in g.array_types and vt != "bool":
         values_fn += "static " + av + "_t* " + m + "_values(" + ct + " m) {\n"
         values_fn += "    " + av + "_t* a = " + av + "_new(m->len);\n"
-        values_fn += "    for (uint32_t i = 0; i < m->used; i++) { " + m + "_e* e = &m->e[i]; if (!e->h) continue;\n"
+        values_fn += "    for (uint32_t i = 0; i < m->used; i++) { " + m + "_e* e = &m->e[i]; if (!" + m + "_live(m, i)) continue;\n"
         values_fn += "        " + vals_rt + " a->data[a->len++] = e->val; }\n"
         values_fn += "    return a;\n"
         values_fn += "}"
     s = ""
     s += "\n"
+    # An index slot holds the entry number + 1 in its low bits (those of mask = 2 * cap - 1) and the
+    # top bits of the hash above them, so a probe past another key's slot is decided without
+    # reading that key's entry (a cache miss each in a big map). A map near 2^31 entries has
+    # no bits to spare and just reads the entries, as before. TERN_IX_PAD slots past the end
+    # mirror the first ones, so a lookup can compare 8 slots at once (tern_ix_first).
     s += "static inline uint32_t* " + m + "_idx(" + ct + " m) { return (uint32_t*)&m->e[m->cap]; }\n"
-    s += "static inline size_t " + m + "_bytes(uint32_t cap) { return sizeof(" + m + "_t) + cap * sizeof(" + m + "_e) + 2 * (size_t)cap * 4; }\n"
-    s += "static inline uint64_t " + m + "_hash(" + kv + " k) { uint64_t h = " + hash_ + "; h ^= h >> 32; return h | 1; }\n"
+    s += "static inline size_t " + m + "_bytes(uint32_t cap) { return sizeof(" + m + "_t) + cap * sizeof(" + m + "_e) + (2 * (size_t)cap + TERN_IX_PAD) * 4" + dead_bytes + "; }\n"
+    if not noh:
+        s += "static inline uint64_t " + m + "_hash(" + kv + " k) { uint64_t h = " + hash_ + "; h ^= h >> 32; return h | 1; }\n"
     s += "static " + ct + " " + m + "_new(uint32_t cap) {\n"
+    s += "    if (cap == 0) return (" + ct + ")tern_base;   // (an empty map: nothing to allocate until a key goes in)\n"
     s += "    uint32_t c = 8;\n"
     s += "    while (c < cap) c *= 2;\n"
     s += "    " + ct + " m = (" + ct + ")tern_block_new(" + m + "_bytes(c), c);\n"
     s += "    m->cap = c; m->used = 0;\n"
-    s += "    memset(" + m + "_idx(m), 0, 2 * (size_t)c * 4);\n"
+    s += "    memset(" + m + "_idx(m), 0, (2 * (size_t)c + TERN_IX_PAD) * 4" + dead_bytes.replace("cap", "c") + ");   // (the index, and a no-hash map's dead bits)\n"
     s += "    return m;\n"
     s += "}\n"
     s += "static inline void rt_" + m + "(" + ct + " m) { if (m && m->rc >= 0) tern_retain(&m->rc); }\n"
     s += "__attribute__((noinline)) static void rl_" + m + "_dead(" + ct + " m) {\n"
-    s += "    for (uint32_t i = 0; i < m->used; i++) { " + m + "_e* e = &m->e[i]; if (e->h) { " + rel + " } }\n"
+    s += "    for (uint32_t i = 0; i < m->used; i++) { " + m + "_e* e = &m->e[i]; if (" + m + "_live(m, i)) { " + rel + " } }\n"
     s += "    tern_block_free(m);\n"
     s += "}\n"
     s += "static inline void rl_" + m + "(" + ct + " m) { if (m && tern_release(&m->rc)) rl_" + m + "_dead(m); }\n"
-    s += "static inline int64_t " + m + "_find(" + ct + " m, " + kv + " k, uint64_t h) {\n"
-    s += "    if (m->cap == 0) return -1;\n"
-    s += "    uint32_t mask = 2 * m->cap - 1, *ix = " + m + "_idx(m);\n"
+    hit = "e->h == h && " + keq
+    if noh:
+        hit = keq + " && " + m + "_live(m, s - 1)"
+    s += "__attribute__((noinline)) static int64_t " + m + "_find_slow(" + ct + " m, " + kv + " k, uint64_t h) {\n"
+    s += "    uint32_t mask = 2 * m->cap - 1, *ix = " + m + "_idx(m), tg = (uint32_t)(h >> 32) & ~mask;\n"
     s += "    for (uint32_t i = (uint32_t)h & mask;; i = (i + 1) & mask) {\n"
     s += "        uint32_t s = ix[i];\n"
     s += "        if (!s) return -1;\n"
+    s += "        s ^= tg;                        // (the entry number if the tags match; more than mask if not)\n"
+    s += "        if (s > mask) continue;\n"
     s += "        " + m + "_e* e = &m->e[s - 1];\n"
-    s += "        if (e->h == h && " + keq + ") return s - 1;\n"
+    s += "        if (" + hit + ") return s - 1;\n"
     s += "    }\n"
+    s += "}\n"
+    # The first empty-or-tagged slot of the 8 at h's home decides almost every lookup, with no
+    # loop branch waiting on the index load (see tern_ix_first). A tag collision, a deleted
+    # entry, or 8 other keys in a row fall back to the loop above.
+    s += "static inline int64_t " + m + "_find(" + ct + " m, " + kv + " k, uint64_t h) {\n"
+    s += "    if (m->cap == 0) return -1;\n"
+    s += "    uint32_t mask = 2 * m->cap - 1, *ix = " + m + "_idx(m), tg = (uint32_t)(h >> 32) & ~mask, i = (uint32_t)h & mask;\n"
+    s += "    uint32_t j = tern_ix_first(ix + i, tg, mask);\n"
+    s += "    if (TERN_LIKELY(j < 8)) {\n"
+    s += "        uint32_t s = ix[i + j];\n"
+    s += "        if (!s) return -1;\n"
+    s += "        s ^= tg;\n"
+    s += "        " + m + "_e* e = &m->e[s - 1];\n"
+    s += "        if (TERN_LIKELY(" + hit + ")) return s - 1;\n"
+    s += "    }\n"
+    s += "    return " + m + "_find_slow(m, k, h);\n"
     s += "}\n"
     s += "static inline void " + m + "_link(" + ct + " m, uint64_t h, uint32_t n) {\n"
     s += "    uint32_t mask = 2 * m->cap - 1, *ix = " + m + "_idx(m);\n"
-    s += "    uint32_t i = (uint32_t)h & mask;\n"
-    s += "    while (ix[i]) i = (i + 1) & mask;\n"
-    s += "    ix[i] = n + 1;\n"
+    s += "    uint32_t i = (uint32_t)h & mask, j = tern_ix_empty(ix + i);\n"
+    s += "    if (TERN_LIKELY(j < 8)) i = (i + j) & mask;\n"
+    s += "    else { i = (i + 8) & mask; while (ix[i]) i = (i + 1) & mask; }\n"
+    s += "    ix[i] = ((uint32_t)(h >> 32) & ~mask) | (n + 1);\n"
+    s += "    if (i < TERN_IX_PAD) ix[mask + 1 + i] = ix[i];   // (the mirror past the end)\n"
     s += "}\n"
     s += "// move the live entries into a fresh table (dropping deleted ones), freeing the old block\n"
     s += "static " + ct + " " + m + "_rebuild(" + ct + " m, uint32_t cap) {\n"
     s += "    " + ct + " n = " + m + "_new(cap);\n"
     s += "    for (uint32_t i = 0; i < m->used; i++) {\n"
     s += "        " + m + "_e* e = &m->e[i];\n"
-    s += "        if (!e->h) continue;\n"
-    s += "        n->e[n->used] = *e; " + m + "_link(n, e->h, n->used); n->used++;\n"
+    s += "        if (!" + m + "_live(m, i)) continue;\n"
+    s += "        n->e[n->used] = *e; " + m + "_link(n, " + m + "_ehash(m, e), n->used); n->used++;\n"
     s += "    }\n"
     s += "    n->len = n->used;\n"
-    s += "    if ((char*)m != tern_base) tern_block_free(m);\n"
+    s += "    if ((char*)m != tern_base) tern_block_free_grown(m);\n"
     s += "    return n;\n"
     s += "}\n"
     s += "static " + ct + " " + m + "_copy(" + ct + " m) {\n"
+    s += "    if (m->used == m->len && m->cap) {   // no deleted entries: the same table, byte for byte\n"
+    s += "        " + ct + " n = (" + ct + ")tern_block_new(" + m + "_bytes(m->cap), m->cap);\n"
+    s += "        n->cap = m->cap; n->used = m->used; n->len = m->len;\n"
+    s += "        memcpy(n->e, m->e, (size_t)m->used * sizeof(" + m + "_e));\n"
+    s += "        memcpy(" + m + "_idx(n), " + m + "_idx(m), (2 * (size_t)m->cap + TERN_IX_PAD) * 4" + dead_bytes.replace("cap", "m->cap") + ");\n"
+    if ret != "":
+        s += "        for (uint32_t i = 0; i < n->used; i++) { " + m + "_e* e = &n->e[i]; " + ret + " }\n"
+    s += "        if (m->rc >= 0) TERN_COUNT(tern_n_cow);\n"
+    s += "        return n;\n"
+    s += "    }\n"
     s += "    " + ct + " n = " + m + "_new(m->len + 1);\n"
     s += "    for (uint32_t i = 0; i < m->used; i++) {\n"
     s += "        " + m + "_e* e = &m->e[i];\n"
-    s += "        if (!e->h) continue;\n"
+    s += "        if (!" + m + "_live(m, i)) continue;\n"
     s += "        " + ret + "\n"
-    s += "        n->e[n->used] = *e; " + m + "_link(n, e->h, n->used); n->used++;\n"
+    s += "        n->e[n->used] = *e; " + m + "_link(n, " + m + "_ehash(m, e), n->used); n->used++;\n"
     s += "    }\n"
     s += "    n->len = n->used;\n"
     s += "    if (m->rc >= 0) TERN_COUNT(tern_n_cow);\n"
@@ -381,7 +612,7 @@ fn map_helpers(g: Gen, t: str) str:
     s += "    if (TERN_UNLIKELY(!tern_is_unique(&m->rc))) { " + ct + " n = " + m + "_copy(m); rl_" + m + "(m); *p = n; return n; }\n"
     s += "    return m;\n"
     s += "}\n"
-    s += "static inline " + ct + " " + m + "_unique_c(uint32_t* s) {\n"
+    s += "static inline " + ct + " " + m + "_unique_c(tern_ref* s) {\n"
     s += "    " + ct + " m = (" + ct + ")tern_dec(*s);\n"
     s += "    if (TERN_UNLIKELY(!tern_is_unique(&m->rc))) { " + ct + " n = " + m + "_copy(m); rl_" + m + "(m); *s = tern_enc(n); return n; }\n"
     s += "    return m;\n"
@@ -404,17 +635,38 @@ fn map_helpers(g: Gen, t: str) str:
     s += "    if (i >= 0) { " + m + "_e* e = &m->e[i]; " + rel_val + " e->val = " + enc("v", vt) + "; " + rel_k + " return; }\n"
     s += "    if (m->used == m->cap) { *p = m = " + m + "_rebuild(m, m->len + 1 > m->cap / 2 ? m->cap * 2 : m->cap); }\n"
     s += "    " + m + "_e* e = &m->e[m->used];\n"
-    s += "    e->h = h; e->key = " + enc("k", kt) + "; e->val = " + enc("v", vt) + ";\n"
+    s += "    " + ("" if noh else "e->h = h; ") + "e->key = " + enc("k", kt) + "; e->val = " + enc("v", vt) + ";\n"
     s += "    " + m + "_link(m, h, m->used);\n"
     s += "    m->used++; m->len++;\n"
     s += "}\n"
+    if vt == "int" or vt == "float":
+        # m[k] = m.get(k, d) OP x (cgen.tn map_update): one hash and one lookup, then the
+        # caller updates the value in place. k is borrowed: retained only if inserted.
+        rt_k = ""
+        if is_rc(g, kt):
+            rt_k = f"rt_{mangle(kt)}(k);"
+        s += "static " + vv + "* " + m + "_slot(" + ct + "* p, " + kv + " k, " + vv + " d) {\n"
+        s += "    " + ct + " m = " + m + "_unique(p);\n"
+        s += "    uint64_t h = " + m + "_hash(k);\n"
+        s += "    int64_t i = " + m + "_find(m, k, h);\n"
+        s += "    if (i >= 0) return &m->e[i].val;\n"
+        s += "    if (m->used == m->cap) { *p = m = " + m + "_rebuild(m, m->len + 1 > m->cap / 2 ? m->cap * 2 : m->cap); }\n"
+        s += "    " + m + "_e* e = &m->e[m->used];\n"
+        s += "    " + rt_k + ("" if noh else " e->h = h;") + " e->key = " + enc("k", kt) + "; e->val = d;\n"
+        s += "    " + m + "_link(m, h, m->used);\n"
+        s += "    m->used++; m->len++;\n"
+        s += "    return &e->val;\n"
+        s += "}\n"
     s += "static void " + m + "_remove(" + ct + "* p, " + kv + " k) {\n"
     s += "    " + ct + " m = " + m + "_unique(p);\n"
     s += "    int64_t i = " + m + "_find(m, k, " + m + "_hash(k));\n"
     s += "    if (i < 0) return;\n"
     s += "    " + m + "_e* e = &m->e[i];\n"
     s += "    " + rel + "\n"
-    s += "    memset(e, 0, sizeof *e);     // h = 0: deleted (its index slot keeps probe chains intact)\n"
+    if noh:
+        s += "    " + m + "_deadw(m)[i >> 6] |= (uint64_t)1 << (i & 63);   // deleted (its index slot keeps probe chains intact)\n"
+    else:
+        s += "    memset(e, 0, sizeof *e);     // h = 0: deleted (its index slot keeps probe chains intact)\n"
     s += "    m->len--;\n"
     s += "}\n"
     s += "static " + stype(vt) + "* " + m + "_slotw(" + ct + " m, " + kv + " k, int line) { return " + m + "_at(m, k, line); }\n"
@@ -423,7 +675,7 @@ fn map_helpers(g: Gen, t: str) str:
     s += "static void pr_" + m + "(" + ct + " m, bool nested) {\n"
     s += "    (void)nested; putchar('{'); bool first = true;\n"
     s += "    for (uint32_t i = 0; i < m->used; i++) {\n"
-    s += "        " + m + "_e* e = &m->e[i]; if (!e->h) continue;\n"
+    s += "        " + m + "_e* e = &m->e[i]; if (!" + m + "_live(m, i)) continue;\n"
     s += "        if (!first) fputs(\", \", stdout); first = false;\n"
     s += "        pr_" + mangle(kt) + "(" + dec("e->key", kt) + ", true); fputs(\": \", stdout); pr_" + mangle(vt) + "(" + dec("e->val", vt) + ", true);\n"
     s += "    }\n"
@@ -434,7 +686,7 @@ fn map_helpers(g: Gen, t: str) str:
 # make an array stored as a compressed reference unique, updating the slot
 fn unique_c(m: str, ct: str, copy: str, rl: str) str:
     s = ""
-    s += "static inline " + ct + " " + m + "_unique_c(uint32_t* s) {\n"
+    s += "static inline " + ct + " " + m + "_unique_c(tern_ref* s) {\n"
     s += "    " + ct + " a = (" + ct + ")tern_dec(*s);\n"
     s += "    if (TERN_UNLIKELY(!tern_is_unique(&a->rc))) { " + ct + " b = " + copy + "(a); " + rl + "(a); *s = tern_enc(b); return b; }\n"
     s += "    return a;\n"
@@ -462,16 +714,14 @@ fn array_helpers(g: Gen, t: str) str:
         fill_rt = f"rt_{em}(v);"
     store_v = enc("v", et)
     eq = ""
-    if et == "int" or et == "float" or et == "bool" or et == "ptr":
-        eq = "a->data[i] == x"
-    elif et == "str":
-        eq = "str_eq((Str_t*)tern_dec(a->data[i]), x)"
+    if et == "int" or et == "float" or et == "bool" or et == "ptr" or et == "str" or et == "byte" or t in g.contains_used:
+        eq = eq_of(et, dec("a->data[i]", et), "x")
     contains = ""
     if eq != "":
         contains = f"static bool {m}_contains({ct} a, {ev} x) {{ for (uint32_t i = 0; i < a->len; i++) if ({eq}) return true; return false; }}"
     # filling with zero bits (0, 0.0, false, or []): fresh region memory is already zero
     zero_test = ""
-    if et == "int":
+    if et == "int" or et == "byte":
         zero_test = "v == 0"
     elif et == "float":
         zero_test = "v == 0.0 && !signbit(v)"
@@ -488,7 +738,7 @@ fn array_helpers(g: Gen, t: str) str:
     s += "static inline size_t " + m + "_bytes(int64_t cap) { return sizeof(" + m + "_t) + (size_t)cap * sizeof(" + ec + "); }\n"
     s += "static inline int64_t " + m + "_cap(" + ct + " a) {\n"
     s += "    uint32_t c = tern_block_class(a);\n"
-    s += "    return c ? ((int64_t)c * 8 - (int64_t)sizeof(" + m + "_t)) / (int64_t)sizeof(" + ec + ") : tern_block_big_cap(a);\n"
+    s += "    return c ? ((int64_t)tern_class_bytes(c) - (int64_t)sizeof(" + m + "_t)) / (int64_t)sizeof(" + ec + ") : tern_block_big_cap(a);\n"
     s += "}\n"
     s += "static inline " + ct + " " + m + "_new(int64_t cap) {\n"
     s += "    if (cap < 1) return (" + ct + ")tern_base;   // the shared empty array: `[]` costs no allocation\n"
@@ -532,7 +782,21 @@ fn array_helpers(g: Gen, t: str) str:
     s += "    " + ct + " b = " + m + "_new(nc);\n"
     s += "    memcpy(b->data, a->data, (size_t)a->len * sizeof(" + ec + "));   // elements move, no refcount change\n"
     s += "    b->len = a->len;\n"
-    s += "    tern_block_free(a);\n"
+    s += "    tern_block_free_grown(a);\n"
+    s += "    return b;\n"
+    s += "}\n"
+    # an array built by pushing whose final length is now known (decoded JSON, query rows):
+    # into a block its size, when growing by doubling left a smaller size class or more
+    # than an eighth unused (serde and Go's decoders keep that slack)
+    s += "__attribute__((noinline)) static " + ct + " " + m + "_fit(" + ct + " a) {\n"
+    s += "    if (a->rc < 0 || a->len == 0) return a;\n"
+    s += "    int64_t cap = " + m + "_cap(a);\n"
+    s += "    size_t need = " + m + "_bytes(a->len);\n"
+    s += "    if (tern_block_class(a) ? tern_class_bytes(tern_block_class(a)) - need < 8 : cap - (int64_t)a->len <= cap / 8) return a;\n"
+    s += "    " + ct + " b = " + m + "_new(a->len);\n"
+    s += "    memcpy(b->data, a->data, (size_t)a->len * sizeof(" + ec + "));   // elements move, no refcount change\n"
+    s += "    b->len = a->len;\n"
+    s += "    tern_block_free_grown(a);\n"
     s += "    return b;\n"
     s += "}\n"
     s += "// removes and returns the last element (ownership moves to the caller)\n"
@@ -571,3 +835,6 @@ fn array_helpers(g: Gen, t: str) str:
     s += "    putchar(']');\n"
     s += "}"
     return s
+
+fn map_noh(kt: str) bool:           # int keys: entries don't store the hash (the map typedefs, map_helpers)
+    return kt == "int"

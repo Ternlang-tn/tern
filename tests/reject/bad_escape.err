@@ -1,0 +1,2 @@
+2: error: `\x` needs two hex digits: `\x41` is `A`, `\x00` a zero byte (write `\\x` for a backslash and an x)
+1 error(s); not compiled.

@@ -5,15 +5,15 @@
 // poll(). A socket is its file descriptor; net.Conn and net.Listener hold it. Each
 // connection has a read buffer (for read_line / read_exact) kept with its poller state.
 #include <sys/uio.h>                           // writev
-static __thread char tern_net_err[160];
+TERN_TLS(char tern_net_err[160];)
 #define TERN_NET_RBUF 65536
-static __thread char *tern_net_rbuf;           // plain reads land here, then become a str (malloc'd
+TERN_TLS(char *tern_net_rbuf;)          // plain reads land here, then become a str (malloc'd
                                                // per thread on first use: static TLS stays small)
 
 static void *tern_db_task(void) { return tern_cur(); }      // (runtime/db.h: whose transaction)
 
 // redis.error(): why the last redis call on this thread failed (library/redis sets it)
-static __thread char tern_redis_err[300];
+TERN_TLS(char tern_redis_err[300];)
 static void tern_redis_set_error(const Str_t *s) {
     size_t n = s->len < sizeof tern_redis_err - 1 ? s->len : sizeof tern_redis_err - 1;
     memcpy(tern_redis_err, s->data, n);
@@ -34,10 +34,25 @@ static ssize_t tern_tls_read(int fd, void *p, size_t n);
 static ssize_t tern_tls_write(int fd, const void *p, size_t n);
 static ssize_t tern_tls_writev(int fd, const struct iovec *iov, int cnt);
 static void tern_tls_close(int fd);
+static bool tern_tls_drained(int fd);
+static bool tern_tls_client(int64_t fd, const Str_t *host, bool verify, int64_t timeout_ms);
 #define TERN_IS_TLS(fd) TERN_UNLIKELY(tern_tls_has(fd))
 #else
 #define TERN_IS_TLS(fd) false
 #endif
+// after a read of r bytes into room for n: is the socket drained? (a short plain read says
+// so; over TLS, tern_tls_read knows)
+static inline bool tern_sock_drained(int fd, ssize_t r, size_t n) {
+    bool d;
+#ifdef TERN_STD_TLS
+    if (TERN_IS_TLS(fd)) d = r > 0 && tern_tls_drained(fd);
+    else
+#endif
+    d = r > 0 && (size_t)r < n;
+    // (once the poller has seen the peer's end, its edge may already be spent: a skipped
+    // read would wait for an event that never comes, so never skip it then)
+    return d && !__atomic_load_n(&tern_fdst(fd)->hup, __ATOMIC_SEQ_CST);
+}
 static inline ssize_t tern_sock_read(int fd, void *p, size_t n) {
 #ifdef TERN_STD_TLS
     if (TERN_IS_TLS(fd)) return tern_tls_read(fd, p, n);
@@ -63,6 +78,16 @@ static void tern_net_nonblock(int fd) {
 #ifdef SO_NOSIGPIPE
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+}
+// a connection accepted non-blocking and close-on-exec: on Linux one call (accept4), not four
+static int tern_accept_nb(int lfd) {
+#ifdef __linux__
+    return accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#else
+    int fd = accept(lfd, NULL, NULL);
+    if (fd >= 0) tern_net_nonblock(fd);
+    return fd;
 #endif
 }
 static void tern_net_tcp_opts(int fd) {
@@ -124,12 +149,13 @@ static int64_t tern_net_accept(int64_t lfd, int line) {
     tern_fd *ls = tern_fdst((int)lfd);
     if (!tern_fd_enter(ls)) tern_panic(line, "net.accept: the listener was stopped");
     for (;;) {
-        int fd = accept((int)lfd, NULL, NULL);
+        int fd = tern_accept_nb((int)lfd);
         if (fd >= 0) {
             tern_fd_exit((int)lfd, ls);
-            tern_net_nonblock(fd);
             tern_net_tcp_opts(fd);
             tern_fd_open(fd, 2);
+            tern_tcb *me = tern_cur();
+            if (me) { tern_w->acc_t = me; tern_w->acc_fd = fd; }   // (its task's placement: tern_spawn_task)
             return fd;
         }
         int e = errno;
@@ -293,14 +319,14 @@ static ssize_t tern_net_read_some(int fd, char *p, size_t n) {
     // a short read drained the socket: skip the read that would only say EAGAIN and wait
     // for the poller first (it's edge-triggered, and the ready flag covers data that came
     // in meanwhile). One syscall fewer per message than read-until-EAGAIN.
-    if (st->drained && tern_cur()) {
+    if (st->drained && !__atomic_load_n(&st->hup, __ATOMIC_SEQ_CST) && tern_cur()) {
         st->drained = 0;
         tern_fd_wait(fd, false, -1);
     }
     for (;;) {
         r = tern_sock_read(fd, p, n);
         // (TLS: a short read may leave records in the socket, so never skip the next read)
-        if (r >= 0) { st->drained = r > 0 && (size_t)r < n && !TERN_IS_TLS(fd); break; }
+        if (r >= 0) { st->drained = tern_sock_drained(fd, r, n); break; }
         int e = errno;
         if (tern_fd_closing(st)) { r = 0; break; }
         if (e == EAGAIN || e == EWOULDBLOCK) { tern_fd_wait(fd, false, -1); continue; }
@@ -462,6 +488,7 @@ typedef struct {
     int lock;
     char *ob; uint32_t olen, ocap;
     bool flushing, reading, broken;
+    int worker;                   // the worker its calls come from (-1: several; -2: none yet)
     tern_rcall *head, *tail;
     char *in; uint32_t ilen, ioff, icap;
     char err[160];
@@ -501,6 +528,7 @@ static int64_t tern_rmux_new(int64_t fd) {
     tern_rmux *m = (tern_rmux *)calloc(1, sizeof *m);
     if (!m) tern_oom();
     m->fd = (int)fd;
+    m->worker = -2;                               // (no call yet)
     int64_t id = -1;
     tern_alock(&tern_rmuxes_lock);
     for (int i = 0; i < TERN_RMUX_MAX; i++) if (!tern_rmuxes[i]) { tern_rmuxes[i] = m; id = i; break; }
@@ -531,6 +559,7 @@ static bool tern_rmux_reset(int64_t id, int64_t fd) {
     if (!m->broken || m->head) { tern_aunlock(&m->lock); tern_net_close(fd); return false; }
     int old = m->fd;
     m->fd = (int)fd;
+    if (m->worker == -1) tern_fdst((int)fd)->shared = 1;
     m->ilen = m->ioff = 0;
     m->broken = false;
     m->err[0] = 0;
@@ -649,6 +678,14 @@ static Str_t *tern_rmux_call(int64_t id, const Str_t *payload, int64_t n) {
     }
     memcpy(m->ob + m->olen, payload->data, payload->len);
     m->olen += payload->len;
+    // Callers on one worker (library/redis gives each worker its own connection): the socket
+    // moves to that worker's poller when its first reader waits. Once callers come from
+    // several workers, it stays where it is (see tern_poll_register).
+    int wk = tern_w ? tern_w->id : -1;
+    if (TERN_UNLIKELY(m->worker != wk) && m->worker != -1) {
+        if (m->worker != -2 || wk < 0) { m->worker = -1; __atomic_store_n(&tern_fdst(m->fd)->shared, 1, __ATOMIC_RELAXED); }
+        else m->worker = wk;
+    }
     if (m->tail) m->tail->next = c; else m->head = c;
     m->tail = c;
     bool flush = !m->flushing, read = !m->reading;
@@ -721,4 +758,66 @@ static int64_t tern_redis_crlf(const Str_t *s, int64_t pos) {
     if (pos < 0 || pos >= (int64_t)s->len) return -1;
     const char *f = (const char *)memmem(s->data + pos, s->len - pos, "\r\n", 2);
     return f ? f - s->data : -1;
+}
+
+// rediss://: TLS on the connected socket (programs that import tls)
+static bool tern_redis_tls(int64_t fd, const Str_t *host) {
+#ifdef TERN_STD_TLS
+    return tern_tls_client(fd, host, true, 30000);
+#else
+    (void)fd; (void)host;
+    snprintf(tern_net_err, sizeof tern_net_err, "rediss:// needs `import tls` (TLS is linked only into programs that import it)");
+    return false;
+#endif
+}
+// net.starttls: TLS on a connected socket (PostgreSQL's SSLRequest, SMTP's STARTTLS), in
+// programs that import tls; without it, false and net.error() says so
+static bool tern_net_starttls(int64_t fd, const Str_t *host, bool verify) {
+#ifdef TERN_STD_TLS
+    return tern_tls_client(fd, host, verify, 30000);
+#else
+    (void)fd; (void)host; (void)verify;
+    snprintf(tern_net_err, sizeof tern_net_err, "TLS needs `import tls` in the program (it is linked only into programs that import it)");
+    return false;
+#endif
+}
+// net.pending: would a read return at once (data, or the end, waiting)? A look, no wait
+static bool tern_net_pending(int64_t fd) {
+    if (fd < 0) return false;
+    tern_fd *st = tern_fdst((int)fd);
+    if (st->blen > st->boff) return true;
+    struct pollfd pf = { (int)fd, POLLIN, 0 };
+    return poll(&pf, 1, 0) != 0;
+}
+// net.refill(c, &buf, from, max): a buffered reader's step. buf[..from] is dropped (moved
+// down in place), then up to max bytes are read onto buf's end, without a string of their
+// own. -> the bytes read (0: the end, or an error; see net.error()). Only the task waits.
+static int64_t tern_net_refill(int64_t fd, Str_t **p, int64_t from, int64_t max, int line) {
+    tern_net_check(fd, line);
+    Str_t *s = *p;
+    if (from > (int64_t)s->len) from = s->len;
+    if (from > 0) {
+        if (s != TERN_EMPTY_STR && tern_is_unique(&s->rc)) {
+            memmove(s->data, s->data + from, s->len - from);
+            s->len -= (uint32_t)from;
+        } else {
+            Str_t *t = str_from(s->data + from, s->len - from);
+            rl_s(s);
+            *p = s = t;
+        }
+    }
+    if (max <= 0) return 0;
+    tern_fd *st = tern_fdst((int)fd);
+    if (st->blen > st->boff) {                         // buffered by read_line
+        int64_t n = st->blen - st->boff;
+        if (n > max) n = max;
+        str_append_raw(p, st->buf + st->boff, n);
+        st->boff += (uint32_t)n;
+        return n;
+    }
+    s = str_reserve(p, max);
+    ssize_t r = tern_net_read_some((int)fd, s->data + s->len, (size_t)max);
+    if (r <= 0) return 0;
+    s->len += (uint32_t)r;
+    return r;
 }

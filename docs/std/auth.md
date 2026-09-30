@@ -27,7 +27,7 @@ bad signature
 fn jwt_encode(payload_json: str, secret: str) str
 fn jwt_for(subject: str, secret: str, ttl_seconds: int) str
 fn jwt_verify(token: str, secret: str) Token
-fn require_jwt(secret: str) fn(web.Request, fn(web.Request) web.Response) web.Response
+fn require_jwt(secret: str) fn(roost.Request, fn(roost.Request) roost.Response) roost.Response
 ```
 
 `jwt_for` makes a token whose payload is `{"sub": subject, "iat": now, "exp": now + ttl}`;
@@ -39,33 +39,37 @@ constant time, and a token claiming any algorithm other than HS256 (including `n
 rejected. Tokens interoperate with other JWT libraries.
 
 `auth.require_jwt(secret)` is middleware: requests without a valid
-`Authorization: Bearer <token>` get 401 with `WWW-Authenticate: Bearer`; the others reach the
+`Authorization: Bearer <token>` get 401 with `WWW-Authenticate: Bearer` and a JSON body,
+`{"error": "unauthorized: <why>"}` (like the rest of a JSON API); the others reach the
 handler with `req.ctx_value("jwt.sub")` (the subject) and `req.ctx_value("jwt")` (the payload).
 
 ```tern check
 import auth
-import web
+import roost
 
-fn profile(req: web.Request) web.Response:
-    return web.text("hello " + req.ctx_value("jwt.sub"))
+fn profile(req: roost.Request) roost.Response:
+    return roost.text("hello " + req.ctx_value("jwt.sub"))
 
 fn main():
     secret = "..."
-    api = web.router()
+    api = roost.router()
     api.get("/profile", profile)
     api.layer(auth.require_jwt(secret))
-    r = web.router()
+    r = roost.router()
     r.nest("/api", api)
-    web.serve(r, 8080)
+    roost.serve(r, 8080)
 ```
+
+With `Result`: `auth.verify(token, secret) Result[str, str]` gives the subject, or an error
+like `"auth: invalid token: expired"`.
 
 ## Sessions
 
 ```text
-fn session(req: web.Request, secret: str) {str: str}
-fn set_session(res: mut web.Response, secret: str, data: {str: str})
-fn set_session_for(res: mut web.Response, secret: str, data: {str: str}, max_age_seconds: int, attrs: str)
-fn clear_session(res: mut web.Response)
+fn session(req: roost.Request, secret: str) {str: str}
+fn set_session(res: mut roost.Response, secret: str, data: {str: str})
+fn set_session_for(res: mut roost.Response, secret: str, data: {str: str}, max_age_seconds: int, attrs: str)
+fn clear_session(res: mut roost.Response)
 ```
 
 The session lives in a cookie named `session`: the data as JSON, base64url-encoded and
@@ -77,22 +81,22 @@ per cookie). There's no server-side store, so ending a session means clearing th
 
 ```tern check
 import auth
-import web
+import roost
 
-fn login(req: web.Request) web.Response:
-    res = web.redirect("/")
+fn login(req: roost.Request) roost.Response:
+    res = roost.redirect("/")
     auth.set_session(&res, "secret", {"user": req.form("user")})
     return res
 
-fn home(req: web.Request) web.Response:
+fn home(req: roost.Request) roost.Response:
     s = auth.session(req, "secret")
     if "user" in s:
-        return web.text("hello " + s["user"])
-    return web.redirect("/login")
+        return roost.text("hello " + s["user"])
+    return roost.redirect("/login")
 
 fn main():
-    r = web.router()
+    r = roost.router()
     r.post("/login", login)
     r.get("/", home)
-    web.serve(r, 8080)
+    roost.serve(r, 8080)
 ```

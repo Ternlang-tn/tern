@@ -1,0 +1,11 @@
+3: error: `?` works on an Option or a Result, not int
+8: error: `?` returns the Err early, so `first` must return a Result (it returns Option[int])
+13: error: `?` would return Err(str), but `parse` returns Result[int,int]
+17: error: `is Some(...)` binds names, so it can only be the condition of an `if` or `while` (or its left side of `and`)
+18: error: Option[int] has no variant `Nothing` (it has Some, None)
+20: error: `is` needs an enum value (an Option, a Result, or your own enum), not int
+22: error: Option[int].Some has 1 value(s): write `Some(value)`
+24: error: can't tell what kind of `None` this is; give it a type, e.g. `x: Option[int] = ...`, or write `Option[int].None`
+25: error: this `Some` should hold int here (the expected type is Option[int]), not str
+26: error: `is Some(...)` binds names, so it can only be the condition of an `if` or `while` (or its left side of `and`)
+10 error(s); not compiled.

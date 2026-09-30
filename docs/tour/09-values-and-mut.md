@@ -123,7 +123,8 @@ there are two clear options, and both are visible in the code:
 ## mut and &
 
 A `mut` parameter lets the function change the caller's variable. The caller must write `&`
-before the argument, so every place where a variable might change is marked:
+before the argument, so every argument a call might change is marked (the one exception,
+method syntax on a `mut` first parameter, is below):
 
 ```tern
 fn add_bonus(scores: mut [int], bonus: int):

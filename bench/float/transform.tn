@@ -1,0 +1,23 @@
+fn main():
+    n = 100000
+    xs = [0.0] * n
+    ys = [0.0] * n
+    zs = [0.0] * n
+    for i in 0..n:
+        xs[i] = float(i % 100)
+        ys[i] = float(i % 37)
+        zs[i] = float(i % 11)
+    c = 0.99995
+    s = 0.0099998
+    for rep in 0..500:
+        for i in 0..n:
+            x = xs[i]
+            y = ys[i]
+            z = zs[i]
+            xs[i] = c * x - s * y
+            ys[i] = s * x + c * y
+            zs[i] = z * 0.99999 + 0.00001 * x
+    t = 0.0
+    for i in 0..n:
+        t += xs[i] + ys[i] + zs[i]
+    print(t)

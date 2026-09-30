@@ -1,0 +1,30 @@
+# Web benchmark: the same app in Tern, Go (net/http), and Rust (axum/tokio). Each server gets
+# THREADS (8) threads; the load generator gets LOADPROCS (6) cores, 128 keep-alive
+# connections, DUR (5s) per route. Reports req/s, p99 latency, RAM, binary size.
+#
+#   bin/tern run bench/web/run.tn [-- --no-build]
+import benchkit
+import os
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench/web"
+    threads = os.env("THREADS", "8")
+    if not ("--no-build" in os.args()):
+        print("building...")
+        os.flush()
+        h = benchkit.q(here)
+        benchkit.must(f"{benchkit.q(benchkit.tern(root))} build {h}/tern/server.tn -o {h}/bin_tern_server", "tern build")
+        benchkit.must(f"cd {h}/go && go build -o ../bin_go_server .", "go build server")
+        benchkit.must(f"cd {h}/load && go build -o ../bin_load .", "go build load")
+        benchkit.must(f"cd {h}/rust && RUSTFLAGS='-C target-cpu=native' cargo build --release --offline -q", "cargo build")
+    users: [str] = []
+    i = 0
+    while i < 1000:
+        users.push(f"/users/{i}")
+        i += 7
+    routes = [benchkit.Route("plaintext", "/plaintext"), benchkit.Route("json", "/json"), benchkit.Route("users/{id}", ",".join(users))]
+    servers = [benchkit.Server("Tern", "bin_tern_server", ["TERN_HTTP_THREADS=" + threads], 8090),
+               benchkit.Server("Go net/http", "bin_go_server", ["GOMAXPROCS=" + threads], 8091),
+               benchkit.Server("Rust axum", "rust/target/release/webbench", ["THREADS=" + threads], 8092)]
+    benchkit.route_table(here, "./bin_load", servers, routes, os.env("DUR", "5s"))

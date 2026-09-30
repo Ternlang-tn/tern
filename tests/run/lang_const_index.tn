@@ -1,0 +1,11 @@
+# Indexing a constant string: DIGITS[i] reads the constant (it isn't a variable).
+const DIGITS = "0123456789abcdef"
+const TWO = 2
+
+fn hex_digit(n: int) str:
+    return DIGITS[n & 15]
+
+fn main():
+    print(hex_digit(10), hex_digit(255), DIGITS[TWO], DIGITS[..4], DIGITS[14..])
+    DIGITS2 = "shadow"                  # a local with another name still works as before
+    print(DIGITS2[0])

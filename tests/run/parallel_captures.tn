@@ -1,0 +1,48 @@
+# parallel blocks run in a helper function; plain parameters are captured by value, and
+# everything a task may write (mut parameters, outer locals) by address
+struct P:
+    x: int
+
+fn bump(n: mut int, k: int):
+    parallel:
+        n += k                      # one task writes the mut parameter
+        other = k * 2
+    n += other
+
+fn nested(k: int, f: float, ok: bool) int:
+    parallel:
+        a = k + 1
+        b = inner(k)
+    s = 0
+    parallel for i in 0..4:
+        pass
+    if ok and f > 0.5:
+        return a + b
+    return 0
+
+fn inner(k: int) int:
+    parallel:
+        c = k * 3
+        d = k - 1
+    return c + d
+
+fn main():
+    n = 10
+    bump(&n, 5)
+    print(n)
+    print(nested(7, 1.5, true))
+    solo = 0
+    parallel:
+        solo = 42                   # a single task writes an outer local
+        t = 1
+    print(solo + t)
+    arr = [0] * 8
+    base = 3
+    parallel for i in 0..8:
+        arr[i] = i * base
+    print(arr)
+    p = P(4)
+    parallel:
+        q = p.x + 1
+        r = p.x + 2
+    print(q + r)

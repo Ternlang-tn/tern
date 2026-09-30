@@ -42,17 +42,26 @@ tern <command> <file.tn> [flags] [-- program arguments]
 | `emit FILE` | Prints the generated C to standard output. |
 | `test [PATH...]` | Runs the `test_*` functions in `*_test.tn` files (see [Testing](#testing)). |
 | `fmt [--check] [PATH...]` | Formats `.tn` files in place (see [Formatting](#formatting)). |
+| `new NAME [--template T] [--no-git]` | Starts a project in the directory NAME from a template: `cli` (default), `roost`, or `lib` (see [New projects](#new-projects)). |
+| `openapi-client SPEC.json -o DIR --name NAME [--tag T]` | Writes a typed client package for an HTTP API from its OpenAPI 3 document (see [Clients for other APIs](guides/openapi-clients.md)). |
+| `add NAME[@VERSION] [GIT-URL]` | Adds a package from the [package index](#packages) (or any git repository) to `tern.mod` at its newest release, and fetches it. |
+| `remove NAME` | Takes a package out of `tern.mod`, `tern.lock`, and `deps/`. |
+| `search [WORD...]` | Lists the packages whose name or description has every word: the standard library, the first-party packages, and the index's. |
+| `audit` | Lists the packages in `tern.lock` that a security advisory names, with the fixed version; exit status 1 if any. |
 | `get [NAME URL@VERSION]` | Fetches the packages listed in `tern.mod` into `deps/` (see [Packages](#packages)). |
 | `lsp` | Runs the language server on standard input and output (see [Editors](#editors)). |
 | `guide [TOPIC...]` | Prints the [language reference](reference.md), or only its sections about a topic. |
 | `x TASK` | In a Tern checkout: its own tasks (`tools/x.tn`): `test [suite]`, `build`, `bootstrap`, `docs [--check]`, `llms`. See [Tests](#tests). |
+| `migrate [--db URL] [--dir DIR] up | down [N] | status | new NAME` | Applies or undoes the migrations in `./migrations` on the database from `--db` or `$DATABASE_URL` (see [migrate](std/migrate.md)). |
+| `sqlgen [--db URL] Q.sql... -o OUT.tn [--migrations DIR] [--check]` | Writes typed functions for the queries in `Q.sql` (see [sqlgen](std/sqlgen.md)). |
 | `version`, `--version` | Prints the version and the directory the runtime and standard library come from. |
 | `help`, `-h`, `--help` | Prints a usage summary with every command and flag. |
 
 `FILE` is the program's main file, which must contain `fn main()` (unless you build a
 library). Modules it imports are found from there (see [Modules and packages](tour/12-modules.md)).
 
-`guide` looks for sections whose title contains the topic (`guide strings`, `guide maps`);
+`guide NAME`, when NAME is a standard-library module or a first-party package (`guide json`,
+`guide web`), prints that module's API: the comment at the top of its file. Otherwise `guide` looks for sections whose title contains the topic (`guide strings`, `guide maps`);
 if none do, it prints the sections whose text contains every word given
 (`guide parallel for`). If nothing matches, it lists the section titles and exits with
 status 1. It is meant for quick lookups from a terminal, and for agents.
@@ -73,6 +82,7 @@ passed to the program by `run`. An unknown flag is an error that suggests the cl
 |---|---|
 | `-o PATH` | Output file for `build` (and, for `run`, where to put the binary). |
 | `--json` | With `check`, `run`, or `build`: report compile errors as JSON on standard output (below). |
+| `--symbols` | With `check --json`: also list every definition and reference (below), for editors. |
 | `--target T`, `--target=T` | Compile for another platform (see [Targets](#targets)). Default: `native`. |
 | `--lib` | Build a static library (`libNAME.a`) and a C header (`NAME.h`) of the program's `export fn` functions. |
 | `--shared` | Build a shared library (`libNAME.dylib` on macOS, `libNAME.so` elsewhere) and a C header. |
@@ -107,7 +117,7 @@ allocation-heavy code. Every target except `native` uses it.
 
 With `run`, any other status comes from the program itself (`os.exit(3)` gives 3).
 Compiled programs use the same convention on their own: 0 on success, 2 after a runtime
-error, which prints `runtime error (line N): <message>` to standard error.
+error, which prints `runtime error in <function> (<file>:<line>): <message>` to standard error.
 
 ## Compile errors
 
@@ -165,6 +175,28 @@ Only compile errors are JSON. Usage errors, a missing file, and C compiler failu
 still printed as text on standard error. `run --json` and `build --json` print nothing on
 success except the program's own output.
 
+`check --json --symbols` adds a `"symbols"` field, whether or not there are errors: every
+definition in the program and every reference to one, for editors (go to definition,
+hover, find references, rename):
+
+```text
+"symbols": {
+  "defs": [{"id": "field:Point.x", "kind": "field", "name": "x", "qualified": "Point.x",
+            "file": "prog.tn", "line": 2, "col": 5, "end_col": 6,
+            "type": "int", "signature": "x: int"}, ...],
+  "refs": [{"file": "prog.tn", "line": 9, "col": 14, "end_col": 15, "def": "field:Point.x"}, ...]
+}
+```
+
+- `kind` is `fn`, `struct`, `enum`, `variant`, `field`, `param`, `local`, or `builtin`.
+- `col` and `end_col` are 1-based byte offsets in the line (`end_col` is one past the name).
+- A reference's `def` is a definition's `id`. Builtins are `builtin:NAME`, with a
+  definition that carries only a signature.
+- Method calls (`p.area()`), fields, and module-qualified names (`http.Request`) point at
+  what they mean. Generic functions' bodies are covered through their first use.
+- The standard library contributes its functions and types as definitions (so an editor
+  can jump into it), not the references inside it.
+
 ## Build outputs
 
 `build` writes into the current directory unless `-o` says otherwise. For `prog.tn`:
@@ -206,6 +238,17 @@ C sources and headers from `extern` blocks, and the libraries in `-L` directorie
 and time). Building an unchanged program again copies the result instead of running clang:
 rebuilding the compiler itself (`tern build compiler/main.tn`) takes 0.2 s instead of 36 s.
 The cache keeps the 1000 most recently used builds.
+
+`tern run` and `tern test` run the cached program itself (through a hard link) rather than a
+copy: macOS checks a program's code signature the first time each file runs, which takes a
+second or two, so an unchanged program starts at once every run after the first.
+
+`tern run` and `tern test` also keep the runtime as a separate object, compiled once for
+each set of features a program uses (tasks, the web server, SQLite, ...) and then shared by
+every program that uses the same set, so after an edit only the program's own code goes
+through clang. A web server's rebuild takes about 0.55 s instead of 1.2 s. The finished
+program runs just as fast: the runtime's hot paths are inline functions that every
+program still compiles in. `tern build` compiles everything as one unit.
 
 `--no-cache` skips it for one build, `TERN_CACHE=off` turns it off, and `TERN_CACHE=DIR`
 moves it. Debug builds aren't cached. The cache doesn't notice a change in a system
@@ -297,7 +340,36 @@ tern fmt - < in.tn           # standard input to standard output
 
 A file that doesn't parse is left alone and reported. Long lines aren't wrapped.
 
+## New projects
+
+```sh
+tern new wc                      # a command-line tool (the default template)
+tern new notes --template web    # a web app: JSON API on SQLite, accounts, a page, migrations
+tern new slugs --template lib    # a package other projects import as `slugs`
+tern new --list                  # the templates
+```
+
+`tern new` creates the directory (it must not exist, or be empty), copies the template
+from `templates/` in the Tern checkout with its name filled in, and runs `git init` (not
+with `--no-git`). Every project it makes passes `tern test` as it is, has a README saying
+how to run it, a `tern.mod` for packages, and an `AGENTS.md` (plus a `CLAUDE.md` pointing
+to it) that tells coding agents how to write Tern and where things go in that project.
+A `lib` name must be a valid module name (lowercase letters, digits, `_`).
+
 ## Packages
+
+```sh
+tern search csv              # what exists: std, first-party (built in), and the index
+tern add csv                 # the newest vX.Y.Z tag of the indexed repository; or csv@v1.2.0
+tern add geo https://github.com/someone/geo    # any git repository, not only indexed ones
+tern remove csv
+```
+
+`tern add` looks the name up in the package index (`index/packages/NAME.txt` in the Tern
+checkout, or `$TERN_INDEX`: a directory or a git URL; see `index/README.md`), picks the
+newest release tag (the default branch's commit if there are none), and runs `tern get`
+for it. A name that is already built in (`roost`, `pg`, `json`, ...) needs no adding, and
+`tern add` says so. A package's `*_test.tn` files are never part of it.
 
 A project lists the packages it uses in a `tern.mod` file at its root, one per line:
 
@@ -307,8 +379,13 @@ csv = https://github.com/someone/tern-csv@v1.2.0
 ```
 
 `tern get` clones each one at that version into `deps/NAME/` (without its `.git`) and
-records the exact commits in `tern.lock`, which later `tern get` runs reuse, so every
-checkout gets the same code. `tern get NAME URL@VERSION` adds or changes a line in
+records the exact commits, a hash of each package's files, and what each package's code
+can reach (network, files, processes, C code) in `tern.lock`, which later `tern get` runs
+reuse and check, so every checkout gets the same, verified code. A package whose files no
+longer match the lock is an error, and so is an update that can reach something new (the
+network, say) until you accept it: `tern get --accept NAME`. `tern audit` lists the locked
+packages with a security advisory. Fetching and building never run a package's code. See
+`design/packages.md`, "Security", for the details and `TERN_PROXY` / `TERN_PRIVATE`. `tern get NAME URL@VERSION` adds or changes a line in
 `tern.mod` first. A package's own `tern.mod` is followed too; all packages share one
 `deps/` directory, and your `tern.mod` decides when two want different versions.
 
@@ -324,16 +401,20 @@ handling, indentation after `:`, and the language server. See its README to inst
 `tern lsp` is a language server (the Language Server Protocol on standard input and
 output) for any editor that speaks it:
 
-- errors and hints as you type (it runs `tern check --json` on the file; unsaved text is
-  checked from a hidden temporary copy next to the file, so imports still resolve);
-- formatting (the same as `tern fmt`);
-- completion (after `mod.`: that module's functions and types; elsewhere: keywords,
-  builtins, imported modules, and the file's own names), and signature help in calls;
-- go to definition and hover for functions, structs, and enums, in the file and in the
-  modules it imports; an outline of the file; and a search of the names in the workspace.
+- errors and hints as you type (it runs `tern check --json --symbols` on the file; unsaved
+  text is checked from a hidden temporary copy next to the file, so imports still resolve);
+- go to definition, hover (the signature or type, and the comment above the definition),
+  find references, and rename, for every name the checker resolves: functions (also when
+  called as `x.f()`), types, fields, variants, parameters, and locals;
+- completion (after `x.`: the fields of `x`'s type and the functions that take it first;
+  after `mod.`: that module's functions and types; elsewhere: keywords, builtins, imported
+  modules, and the file's own names), and signature help in calls;
+- formatting (the same as `tern fmt`), an outline of the file, and a search of the names
+  in the workspace.
 
-Definitions, hover, and completion match names as text, so they don't know about local
-variables, struct fields after `x.`, or shadowing.
+While the file has a syntax error, the server keeps the names from its last check that
+parsed; where those no longer match the text, definition and hover fall back to looking
+up `fn`, `struct`, and `enum` lines by name.
 
 ## Targets
 
@@ -344,15 +425,15 @@ variables, struct fields after `x.`, or shadowing.
 | `linux`, `linux-arm64` | Linux arm64 | Docker | built and run in a container (image built on first use) |
 | `linux-x86_64` | Linux x86-64 | Docker | through Docker's emulation |
 | `linux-static`, `linux-static-x86_64` | any Linux (fully static, musl) | Docker | one self-contained executable: runs on any distribution, even in a `FROM scratch` image |
-| `wasm` | WebAssembly (WASI) | `brew install llvm lld wasi-libc wasi-runtimes`, or a wasi-sdk (`WASI_SDK_PATH`) | one thread: `parallel` runs sequentially; no `db`, no `http.serve`. `run` uses wasmtime, or Node.js 18+ |
+| `wasm` | WebAssembly (WASI) | `brew install llvm lld wasi-libc wasi-runtimes`, or a wasi-sdk (`WASI_SDK_PATH`) | one thread: `parallel` runs sequentially; no `sqlite`, no `http.serve`. `run` uses wasmtime, or Node.js 18+ |
 | `wasm-threads` | WebAssembly with shared memory | as `wasm`, plus Node.js 18+ | `parallel` runs in parallel on Web Workers (Node's worker_threads). `run` uses Node; in a browser, load the library from a Worker on a cross-origin-isolated page |
 | `ios` | iPhone and iPad (arm64) | Xcode | can't be run here; link the `--lib` library into an app |
 | `ios-sim` | the iOS Simulator | Xcode | `run` boots a simulator if none is running |
-| `android`, `android-arm64` | Android arm64 | Android NDK | no `db` (no SQLite in the NDK). `run` uses `adb` and a connected device or emulator |
+| `android`, `android-arm64` | Android arm64 | Android NDK | no `sqlite` (no SQLite in the NDK). `run` uses `adb` and a connected device or emulator |
 | `android-x86_64` | Android x86-64 | Android NDK | emulators on Intel machines |
 
-Using `import db` or `http.serve` on a target that doesn't have it is a compile error
-(`` `import db` (SQLite) is not available on wasm ``). See the
+Using `import sqlite` or `http.serve` on a target that doesn't have it is a compile error
+(`` `import sqlite` is not available on wasm ``). See the
 [WebAssembly](guides/wasm.md) and [iOS and Android](guides/mobile.md) guides.
 
 When `run` runs a program in Docker, on a simulator, or on a device, it passes along the
@@ -370,7 +451,10 @@ the number of cores).
 | `CC` | The C compiler for native and `macos-x86_64` builds (default `clang`). |
 | `TERN_ROOT` | The Tern checkout holding `runtime/`, `library/`, and `docs/` (default: found by walking up from the `tern` executable). |
 | `TERN_CACHE` | `off` turns the [build cache](#build-cache) off; a directory moves it. |
+| `TERN_SPLIT` | `0` compiles `tern run` / `tern test` programs as one unit; `1` uses the separate runtime object for `tern build` too (see [build cache](#build-cache)). |
+| `TERN_UNIT_BYTES` | A program whose generated C is over twice this (default 2000000 bytes) compiles as several units in parallel, linked with ThinLTO when the C compiler is clang (the compiler itself builds in about a third of the time and runs as fast). `TERN_SPLIT=0` turns it off; `TERN_UNIT_LTO=0` links without ThinLTO. |
 | `WASI_SDK_PATH` | A wasi-sdk install to use for `wasm` (otherwise `/opt/wasi-sdk`, then Homebrew's packages). |
+| `TERN_WASM_SIMD` | `0` builds `wasm` targets without wasm SIMD, for hosts that reject it (some blockchain VMs). Browsers, Node, and wasmtime all support it; it is on by default. |
 | `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` | The Android NDK (otherwise the newest under `$ANDROID_HOME/ndk/`, default `~/Library/Android/sdk`). |
 | `ANDROID_HOME` | The Android SDK, used to find the NDK and `adb`. |
 | `TERN_IOS_DEVICE` | The simulator to boot for `ios-sim` when none is running (a UDID). |
@@ -384,7 +468,12 @@ the number of cores).
 | `TERN_HTTP_MAX_BODY_MB` | 16 | Largest request body accepted (larger: `413`). |
 | `TERN_HTTP_IDLE_SEC` | 60 | Seconds before an idle keep-alive connection is closed. |
 | `TERN_HTTP_HEADER_SEC` | 10 | Seconds a client may take to finish sending a request. |
-| `TERN_DB_SNAPSHOT` | on | `0` turns off the per-request read snapshot of the [db](std/db.md) module. |
+| `TERN_DB_SNAPSHOT` | on | `0` turns off the per-request read snapshot of the [sqlite](std/sqlite.md) module. |
+| `TERN_DB_GROUP` | on | `0` turns off [sqlite](std/sqlite.md)'s write batches (single writes from tasks sharing one commit). |
+| `TERN_DB_LATER_MS` | 50 | how often [sqlite](std/sqlite.md)'s `exec_later` commits the writes it has queued, in milliseconds. |
+| `TERN_INDEX` | the checkout's `index/` | the package index for `tern add` / `search` / `audit`: a directory, or a git URL. |
+| `TERN_PROXY` | (none: git directly) | a package mirror for `tern get` (see design/packages.md, "Security"); `off` for git directly. |
+| `TERN_PRIVATE` | (none) | comma-separated URL prefixes (`github.com/mycorp/`) fetched with git directly, never through the mirror. |
 
 The `http` variables are described on the [http](std/http.md#limits-and-timeouts) page.
 

@@ -242,8 +242,58 @@ fn main():
     # ... the program's work ...
 ```
 
-`web.serve` handles SIGINT and SIGTERM itself: it stops accepting connections, lets the
+`roost.serve` handles SIGINT and SIGTERM itself: it stops accepting connections, lets the
 requests in progress finish (up to `TERN_WEB_DRAIN_SEC` seconds, default 10), and returns.
+
+## on_error, last_error_report
+
+```text
+struct ErrorReport: message: str, file: str, line: int, function: str, frames: [Frame],
+                    image_base: int, slide: int, build_id: str, task_id: int, thread_id: int, time: int,
+                    locals: {str: str}
+struct Frame: function: str, pc: int
+fn on_error(f: fn(ErrorReport))
+fn last_error_report() ErrorReport
+```
+
+For error trackers (Sentry and the like): after `os.on_error(f)`, every runtime error calls
+`f` with a report, including the ones something catches: a task that fails, a web
+handler's error that became a `500`, an error inside `parallel:`. A report has the
+message as printed, the file, line and Tern function where it happened, the frames it came
+through (innermost first; each a Tern function name, or the C symbol, and its address),
+what's needed to symbolicate the addresses elsewhere (where the executable was loaded, and
+its build id: the Mach-O UUID or the ELF GNU build id, in hex), the task and thread, the
+time (nanoseconds since the Unix epoch), and the failing task's task-locals
+(`task.local_set`, up to about 4KB): the request id or trace context it was working on. `f` runs on a thread of its own, one report at
+a time, so a slow reporter never delays the code that failed; a runtime error inside `f` is
+dropped rather than reported. The error that ends the program is reported before it exits
+(waiting up to 3 seconds). Stack overflows aren't reported.
+
+`last_error_report()` returns the most recent report (message `""` when there is none), for
+code that learns about an error through `h.join()`. Reports are recorded from the first
+call to either function on, so programs that use neither pay nothing.
+
+```tern
+import os
+import task
+
+fn average(xs: [int]) int:
+    return 10 / len(xs)
+
+fn main():
+    reports: chan[os.ErrorReport] = task.channel(0)
+    os.on_error(fn(r: os.ErrorReport) reports.send(r))
+    h = task.spawn(fn() average([]))
+    while not h.done():
+        task.sleep(1)
+    h.cancel()                                # (this failure is expected)
+    r = reports.recv()
+    print(r.function, r.line, len(r.frames) > 0, r.task_id > 0)
+```
+
+```output
+average 5 true true
+```
 
 ## A complete example
 

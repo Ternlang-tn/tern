@@ -1,0 +1,11 @@
+["a", "b", "", "c"] true
+["", "x", ""] true
+[""] true
+["a", "b", "c"] true
+[] true
+["one"] true
+["a", "b", ""] true
+["héllo", "wörld"] true
+11 gone
+{"x": 2, "y": 1, "z": 1} cccc
+23

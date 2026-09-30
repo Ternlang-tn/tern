@@ -1,0 +1,89 @@
+# Copy-on-write benchmark driver: builds cow.tn, go/, and rust/, checks every row prints the
+# same checksum, and reports best / median wall time of RUNS interleaved runs, peak RSS, and
+# (macOS) instructions retired. See README.md for what each workload does.
+#
+#   bin/tern run bench/cow/run.tn [-- [--no-build] [flat rows map]]     env: RUNS (5)
+import benchkit
+import fmt
+import fs
+import os
+
+struct Row:
+    label: str
+    bin: str
+    arg: str
+
+fn rows_for(w: str) [Row]:
+    rs = [Row("Tern  (value semantics)", "tern_cow", w), Row("Go    explicit copy", "go_cow", w),
+          Row("Rust  .clone()", "rust_cow", w), Row("Rust  Rc::make_mut (shared)", "rust_cow", w + "-rc")]
+    if w == "map":                    # Tern's maps keep insertion order: IndexMap is the like-for-like one
+        rs.push(Row("Rust  IndexMap .clone() (ordered)", "rust_cow", "map-ordered"))
+    return rs
+
+fn build(here: str, tern: str):
+    bin = here + "/bin"
+    fs.mkdir(bin)
+    benchkit.must(f"{benchkit.q(tern)} build --native {benchkit.q(here + "/cow.tn")} -o {benchkit.q(bin + "/tern_cow")}", "tern build")
+    benchkit.must(f"cd {benchkit.q(here + "/go")} && go build -o {benchkit.q(bin + "/go_cow")} .", "go build")
+    benchkit.must(f"cd {benchkit.q(here + "/rust")} && RUSTFLAGS='-C target-cpu=native' cargo build --release --offline -q", "cargo build")
+    fs.rename(here + "/rust/target/release/cow", bin + "/rust_cow")
+
+fn main():
+    here = benchkit.root() + "/bench/cow"
+    runs = benchkit.env_int("RUNS", 5)
+    args = os.args()
+    only: [str] = []
+    build_it = true
+    for i in 1..len(args):
+        if args[i] == "--no-build":
+            build_it = false
+        elif not args[i].starts_with("--"):
+            only.push(args[i])
+    if build_it:
+        print("building...")
+        os.flush()
+        build(here, benchkit.tern(benchkit.root()))
+    print(f"load average {fmt.fixed(benchkit.load(), 1)} on {benchkit.cores()} cores; best and median of {runs} interleaved runs")
+    for w in ["flat", "rows", "map"]:
+        if len(only) > 0 and not (w in only):
+            continue
+        rs = rows_for(w)
+        times: [[float]] = []
+        instrs: [[float]] = []
+        peaks: [int] = []
+        outs: [str] = []
+        for r in rs:
+            times.push([])
+            instrs.push([])
+            peaks.push(0)
+            outs.push("")
+        for k in 0..runs:
+            for i, r in rs:
+                run = benchkit.timed(here, [], here + "/bin/" + r.bin, [r.arg])
+                if run.status != 0:
+                    os.eprint(f"{r.bin} {r.arg} failed:\n{run.err}")
+                    os.exit(1)
+                times[i].push(run.secs)
+                instrs[i].push(float(run.instr))
+                peaks[i] = max(peaks[i], run.rss)
+                outs[i] = run.out.trim()
+        print(f"\n## {w}\n")
+        print("| implementation | best | median | vs Tern | peak RAM | instructions |")
+        print("|---|---:|---:|---:|---:|---:|")
+        base = benchkit.median(times[0])
+        for i, r in rs:
+            med = benchkit.median(times[i])
+            ins = benchkit.median(instrs[i])
+            ic = "-"
+            if ins > 0.0:
+                ic = fmt.fixed(ins / 1.0e9, 2) + " G"
+            print(f"| {r.label} | {fmt.fixed(benchkit.best(times[i]) * 1000.0, 0)} ms | {fmt.fixed(med * 1000.0, 0)} ms | {fmt.fixed(med / base, 2)}x | {fmt.fixed(float(peaks[i]) / 1048576.0, 0)} MB | {ic} |")
+        same = true
+        for o in outs:
+            same = same and o == outs[0]
+        if same:
+            print(f"\nchecksum: {outs[0]}")
+        else:
+            print(f"\nCHECKSUM MISMATCH: {", ".join(outs)}")
+        os.flush()
+    print(f"\nload average at the end: {fmt.fixed(benchkit.load(), 1)}")

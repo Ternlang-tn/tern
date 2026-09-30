@@ -2,9 +2,9 @@
 # (cross-origin isolation), which threaded wasm needs:
 #     tern run serve.tn               (or: tern run serve.tn -- 9000)
 import os
-import web
+import roost
 
-fn isolated(req: web.Request, next: fn(web.Request) web.Response) web.Response:
+fn isolated(req: roost.Request, next: fn(roost.Request) roost.Response) roost.Response:
     res = next(req)
     res.set_header("Cross-Origin-Opener-Policy", "same-origin")
     res.set_header("Cross-Origin-Embedder-Policy", "require-corp")
@@ -15,8 +15,8 @@ fn main():
     port = 8766
     if len(args) > 1:
         port = args[1].to_int(8766)
-    r = web.router()
+    r = roost.router()
     r.files("/", ".")
     r.wrap(isolated)
     print(f"http://localhost:{port}/")
-    web.serve(r, port)
+    roost.serve(r, port)

@@ -1,0 +1,5 @@
+1 rows: [{"i2":-32768,"i4":2147483647,"i8":-9223372036854775807,"o":4000000000,"f4":1.5,"f8":0.1,"b":true,"n":null,"big":9007199254740993,"neg":-2.5e-310}]
+1 rows: [{"i8":"42","f8":"0.1","b":"f","nan":"NaN","inf":"-Infinity","tiny":"1e-300"}]
+Err: pg: query failed: the value "t" doesn't fit bool_as_int: int
+Err: pg: query failed: the value "2.5" doesn't fit n: int
+3 rows: [{"n":1},{"n":2},{"n":3}]

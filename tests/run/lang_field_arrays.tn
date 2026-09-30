@@ -1,0 +1,40 @@
+# arrays inside struct fields written in loops (made unique once before the loop): copies
+# stay independent, and a loop that also uses the struct whole still sees its own writes
+struct Grid:
+    cells: [int]
+    w: int
+
+struct World:
+    grid: Grid
+    name: str
+
+fn fill(g: mut Grid, v: int):
+    for i in 0..len(g.cells):
+        g.cells[i] = v + i
+
+fn bump_all(w: mut World):
+    i = 0
+    while i < len(w.grid.cells):
+        w.grid.cells[i] += 100
+        i += 1
+
+fn snapshot_each(g: mut Grid) [[int]]:
+    out: [[int]] = []
+    for i in 0..len(g.cells):
+        g.cells[i] *= 2
+        out.push(g.cells)            # a whole use: no hoisting, each snapshot is its own copy
+    return out
+
+fn main():
+    g = Grid([0] * 4, 2)
+    before = g
+    fill(&g, 10)
+    print(before.cells, g.cells)
+    w = World(g, "w")
+    saved = w
+    bump_all(&w)
+    print(saved.grid.cells, w.grid.cells)
+    print(snapshot_each(&g), g.cells)
+    empty = Grid([], 0)
+    fill(&empty, 5)
+    print(empty)

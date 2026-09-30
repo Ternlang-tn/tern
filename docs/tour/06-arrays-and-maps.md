@@ -160,8 +160,9 @@ fn main():
 ```
 
 All three return new arrays and leave the original alone. `sort_by` sorts by a key that is an
-`int`, `float`, or `str`, and it is stable (equal keys keep their order). There is no
-`sort()`, `sorted()`, or `reverse()`; a reverse or a sum is a short loop.
+`int`, `float`, or `str`, and it is stable (equal keys keep their order). For the plain
+cases there are shortcuts: `temps.sorted()` is `temps.sort_by(fn(t) t)`, `temps.reversed()`
+is a reversed copy, and `sum(temps)` adds them up (`119` here).
 
 ## Maps
 

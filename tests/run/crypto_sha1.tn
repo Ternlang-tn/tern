@@ -1,0 +1,11 @@
+# SHA-1 and HMAC-SHA1 against RFC 3174 and RFC 2202; TOTP (RFC 6238) is built on them.
+import crypto
+
+fn main():
+    print(crypto.hex(crypto.sha1("abc")))
+    print(crypto.hex(crypto.sha1("")))
+    print(crypto.hex(crypto.sha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")))
+    print(crypto.hex(crypto.sha1("a" * 1000000)))
+    print(crypto.hex(crypto.hmac_sha1(chr(11) * 20, "Hi There")))
+    print(crypto.hex(crypto.hmac_sha1("Jefe", "what do ya want for nothing?")))
+    print(crypto.hex(crypto.hmac_sha1(chr(170) * 80, "Test Using Larger Than Block-Size Key - Hash Key First")))

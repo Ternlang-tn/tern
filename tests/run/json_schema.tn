@@ -1,0 +1,19 @@
+# json.schema[T](): the JSON Schema of what json.encode writes, made while compiling.
+import json
+
+struct Tag:
+    name: str
+    weight: float
+
+struct Node:
+    id: int
+    ok: bool
+    tags: [Tag]
+    kids: [Node]
+    meta: {str: str}
+    counts: {int: int}
+
+fn main():
+    print(json.schema[Node]())
+    print(json.schema[[int]]())
+    print(json.schema[str]())

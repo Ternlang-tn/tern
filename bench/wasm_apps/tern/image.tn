@@ -1,0 +1,24 @@
+# Image: grayscale then a 3x3 box blur over a 1024x1024 RGBA image, 10 times.
+fn main():
+    w = 1024
+    h = 1024
+    px = [byte(0)] * (w * h * 4)
+    for i in 0..w * h * 4:
+        px[i] = byte((i * 2654435761) >>> 24)
+    gray = [byte(0)] * (w * h)
+    out = [byte(0)] * (w * h)
+    check = 0
+    for round in 0..10:
+        for i in 0..w * h:
+            gray[i] = byte((px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 8)
+        for y in 1..h - 1:
+            for x in 1..w - 1:
+                s = 0
+                for dy in -1..2:
+                    r = (y + dy) * w + x
+                    s += gray[r - 1] + gray[r] + gray[r + 1]
+                out[y * w + x] = byte(s / 9)
+        for i in 0..w * h:
+            check += out[i]
+        px[round] += 1
+    print(check)

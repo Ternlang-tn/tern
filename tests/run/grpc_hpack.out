@@ -1,0 +1,72 @@
+C.2
+  custom-key: custom-header |  table 1 55
+  :path: /sample/path |  table 0 0
+  password: secret |  table 0 0
+  :method: GET |  table 0 0
+C.3 (no Huffman)
+  :method: GET | :scheme: http | :path: / | :authority: www.example.com |  table 1 57
+  :method: GET | :scheme: http | :path: / | :authority: www.example.com | cache-control: no-cache |  table 2 110
+  :method: GET | :scheme: https | :path: /index.html | :authority: www.example.com | custom-key: custom-value |  table 3 164
+C.4 (Huffman)
+  :method: GET | :scheme: http | :path: / | :authority: www.example.com |  table 1 57
+  :method: GET | :scheme: http | :path: / | :authority: www.example.com | cache-control: no-cache |  table 2 110
+  :method: GET | :scheme: https | :path: /index.html | :authority: www.example.com | custom-key: custom-value |  table 3 164
+C.5 (table 256)
+  :status: 302 | cache-control: private | date: Mon, 21 Oct 2013 20:13:21 GMT | location: https://www.example.com |  table 4 222
+  :status: 307 | cache-control: private | date: Mon, 21 Oct 2013 20:13:21 GMT | location: https://www.example.com |  table 4 222
+  :status: 200 | cache-control: private | date: Mon, 21 Oct 2013 20:13:22 GMT | location: https://www.example.com | content-encoding: gzip | set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1 |  table 3 215
+C.6 (Huffman, table 256)
+  :status: 302 | cache-control: private | date: Mon, 21 Oct 2013 20:13:21 GMT | location: https://www.example.com |  table 4 222
+  :status: 307 | cache-control: private | date: Mon, 21 Oct 2013 20:13:21 GMT | location: https://www.example.com |  table 4 222
+  :status: 200 | cache-control: private | date: Mon, 21 Oct 2013 20:13:22 GMT | location: https://www.example.com | content-encoding: gzip | set-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1 |  table 3 215
+errors
+   table 0 0
+  error: bad index
+  error: bad index
+  error: bad name index
+  error: bad name
+  error: bad name
+  error: bad name
+   table 0 0
+  error: size update after a header
+  error: bad literal
+  error: bad literal
+  error: bad name
+  :method: GET |  table 0 0
+  f1e3c2e5f23a6ba0ab90f4ff true "www.example.com"
+  a8eb10649cbf true "no-cache"
+  25a849e95ba97d7f true "custom-key"
+   true ""
+  ff false 
+  1f true "a"
+  fe false 
+  ffffffff false 
+  fffffffc false 
+  round trip of all bytes: true
+one call: open | answer 1 body=10 grpc-status=0 settings -1 -1 | ctl false
+failing call: open | answer 1 body=0 :status=200 grpc-status=3 grpc-message=bad: hi settings -1 -1 | ctl false
+three streams: open | answer 1 body=6 grpc-status=0 answer 3 body=7 grpc-status=0 answer 5 body=5 grpc-status=0 settings -1 -1 | ctl false
+split: open | answer 1 body=11 grpc-status=0 settings -1 -1 | ctl false
+too big: open | answer 1 body=0 :status=200 grpc-status=8 grpc-message=the request is larger than 1000 bytes settings -1 -1 | ctl true
+no settings first: closed |  | ctl true
+stream id 2: closed | settings -1 -1 | ctl true
+ids backwards: closed | answer 5 body=6 grpc-status=0 settings -1 -1 | ctl true
+bad hpack: closed | settings -1 -1 | ctl true
+huge frame: closed | settings -1 -1 | ctl true
+ping: open | settings -1 -1 | ctl true
+window + rst: open | reset 1 settings -1 -1 window 0 +1000 | ctl false
+client settings: open | settings 1048576 32768 | ctl false
+bad frame size setting: closed |  | ctl true
+GET: open | answer 1 body=0 :status=405 grpc-status=2 settings -1 -1 | ctl false
+json: open | answer 1 body=0 :status=415 grpc-status=13 settings -1 -1 | ctl false
+uppercase name: open | settings -1 -1 | ctl true
+gzip, not accepted: open | answer 1 body=0 :status=200 grpc-status=12 grpc-message=grpc-encoding gzip isn't supported settings -1 -1 | ctl false
+gzip, accepted: open | answer 1 body=8 grpc-status=0 settings -1 -1 | ctl false
+two messages: open | answer 1 body=0 :status=200 grpc-status=12 grpc-message=more than one request message (streaming calls aren't supported) settings -1 -1 | ctl false
+cut short: open | answer 1 body=0 :status=200 grpc-status=13 grpc-message=the request message is cut short settings -1 -1 | ctl false
+no message: open | answer 1 body=0 :status=200 grpc-status=13 grpc-message=no request message settings -1 -1 | ctl false
+DATA on idle: closed | settings -1 -1 | ctl true
+push: closed | settings -1 -1 | ctl true
+unknown type: open | answer 1 body=6 grpc-status=0 settings -1 -1 | ctl false
+past max streams: open | settings -1 -1 | ctl true
+fuzz: 20000 mutated connections, 14149 ended with GOAWAY, 2533 calls answered, no crash

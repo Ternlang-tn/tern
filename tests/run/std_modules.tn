@@ -2,7 +2,7 @@ import fs
 import os
 import time
 import math
-import db
+import sqlite
 import json
 
 struct Todo:
@@ -17,7 +17,7 @@ fn main():
     t0 = time.now_ms()
     time.sleep(20)
     print(time.now_ms() - t0 >= 20, math.floor(2.7), math.pow(2.0, 10.0), math.round(math.pi() * 100.0) / 100.0)
-    d = db.open(os.env("DBPATH", ":memory:"))
+    d = sqlite.open(os.env("DBPATH", ":memory:"))
     d.exec("CREATE TABLE todos (id INTEGER PRIMARY KEY, title TEXT, done INTEGER DEFAULT 0)", [])
     a = d.exec("INSERT INTO todos (title) VALUES (?)", ["write docs"])
     b = d.exec("INSERT INTO todos (title) VALUES (?)", ["it's \"quoted\"; DROP TABLE todos;--"])

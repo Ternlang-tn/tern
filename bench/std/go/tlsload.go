@@ -4,6 +4,9 @@
 // MODE keepalive: CONNS connections, each sending GETs one after another; MODE handshake:
 // CONNS workers, each opening a new TLS connection per request (full handshakes: Go's client
 // doesn't resume sessions unless asked). Prints requests/s and the p99 latency in ms.
+// An optional 5th argument RATE makes it open-loop: RATE requests/s in all, spread evenly
+// over the CONNS workers, each latency counted from when its request was due (so a stalled
+// server's queueing shows up in p99 instead of slowing the sender down).
 package main
 
 import (
@@ -23,6 +26,10 @@ func main() {
 	url, mode := os.Args[1], os.Args[2]
 	conns, _ := strconv.Atoi(os.Args[3])
 	secs, _ := strconv.Atoi(os.Args[4])
+	rate := 0.0
+	if len(os.Args) > 5 {
+		rate, _ = strconv.ParseFloat(os.Args[5], 64)
+	}
 	pem, _ := os.ReadFile("../ca.pem")
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(pem)
@@ -34,14 +41,30 @@ func main() {
 	errs := 0
 	for i := 0; i < conns; i++ {
 		wg.Add(1)
-		go func() {
+		go func(i int) {
 			defer wg.Done()
+			var gap time.Duration
+			next := time.Now()
+			if rate > 0 {
+				gap = time.Duration(float64(conns) / rate * float64(time.Second))
+				next = next.Add(gap * time.Duration(i) / time.Duration(conns))
+			}
 			tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: mode == "handshake", MaxIdleConnsPerHost: 1,
 				TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}}
 			c := &http.Client{Transport: tr}
 			var mine []time.Duration
 			for time.Now().Before(deadline) {
 				t := time.Now()
+				if rate > 0 {
+					if d := time.Until(next); d > 0 {
+						time.Sleep(d)
+					}
+					t = next
+					next = next.Add(gap)
+					if !t.Before(deadline) {
+						break
+					}
+				}
 				r, err := c.Get(url)
 				if err != nil {
 					mu.Lock()
@@ -56,7 +79,7 @@ func main() {
 			mu.Lock()
 			lat = append(lat, mine...)
 			mu.Unlock()
-		}()
+		}(i)
 	}
 	wg.Wait()
 	sort.Slice(lat, func(a, b int) bool { return lat[a] < lat[b] })

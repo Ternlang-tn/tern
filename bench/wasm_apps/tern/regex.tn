@@ -1,0 +1,21 @@
+# Regex: find every email address in about 2MB of text, 5 times.
+import re
+
+fn main():
+    parts: [str] = []
+    x = 1
+    for i in 0..200000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        k = (x >>> 33) % 100
+        if k < 10:
+            parts.push(f"user{i}@site{i % 97}.com")
+        else:
+            parts.push(f"word{k}")
+    text = " ".join(parts)
+    r = re.must("[a-z0-9]+@[a-z0-9]+\\.com")
+    check = 0
+    for round in 0..5:
+        for m in r.find_all(text):
+            check += m.end - m.start
+        check += 1
+    print(check)

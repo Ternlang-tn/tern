@@ -472,7 +472,7 @@ You can see the sequential behavior on a native build with `TERN_THREADS=1`.
 A runtime error inside a task (an index out of range, a missing map key, division by zero)
 behaves like one anywhere else:
 
-- **In a program**, it prints `runtime error (line N): ...` and ends the program with exit
+- **In a program**, it prints `runtime error in f (prog.tn:N): ...` and ends the program with exit
   status 2. The block never completes, and no code after it runs.
 - **In a web request**, the block first waits for all of its tasks to finish, then the
   error is raised in the request, which answers `500` while the server keeps running. See
@@ -488,7 +488,7 @@ fn main():
 
 ```text
 $ tern run divide.tn
-runtime error (line 4): division by zero
+runtime error in main (divide.tn:4): division by zero
 $ echo $?
 2
 ```

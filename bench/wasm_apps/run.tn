@@ -1,0 +1,78 @@
+# Workloads people use wasm for, in Tern, Rust, and Go (wasm32-wasip1, run with wasmtime):
+# JSON, a request handler's cold start, a virtual-DOM tree, text and maps, and an image
+# filter. Checks that all three print the same answer, then reports the median wall time
+# (wasmtime's module cache is warmed first, so compiling the module isn't counted), peak
+# RSS, and the size of the .wasm file. See README.md.
+#
+#   bin/tern run bench/wasm_apps/run.tn [-- [--no-build] [json handler ...]]     env: RUNS (7)
+import benchkit
+import fmt
+import fs
+import os
+
+fn workloads() [str]:
+    return ["json", "handler", "vdom", "text", "image", "regex", "base64", "sort", "expr"]
+
+fn build(root: str, here: str):
+    bin = here + "/bin"
+    fs.mkdir(bin)
+    tern = benchkit.tern(root)
+    for w in workloads():
+        benchkit.must(f"{benchkit.q(tern)} build {benchkit.q(here + "/tern/" + w + ".tn")} --target wasm -o {benchkit.q(bin + "/tern_" + w + ".wasm")}", "tern build " + w)
+        benchkit.must(f"cd {benchkit.q(here + "/go")} && GOOS=wasip1 GOARCH=wasm go build -o {benchkit.q(bin + "/go_" + w + ".wasm")} ./{w}", "go build " + w)
+    benchkit.must(f"cd {benchkit.q(here + "/rust")} && cargo build --release --offline -q --target wasm32-wasip1", "cargo build")
+    for w in workloads():
+        fs.copy(f"{here}/rust/target/wasm32-wasip1/release/{w}.wasm", f"{bin}/rust_{w}.wasm")
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench/wasm_apps"
+    runs = benchkit.env_int("RUNS", 7)
+    args = os.args()
+    only: [str] = []
+    build_it = true
+    for i in 1..len(args):
+        if args[i] == "--no-build":
+            build_it = false
+        else:
+            only.push(args[i])
+    if build_it:
+        print("building...")
+        os.flush()
+        build(root, here)
+    langs = ["tern", "rust", "go"]
+    print(f"load average {fmt.fixed(benchkit.load(), 1)}; median of {runs} interleaved runs under wasmtime\n")
+    print("| workload | Tern | Rust | Go | Tern peak RAM | Rust | Go | Tern .wasm | Rust | Go |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for w in workloads():
+        if len(only) > 0 and not (w in only):
+            continue
+        files: [str] = []
+        for l in langs:
+            files.push(f"{here}/bin/{l}_{w}.wasm")
+        for f in files:
+            benchkit.sh(f"wasmtime run {benchkit.q(f)} > /dev/null")       # compile into the cache
+        times: [[float]] = [[], [], []]
+        peaks = [0, 0, 0]
+        outs = ["", "", ""]
+        for r in 0..runs:
+            for i, f in files:
+                run = benchkit.timed(here, [], "wasmtime", ["run", f])
+                if run.status != 0:
+                    os.eprint(f"{f} failed:\n{run.err}")
+                    os.exit(1)
+                times[i].push(run.secs)
+                peaks[i] = max(peaks[i], run.rss)
+                outs[i] = run.out.trim()
+        cells = [w]
+        for i in 0..3:
+            cells.push(fmt.fixed(benchkit.median(times[i]) * 1000.0, 0) + " ms")
+        for i in 0..3:
+            cells.push(fmt.fixed(float(peaks[i]) / 1048576.0, 0) + " MB")
+        for f in files:
+            cells.push(fmt.fixed(benchkit.file_kb(f), 0) + " KB")
+        print("| " + " | ".join(cells) + " |")
+        if outs[0] != outs[1] or outs[0] != outs[2]:
+            print(f"\nANSWERS DIFFER for {w}: {", ".join(outs)}\n")
+        os.flush()
+    print(f"\nload average at the end: {fmt.fixed(benchkit.load(), 1)}")

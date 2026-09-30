@@ -1,0 +1,162 @@
+# The link shortener's acceptance test (SPEC.md), against a running server:
+#
+#   tern run bench/agent_app/accept.tn -- http://127.0.0.1:8080
+#
+# Prints one line per check and "N/M passed"; exits 1 if any failed. Black-box: it only
+# speaks HTTP, so it tests every language's build the same way.
+import crypto
+import json
+import os
+import task
+import roost
+
+struct Tally:
+    passed: int
+    total: int
+
+fn check(t: mut Tally, name: str, ok: bool, detail: str):
+    t.total += 1
+    if ok:
+        t.passed += 1
+        print("ok    " + name)
+    else:
+        print(f"FAIL  {name}: {detail}")
+
+fn send(method: str, url: str, body: str, token: str) roost.Response:
+    cr = roost.request(method, url)
+    cr.redirects = 0
+    cr.headers = roost.header_line("Content-Type", "application/json")
+    if token != "":
+        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+    cr.body = body
+    return roost.fetch(cr)
+
+fn show(r: roost.Response) str:
+    return f"{r.status} {r.body[..min(len(r.body), 200)]}"
+
+struct Token:
+    token: str
+
+struct Link:
+    slug: str
+    url: str
+    clicks: int
+
+struct Errors:
+    errors: {str: str}
+
+fn creds(email: str, password: str) str:
+    return "{\"email\":" + email.json_quote() + ",\"password\":" + password.json_quote() + "}"
+
+fn login(t: mut Tally, base: str, email: str) str:
+    r = send("POST", base + "/api/signup", creds(email, "correct horse"), "")
+    check(&t, "signup " + email, r.status == 201 and r.body.contains("\"id\""), show(r))
+    r = send("POST", base + "/api/login", creds(email, "correct horse"), "")
+    tok = Token("")
+    json.decode(r.body, &tok)
+    check(&t, "login " + email, r.status == 200 and tok.token != "", show(r))
+    return tok.token
+
+fn get_link(base: str, slug: str, token: str) Link:
+    l = Link("", "", -1)
+    json.decode(send("GET", base + "/api/links/" + slug, "", token).body, &l)
+    return l
+
+fn hit(url: str) int:
+    return send("GET", url, "", "").status
+
+fn main():
+    base = os.args()[1] if len(os.args()) > 1 else "http://127.0.0.1:8080"
+    t = Tally(0, 0)
+    run = crypto.hex(crypto.random_bytes(4))
+    r = send("GET", base + "/healthz", "", "")
+    check(&t, "healthz", r.status == 200 and r.body.trim() == "ok", show(r))
+
+    # accounts
+    ada = login(&t, base, f"ada-{run}@example.com")
+    r = send("POST", base + "/api/signup", creds(f"ADA-{run}@Example.com", "correct horse"), "")
+    check(&t, "signup: email taken (any case) is 409", r.status == 409, show(r))
+    r = send("POST", base + "/api/signup", creds("nope", "short"), "")
+    e = Errors({})
+    json.decode(r.body, &e)
+    check(&t, "signup: bad email and password are 422 with both fields", r.status == 422 and "email" in e.errors and "password" in e.errors, show(r))
+    r = send("POST", base + "/api/signup", creds(f"x-{run}@localhost", "correct horse"), "")
+    check(&t, "signup: domain without a dot is 422", r.status == 422, show(r))
+    r = send("POST", base + "/api/signup", "{not json", "")
+    check(&t, "signup: malformed JSON is 400", r.status == 400, show(r))
+    r = send("POST", base + "/api/login", creds(f"ada-{run}@example.com", "wrong horse"), "")
+    check(&t, "login: wrong password is 401", r.status == 401, show(r))
+    r = send("POST", base + "/api/login", creds(f"nobody-{run}@example.com", "correct horse"), "")
+    check(&t, "login: unknown email is 401", r.status == 401, show(r))
+    bob = login(&t, base, f"bob-{run}@example.com")
+
+    # auth
+    r = send("GET", base + "/api/links", "", "")
+    check(&t, "links: no token is 401", r.status == 401, show(r))
+    r = send("GET", base + "/api/links", "", ada + "x")
+    check(&t, "links: bad token is 401", r.status == 401, show(r))
+
+    # creating links
+    slug = "s-" + run
+    r = send("POST", base + "/api/links", "{\"url\":\"https://example.com/a\",\"slug\":\"" + slug + "\"}", ada)
+    l = Link("", "", -1)
+    json.decode(r.body, &l)
+    check(&t, "create with a slug", r.status == 201 and l.slug == slug and l.url == "https://example.com/a" and l.clicks == 0, show(r))
+    r = send("POST", base + "/api/links", "{\"url\":\"https://example.com/b\",\"slug\":\"" + slug + "\"}", bob)
+    check(&t, "create: slug taken is 409", r.status == 409, show(r))
+    r = send("POST", base + "/api/links", "{\"url\":\"http://example.com/generated\"}", ada)
+    g = Link("", "", -1)
+    json.decode(r.body, &g)
+    okslug = len(g.slug) == 7
+    for i in 0..len(g.slug):
+        b = g.slug.byte(i)
+        if not ((b >= 97 and b <= 122) or (b >= 48 and b <= 57)):
+            okslug = false
+    check(&t, "create: generated slug is 7 of a-z0-9", r.status == 201 and okslug, show(r))
+    for bad in ["{\"url\":\"ftp://example.com\"}", "{\"url\":\"https://example.com\",\"slug\":\"ab\"}",
+                "{\"url\":\"https://example.com\",\"slug\":\"Has_Caps\"}", "{\"slug\":\"no-url-" + run + "\"}"]:
+        r = send("POST", base + "/api/links", bad, ada)
+        check(&t, "create: 422 for " + bad, r.status == 422 and r.body.contains("errors"), show(r))
+
+    # reading and ownership
+    mine: [Link] = []
+    r = send("GET", base + "/api/links", "", ada)
+    json.decode(r.body, &mine)
+    check(&t, "list: newest first", r.status == 200 and len(mine) == 2 and mine[0].slug == g.slug and mine[1].slug == slug, show(r))
+    theirs: [Link] = []
+    json.decode(send("GET", base + "/api/links", "", bob).body, &theirs)
+    check(&t, "list: only the caller's", len(theirs) == 0, str(len(theirs)))
+    check(&t, "get: owner sees it", get_link(base, slug, ada).slug == slug, "")
+    r = send("GET", base + "/api/links/" + slug, "", bob)
+    check(&t, "get: someone else's is 404", r.status == 404, show(r))
+
+    # redirects and exact counts under concurrency
+    r = send("GET", base + "/" + slug, "", "")
+    check(&t, "redirect: 302 to the url", r.status == 302 and r.get_header("Location") == "https://example.com/a", show(r) + " Location=" + r.get_header("Location"))
+    r = send("GET", base + "/nope-" + run, "", "")
+    check(&t, "redirect: unknown slug is 404", r.status == 404, show(r))
+    hs: [task[int]] = []
+    for i in 0..400:
+        u = base + "/" + slug
+        hs.push(task.spawn(fn() hit(u)))
+    all302 = true
+    for h in hs:
+        if h.join() != 302:
+            all302 = false
+    check(&t, "redirect: 400 concurrent requests all 302", all302, "")
+    n = get_link(base, slug, ada).clicks
+    check(&t, "clicks: exact after 401 redirects", n == 401, str(n))
+
+    # deleting
+    r = send("DELETE", base + "/api/links/" + slug, "", bob)
+    check(&t, "delete: someone else's is 404", r.status == 404, show(r))
+    r = send("DELETE", base + "/api/links/" + slug, "", ada)
+    check(&t, "delete: 204", r.status == 204, show(r))
+    r = send("GET", base + "/" + slug, "", "")
+    check(&t, "delete: redirect is gone", r.status == 404, show(r))
+    r = send("DELETE", base + "/api/links/" + slug, "", ada)
+    check(&t, "delete: twice is 404", r.status == 404, show(r))
+
+    print(f"{t.passed}/{t.total} passed")
+    if t.passed != t.total:
+        os.exit(1)

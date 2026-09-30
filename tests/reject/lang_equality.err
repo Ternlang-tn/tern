@@ -1,0 +1,5 @@
+9: error: `==` can't compare Handler: functions, channels, tasks, and shared cells have no equality
+10: error: map keys must be int, str, bool, or arrays, structs, enums, or tuples of those (no floats or functions), not float
+11: error: map keys must be int, str, bool, or arrays, structs, enums, or tuples of those (no floats or functions), not Handler
+13: error: `in` needs an element of [fn(int)int]
+4 error(s); not compiled.

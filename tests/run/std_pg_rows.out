@@ -1,0 +1,13 @@
+Row{id: 1, name: "ada", score: 2.5, ok: true, note: Some("hi"), rank: Some(3), ratio: Some(0.5), flag: Some(false), doc: Some(Inner{k: 7, tags: ["x", "y"]}), missing: None, zero: 0}
+Row{id: -9223372036854775807, name: "é "quoted"
+", score: nan, ok: false, note: None, rank: None, ratio: None, flag: None, doc: None, missing: None, zero: 0}
+Ok([])
+Ok([Camel{randomNumber: 42}])
+Ok([Just{n: 1}])
+Ok([Just{n: 0}])
+Err("pg: query failed: the value "seven" doesn't fit n: int")
+Err("pg: query failed: the value "2.5" doesn't fit n: int")
+Err("pg: query failed: the value "{bad json" doesn't fit doc: Option[Inner]")
+Ok(Some(Just{n: 5}))
+5000 12502500
+Err("pg: query failed: ERROR 42703: column "nope" does not exist")

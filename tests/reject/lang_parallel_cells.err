@@ -1,0 +1,5 @@
+6: error: data race on `xs`: the task on line 5 writes it while the task on line 6 writes it at the same time. Give each task its own variable and combine them after the block
+9: error: data race on `xs`: the task on line 8 writes it while the task on line 9 reads it at the same time. Give each task its own variable and combine them after the block
+12: error: data race on `xs`: the task on line 11 writes it while the task on line 12 writes it at the same time. Give each task its own variable and combine them after the block
+15: error: data race on `xs`: the task on line 14 writes it while the task on line 15 reads it at the same time. Give each task its own variable and combine them after the block
+4 error(s); not compiled.

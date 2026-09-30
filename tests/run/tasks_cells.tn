@@ -1,0 +1,25 @@
+# task.atomic and task.shared_map from many tasks at once: exact counts, map operations.
+import task
+
+fn work(a: task.Atomic, m: task.SharedMap, n: int) int:
+    for i in 0..n:
+        a.add(1)
+        m.add_int("hits", 1)
+        m.put(f"k{i % 100}", str(i % 100))
+    return n
+
+fn main():
+    a = task.atomic(0)
+    m = task.shared_map()
+    hs: [task[int]] = []
+    for t in 0..16:
+        hs.push(task.spawn(fn() work(a, m, 5000)))
+    for h in hs:
+        h.join()
+    print(a.load(), m.get_int("hits"), m.count(), m.get_or("k42", "?"), m.get_or("nope", "-"))
+    print(a.cas(80000, 1), a.cas(80000, 2), a.load())
+    a.store(7)
+    print(a.add(3), m.has("k5"), m.remove("k5"), m.remove("k5"), m.has("k5"), m.count())
+    b = a                                              # copies share it
+    b.add(1)
+    print(a.load(), m.get_int("never"))

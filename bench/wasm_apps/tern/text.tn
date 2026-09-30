@@ -1,0 +1,20 @@
+# Text: split 2,000,000 generated words, count them in a map, and find the 10 most common.
+fn main():
+    vocab: [str] = []
+    for i in 0..5000:
+        vocab.push(f"w{i * 7919 % 100003}")
+    x = 1
+    parts: [str] = []
+    for i in 0..2000000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        k = (x >>> 33) % 5000
+        parts.push(vocab[k * k % 5000])
+    text = " ".join(parts)
+    counts: {str: int} = {}
+    for w in text.split(" "):
+        counts[w] = counts.get(w, 0) + 1
+    words = counts.keys().sort_by(fn(w) -counts[w] * 1000000 + w.byte(1))
+    check = len(counts)
+    for i in 0..10:
+        check = check * 31 + counts[words[i]]
+    print(check)

@@ -1,0 +1,11 @@
+{"name": "n", "path": "C:\dir\file"} 36
+SELECT id, name
+FROM users
+  WHERE name = 'it''s'
+ORDER BY id
+<p class="x">Hello, ada!</p>
+<p>6 {braces} and a 	 tab</p>
+say "hi" to 😀
+line one
+    line two \n stays
+after 3

@@ -1,14 +1,14 @@
 # SQLite from many tasks: each task's transaction is its own, even when tasks share a
 # worker thread and one waits (sleeps, reads a channel) in the middle of a transaction.
-import db
+import sqlite
 import fs
 import task
 
-fn count(d: db.Db) str:
+fn count(d: sqlite.Db) str:
     return d.query("SELECT count(*) AS n FROM log", [])[0]["n"]
 
 # a read transaction: both counts come from the same snapshot, whatever other tasks commit
-fn reader(d: db.Db, started: chan[int], go: chan[int]) str:
+fn reader(d: sqlite.Db, started: chan[int], go: chan[int]) str:
     d.exec("BEGIN", [])
     before = count(d)
     started.send(1)
@@ -17,10 +17,10 @@ fn reader(d: db.Db, started: chan[int], go: chan[int]) str:
     d.exec("ROLLBACK", [])
     return before + " " + after
 
-fn commit_one(d: db.Db, who: str):
+fn commit_one(d: sqlite.Db, who: str):
     d.exec("INSERT INTO log (who) VALUES (?)", [who])
 
-fn writer(d: db.Db, id: int) int:
+fn writer(d: sqlite.Db, id: int) int:
     for i in 0..20:
         d.exec("BEGIN IMMEDIATE", [])
         n = d.query("SELECT count(*) AS n FROM counter", [])[0]["n"].to_int(0)
@@ -34,7 +34,7 @@ fn main():
     fs.remove(path)
     fs.remove(path + "-wal")
     fs.remove(path + "-shm")
-    d = db.open(path)
+    d = sqlite.open(path)
     d.exec("CREATE TABLE log (who TEXT); CREATE TABLE counter (v INTEGER)", [])
 
     started: chan[int] = task.channel(1)

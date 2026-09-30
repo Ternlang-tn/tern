@@ -1,0 +1,15 @@
+# [byte] crosses the C boundary as uint8_t*: read-only (const) or mut (made unique first)
+extern "string.h":
+    fn memset(buf: mut [byte], c: int, n: int) ptr
+    fn memcmp(a: [byte], b: [byte], n: int) int
+    fn memcpy(dst: mut [byte], src: [byte], n: int) ptr
+
+fn main():
+    buf = [byte(0)] * 6
+    before = buf                        # shares storage until written
+    memset(&buf, 42, 4)
+    print(buf, before, memcmp(buf, [42, 42, 42, 42, 0, 0], 6) == 0)
+    src = "hello".to_bytes()
+    dst = [byte(46)] * 7
+    memcpy(&dst, src, 5)
+    print(dst.to_str(), memcmp(src, dst, 5) == 0, memcmp(src, "help!".to_bytes(), 5) < 0)

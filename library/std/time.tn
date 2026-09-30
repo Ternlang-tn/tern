@@ -21,7 +21,7 @@
 #   time.offset(t) int                the local zone's offset from UTC at t, in seconds
 #
 #   time.duration(seconds float) str  "1h2m3.5s", "250ms", "12us" (Go's style)
-#   time.parse_duration(s) float      "1h30m", "2.5s", "300ms", "-1m" -> seconds
+#   time.parse_duration(s) float      "1h30m", "2.5s", "300ms", "-1m", "7d", "2w" -> seconds
 #
 #   start = time.mono_ns()
 #   work()
@@ -45,3 +45,22 @@ fn utc(t: float) Date:
 
 fn local(t: float) Date:
     return _fields(t, true)
+
+# with Result: t = time.try_parse_rfc3339(s)?   (Err: "time: not an RFC 3339 time: ...")
+fn try_parse_rfc3339(s: str) Result[float, str]:
+    t = parse_rfc3339(s)
+    if error() != "":
+        return Err("time: " + error())
+    return Ok(t)
+
+fn try_parse(s: str, layout: str) Result[float, str]:
+    t = parse(s, layout)
+    if error() != "":
+        return Err("time: " + error())
+    return Ok(t)
+
+fn try_parse_duration(s: str) Result[float, str]:
+    d = parse_duration(s)
+    if error() != "":
+        return Err("time: " + error())
+    return Ok(d)

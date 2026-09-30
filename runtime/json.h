@@ -1,27 +1,70 @@
 // Tern runtime: JSON encoding helpers and the scanner used by generated decoders.
 // ---- JSON: encoding helpers and a small scanner used by the generated decoders
+// Does any of these 8 bytes need escaping (a control byte, '"' or '\\')? Exact as a yes/no:
+// the borrow tricks only go wrong in bytes above one that really matches.
+static inline bool tern_json_esc8(uint64_t x) {
+    const uint64_t ones = 0x0101010101010101ull, high = 0x8080808080808080ull;
+    uint64_t q = x ^ (ones * '"'), b = x ^ (ones * '\\');
+    return (((x - ones * 0x20) & ~x) | ((q - ones) & ~q) | ((b - ones) & ~b)) & high;
+}
 static void str_append_json(Str_t **o, const Str_t *s) {
+    uint32_t n = s->len;
+    const char *d = s->data;
+    // room for all of it up front (escapes are rare): one growth at most, not one per piece
+    Str_t *t = *o;
+    if (!(tern_is_unique(&t->rc) && str_cap(t) - (int64_t)t->len >= (int64_t)n + 2)) str_reserve(o, (int64_t)n + 2);
     str_append_raw(o, "\"", 1);
-    uint32_t start = 0;
-    for (uint32_t i = 0; i < s->len; i++) {
-        unsigned char c = (unsigned char)s->data[i];
-        if (c >= 0x20 && c != '"' && c != '\\') continue;
-        str_append_raw(o, s->data + start, i - start);
-        char esc[8]; int n = 2;
+    uint32_t start = 0, i = 0;
+    for (;;) {
+        while (i + 8 <= n) {                     // 8 bytes at a time to the next byte to escape
+            uint64_t x; memcpy(&x, d + i, 8);
+            if (tern_json_esc8(x)) break;
+            i += 8;
+        }
+        uint32_t lim = i + 8 < n ? i + 8 : n;    // the byte is in these 8 (or in the tail)
+        unsigned char c = 0;
+        for (; i < lim; i++) {
+            c = (unsigned char)d[i];
+            if (c < 0x20 || c == '"' || c == '\\') break;
+        }
+        if (i == lim) { if (i >= n) break; continue; }
+        str_append_raw(o, d + start, i - start);
+        char esc[8]; int k = 2;
         if (c == '"') memcpy(esc, "\\\"", 2);
         else if (c == '\\') memcpy(esc, "\\\\", 2);
         else if (c == '\n') memcpy(esc, "\\n", 2);
         else if (c == '\r') memcpy(esc, "\\r", 2);
         else if (c == '\t') memcpy(esc, "\\t", 2);
-        else n = snprintf(esc, sizeof esc, "\\u%04x", c);
-        str_append_raw(o, esc, n);
-        start = i + 1;
+        else {
+            static const char hex[] = "0123456789abcdef";
+            memcpy(esc, "\\u00", 4); esc[4] = hex[c >> 4]; esc[5] = hex[c & 15]; k = 6;
+        }
+        str_append_raw(o, esc, k);
+        start = ++i;
     }
-    str_append_raw(o, s->data + start, s->len - start);
+    str_append_raw(o, d + start, n - start);
     str_append_raw(o, "\"", 1);
 }
 static void str_append_json_float(Str_t **o, double v) {
     if (isfinite(v)) str_append_float(o, v); else str_append_raw(o, "null", 4);
+}
+
+// Does text (a JSON string, a database label) name the enum variant `name`? Exactly, or
+// ignoring case and _ - and spaces: "in_progress", "IN-PROGRESS", "in progress" all name
+// InProgress. (Generated decoders try every variant exactly before any loosely.)
+static bool tern_name_loose(const char *s, int64_t n, const char *name) {
+    const char *e = s + n;
+    for (;;) {
+        while (s < e && (*s == '_' || *s == '-' || *s == ' ')) s++;
+        while (*name == '_') name++;
+        if (s == e || !*name) return s == e && !*name;
+        char a = *s >= 'A' && *s <= 'Z' ? (char)(*s + 32) : *s, b = *name >= 'A' && *name <= 'Z' ? (char)(*name + 32) : *name;
+        if (a != b) return false;
+        s++; name++;
+    }
+}
+static inline bool tern_name_exact(const char *s, int64_t n, const char *name) {
+    return (int64_t)strlen(name) == n && memcmp(s, name, (size_t)n) == 0;
 }
 
 typedef struct { const char *p, *end; int depth; } tern_jp;
@@ -58,8 +101,13 @@ static bool jp_int(tern_jp *j, int64_t *out) {
     jp_ws(j);
     const char *start = j->p;
     if (!jp_number(j, &v, &integral)) return false;
-    if (integral && j->p - start < 19) { *out = strtoll(start, NULL, 10); return true; }
-    if (v != (double)(int64_t)v) return false;      // 3.0 is fine, 3.5 is not an int
+    if (integral) {                                 // exactly, every digit (not through a double)
+        char *e; errno = 0;
+        long long x = strtoll(start, &e, 10);
+        if (errno == ERANGE) return false;          // past int64
+        if (e == j->p) { *out = x; return true; }
+    }
+    if (!(v > -9.2e18 && v < 9.2e18) || v != (double)(int64_t)v) return false;   // 3.0 is fine, 3.5 is not an int
     *out = (int64_t)v;
     return true;
 }

@@ -34,39 +34,77 @@ fn cur(g: Gen) int:
     return len(g.fxs) - 1
 
 fn push_fx(g: mut Gen, has_parent: bool):
-    g.fxs.push(FnCtx(has_parent, [], [[]], [], {}, {}, []))
+    g.fxs.push(FnCtx(has_parent, [], [[]], [], {}, {}, [], {}, {}, {}))
 
 fn declare(g: mut Gen, name: str, ty: str, lv: str, owned: bool) VRef:
     k = len(g.fxs) - 1
-    g.fxs[k].vars.push(VarC(name, ty, lv, owned, "", ""))
+    g.fxs[k].vars.push(VarC(name, ty, lv, owned, "", "", len(g.blocks) - 1))
     i = len(g.fxs[k].vars) - 1
-    g.fxs[k].scopes[len(g.fxs[k].scopes) - 1].push(i)
+    d = len(g.fxs[k].scopes) - 1
+    g.fxs[k].spot[i] = (d << 32) | len(g.fxs[k].scopes[d])
+    g.fxs[k].scopes[d].push(i)
+    if not (name in g.fxs[k].by_name):
+        g.fxs[k].by_name[name] = []
+    g.fxs[k].by_name[name].push(i)
     return VRef(k, i)
 
+# The newest variable called `name` still in scope in context k, or -1. Names are declared
+# into the innermost scope, so the newest one in scope is the one a scan from the innermost
+# scope out would find. Ones whose scope has closed are dropped on the way (it never reopens).
+fn in_scope(g: mut Gen, k: int, name: str) int:
+    if not (name in g.fxs[k].by_name):
+        return -1
+    while len(g.fxs[k].by_name[name]) > 0:
+        vs = g.fxs[k].by_name[name]
+        vi = vs[len(vs) - 1]
+        at = g.fxs[k].spot[vi]
+        d = at >> 32
+        p = at & 0xffffffff
+        if d < len(g.fxs[k].scopes) and p < len(g.fxs[k].scopes[d]) and g.fxs[k].scopes[d][p] == vi:
+            return vi
+        g.fxs[k].by_name[name].pop()
+    return -1
+
+fn declared_here(g: mut Gen, name: str) bool:     # a variable in scope now (here or, for a closure, around it)
+    k = cur(g)
+    while k >= 0:
+        if in_scope(&g, k, name) >= 0:
+            return true
+        if not g.fxs[k].has_parent:
+            return false
+        k -= 1
+    return false
+
 fn lookup_at(g: mut Gen, k: int, name: str) VRef:
+    vi = in_scope(&g, k, name)
+    if vi >= 0:
+        return VRef(k, vi)
     fx = g.fxs[k]
-    s = len(fx.scopes) - 1
-    while s >= 0:
-        j = len(fx.scopes[s]) - 1
-        while j >= 0:
-            vi = fx.scopes[s][j]
-            if fx.vars[vi].name == name:
-                return VRef(k, vi)
-            j -= 1
-        s -= 1
     if fx.has_parent:
         if name in fx.cap_map:
             return VRef(k, fx.cap_map[name])
         pr = lookup_at(&g, k - 1, name)
         pv = g.fxs[pr.lvl].vars[pr.i]
         field = f"c{len(g.fxs[k].captures)}_{name}"
-        g.fxs[k].captures.push(Cap(field, ctype(pv.ty) + "*", "&" + pv.lv))
-        g.fxs[k].vars.push(VarC(name, pv.ty, f"(*E->{field})", false, "", ""))
+        if read_only_value(g, pv):          # nothing can write it: copy the value
+            g.fxs[k].captures.push(Cap(field, ctype(pv.ty), pv.lv))
+            g.fxs[k].vars.push(VarC(name, pv.ty, f"(E->{field})", false, "", "", -1))
+        else:
+            g.fxs[k].captures.push(Cap(field, ctype(pv.ty) + "*", "&" + pv.lv))
+            g.fxs[k].vars.push(VarC(name, pv.ty, f"(*E->{field})", false, "", "", -1))
         i = len(g.fxs[k].vars) - 1
         g.fxs[k].cap_map[name] = i
         return VRef(k, i)
     print(f"ternc: codegen: unknown variable `{name}`")
     return VRef(k, 0)
+
+# A parameter not declared `mut` can't be assigned anywhere, so a task may capture a copy
+# (kept in a register) instead of its address. Only plain values: arrays, strings and
+# other counted types keep the pointer.
+fn read_only_value(g: Gen, v: VarC) bool:
+    if v.depth != -1 or is_rc(g, v.ty) or v.ty.starts_with("fn"):
+        return false
+    return v.lv == v.name + "_p" or v.lv.starts_with("(E->")
 
 fn lookup(g: mut Gen, name: str) VRef:
     return lookup_at(&g, len(g.fxs) - 1, name)
@@ -112,12 +150,105 @@ fn block(g: mut Gen, ss: [Stmt], lines: mut [str], ind: int, pre: [PreDecl]):
 fn src_line(g: Gen, line: int) int:     # the line as the runtime gets it: plus the file's index times 2^20
     return line + g.cur_fidx * 1048576
 
-fn stmts(g: mut Gen, ss: [Stmt], lines: mut [str], ind: int):
-    for s in ss:
+fn stmts(g: mut Gen, ss0: [Stmt], lines: mut [str], ind: int):
+    ss = copy_in_out(ss0)             # `v = m[k]; change v; m[k] = v` changes m[k] in place
+    g.blocks.push(copy(ss))           # (for moves at a variable's last use: see movable)
+    g.bpos.push(0)
+    g.bloop.push(g.next_loop)
+    g.next_loop = false
+    top = len(g.bpos) - 1
+    for i in 0..len(ss):
+        g.bpos[top] = i
+        s = ss[i]
         mark = line_mark(g, stmt_line(s))
         if mark != "":
             lines.push(mark)
         stmt(&g, s, &lines, ind)
+    g.blocks.pop()
+    g.bpos.pop()
+    g.bloop.pop()
+
+# Is this use of variable e (in the statement being generated) its last? Then its value can
+# move instead of being copied (a retain now and a release later, and a copy-on-write copy
+# if either side is written in between). Yes when the variable is a local that owns its
+# value, the statement uses it once, and nothing after the statement (in its block and the
+# enclosing ones, up to the variable's own) uses it, with no loop in between that would run
+# the statement again; or when the statement assigns the variable a new value itself.
+fn movable(g: mut Gen, e: Expr) bool:
+    if not is_name(e) or len(g.blocks) == 0:
+        return false
+    match e:
+        Name(l, t, n, q):
+            if q != "":
+                return false                    # a function used as a value
+        _:
+            pass
+    name = name_of(e)
+    r = lookup(&g, name)
+    if r.lvl != cur(g):
+        return false
+    v = var(g, r)
+    if not v.owned:
+        return false
+    top = len(g.blocks) - 1
+    s = g.blocks[top][g.bpos[top]]
+    match s:
+        Assign(l, target, rhs):
+            if is_name(target) and name_of(target) == name:
+                return name_uses(rhs, name) == 1
+        While(l, c, b):
+            return false                          # (its condition runs again)
+        Return(l, es):
+            return stmt_uses(s, name) == 1        # (nothing runs after it)
+        _:
+            pass
+    if stmt_uses(s, name) != 1:
+        return false
+    d = top
+    while d >= 0 and d >= v.depth:
+        match next_use(g.blocks[d][g.bpos[d] + 1..], name):
+            1:
+                return false
+            2:
+                return true
+            _:
+                pass
+        if d > v.depth and g.bloop[d]:
+            return false
+        d -= 1
+    return true
+
+# the first statement in ss that mentions name: 0 none, 2 one that gives it a whole new
+# value without reading it (`cur = ""`: the old value is dead before it), 1 any other.
+# A break or continue before it could skip the assignment, so it counts as a use.
+fn next_use(ss: [Stmt], name: str) int:
+    seen_jump = false
+    for s in ss:
+        if stmt_uses(s, name) == 0:
+            seen_jump = seen_jump or not plain_stmt(s)
+            continue
+        if seen_jump:
+            return 1
+        match s:
+            Assign(l, target, rhs):
+                if is_name(target) and name_of(target) == name and name_uses(rhs, name) == 0:
+                    return 2
+            _:
+                pass
+        return 1
+    return 0
+
+# the value of e, owned: moved out of a variable at its last use, else copied (retained)
+fn own_expr(g: mut Gen, cx: mut StmtCtx, e: Expr, ty: str) str:
+    if is_rc(g, ty) and movable(&g, e):
+        v = var_of(&g, name_of(e))
+        t = tmp(&g, "_t")
+        zero = f"memset(&{v.lv}, 0, sizeof({v.lv}));"
+        if is_heap(ty):
+            zero = f"{v.lv} = NULL;"
+        cx.pre.push(f"{ctype(ty)} {t} = {v.lv}; {zero}")
+        return t
+    return own(&g, &cx, expr(&g, e, &cx), ty)
 
 fn line_mark(g: Gen, line: int) str:     # `#line` for debuggers and sanitizers (only with -g: TERN_DEBUG)
     if not ("TERN_DEBUG" in g.modes):
@@ -146,6 +277,7 @@ fn new_cx() StmtCtx:
 # ---------------------------------------------------------------- functions
 
 fn gen_fn(g: mut Gen, f: Func, u: bool) str:
+    g.cur_ret = f.ret
     g.cur_file = abs_path(f.file)
     g.cur_fidx = get(g.file_ix, f.file, 0)
     g.cur_fn = f.name
@@ -155,6 +287,10 @@ fn gen_fn(g: mut Gen, f: Func, u: bool) str:
     if u:
         for p in len_params(g, f):
             fixed.push(p.name)
+    ops: [str] = []                 # (an `_o` variant's owned parameters)
+    if g.gen_o and f.name in g.o_params:
+        ops = g.o_params[f.name]
+    entry: [str] = []
     for p in f.params:
         if p.mode == "inout":
             r = declare(&g, p.name, p.ty, f"(*{p.name}_p)", false)
@@ -163,10 +299,16 @@ fn gen_fn(g: mut Gen, f: Func, u: bool) str:
             if p.name in fixed:
                 g.fxs[r.lvl].vars[r.i].len_expr = f"{p.name}_len"
         else:
-            declare(&g, p.name, p.ty, f"{p.name}_p", p.mode == "sink" and is_rc(g, p.ty))
-    lines: [str] = []
+            owned = p.mode == "sink" or p.name in ops
+            declare(&g, p.name, p.ty, owned_param(g, p.name, p.ty, owned, &entry), owned and is_rc(g, p.ty))
+    lines: [str] = entry
+    quick = f.name == "main" and f.ret == "void" and not g.lib
+    if quick:
+        lines.push("    tern_main_depth++;")
     stmts(&g, f.body, &lines, 1)
     k = cur(g)
+    if quick:                             # the program's end: exit without freeing (init.h)
+        lines.push("    if (--tern_main_depth == 0) tern_quick_exit();")
     release_scope(g, k, g.fxs[k].scopes[0], &lines, 1)
     if f.ret != "void":
         lines.push("    __builtin_unreachable();")
@@ -174,9 +316,137 @@ fn gen_fn(g: mut Gen, f: Func, u: bool) str:
     mark = line_mark(g, f.line)
     if mark != "":
         mark += "\n"
-    return mark + fn_sig(g, f, u) + " {\n" + "\n".join(lines) + "\n}\n"
+    sig = fn_sig(g, f, u)
+    if g.gen_o:
+        sig = o_sig(g, f)
+    return mark + sig + " {\n" + "\n".join(lines) + "\n}\n"
+
+fn o_sig(g: Gen, f: Func) str:        # the `_o` variant's signature (the same parameters, some owned)
+    return fn_sig(g, f, false).replace(cfn(f.name) + "(", cfn(f.name) + "_o(")
+
+# A function's `_o` variant takes some read-only parameters owned: those it passes on whole
+# (y = p, return p, P(p), [p]). A caller whose argument is at its last use hands it over
+# (moves it) by calling f_o, so `xs = add(xs, v)` with `ys = xs; ys.push(v); return ys`
+# inside pushes in place instead of copying the array.
 
 # ---------------------------------------------------------------- statements
+
+# does this loop body read or write single bits of a [bool]? (then TERN_BITLOOP: see runtime/base.h)
+fn bit_loop(body: [str]) bool:
+    for x in body:
+        if x.contains("Ab_get") or x.contains("Ab_bit(") or x.contains("Ab_set") or x.contains("Ab_put("):
+            return true
+    return false
+
+# Two [bool] loop idioms, recognized in the loop's generated C: `while j <= hi: xs[j] = v;
+# j += step` (bool_stride) and `for k in lo..hi: if [not] xs[k]: c += 1` (bool_count). They
+# run as Ab_stride / Ab_count (cgen_types.tn) when every index is known up front to be in
+# bounds, and as the original loop otherwise, so errors and their lines don't change. Only
+# plain C names and integer literals qualify as operands: nothing in them can change or
+# have effects while the loop runs.
+fn c_simple(c: str) bool:
+    s = c
+    if s.starts_with("INT64_C(") and s.ends_with(")"):
+        s = s[8..len(s) - 1]
+    if s == "":
+        return false
+    for i in 0..len(s):
+        b = s.byte(i)
+        if not (b == 95 or (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)):
+            return false
+    return true
+
+struct BoolStride:
+    ok: bool
+    arr: str
+    j: str
+    n: str
+    v: str
+    hi: str
+    step: str
+    lt: bool
+
+fn bool_stride(c: str, body: [str]) BoolStride:
+    no = BoolStride(false, "", "", "", "", "", "", false)
+    if len(body) != 2 or not (c.starts_with("((") and c.ends_with("))")):
+        return no
+    inner = c[2..len(c) - 2]
+    lt = false
+    k = inner.find(") <= (")
+    w = 6
+    if k < 0:
+        k = inner.find(") < (")
+        w = 5
+        lt = true
+    if k < 0:
+        return no
+    j = inner[..k]
+    hi = inner[k + w..]
+    set = body[0].trim()
+    parts: [str] = []
+    if set.starts_with("Ab_setn(") and set.ends_with(");"):
+        parts = set[8..len(set) - 2].split(", ")
+    elif set.starts_with("Ab_set(") and set.ends_with(");"):
+        q = set[7..len(set) - 2].split(", ")          # (the length is read from the array)
+        if len(q) == 4:
+            parts = [q[0], q[1], q[0] + "->len", q[2], q[3]]
+    if len(parts) != 5 or parts[1] != j or not (parts[3] == "true" or parts[3] == "false"):
+        return no
+    pre = f"{j} = ((int64_t)((uint64_t)({j}) + (uint64_t)("
+    up = body[1].trim()
+    if not (up.starts_with(pre) and up.ends_with(")));")):
+        return no
+    step = up[len(pre)..len(up) - 4]
+    for x in [j, hi, step, parts[0], parts[2].replace("->len", "")]:
+        if not c_simple(x):
+            return no
+    if step == j or hi == j or parts[0].starts_with("INT64_C(") or j.starts_with("INT64_C("):
+        return no
+    return BoolStride(true, parts[0], j, parts[2], parts[3], hi, step, lt)
+
+struct BoolCount:
+    ok: bool
+    arr: str
+    n: str
+    v: str
+    c: str
+
+fn bool_count(iv: str, body: [str]) BoolCount:
+    no = BoolCount(false, "", "", "", "")
+    if len(body) != 3 or body[2].trim() != "}":
+        return no
+    l0 = body[0].trim()
+    inner = ""
+    v = "true"
+    if l0.starts_with("if ((!(Ab_get") and l0.ends_with(")))) {"):
+        inner = l0[13..len(l0) - 6]
+        v = "false"
+    elif l0.starts_with("if (Ab_get") and l0.ends_with(")) {"):
+        inner = l0[10..len(l0) - 4]
+    else:
+        return no
+    parts: [str] = []
+    if inner.starts_with("n("):
+        parts = inner[2..].split(", ")
+    elif inner.starts_with("("):
+        q = inner[1..].split(", ")                    # (the length is read from the array)
+        if len(q) == 3:
+            parts = [q[0], q[1], q[0] + "->len", q[2]]
+    if len(parts) != 4 or parts[1] != iv:
+        return no
+    l1 = body[1].trim()
+    e = l1.find(" = ")
+    if e <= 0:
+        return no
+    c = l1[..e]
+    if l1 != f"{c} = ((int64_t)((uint64_t)({c}) + (uint64_t)(INT64_C(1))));":
+        return no
+    for x in [c, parts[0], parts[2].replace("->len", "")]:
+        if not c_simple(x) or x.starts_with("INT64_C("):
+            return no
+    if c == iv or c == parts[0] or c == parts[2]:
+        return no
+    return BoolCount(true, parts[0], parts[2], v, c)
 
 fn is_lambda(e: Expr) bool:
     match e:
@@ -191,9 +461,8 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
     match s:
         Decl(l, name, annot, e, ty):
             cname = uniq(&g, name)
-            ce = expr(&g, e, &cx)
-            code = own(&g, &cx, ce, ty)
-            lines.push(p + f"{ctype(ty)} {cname};")
+            code = own_expr(&g, &cx, e, ty)
+            lines.push(p + f"{ctype(ty)} {cname}{local_init(g, ty)};")
             emit(&lines, ind, cx, [f"{cname} = {code};"])
             r = declare(&g, name, ty, cname, is_rc(g, ty))
             if is_lambda(e) and not (name in g.cur_assigned):
@@ -220,7 +489,7 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             # or dropped (`_`)
             t = expr_ty(e)
             tv = tmp(&g, "_u")
-            code = own(&g, &cx, expr(&g, e, &cx), t)
+            code = own_expr(&g, &cx, e, t)
             lines.push(p + f"{ctype(t)} {tv};")
             emit(&lines, ind, cx, [f"{tv} = {code};"])
             declare(&g, "$" + tv, t, tv, false)
@@ -236,7 +505,7 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                     match targets[i]:
                         Name(nl, nt, nm, nq):
                             cname = uniq(&g, nm)
-                            lines.push(p + f"{ctype(ft)} {cname} = {val};")
+                            lines.push(p + f"{ctype(ft)} {cname}{drop_attr(g, ft)} = {val};")
                             declare(&g, nm, ft, cname, is_rc(g, ft))
                         _:
                             pass
@@ -252,7 +521,7 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                 ps.push(LParam(q.line, q.name, q.mode, q.ty))
             ce = closure(&g, l, caps, ty, ps, f.ret, f.body, &cx, f.name)
             code_name = g.last_code
-            lines.push(p + f"tern_fnv* {cname};")
+            lines.push(p + f"tern_fnv* {cname}{local_init(g, ty)};")
             emit(&lines, ind, cx, [f"{cname} = {ce.code};"])
             r = declare(&g, f.name, ty, cname, true)
             g.fxs[r.lvl].vars[r.i].known_code = code_name
@@ -268,7 +537,7 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             body: [str] = []
             if len(es) > 0:
                 t = expr_ty(es[0])
-                code = own(&g, &cx, expr(&g, es[0], &cx), t)
+                code = own_expr(&g, &cx, es[0], t)
                 cx.pre.push(f"{ctype(t)} _r = {code};")
             rel: [str] = []
             release_from(g, 0, &rel)
@@ -280,10 +549,14 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                 cx.post.push("return;")
             emit(&lines, ind, cx, body)
         If(l, cond, th, el):
+            if map_hit_if(&g, cond, th, el, &lines, ind):
+                return
+            is_setup(&g, cond, &lines, p)                  # `if x is Some(v):` binds v for the block
             c = expr(&g, cond, &cx).code
             then_l: [str] = []
             else_l: [str] = []
             block(&g, th, &then_l, ind + 1, [])
+            is_done(&g)
             block(&g, el, &else_l, ind + 1, [])
             wrapped = len(cx.pre) > 0 or len(cx.post) > 0
             if wrapped:
@@ -306,14 +579,23 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                 lines.push(p + "}")
         While(l, cond, b):
             added = hoist_unique(&g, hoistable_arrays(g, b, [cond]), &lines, p)
+            hf = hoist_fields(&g, hoistable_fields(g, b, [cond]), &lines, p)
+            for x in hoist_params(&g, b, [cond], &lines, p):
+                hf.push(x)
+            is_setup(&g, cond, &lines, p)
             c = expr(&g, cond, &cx).code
             body_l: [str] = []
             k = cur(g)
             g.fxs[k].loops.push(len(g.fxs[k].scopes))
+            g.next_loop = true
             block(&g, b, &body_l, ind + 1, [])
             g.fxs[k].loops.pop()
+            is_done(&g)
             for i in added:
                 g.fxs[k].unique.remove(i)
+            for x in hf:
+                g.fxs[k].hoisted.remove(x)
+            closed = false
             if len(cx.pre) > 0 or len(cx.post) > 0:
                 lines.push(p + "for (;;) {")
                 for x in cx.pre:
@@ -323,10 +605,28 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                     lines.push(p + "    " + x)
                 lines.push(p + "    if (!_c) break;")
             else:
+                bs = bool_stride(c, body_l)
+                if bs.ok:
+                    bound = f"{bs.hi} < {bs.n}"
+                    top = bs.hi
+                    if bs.lt:
+                        bound = f"{bs.hi} > 0 && {bs.hi} <= {bs.n}"
+                        top = bs.hi + " - 1"
+                    lines.push(p + f"if ({bs.step} > 0 && {bs.step} < 64 && {bs.j} >= 0 && {bound}) {bs.j} = Ab_stride({bs.arr}, {bs.j}, {top}, {bs.step}, {bs.v});")
+                    lines.push(p + "else {")
+                if bit_loop(body_l):
+                    lines.push(p + "TERN_BITLOOP")
                 lines.push(p + f"while ({c}) {{")
-            for x in body_l:
-                lines.push(x)
-            lines.push(p + "}")
+                for x in body_l:
+                    lines.push(x)
+                lines.push(p + "}")
+                if bs.ok:
+                    lines.push(p + "}")
+                closed = true
+            if not closed:
+                for x in body_l:
+                    lines.push(x)
+                lines.push(p + "}")
         For(l, v, lo, hi, b):
             clo = expr(&g, lo, &cx).code
             chi = expr(&g, hi, &cx).code
@@ -334,22 +634,36 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             hv = tmp(&g, "_hi")
             body_l: [str] = []
             added = hoist_unique(&g, hoistable_arrays(g, b, []), &lines, p)
+            hf = hoist_fields(&g, hoistable_fields(g, b, []), &lines, p)
+            for x in hoist_params(&g, b, [], &lines, p):
+                hf.push(x)
             k = cur(g)
             g.fxs[k].loops.push(len(g.fxs[k].scopes))
+            g.next_loop = true
             block(&g, b, &body_l, ind + 2, [PreDecl(v, "int", iv, false)])
             g.fxs[k].loops.pop()
             for i in added:
                 g.fxs[k].unique.remove(i)
+            for x in hf:
+                g.fxs[k].hoisted.remove(x)
             lines.push(p + "{")
             for x in cx.pre:
                 lines.push(p + "    " + x)
             lines.push(p + f"    int64_t {iv}_lo = {clo}, {hv} = {chi};")
             for x in cx.post:
                 lines.push(p + "    " + x)
+            bc = bool_count(iv, body_l)
+            if bc.ok:
+                lines.push(p + f"    if ({iv}_lo >= {hv} || ({iv}_lo >= 0 && {hv} <= {bc.n})) {bc.c} = (int64_t)((uint64_t){bc.c} + (uint64_t)Ab_count({bc.arr}, {iv}_lo, {hv}, {bc.v}));")
+                lines.push(p + "    else {")
+            if bit_loop(body_l):
+                lines.push(p + "    TERN_BITLOOP")
             lines.push(p + f"    for (int64_t {iv} = {iv}_lo; {iv} < {hv}; {iv}++) {{")
             for x in body_l:
                 lines.push(x)
             lines.push(p + "    }")
+            if bc.ok:
+                lines.push(p + "    }")
             lines.push(p + "}")
         Foreach(l, v, v2, iter, b, ts):
             if expr_ty(iter).starts_with("chan["):
@@ -486,18 +800,241 @@ fn assign(g: mut Gen, line: int, target: Expr, e: Expr, lines: mut [str], ind: i
     once = index_once(&g, target, e, &cx)
     assign_in(&g, line, once.target, once.e, &cx, &lines, ind)
 
+# m[k] = m.get(k, d) OP x (or x + m.get(k, d)) with int or float values: one find-or-insert
+# (the map's _slot) and an update in place, instead of a get and a put that each hash k and
+# look it up (word counts, histograms, sums per key). Only when m and k are local names and
+# nothing else in the statement mentions them, so inserting first can't be observed.
+fn map_update(g: mut Gen, obj: Expr, idx: Expr, e: Expr, ot: str, cx: mut StmtCtx, lines: mut [str], ind: int) bool:
+    kv = map_kv(ot)
+    if (kv.v != "int" and kv.v != "float") or not is_name(obj) or not is_name(idx) or compressed(&g, obj):
+        return false
+    mn = name_of(obj)
+    kn = name_of(idx)
+    match e:
+        Bin(bl, bt, op, a, b):
+            # m[k] OP= x (m[k] = m[k] OP x): find k once (still an error if it's missing)
+            # and update the value in place, instead of a get and then a put
+            if is_index_of(a, mn, kn) and arith_op(op) and name_uses(b, mn) == 0 and name_uses(b, kn) == 0:
+                v = tmp(&g, "_v")
+                declare(&g, "$" + v, kv.v, "(*" + v + ")", false)
+                upd = Expr.Bin(bl, bt, op, Expr.Name(bl, kv.v, "$" + v, ""), b)
+                base = place_lv(&g, obj, &cx)
+                kc = expr(&g, idx, &cx).code
+                code = expr(&g, upd, &cx).code
+                m = mangle(ot)
+                emit(&lines, ind, cx, [f"{{ {ctype(kv.v)}* {v} = {m}_at({m}_unique(&{base}), {kc}, {src_line(g, bl)}); *{v} = {code}; }}"])
+                return true
+            if op != "+" and op != "-" and op != "*":
+                return false
+            get = a
+            other = b
+            if not is_get_of(a, mn, kn):
+                if op != "+" or not is_get_of(b, mn, kn):
+                    return false
+                get = b
+                other = a
+            d = get_default(get)
+            if name_uses(other, mn) > 0 or name_uses(other, kn) > 0 or name_uses(d, mn) > 0 or makes_call(d):
+                return false
+            v = tmp(&g, "_v")
+            declare(&g, "$" + v, kv.v, "(*" + v + ")", false)
+            slot = Expr.Name(bl, kv.v, "$" + v, "")
+            upd = Expr.Bin(bl, bt, op, slot, other)
+            if get != a:
+                upd = Expr.Bin(bl, bt, op, other, slot)
+            base = place_lv(&g, obj, &cx)
+            kc = expr(&g, idx, &cx).code
+            dc = expr(&g, d, &cx).code
+            code = expr(&g, upd, &cx).code
+            emit(&lines, ind, cx, [f"{{ {ctype(kv.v)}* {v} = {mangle(ot)}_slot(&{base}, {kc}, {dc}); *{v} = {code}; }}"])
+            return true
+        _:
+            return false
+
+# `if k in m:` whose body uses m only as m[k] and never changes k: the `in` test's lookup
+# already found m[k], so the body reads (and, for int and float values, writes) it through
+# a pointer instead of hashing k again at each m[k]: `if k in m: m[k] += 1`,
+# `if k in cache: return cache[k]`.
+fn map_hit_if(g: mut Gen, cond: Expr, th: [Stmt], el: [Stmt], lines: mut [str], ind: int) bool:
+    mx = cond
+    kn = ""
+    match cond:
+        Bin(l, t, op, a, b):
+            if op != "in" or not is_name(a) or not is_name(b) or compressed(&g, a) or compressed(&g, b):
+                return false
+            kn = name_of(a)
+            mx = b
+        _:
+            return false
+    mn = name_of(mx)
+    mt = var_of(&g, mn).ty
+    if not is_map(mt):
+        return false
+    kv = map_kv(mt)
+    key = mn + "|" + kn
+    if (kv.k != "int" and kv.k != "str") or key in g.map_slots:
+        return false
+    hk = HitCheck(0, true, false)
+    hit_stmts(th, mn, kn, &hk)
+    if not hk.ok or hk.n == 0 or hk.n != stmts_uses(th, mn):
+        return false
+    if hk.writes and kv.v != "int" and kv.v != "float":
+        return false
+    p = pad(ind)
+    m = mangle(mt)
+    lv = var_of(&g, mn).lv
+    kc = var_of(&g, kn).lv
+    h = tmp(&g, "_mh")
+    i = tmp(&g, "_mi")
+    ptr = tmp(&g, "_mp")
+    lines.push(p + "{")
+    lines.push(p + f"    uint64_t {h} = {m}_hash({kc}); int64_t {i} = {m}_find({lv}, {kc}, {h});")
+    lines.push(p + f"    if ({i} >= 0) {{")
+    if hk.writes:                 # copy on write first (the copy may place the entry elsewhere)
+        lines.push(p + f"        if (!tern_is_unique(&{lv}->rc)) {{ {m}_unique(&{lv}); {i} = {m}_find({lv}, {kc}, {h}); }}")
+    lines.push(p + f"        {stype(kv.v)}* {ptr} = &{lv}->e[{i}].val;")
+    g.map_slots[key] = ptr
+    then_l: [str] = []
+    block(&g, th, &then_l, ind + 2, [])
+    g.map_slots.remove(key)
+    for x in then_l:
+        lines.push(x)
+    if len(el) > 0:
+        else_l: [str] = []
+        block(&g, el, &else_l, ind + 2, [])
+        lines.push(p + "    } else {")
+        for x in else_l:
+            lines.push(x)
+    lines.push(p + "    }")
+    lines.push(p + "}")
+    return true
+
+# the C pointer standing for m[k] here (see map_hit_if), or ""
+fn map_slot(g: Gen, obj: Expr, idx: Expr) str:
+    if len(g.map_slots) == 0 or not is_name(obj) or not is_name(idx):
+        return ""
+    return g.map_slots.get(name_of(obj) + "|" + name_of(idx), "")
+
+struct HitCheck:
+    n: int                  # uses of m[k]
+    ok: bool                # nothing else could change m or k, or reach m[k] another way
+    writes: bool            # the body assigns m[k]
+
+fn hit_stmts(ss: [Stmt], mn: str, kn: str, hk: mut HitCheck):
+    for s in ss:
+        hit_stmt(s, mn, kn, &hk)
+
+fn hit_stmt(s: Stmt, mn: str, kn: str, hk: mut HitCheck):
+    match s:
+        Decl(l, n, a, e, t):
+            if n == mn or n == kn:
+                hk.ok = false
+            hit_expr(e, mn, kn, &hk)
+        Assign(l, target, e):
+            if is_index_of(target, mn, kn):
+                hk.n += 1
+                hk.writes = true
+            elif name_uses(target, mn) > 0 or name_uses(target, kn) > 0:
+                hk.ok = false             # k itself, or a part of m[k] (m[k].x = ...)
+            else:
+                hit_expr(target, mn, kn, &hk)
+            hit_expr(e, mn, kn, &hk)
+        ExprStmt(l, e):
+            hit_expr(e, mn, kn, &hk)
+        Return(l, es):
+            for e in es:
+                hit_expr(e, mn, kn, &hk)
+        If(l, c, th, el):
+            hit_expr(c, mn, kn, &hk)
+            hit_stmts(th, mn, kn, &hk)
+            hit_stmts(el, mn, kn, &hk)
+        While(l, c, b):
+            hit_expr(c, mn, kn, &hk)
+            hit_stmts(b, mn, kn, &hk)
+        For(l, v, lo, hi, b):
+            if v == mn or v == kn:
+                hk.ok = false
+            hit_expr(lo, mn, kn, &hk)
+            hit_expr(hi, mn, kn, &hk)
+            hit_stmts(b, mn, kn, &hk)
+        Foreach(l, v, v2, it, b, ts):
+            if v == mn or v == kn or v2 == mn or v2 == kn:
+                hk.ok = false
+            hit_expr(it, mn, kn, &hk)
+            hit_stmts(b, mn, kn, &hk)
+        Break(l):
+            pass
+        Continue(l):
+            pass
+        Pass(l):
+            pass
+        _:
+            hk.ok = false                 # match, parallel, nested functions, unpacking
+
+fn hit_expr(e: Expr, mn: str, kn: str, hk: mut HitCheck):
+    match e:
+        Index(l, t, o, i):
+            if is_index_of(e, mn, kn):
+                hk.n += 1
+                return
+        Ref(l, t, x):
+            if name_uses(x, mn) > 0 or name_uses(x, kn) > 0:
+                hk.ok = false             # &k or &m[k]: changed through a reference
+        Method(l, t, o, n, args, kw):
+            if name_uses(o, mn) > 0:
+                hk.ok = false             # m[k].push(...) and the like
+        Lambda(l, t, ps, b, caps, r):
+            hk.ok = false
+        Try(l, t, x):
+            hk.ok = false
+        _:
+            pass
+    for x in order_children(e):
+        hit_expr(x, mn, kn, &hk)
+
+fn arith_op(op: str) bool:
+    return op == "+" or op == "-" or op == "*" or op == "/" or op == "%" or op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>"
+
+fn is_index_of(e: Expr, mn: str, kn: str) bool:   # m[k] for these names
+    match e:
+        Index(l, t, obj, idx):
+            return is_name(obj) and name_of(obj) == mn and is_name(idx) and name_of(idx) == kn
+        _:
+            return false
+
+fn is_get_of(e: Expr, mn: str, kn: str) bool:     # m.get(k, d) for these names
+    match e:
+        Call(l, t, f, args, kw, lc, md):
+            return f == "get" and len(args) == 3 and is_name(args[0]) and name_of(args[0]) == mn and is_name(args[1]) and name_of(args[1]) == kn
+        _:
+            return false
+
+fn get_default(e: Expr) Expr:
+    match e:
+        Call(l, t, f, args, kw, lc, md):
+            return args[2]
+        _:
+            return e
+
 fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, lines: mut [str], ind: int):
     match target:
         Index(il, it, obj, idx):
             ot = place_ty(&g, obj)
             if is_map(ot):
+                sp = map_slot(g, obj, idx)
+                if sp != "":
+                    vc = expr(&g, e, &cx).code
+                    emit(&lines, ind, cx, [f"(*{sp}) = {vc};"])
+                    return
+                if map_update(&g, obj, idx, e, ot, &cx, &lines, ind):
+                    return
                 kv = map_kv(ot)
                 vc = own(&g, &cx, expr(&g, e, &cx), kv.v)
                 kc = own(&g, &cx, expr(&g, idx, &cx), kv.k)
                 base = place_lv(&g, obj, &cx)
                 if compressed(&g, obj):
                     tv = tmp(&g, "_m")
-                    emit(&lines, ind, cx, [f"{{ uint32_t* _s = &{base}; {ctype(ot)} {tv} = {dec("*_s", ot)}; {mangle(ot)}_put(&{tv}, {kc}, {vc}); *_s = tern_enc({tv}); }}"])
+                    emit(&lines, ind, cx, [f"{{ tern_ref* _s = &{base}; {ctype(ot)} {tv} = {dec("*_s", ot)}; {mangle(ot)}_put(&{tv}, {kc}, {vc}); *_s = tern_enc({tv}); }}"])
                 else:
                     emit(&lines, ind, cx, [f"{mangle(ot)}_put(&{base}, {kc}, {vc});"])
                 return
@@ -510,53 +1047,108 @@ fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, line
                     emit(&lines, ind, cx, [f"Ab_set({bp.arr}, {bp.idx}, {code}, {src_line(g, line)});"])
                 return
         Name(nl, nt, n, nq):
-            match e:
-                Bin(bl, bt, op, a, b):
-                    if op == "+" and bt == "str":
-                        match a:
-                            Name(al, at, an, aq):
-                                if an == n and not (n in names_in(b)):
-                                    # s += x on a string: append in place when s isn't shared (amortized O(1))
-                                    body = str_appends(&g, b, &cx)
-                                    lv = var_of(&g, n).lv
-                                    emit(&lines, ind, cx, body.map(fn(x) x.replace(chr(1), lv)))
-                                    return
-                            _:
-                                pass
+            parts = plus_chain(e)
+            rest = parts[1..]
+            match parts[0]:
+                Name(al, at, an, aq):
+                    if len(rest) > 0 and an == n and (not (n in names_of(rest)) or appends_own_slice(rest, target)):
+                        # s = s + x (+ y ...) on a string: append in place when s isn't shared (amortized O(1))
+                        body: [str] = []
+                        for r in rest:
+                            for x in str_appends(&g, r, &cx):
+                                body.push(x)
+                        lv = var_of(&g, n).lv
+                        emit(&lines, ind, cx, body.map(fn(x) x.replace(chr(1), lv)))
+                        return
                 _:
                     pass
         _:
             pass
     if not is_name(target) and is_place(target):
-        match e:
-            Bin(bl, bt, op, a, b):
-                if op == "+" and bt == "str" and same_place(a, target) and not shares_name(names_in(target), names_in(b)):
-                    # s.f += x / xs[i] += x on a string: append in place too (the slot owns its string)
-                    body = str_appends(&g, b, &cx)
-                    lv = place_lv(&g, target, &cx)
-                    if compressed(&g, target):
-                        inner = " ".join(body.map(fn(x) x.replace(chr(1), "_s")))
-                        emit(&lines, ind, cx, [f"{{ uint32_t* _p = &{lv}; Str_t* _s = (Str_t*)tern_dec(*_p); {inner} *_p = tern_enc(_s); }}"])
-                    else:
-                        emit(&lines, ind, cx, body.map(fn(x) x.replace(chr(1), lv)))
-                    return
-            _:
-                pass
+        parts = plus_chain(e)
+        rest = parts[1..]
+        if len(rest) > 0 and same_place(parts[0], target) and (not reads_place(rest, target) or appends_own_slice(rest, target)):
+            # s.f += x / xs[i] += x on a string: append in place too (the slot owns its string)
+            body: [str] = []
+            for r in rest:
+                for x in str_appends(&g, r, &cx):
+                    body.push(x)
+            lv = place_lv(&g, target, &cx)
+            if compressed(&g, target):
+                inner = " ".join(body.map(fn(x) x.replace(chr(1), "_s")))
+                emit(&lines, ind, cx, [f"{{ tern_ref* _p = &{lv}; Str_t* _s = (Str_t*)tern_dec(*_p); {inner} *_p = tern_enc(_s); }}"])
+            else:
+                emit(&lines, ind, cx, body.map(fn(x) x.replace(chr(1), lv)))
+            return
     tt = place_ty(&g, target)
-    code = own(&g, &cx, expr(&g, e, &cx), tt)
+    code = own_expr(&g, &cx, e, tt)
     if is_rc(g, tt):
         t = tmp(&g, "_t")
         cx.pre.push(f"{ctype(tt)} {t} = {code};")
         lv = place_lv(&g, target, &cx)
         if compressed(&g, target):
-            emit(&lines, ind, cx, [f"{{ uint32_t* _p = &{lv}; {ctype(tt)} _o = {dec("*_p", tt)}; *_p = tern_enc({t}); rl_{mangle(tt)}(_o); }}"])
+            emit(&lines, ind, cx, [f"{{ tern_ref* _p = &{lv}; {ctype(tt)} _o = {dec("*_p", tt)}; *_p = tern_enc({t}); rl_{mangle(tt)}(_o); }}"])
         else:
             emit(&lines, ind, cx, [f"{{ {ctype(tt)}* _p = &{lv}; rl_{mangle(tt)}(*_p); *_p = {t}; }}"])
     else:
         lv = place_lv(&g, target, &cx)
         emit(&lines, ind, cx, [f"{lv} = {code};"])
 
+# for w in s.split(sep): the pieces one at a time instead of an array of all of them. Each
+# piece is the loop variable's own (released after its iteration, or moved into whatever
+# keeps it), so a loop over a big text holds one piece, not millions. The loop keeps its own
+# reference to s and sep, so the body may reassign them.
+fn split_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lines: mut [str], ind: int) bool:
+    args: [Expr] = []
+    match iter:
+        Call(l, t, f, a, kw, lc, md):
+            if f != "split" or len(a) != 2 or expr_ty(a[0]) != "str" or expr_ty(a[1]) != "str":
+                return false
+            args = a
+        _:
+            return false
+    p = pad(ind)
+    sce = expr(&g, args[0], &cx)
+    pce = expr(&g, args[1], &cx)
+    sv = tmp(&g, "_ss")
+    pv = tmp(&g, "_sp")
+    at = tmp(&g, "_at")
+    lines.push(p + "{")
+    for x in cx.pre:
+        lines.push(p + "    " + x)
+    for pair in [(sv, sce), (pv, pce)]:
+        nm, ce = pair
+        keep = ""
+        if not ce.owned:
+            keep = f" rt_s({nm});"
+        lines.push(p + f"    Str_t* {nm} = {ce.code};{keep}")
+    for x in cx.post:             # (the loop holds its own references now)
+        lines.push(p + "    " + x)
+    wv = tmp(&g, "_sw")           # the loop variable's string, reused piece after piece
+    lines.push(p + f"    Str_t* {wv} = TERN_EMPTY_STR;")
+    k = cur(g)                    # released however the loop ends (`return` inside it too)
+    g.fxs[k].vars.push(VarC("", "str", sv, true, "", "", len(g.blocks) - 1))
+    g.fxs[k].vars.push(VarC("", "str", pv, true, "", "", len(g.blocks) - 1))
+    g.fxs[k].vars.push(VarC("", "str", wv, true, "", "", len(g.blocks) - 1))
+    g.fxs[k].scopes.push([len(g.fxs[k].vars) - 3, len(g.fxs[k].vars) - 2, len(g.fxs[k].vars) - 1])
+    xv = uniq(&g, v)
+    body_l: [str] = [p + f"        str_split_next_into(&{wv}, {sv}, {pv}, &{at}); Str_t* {xv} = {wv};"]
+    g.fxs[k].loops.push(len(g.fxs[k].scopes))
+    g.next_loop = true
+    block(&g, b, &body_l, ind + 2, [PreDecl(v, "str", xv, false)])
+    g.fxs[k].loops.pop()
+    lines.push(p + f"    for (int64_t {at} = str_split_first({sv}, {pv}); {at} >= 0;) {{")
+    for x in body_l:
+        lines.push(x)
+    lines.push(p + "    }")
+    sc = g.fxs[k].scopes.pop()
+    release_scope(g, k, sc, &lines, ind + 1)
+    lines.push(p + "}")
+    return true
+
 fn gen_foreach(g: mut Gen, v: str, v2: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lines: mut [str], ind: int):
+    if v2 == "" and split_foreach(&g, v, iter, b, &cx, &lines, ind):
+        return
     p = pad(ind)
     ce = expr(&g, iter, &cx)
     t = expr_ty(iter)
@@ -572,11 +1164,26 @@ fn gen_foreach(g: mut Gen, v: str, v2: str, iter: Expr, b: [Stmt], cx: mut StmtC
     lines.push(p + "{")
     for x in cx.pre:
         lines.push(p + "    " + x)
-    lines.push(p + f"    {ctype(t)} {it} = {ce.code};")
+    # The header's temporaries (the closure in `xs.sort_by(fn(x) x.k)`) go before the loop:
+    # a `return` inside it skips everything after it. A value borrowed from one of them
+    # takes a reference of its own first.
+    owned = ce.owned
+    keep = ""
+    if not owned and len(cx.post) > 0 and is_rc(g, t):
+        keep = f" rt_{mangle(t)}({it});"
+        owned = true
+    attr = ""
+    if owned:
+        attr = drop_attr(g, t)
+    lines.push(p + f"    {ctype(t)} {it}{attr} = {ce.code};{keep}")
+    early = owned and is_rc(g, t)
+    if early:
+        for x in cx.post:
+            lines.push(p + "    " + x)
     # an owned temporary being looped over lives in a scope around the loop, so
     # `return` inside the loop releases it (and `break` leaves it for after the loop)
     k = cur(g)
-    g.fxs[k].vars.push(VarC("", t, it, ce.owned and is_rc(g, t), "", ""))
+    g.fxs[k].vars.push(VarC("", t, it, owned and is_rc(g, t), "", "", len(g.blocks) - 1))
     g.fxs[k].scopes.push([len(g.fxs[k].vars) - 1])
     xv = uniq(&g, v)
     decls: [PreDecl] = []
@@ -585,7 +1192,7 @@ fn gen_foreach(g: mut Gen, v: str, v2: str, iter: Expr, b: [Stmt], cx: mut StmtC
         # entries in insertion order; deleted ones have h == 0
         mkv = map_kv(t)
         lines.push(p + f"    const uint32_t {nv} = {it}->used;")
-        body_l.push(p + f"        if (!{it}->e[{kv}].h) continue;")
+        body_l.push(p + f"        if (!{mangle(t)}_live({it}, {kv})) continue;")
         kslot = f"{it}->e[{kv}].key"
         body_l.push(p + f"        {ctype(mkv.k)} {xv} = {dec(kslot, mkv.k)};")
         decls.push(PreDecl(v, mkv.k, xv, false))
@@ -619,16 +1226,20 @@ fn gen_foreach(g: mut Gen, v: str, v2: str, iter: Expr, b: [Stmt], cx: mut StmtC
             body_l.push(p + f"        {ctype(et)} {xv} = {rd};")
             decls.push(PreDecl(v, et, xv, false))
     g.fxs[k].loops.push(len(g.fxs[k].scopes))
+    g.next_loop = true
     block(&g, b, &body_l, ind + 2, decls)
     g.fxs[k].loops.pop()
+    if bit_loop(body_l):
+        lines.push(p + "    TERN_BITLOOP")
     lines.push(p + f"    for (int64_t {kv} = 0; {kv} < {nv}; {kv}++) {{")
     for x in body_l:
         lines.push(x)
     lines.push(p + "    }")
     sc = g.fxs[k].scopes.pop()
     release_scope(g, k, sc, &lines, ind + 1)
-    for x in cx.post:
-        lines.push(p + "    " + x)
+    if not early:
+        for x in cx.post:
+            lines.push(p + "    " + x)
     lines.push(p + "}")
 
 # match -> an if / else-if chain (so break/continue inside an arm reach the loop)
@@ -641,8 +1252,28 @@ fn gen_match(g: mut Gen, subj: Expr, arms: [Arm], cx: mut StmtCtx, lines: mut [s
     lines.push(p + "{")
     for x in cx.pre:
         lines.push(p + "    " + x)
-    lines.push(p + f"    {ctype(t)} {m} = {ce.code};")
+    # an owned subject (a temporary: `match f():`) is a local of a scope around the arms,
+    # so it is released however the match ends, including a `return` or `break` in an arm.
+    # The subject's own temporaries go right away (a `return` in an arm skips what comes
+    # after), so a subject borrowed from one takes a reference of its own first.
+    keep = ""
+    if not ce.owned and len(cx.post) > 0 and is_rc(g, t):
+        keep = f" rt_{mangle(t)}({m});"
+    owned = (ce.owned or keep != "") and is_rc(g, t)
+    lines.push(p + f"    {ctype(t)} {m}{drop_attr(g, t) if owned else ""} = {ce.code};{keep}")
+    if owned:
+        for x in cx.post:
+            lines.push(p + "    " + x)
+    k = cur(g)
+    if owned:
+        g.fxs[k].scopes.push([])
+        declare(&g, "#" + m, t, m, true)
     first = true
+    vix: {str: int} = {}            # variant name -> tag, made once (not a scan per arm)
+    # past this many arms, flat `if (...) { ...; goto end; }` blocks: an else-if chain nests,
+    # and clang runs out of stack parsing a few thousand of them
+    flat = len(arms) > 64
+    mend = tmp(&g, "_mend") if flat else ""
     for arm in arms:
         decls: [PreDecl] = []
         body_l: [str] = []
@@ -658,7 +1289,11 @@ fn gen_match(g: mut Gen, subj: Expr, arms: [Arm], cx: mut StmtCtx, lines: mut [s
                     cond = f"{m} == {lit}"
             PVariant(pl, vname, qual, binds):
                 node = tdecl(g, t)
-                idx = variant_index(node, vname)
+                if len(vix) == 0:
+                    for vi in 0..len(node.variants):
+                        if not (node.variants[vi].name in vix):
+                            vix[node.variants[vi].name] = vi
+                idx = vix.get(vname, -1)
                 cond = f"{m}.tag == {idx}"
                 fs_ = node.variants[idx].fields
                 for i in 0..min(len(binds), len(fs_)):
@@ -675,7 +1310,9 @@ fn gen_match(g: mut Gen, subj: Expr, arms: [Arm], cx: mut StmtCtx, lines: mut [s
                     decls.push(PreDecl(bn, f.ty, cname, false))
         block(&g, arm.body, &body_l, ind + 2, decls)
         head = ""
-        if cond != "":
+        if flat:
+            head = f"if ({cond}) {{" if cond != "" else "{"
+        elif cond != "":
             if first:
                 head = f"if ({cond}) {{"
             else:
@@ -687,23 +1324,58 @@ fn gen_match(g: mut Gen, subj: Expr, arms: [Arm], cx: mut StmtCtx, lines: mut [s
         lines.push(p + "    " + head)
         for x in body_l:
             lines.push(x)
+        if flat:
+            lines.push(p + f"    goto {mend}; }}")
         first = false
         if cond == "":
             break                                  # later arms can't be reached
-    if not first:
+    if flat:
+        lines.push(p + f"    {mend}:;")
+    elif not first:
         lines.push(p + "    }")
-    if ce.owned and is_rc(g, t):
-        lines.push(p + f"    rl_{mangle(t)}({m});")
-    for x in cx.post:
-        lines.push(p + "    " + x)
+    if owned:
+        sc = g.fxs[k].scopes.pop()
+        release_scope(g, k, sc, &lines, ind + 1)
+    else:
+        for x in cx.post:
+            lines.push(p + "    " + x)
     lines.push(p + "}")
 
+# A `parallel:` block runs in a helper function of its own (not inlined), reaching the
+# enclosing function's variables the way its tasks do. Inlined, the scheduler's code made
+# every call of the enclosing function save and restore many registers, even calls that
+# return before reaching the block: fine-grained fork-join spent a third of its time there.
 fn scope(g: mut Gen, tasks: [Task], hoisted: [Capture], lines: mut [str], ind: int):
     p = pad(ind)
     for v in hoisted:
         cname = uniq(&g, v.name)
-        lines.push(p + f"{ctype(v.ty)} {cname} = {{0}};")
+        lines.push(p + f"{ctype(v.ty)} {cname}{drop_attr(g, v.ty)} = {{0}};")
         declare(&g, v.name, v.ty, cname, is_rc(g, v.ty))
+    push_fx(&g, true)
+    body: [str] = []
+    scope_body(&g, tasks, &body, 1)
+    tx = g.fxs.pop()
+    fname = tmp(&g, "par")
+    env = tmp(&g, "env")
+    fparts: [str] = []
+    inits: [str] = []
+    for c in tx.captures:
+        fparts.push(f"{c.ct} {c.field};")
+        inits.push(c.addr)
+    fields = " ".join(fparts)
+    if fields == "":
+        fields = "char unused;"
+    init = ", ".join(inits)
+    if init == "":
+        init = "0"
+    g.env_defs.push(f"struct {env} {{ {fields} }};")
+    g.task_protos.push(f"__attribute__((noinline)) static void {fname}(void* _env);")
+    g.task_defs.push(f"static void {fname}(void* _env) {{\n    struct {env}* E = (struct {env}*)_env; (void)E;\n" + "\n".join(body) + "\n}\n")
+    ev = tmp(&g, "_e")
+    lines.push(p + f"{{ struct {env} {ev} = {{ {init} }}; {fname}(&{ev}); }}")
+
+fn scope_body(g: mut Gen, tasks: [Task], lines: mut [str], ind: int):
+    p = pad(ind)
     sc = tmp(&g, "_sc")
     lines.push(p + "{")
     lines.push(p + f"    tern_scope {sc} = {{ 0, tern_catch != NULL, 0, NULL }}; TERN_SCOPE_ENTER();")
@@ -713,6 +1385,7 @@ fn scope(g: mut Gen, tasks: [Task], hoisted: [Capture], lines: mut [str], ind: i
         for name in t.unique_names:
             v = var_of(&g, name)
             lines.push(p + f"    {mangle(v.ty)}_unique(&{v.lv});")
+    taken: [str] = []
     for n in 0..len(tasks):
         t = tasks[n]
         last = n == len(tasks) - 1
@@ -784,12 +1457,18 @@ fn scope(g: mut Gen, tasks: [Task], hoisted: [Capture], lines: mut [str], ind: i
             j = tmp(&g, "_j")
             lines.push(p + f"    tern_job {j};")
             lines.push(p + f"    tern_spawn(&{sc}, &{j}, {tname}, &{ev}, 0, 0);")
+            taken.push(f"    if (tern_take(&{sc}, &{j})) tern_call(&{sc}, {tname}, &{ev}, 0, 0);")
+    # jobs no one stole run here by a direct call (the C compiler can inline it), newest first
+    for n in 0..len(taken):
+        lines.push(p + taken[len(taken) - 1 - n])
     lines.push(p + f"    tern_wait(&{sc}); TERN_SCOPE_EXIT();")
     lines.push(p + "}")
 
 fn hoist_unique(g: mut Gen, names: {str: bool}, lines: mut [str], p: str) [int]:
     added: [int] = []
     for name in sorted_keys(names):
+        if not declared_here(&g, name):
+            continue                            # declared inside the loop: nothing to hoist yet
         r = lookup(&g, name)
         v = var(g, r)
         if is_arr(v.ty) and not is_unique(g, r):
@@ -797,6 +1476,73 @@ fn hoist_unique(g: mut Gen, names: {str: bool}, lines: mut [str], p: str) [int]:
             g.fxs[r.lvl].unique[r.i] = true
             added.push(r.i)
     return added
+
+# Before a loop: each array reached through fields (h.items) that the loop writes element by
+# element and never uses whole is made unique once, into a C variable the loop reads and
+# writes through (no decoding, no copy-on-write check per access).
+fn hoist_fields(g: mut Gen, paths: [str], lines: mut [str], p: str) [str]:
+    k = cur(g)
+    out: [str] = []
+    for path in paths:
+        if path in g.fxs[k].hoisted:
+            continue
+        parts = path.split(".")
+        if lookup(&g, parts[0]).lvl != k:
+            continue                            # (a task's captured variable)
+        chain = Expr.Name(0, "", parts[0], "")
+        for i in 1..len(parts):
+            chain = Expr.Field(0, "", chain, parts[i])
+        t = place_ty(&g, chain)
+        if not is_arr(t) or t == "[bool]" or not compressed(&g, chain):
+            continue
+        cx = new_cx()
+        lv = place_lv(&g, chain, &cx)
+        v = tmp(&g, "_hf")
+        lines.push(p + f"{ctype(t)} {v} = {mangle(t)}_unique_c(&{lv});")
+        g.fxs[k].hoisted[path] = v
+        out.push(path)
+    return out
+
+# Before a loop: a `mut` array parameter the loop only reads and writes element by element
+# goes into a C variable too (made unique first if the loop writes it). Its elements are
+# otherwise reached through the parameter's pointer, `(*xs_p)`, reloaded at every access: the
+# C compiler can't move that load ahead of the loop's bounds checks (merge sort: 3 of ~22
+# instructions per element).
+fn hoist_params(g: mut Gen, body: [Stmt], extra: [Expr], lines: mut [str], p: str) [str]:
+    k = cur(g)
+    out: [str] = []
+    written: {str: bool} = {}
+    whole: {str: bool} = {}
+    has_scope = false
+    hf_stmts(body, &written, &whole, &has_scope)
+    for e in extra:
+        hf_expr(e, &written, &whole)
+    if has_scope:
+        return out
+    params: [VarC] = []
+    for v in g.fxs[k].vars:
+        if v.depth == -1 and v.lv.starts_with("(*") and is_arr(v.ty) and v.ty != "[bool]":
+            params.push(v)
+    for v in params:
+        if v.name in whole or v.name in g.fxs[k].hoisted:
+            continue
+        if lookup(&g, v.name).lvl != k or var_of(&g, v.name).lv != v.lv:
+            continue                            # (shadowed, or a task's captured variable)
+        h = tmp(&g, "_hp")
+        r = lookup(&g, v.name)
+        if v.name in written and not is_unique(g, r):
+            lines.push(p + f"{ctype(v.ty)} {h} = {mangle(v.ty)}_unique(&{v.lv});")
+        else:
+            lines.push(p + f"{ctype(v.ty)} {h} = {v.lv};")
+        g.fxs[k].hoisted[v.name] = h
+        out.push(v.name)
+    return out
+
+fn hoisted_array(g: Gen, obj: Expr) str:       # the loop's C variable for this array, or ""
+    fp = field_path(obj)
+    if fp == "":
+        return ""
+    return get(g.fxs[cur(g)].hoisted, fp, "")
 
 # ---------------------------------------------------------------- places
 
@@ -850,12 +1596,21 @@ fn place_lv(g: mut Gen, e: Expr, cx: mut StmtCtx) str:
             base = place_lv(&g, obj, &cx)
             t = place_ty(&g, obj)
             if is_map(t):
+                sp = map_slot(g, obj, idx)
+                if sp != "":
+                    return f"(*{sp})"
                 key = borrow(&g, &cx, expr(&g, idx, &cx), expr_ty(idx))
                 uq = f"{mangle(t)}_unique"
                 if compressed(&g, obj):
                     uq = f"{mangle(t)}_unique_c"
                 return f"(*{mangle(t)}_slotw({uq}(&{base}), {key}, {src_line(g, l)}))"
             i = expr(&g, idx, &cx).code
+            hv = hoisted_array(g, obj)
+            if hv != "":
+                hl = fixed_len_of(&g, obj)
+                if hl != "":
+                    return f"(*{mangle(t)}_atn({hv}, {i}, {hl}, {src_line(g, l)}))"
+                return f"(*{mangle(t)}_at({hv}, {i}, {src_line(g, l)}))"
             if is_name(obj) and unique_name(&g, name_of(obj)):
                 ln = fixed_len_of(&g, obj)
                 if ln != "":
@@ -901,6 +1656,36 @@ fn own(g: mut Gen, cx: mut StmtCtx, ce: CE, ty: str) str:      # make a value ow
     cx.pre.push(f"{ctype(ty)} {t} = {ce.code}; rt_{mangle(ty)}({t});")
     return t
 
+# whether any of es reads target or a part of it (p.out vs p.src: no; p.out vs p: yes)
+fn reads_place(es: [Expr], target: Expr) bool:
+    t = field_path(target)
+    if t == "":
+        return shares_name(names_in(target), names_of(es))
+    for x in es:
+        for k in places_in(x):
+            if k == t or k.starts_with(t + ".") or t.starts_with(k + "."):
+                return true
+    return false
+
+fn names_of(es: [Expr]) {str: bool}:
+    out: {str: bool} = {}
+    for x in es:
+        for k in names_in(x):
+            out[k] = true
+    return out
+
+# s += s[a..b] (s a variable or a field): one piece, read before s changes, so it can append
+# in place (str_append_grow handles s moving). With more pieces, a later one would read the
+# changed s.
+fn appends_own_slice(rest: [Expr], target: Expr) bool:
+    if len(rest) != 1:
+        return false
+    match rest[0]:
+        Slice(l, t, obj, lo, hi):
+            return t == "str" and same_place(obj, target)
+        _:
+            return false
+
 # use a value without keeping it; owned temporaries are released after the statement
 # The statements for `chr(1) += r` on a string. A slice or an f-string appends its
 # pieces directly, without building the substring or the formatted string first.
@@ -917,6 +1702,12 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
                 if len(hi) > 0:
                     chi = expr(&g, hi[0], &cx).code
                 return [f"str_append_slice(&{d}, {c}, {clo}, {chi}, {src_line(g, l)});"]
+        Bin(l, t, op, a, b):
+            if t == "str" and op == "+":            # s += a + b: each piece appended in turn
+                out = str_appends(&g, a, &cx)
+                for x in str_appends(&g, b, &cx):
+                    out.push(x)
+                return out
         FStr(l, t, parts):
             out: [str] = []
             for part in parts:
@@ -927,7 +1718,7 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
                     pt = expr_ty(pe)
                     c = borrow(&g, &cx, expr(&g, pe, &cx), pt)
                     f = "str_append"
-                    if pt == "int":
+                    if pt == "int" or pt == "byte":
                         f = "str_append_int"
                     elif pt == "float":
                         f = "str_append_float"
@@ -944,8 +1735,13 @@ fn borrow(g: mut Gen, cx: mut StmtCtx, ce: CE, ty: str) str:
     if not ce.owned or not is_rc(g, ty):
         return ce.code
     t = tmp(&g, "_t")
-    cx.pre.push(f"{ctype(ty)} {t} = {ce.code};")
-    cx.post.push(f"rl_{mangle(ty)}({t});")
+    cx.pre.push(f"{ctype(ty)} {t}{drop_attr(g, ty)} = {ce.code};")
+    # (zeroed once released: code after it in the same C block, like an `if`'s body, may
+    # still unwind through the cleanup)
+    if is_heap(ty):
+        cx.post.push(f"rl_{mangle(ty)}({t}); {t} = NULL;")
+    else:
+        cx.post.push(f"rl_{mangle(ty)}({t}); memset(&{t}, 0, sizeof {t});")
     return t
 
 # ---------------------------------------------------------------- expressions: (C code, owned?)
@@ -985,9 +1781,18 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                 c = borrow(&g, &cx, expr(&g, obj, &cx), "str")
                 return CE(f"str_at({c}, {expr(&g, idx, &cx).code}, {src_line(g, l)})", false)
             if is_map(ot):
+                sp = map_slot(g, obj, idx)
+                if sp != "":
+                    return CE(dec(f"(*{sp})", t), false)
                 c = borrow(&g, &cx, expr(&g, obj, &cx), ot)
                 key = borrow(&g, &cx, expr(&g, idx, &cx), expr_ty(idx))
                 return CE(dec(f"(*{mangle(ot)}_at({c}, {key}, {src_line(g, l)}))", t), false)
+            hv = hoisted_array(g, obj)
+            if hv != "":
+                hl = fixed_len_of(&g, obj)
+                if hl != "":
+                    return CE(dec(f"(*{mangle(ot)}_atn({hv}, {expr(&g, idx, &cx).code}, {hl}, {src_line(g, l)}))", t), false)
+                return CE(dec(f"(*{mangle(ot)}_at({hv}, {expr(&g, idx, &cx).code}, {src_line(g, l)}))", t), false)
             c = borrow(&g, &cx, expr(&g, obj, &cx), ot)
             i = expr(&g, idx, &cx).code
             ln = fixed_len_of(&g, obj)
@@ -1021,7 +1826,7 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                     pt = expr_ty(pe)
                     c = borrow(&g, &cx, expr(&g, pe, &cx), pt)
                     f = "str_append"
-                    if pt == "int":
+                    if pt == "int" or pt == "byte":
                         f = "str_append_int"
                     elif pt == "float":
                         f = "str_append_float"
@@ -1031,6 +1836,14 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
             return CE(s, true)
         Bin(l, t, op, a, b):
             if t == "str":
+                parts = plus_chain(a)
+                for x in plus_chain(b):
+                    parts.push(x)
+                if op == "+" and len(parts) > 2:           # a + b + c ...: one allocation
+                    cs: [str] = []
+                    for x in parts:
+                        cs.push(borrow(&g, &cx, expr(&g, x, &cx), "str"))
+                    return CE(f"str_concat_n({len(cs)}, (const Str_t* const[]){{ " + ", ".join(cs) + " })", true)
                 ca = borrow(&g, &cx, expr(&g, a, &cx), "str")
                 if op == "*":
                     return CE(f"str_repeat({ca}, {expr(&g, b, &cx).code})", true)
@@ -1058,7 +1871,7 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                     cx.pre.push(f"Ab_put({s}, {n}, {c});")
                 return CE(s, true)
             for n in 0..len(items):
-                c = own(&g, &cx, expr(&g, items[n], &cx), elem(t))
+                c = own_expr(&g, &cx, items[n], elem(t))
                 cx.pre.push(f"{s}->data[{n}] = {enc(c, elem(t))};")
             if len(items) > 0:
                 cx.pre.push(f"{s}->len = {len(items)};")
@@ -1066,6 +1879,8 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
         Map(l, t, ks, vs):
             m = mangle(t)
             kv = map_kv(t)
+            if len(ks) == 0:                # the shared empty map (like `[]`): no table until a key is put
+                return CE(zero(g, t), true)
             s = tmp(&g, "_t")
             cx.pre.push(f"{ctype(t)} {s} = {m}_new({len(ks)});")
             for i in 0..len(ks):
@@ -1075,6 +1890,10 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
             return CE(s, true)
         IfExpr(l, t, c, a, b):
             return if_expr(&g, t, c, a, b, &cx)
+        Is(l, t, x, pat, bind):
+            return CE(is_test(&g, x, pat, bind, &cx), false)
+        Try(l, t, x):
+            return try_expr(&g, l, t, x, &cx)
         Tuple(l, t, items):              # (the checker turns a tuple into a struct literal)
             return CE("0 /* tuple */", false)
         Fill(l, t, v, n):
@@ -1088,7 +1907,7 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
             for f in tdecl(g, sname).fields:
                 for k in kw:
                     if k.name == f.name:
-                        c = own(&g, &cx, expr(&g, k.val, &cx), f.ty)
+                        c = own_expr(&g, &cx, k.val, f.ty)
                         parts.push(f".{cf(f.name)} = {enc(c, f.ty)}")
             return CE(f"(({ctype(sname)}){{ {", ".join(parts)} }})", true)
         Call(l, t, f, args, kw, lc, md):
@@ -1101,7 +1920,7 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
             fs_ = node.variants[idx].fields
             for i in 0..min(len(fs_), len(values)):
                 f = fs_[i]
-                c = own(&g, &cx, expr(&g, values[i], &cx), f.ty)
+                c = own_expr(&g, &cx, values[i], f.ty)
                 if (n + "." + f.name) in node.boxed:       # recursive field: a one-element array
                     bt = "[" + f.ty + "]"
                     s = tmp(&g, "_t")
@@ -1116,6 +1935,132 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
             return CE("?", false)
         Method(l, t, o, n, a, k):
             return CE("?", false)
+
+# ---------------------------------------------------------------- `is` and `?`
+
+# Before an if/while condition: each `x is V(a, b)` test that binds (alone, or joined with
+# `and`) gets a variable holding its own copy of x (released when the enclosing block ends,
+# so the bindings, borrowed from it, stay valid even if x changes) and C variables for a
+# and b, declared in a scope that lasts through the if's block.
+fn is_setup(g: mut Gen, cond: Expr, lines: mut [str], p: str):
+    k = cur(g)
+    g.fxs[k].scopes.push([])
+    g.is_slots = []
+    g.is_next = 0
+    tests: [Expr] = []
+    is_chain(cond, &tests)
+    for e in tests:
+        match e:
+            Is(l, t, x, pat, bind):
+                st = expr_ty(x)
+                var = tmp(&g, "_is")
+                lines.push(p + f"{ctype(st)} {var}{drop_attr(g, st)} = {{0}};")
+                # (owned: in the scope around the if, so a `return` inside releases it too)
+                g.fxs[k].vars.push(VarC("$" + var, st, var, is_rc(g, st), "", "", len(g.blocks) - 1))
+                n = len(g.fxs[k].scopes)
+                g.fxs[k].scopes[n - 2].push(len(g.fxs[k].vars) - 1)
+                names: [str] = []
+                match pat:
+                    PVariant(pl, vname, qual, binds):
+                        fs_ = tdecl(g, st).variants[variant_index(tdecl(g, st), vname)].fields
+                        for i in 0..len(binds):
+                            if binds[i] == "_":
+                                names.push("")
+                                continue
+                            cname = uniq(&g, binds[i])
+                            lines.push(p + f"{ctype(fs_[i].ty)} {cname};")
+                            declare(&g, binds[i], fs_[i].ty, cname, false)
+                            names.push(cname)
+                    _:
+                        pass
+                g.is_slots.push(IsSlot(var, names))
+            _:
+                pass
+
+fn is_done(g: mut Gen):            # the end of the bindings' scope (they own nothing)
+    k = cur(g)
+    g.fxs[k].scopes.pop()
+
+fn is_chain(e: Expr, out: mut [Expr]):      # the binding tests of a condition, left to right
+    match e:
+        Bin(l, t, op, a, b):
+            if op == "and":
+                is_chain(a, &out)
+                is_chain(b, &out)
+        Is(l, t, x, pat, bind):
+            if bind:
+                out.push(e)
+        _:
+            pass
+
+# `x is V(...)`: a test of the variant's tag (and, in a condition, filling the bindings)
+fn is_test(g: mut Gen, x: Expr, pat: Pattern, bind: bool, cx: mut StmtCtx) str:
+    st = expr_ty(x)
+    vname = ""
+    match pat:
+        PVariant(pl, vn, q, bs):
+            vname = vn
+        _:
+            pass
+    if not bind:
+        c = borrow(&g, &cx, expr(&g, x, &cx), st)
+        if vname == "":
+            return f"((void)({c}), true)"
+        return f"(({c}).tag == {variant_index(tdecl(g, st), vname)})"
+    slot = g.is_slots[g.is_next]
+    g.is_next += 1
+    v = slot.var
+    code = own(&g, &cx, expr(&g, x, &cx), st)
+    if is_rc(g, st):
+        cx.pre.push(f"rl_{mangle(st)}({v});")
+    cx.pre.push(f"{v} = {code};")
+    if vname == "":
+        return "true"
+    node = tdecl(g, st)
+    idx = variant_index(node, vname)
+    out = f"({v}.tag == {idx}"
+    fs_ = node.variants[idx].fields
+    sets: [str] = []
+    for i in 0..len(slot.binds):
+        if slot.binds[i] == "":
+            continue
+        f = fs_[i]
+        stored = f"{v}.u.{cf(vname)}.{cf(f.name)}"
+        val = dec(stored, f.ty)
+        if (vname + "." + f.name) in node.boxed:
+            val = dec(f"(({ctype("[" + f.ty + "]")})tern_dec({stored}))->data[0]", f.ty)
+        sets.push(f"({slot.binds[i]} = {val}, true)")
+    for s in sets:
+        out += " && " + s
+    return out + ")"
+
+# `x?`: on None / Err, release what the function holds and return None / the Err;
+# otherwise the value inside Some / Ok (moved out, so owned)
+fn try_expr(g: mut Gen, line: int, t: str, x: Expr, cx: mut StmtCtx) CE:
+    st = expr_ty(x)
+    node = tdecl(g, st)
+    ok_name = "Some"
+    if node.variants[0].name == "Ok" or (len(node.variants) > 1 and node.variants[1].name == "Ok"):
+        ok_name = "Ok"
+    ok = variant_index(node, ok_name)
+    v = tmp(&g, "_try")
+    code = own(&g, &cx, expr(&g, x, &cx), st)
+    cx.pre.push(f"{ctype(st)} {v} = {code};")
+    rel: [str] = []
+    for r in cx.post:
+        rel.push(r)
+    release_from(g, 0, &rel)
+    ret = g.cur_ret
+    rnode = tdecl(g, ret)
+    val = ""
+    if ok_name == "Some":
+        val = f"(({ctype(ret)}){{ .tag = {variant_index(rnode, "None")} }})"
+    else:
+        val = f"(({ctype(ret)}){{ .tag = {variant_index(rnode, "Err")}, .u.Err = {{ .error = {v}.u.Err.error }} }})"
+    cx.pre.push(f"if ({v}.tag != {ok}) {{ {ctype(ret)} _r = {val}; {" ".join(rel)} return _r; }}")
+    fld = node.variants[ok].fields[0]
+    out = dec(f"{v}.u.{ok_name}.{cf(fld.name)}", fld.ty)
+    return CE(out, is_rc(g, t))
 
 # `a if c else b`: a C `?:` when neither side needs statements or owns a value;
 # otherwise an `if` that fills a temporary (owned, for refcounted values)
@@ -1169,11 +2114,20 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
         b = borrow(&g, &cx, expr(&g, r, &cx), rt)
         if rt == "str":
             return f"str_contains({b}, {a})"
+        if is_arr(rt) and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte"):
+            g.contains_used[rt] = true
         return f"{mangle(rt)}_contains({b}, {a})"
-    if is_enum(g, lt):                 # payload-free enums compare by variant
+    if is_enum(g, lt) and not enum_payload(g, lt):     # payload-free enums compare by variant
         a = expr(&g, l, &cx).code
         b = expr(&g, r, &cx).code
         return f"(({a}).tag {op} ({b}).tag)"
+    if (op == "==" or op == "!=") and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte"):
+        a = borrow(&g, &cx, expr(&g, l, &cx), lt)       # structural: eq_<type>
+        b = borrow(&g, &cx, expr(&g, r, &cx), lt)
+        g.eq_types[lt] = true
+        if op == "!=":
+            return f"(!eq_{mangle(lt)}({a}, {b}))"
+        return f"eq_{mangle(lt)}({a}, {b})"
     if lt == "str":
         a = borrow(&g, &cx, expr(&g, l, &cx), "str")
         b = borrow(&g, &cx, expr(&g, r, &cx), "str")
@@ -1183,6 +2137,12 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
             return f"(!str_eq({a}, {b}))"
         return f"(str_cmp({a}, {b}) {op} 0)"
     a = expr(&g, l, &cx).code
+    if len(a) > 3000 and (lt == "int" or lt == "float"):
+        # a long chain (a + b + c ...) nests one level per term: clang overflows its
+        # stack past a few hundred, so the left side goes into a variable first
+        t = tmp(&g, "_t")
+        cx.pre.push(f"{ctype(lt)} {t} = {a};")
+        a = t
     b = expr(&g, r, &cx).code
     if lt == "int" and (op == "+" or op == "-" or op == "*"):
         return f"((int64_t)((uint64_t)({a}) {op} (uint64_t)({b})))"
@@ -1209,6 +2169,12 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
         return f"tern_mod({a}, {b}, {src_line(g, line)})"
     return f"(({a}) {op} ({b}))"
 
+fn enum_payload(g: Gen, t: str) bool:     # does any variant of enum t carry values?
+    for v in tdecl(g, t).variants:
+        if len(v.fields) > 0:
+            return true
+    return false
+
 fn ref_place(e: Expr) Expr:
     match e:
         Ref(l, t, place):
@@ -1226,6 +2192,12 @@ fn is_ref(e: Expr) bool:
 fn call(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
     match e:
         Call(l, t, f, args, kw, lc, md):
+            if f.starts_with("json.schema["):
+                text = json_schema(g, f[12..len(f) - 1])
+                if not (text in g.lits):
+                    g.lits[text] = f"tern_lit{len(g.lit_texts)}"
+                    g.lit_texts.push(copy(text))
+                return CE(g.lits[text], false)
             if is_builtin(f):
                 return builtin(&g, l, t, f, args, &cx)
             fnd = fdecl(g, f)
@@ -1234,6 +2206,17 @@ fn call(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
             for p in fnd.params:
                 modes.push(p.mode)
                 ptys.push(p.ty)
+            o = ""
+            if f in g.o_params and not (f in g.u_variant):
+                ops = g.o_params[f]
+                for i in 0..min(len(args), len(fnd.params)):
+                    if fnd.params[i].name in ops and movable(&g, args[i]):
+                        o = "_o"
+                if o != "":
+                    g.o_used[f] = true
+                    for i in 0..len(fnd.params):
+                        if fnd.params[i].name in ops:
+                            modes[i] = "own"
             la = lower_args(&g, modes, ptys, args, &cx)
             cargs = la.args
             for a in args:
@@ -1264,7 +2247,7 @@ fn call(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                                     ln = f"(({var_of(&g, name_of(pl)).lv})->len)"
                                 cargs.push(ln)
                                 break
-            return emit_call(&g, f"{cfn(f)}{suffix}({", ".join(cargs)})", fnd.ret, la.writeback, &cx)
+            return emit_call(&g, f"{cfn(f)}{suffix}{o}({", ".join(cargs)})", fnd.ret, la.writeback, &cx)
         _:
             return CE("?", false)
 
@@ -1308,13 +2291,15 @@ fn lower_args(g: mut Gen, modes: [str], ptys: [str], args: [Expr], cx: mut StmtC
             sv = tmp(&g, "_s")
             cv = tmp(&g, "_c")
             lv = place_lv(&g, pl, &cx)
-            cx.pre.push(f"uint32_t* {sv} = &{lv}; {ctype(pty)} {cv} = {dec("*" + sv, pty)};")
+            cx.pre.push(f"tern_ref* {sv} = &{lv}; {ctype(pty)} {cv} = {dec("*" + sv, pty)};")
             out.args.push("&" + cv)
             out.writeback.push(f"*{sv} = tern_enc({cv});")
         elif mode == "inout":
             out.args.push("&" + place_lv(&g, pl, &cx))
         elif mode == "sink":
             out.args.push(sink_arg(&g, a, &cx, pty))
+        elif mode == "own":                     # an `_o` variant's owned parameter
+            out.args.push(own_expr(&g, &cx, a, pty))
         else:
             out.args.push(borrow(&g, &cx, expr(&g, a, &cx), expr_ty(a)))
     return out
@@ -1394,7 +2379,7 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         if compressed(&g, pl):
             sv = tmp(&g, "_s")
             cv = tmp(&g, "_c")
-            cx.pre.push(f"uint32_t* {sv} = &{p}; {ctype(t)} {cv} = {dec("*" + sv, t)}; {ctype(elem(t))} {s} = {mangle(t)}_pop(&{cv}, {src_line(g, line)}); *{sv} = tern_enc({cv});")
+            cx.pre.push(f"tern_ref* {sv} = &{p}; {ctype(t)} {cv} = {dec("*" + sv, t)}; {ctype(elem(t))} {s} = {mangle(t)}_pop(&{cv}, {src_line(g, line)}); *{sv} = tern_enc({cv});")
         else:
             cx.pre.push(f"{ctype(elem(t))} {s} = {mangle(t)}_pop(&{p}, {src_line(g, line)});")
         return CE(s, is_rc(g, elem(t)))
@@ -1402,20 +2387,72 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         return hof(&g, line, ety, f, args, &cx)
     if f == "is_null":
         return CE(f"({expr(&g, args[0], &cx).code} == NULL)", false)
+    if f == "string_at":
+        return CE(f"tern_string_at({expr(&g, args[0], &cx).code}, {expr(&g, args[1], &cx).code}, {src_line(g, line)})", true)
     if f == "chr":
         return CE(f"tern_chr({expr(&g, args[0], &cx).code}, {src_line(g, line)})", false)
+    if f == "panic":
+        m = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
+        cx.pre.push(f"tern_panic_s({m}, {src_line(g, line)});")
+        return CE("((void)0)", false)
+    if f == "assert":                    # the message is only built when the check fails
+        cc = expr(&g, args[0], &cx).code
+        sub = new_cx()
+        m = borrow(&g, &sub, expr(&g, args[1], &sub), "str")
+        cx.pre.push(f"if (TERN_UNLIKELY(!({cc}))) {{ " + " ".join(sub.pre) + f" tern_panic_s({m}, {src_line(g, line)}); }}")
+        return CE("((void)0)", false)
     if f == "push":
         t = expr_ty(args[0])
         pl = ref_place(args[0])
         p = place_lv(&g, pl, &cx)
-        v = sink_arg(&g, args[1], &cx, elem(t))
+        v = own_expr(&g, &cx, args[1], elem(t))     # moved at its last use, else shared
         if compressed(&g, pl):
             sv = tmp(&g, "_s")
             cv = tmp(&g, "_c")
-            cx.pre.push(f"{{ uint32_t* {sv} = &{p}; {ctype(t)} {cv} = {dec("*" + sv, t)}; {mangle(t)}_push(&{cv}, {v}); *{sv} = tern_enc({cv}); }}")
+            cx.pre.push(f"{{ tern_ref* {sv} = &{p}; {ctype(t)} {cv} = {dec("*" + sv, t)}; {mangle(t)}_push(&{cv}, {v}); *{sv} = tern_enc({cv}); }}")
         else:
             cx.pre.push(f"{mangle(t)}_push(&{p}, {v});")
         return CE("((void)0)", false)
+    if f == "sum":                       # int sums wrap like `+`
+        xt = expr_ty(args[0])
+        xs = borrow(&g, &cx, expr(&g, args[0], &cx), xt)
+        s = tmp(&g, "_t")
+        i = tmp(&g, "_i")
+        add = f"{s} += {elem_read(xs, i, xt)};"
+        if ety == "int":
+            add = f"{s} = (int64_t)((uint64_t){s} + (uint64_t){elem_read(xs, i, xt)});"
+        cx.pre.push(f"{ctype(ety)} {s} = 0; for (int64_t {i} = 0, {i}n = {xs}->len; {i} < {i}n; {i}++) {add}")
+        return CE(s, false)
+    if (f == "min" or f == "max") and len(args) == 1:
+        xt = expr_ty(args[0])
+        xs = borrow(&g, &cx, expr(&g, args[0], &cx), xt)
+        s = tmp(&g, "_t")
+        v = tmp(&g, "_v")
+        i = tmp(&g, "_i")
+        op = "<" if f == "min" else ">"
+        ct = ctype(ety)
+        cx.pre.push(f"if (TERN_UNLIKELY({xs}->len == 0)) tern_panic({src_line(g, line)}, \"{f}() of an empty array\");")
+        if ety == "float":               # (runtime/arrays.h: vectorized, NaNs skipped)
+            return CE(f"tern_{f}_f64s({xs}->data, {xs}->len)", false)
+        pick = f"{s} = {v} {op} {s} ? {v} : {s};"
+        cx.pre.push(f"{ct} {s} = {elem_read(xs, "0", xt)}; for (int64_t {i} = 1, {i}n = {xs}->len; {i} < {i}n; {i}++) {{ {ct} {v} = {elem_read(xs, i, xt)}; {pick} }}")
+        return CE(s, false)
+    if f == "reversed":                  # one copy (as a slice makes it), then swap in place
+        xt = expr_ty(args[0])
+        xs = borrow(&g, &cx, expr(&g, args[0], &cx), xt)
+        m = mangle(xt)
+        o = tmp(&g, "_o")
+        i = tmp(&g, "_i")
+        j = tmp(&g, "_j")
+        swap = f"{{ __typeof__({o}->data[0]) _w = {o}->data[{i}]; {o}->data[{i}] = {o}->data[{j}]; {o}->data[{j}] = _w; }}"
+        if xt == "[bool]":
+            swap = f"{{ bool _w = Ab_bit({o}, {i}); Ab_put({o}, {i}, Ab_bit({o}, {j})); Ab_put({o}, {j}, _w); }}"
+        if xt != "[bool]" and not is_rc(g, elem(xt)):      # plain values: a reversed copy (vectorizes)
+            cx.pre.push(f"int64_t {j} = {xs}->len; {ctype(xt)} {o} = {m}_new({j}); if ({j}) {{ {o}->len = (uint32_t){j}; for (int64_t {i} = 0; {i} < {j}; {i}++) {o}->data[{i}] = {xs}->data[{j} - 1 - {i}]; }}")
+            return CE(o, true)
+        cx.pre.push(f"{ctype(xt)} {o} = {m}_slice({xs}, 0, {xs}->len, {src_line(g, line)});")
+        cx.pre.push(f"for (int64_t {i} = 0, {j} = (int64_t){o}->len - 1; {i} < {j}; {i}++, {j}--) {swap}")
+        return CE(o, true)
     if f == "min" or f == "max":
         a = expr(&g, args[0], &cx).code
         b = expr(&g, args[1], &cx).code
@@ -1432,13 +2469,29 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         return CE(own(&g, &cx, ce, ety), is_rc(g, ety))
     if f == "http.serve":
         return gen_serve(&g, args, &cx)
+    if f == "net._refill":                  # (fd, &buf, from, max): grows buf in place
+        g.uses_async = true
+        g.std_mods["net"] = true
+        a = borrow_all(&g, [args[0], args[2], args[3]], &cx)
+        place = ref_place(args[1])
+        lv = place_lv(&g, place, &cx)
+        n = tmp(&g, "_n")
+        ln = src_line(g, line)
+        if compressed(&g, place):
+            slot = tmp(&g, "_s")
+            cr = tmp(&g, "_c")
+            cx.pre.push(f"tern_ref* {slot} = &{lv}; Str_t* {cr} = (Str_t*)tern_dec(*{slot});")
+            cx.pre.push(f"int64_t {n} = tern_net_refill({a[0]}, &{cr}, {a[1]}, {a[2]}, {ln}); *{slot} = tern_enc({cr});")
+        else:
+            cx.pre.push(f"int64_t {n} = tern_net_refill({a[0]}, &{lv}, {a[1]}, {a[2]}, {ln});")
+        return CE(n, false)
     tmpl = std_template(f)
     if tmpl != "":
         ret = std_spec(f)[0].ret
         g.std_mods[f.split(".")[0]] = true
-        if f.starts_with("db."):
+        if f.starts_with("sqlite."):
             g.uses_sqlite = true
-        if f == "db.query":
+        if f == "sqlite.query":
             g.uses_db_query = true
         if f.starts_with("net.") or f.starts_with("tls."):
             g.uses_async = true
@@ -1460,21 +2513,46 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         s = tmp(&g, "_t")
         cx.pre.push(f"Str_t* {s} = TERN_EMPTY_STR; je_{mangle(t)}(&{s}, {c});")
         return CE(s, true)
-    if f == "db.query_into":
+    if f == "sqlite.query_into":
         g.uses_sqlite = true
         a = borrow_all(&g, args[..3], &cx)
         place = ref_place(args[3])
         t = place_ty(&g, place)
         g.db_rows[t] = true
+        db_fields = g.types[g.tix[elem(t) if is_arr(t) else t]].fields
+        for fl in db_fields:               # enum fields read labels (tern_ev_<m>)
+            ft = option_inner(fl.ty) if is_json_option(g, fl.ty) else fl.ty
+            if is_enum(g, ft):
+                g.enum_names[ft] = true
         lv = place_lv(&g, place, &cx)
         n = tmp(&g, "_n")
         if compressed(&g, place):
             slot = tmp(&g, "_s")
             cr = tmp(&g, "_c")
-            cx.pre.push(f"uint32_t* {slot} = &{lv}; {ctype(t)} {cr} = {dec("*" + slot, t)};")
+            cx.pre.push(f"tern_ref* {slot} = &{lv}; {ctype(t)} {cr} = {dec("*" + slot, t)};")
             cx.pre.push(f"int64_t {n} = tern_dbq_{mangle(t)}(({a[0]}).handle, {a[1]}, (StrArr_t*){a[2]}, &{cr}); *{slot} = tern_enc({cr});")
         else:
             cx.pre.push(f"int64_t {n} = tern_dbq_{mangle(t)}(({a[0]}).handle, {a[1]}, (StrArr_t*){a[2]}, &{lv});")
+        return CE(n, false)
+    if f == "pg._decode_rows":
+        raw = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
+        place = ref_place(args[1])
+        t = place_ty(&g, place)
+        g.pg_rows[t] = true
+        row_fields = g.types[g.tix[elem(t)]].fields
+        for fl in row_fields:
+            inner = option_inner(fl.ty) if is_json_option(g, fl.ty) else fl.ty
+            if not pg_flat(inner):
+                need_json(&g, inner, true)     # (a jsonb column into a struct, array or map field)
+        lv = place_lv(&g, place, &cx)
+        n = tmp(&g, "_ok")
+        if compressed(&g, place):
+            slot = tmp(&g, "_s")
+            cr = tmp(&g, "_c")
+            cx.pre.push(f"tern_ref* {slot} = &{lv}; {ctype(t)} {cr} = {dec("*" + slot, t)};")
+            cx.pre.push(f"bool {n} = tern_pgd_{mangle(t)}({raw}, &{cr}); *{slot} = tern_enc({cr});")
+        else:
+            cx.pre.push(f"bool {n} = tern_pgd_{mangle(t)}({raw}, &{lv});")
         return CE(n, false)
     if f == "json.decode":
         text = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
@@ -1492,7 +2570,7 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         is_c = compressed(&g, place)
         if is_c:
             slot = tmp(&g, "_s")
-            cx.pre.push(f"uint32_t* {slot} = &{lv};")
+            cx.pre.push(f"tern_ref* {slot} = &{lv};")
             crv = dec(f"*{slot}", t)
         else:
             slot = tmp(&g, "_p")
@@ -1527,7 +2605,7 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         p = place_lv(&g, pl, &cx)
         if compressed(&g, pl):
             tv = tmp(&g, "_m")
-            cx.pre.push(f"{{ uint32_t* _s = &{p}; {ctype(mt)} {tv} = {dec("*_s", mt)}; {mangle(mt)}_remove(&{tv}, {key}); *_s = tern_enc({tv}); }}")
+            cx.pre.push(f"{{ tern_ref* _s = &{p}; {ctype(mt)} {tv} = {dec("*_s", mt)}; {mangle(mt)}_remove(&{tv}, {key}); *_s = tern_enc({tv}); }}")
         else:
             cx.pre.push(f"{mangle(mt)}_remove(&{p}, {key});")
         return CE("((void)0)", false)
@@ -1536,7 +2614,11 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         ce = expr(&g, args[0], &cx)
         if t == "str":
             return CE(own(&g, &cx, ce, "str"), true)
+        if t == "byte":
+            return CE(f"str_of_int({ce.code})", true)
         return CE(f"str_of_{t}({ce.code})", true)
+    if f == "byte" and len(args) == 1:                 # byte(n): the low 8 bits
+        return CE(f"((uint8_t)({expr(&g, args[0], &cx).code}))", false)
     sf = str_call(&g, line, f, args, &cx)
     if sf != "":
         return CE(sf, is_heap(ety))
@@ -1556,15 +2638,24 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
     return CE("?", false)
 
 fn is_str_fn(f: str) bool:
-    return f in ["find", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower", "to_int",
-                 "to_float", "byte", "repeat", "split", "join", "url_decode", "json_quote"]
+    return f in ["find", "find_from", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower", "to_int",
+                 "to_float", "byte", "repeat", "split", "join", "url_decode", "json_quote", "to_bytes", "to_str"]
 
 fn str_call(g: mut Gen, line: int, f: str, args: [Expr], cx: mut StmtCtx) str:
     if not is_str_fn(f):
         return ""
+    if f in ["find", "contains", "starts_with", "ends_with"] and len(args) == 2:
+        match args[0]:
+            Slice(l, t, obj, lo, hi):
+                if t == "str":
+                    return slice_search(&g, f, l, obj, lo, hi, args[1], &cx)
+            _:
+                pass
     a = borrow_all(&g, args, &cx)
     if f == "find":
         return f"str_find({a[0]}, {a[1]})"
+    if f == "find_from":
+        return f"str_find_from({a[0]}, {a[1]}, {a[2]})"
     if f == "contains":
         return f"str_contains({a[0]}, {a[1]})"
     if f == "starts_with":
@@ -1587,6 +2678,10 @@ fn str_call(g: mut Gen, line: int, f: str, args: [Expr], cx: mut StmtCtx) str:
         return f"str_byte({a[0]}, {a[1]}, {src_line(g, line)})"
     if f == "repeat":
         return f"str_repeat({a[0]}, {a[1]})"
+    if f == "to_bytes":                     # str and [byte] blocks have the same layout: shared, no copy
+        return f"((Ay_t*)str_share({a[0]}))"
+    if f == "to_str":
+        return f"str_share((Str_t*)({a[0]}))"
     if f == "split":
         return f"((As_t*)str_split({a[0]}, {a[1]}))"
     if f == "join":
@@ -1594,6 +2689,29 @@ fn str_call(g: mut Gen, line: int, f: str, args: [Expr], cx: mut StmtCtx) str:
     if f == "url_decode":
         return f"str_url_decode({a[0]})"
     return f"str_json_quote({a[0]})"
+
+# s[a..b].find(x) (and contains, starts_with, ends_with) searches inside s: building the
+# substring first would copy the rest of s at every step of a scanning loop
+fn slice_search(g: mut Gen, f: str, line: int, obj: Expr, lo: [Expr], hi: [Expr], sub: Expr, cx: mut StmtCtx) str:
+    c = borrow(&g, &cx, expr(&g, obj, &cx), "str")
+    clo = "INT64_C(0)"
+    if len(lo) > 0:
+        clo = expr(&g, lo[0], &cx).code
+    chi = "INT64_MAX"
+    if len(hi) > 0:
+        chi = expr(&g, hi[0], &cx).code
+    x = borrow(&g, &cx, expr(&g, sub, &cx), "str")
+    args = f"{c}, {clo}, {chi}, {x}, {src_line(g, line)}"
+    r = tmp(&g, "_t")                 # (evaluated where the substring was: before the enclosing call)
+    if f == "find":
+        cx.pre.push(f"int64_t {r} = str_find_in({args});")
+    elif f == "contains":
+        cx.pre.push(f"bool {r} = str_find_in({args}) >= 0;")
+    elif f == "starts_with":
+        cx.pre.push(f"bool {r} = str_starts_in({args});")
+    else:
+        cx.pre.push(f"bool {r} = str_ends_in({args});")
+    return r
 
 # ---------------------------------------------------------------- closures and function values
 
@@ -1607,15 +2725,18 @@ fn closure(g: mut Gen, line: int, caps: [Capture], node_ty: str, params: [LParam
     code = f"tn_lam{n}"
     g.closure_codes.push(copy(code))
     g.closure_owners.push(g.cur_fn)
+    g.closure_lines.push(f"{g.cur_fidx},{line},{max(line, last_line(body))}")
     fields = ""
     for c in caps:
         fields += f" {ctype(c.ty)} {cf(c.name)};"
-    g.closure_protos.push(f"typedef struct {{ tern_fnv h;{fields} }} {env};")
+    # (_Hdr: cf() never gives a capture that name)
+    g.closure_protos.push(f"typedef struct {{ tern_fnv _Hdr;{fields} }} {env};")
     # the lifted body: captures are borrowed from the block for the whole call
     push_fx(&g, false)
     for c in caps:
         declare(&g, c.name, c.ty, f"E->{cf(c.name)}", false)
     sig: [str] = ["tern_fnv* self_"]
+    entry: [str] = []
     for p in params:
         ct = ctype(p.ty)
         if p.mode == "inout":
@@ -1623,7 +2744,7 @@ fn closure(g: mut Gen, line: int, caps: [Capture], node_ty: str, params: [LParam
             declare(&g, p.name, p.ty, f"(*{p.name}_p)", false)
         else:
             sig.push(f"{ct} {p.name}_p")
-            declare(&g, p.name, p.ty, f"{p.name}_p", p.mode == "sink" and is_rc(g, p.ty))
+            declare(&g, p.name, p.ty, owned_param(g, p.name, p.ty, p.mode == "sink", &entry), p.mode == "sink" and is_rc(g, p.ty))
     if self_name != "":
         r = declare(&g, self_name, node_ty, "self_", false)
         g.fxs[r.lvl].vars[r.i].known_code = code
@@ -1633,7 +2754,12 @@ fn closure(g: mut Gen, line: int, caps: [Capture], node_ty: str, params: [LParam
     proto = f"static {cret} {code}({", ".join(sig)})"
     g.closure_protos.push(proto + ";")
     lines: [str] = [f"    {env}* E = ({env}*)self_; (void)E;"]
+    for x in entry:
+        lines.push(x)
+    saved_ret = g.cur_ret
+    g.cur_ret = ret
     stmts(&g, body, &lines, 1)
+    g.cur_ret = saved_ret
     k = cur(g)
     release_scope(g, k, g.fxs[k].scopes[0], &lines, 1)
     if ret != "void":
@@ -1733,6 +2859,19 @@ fn elem_read(arr: str, i: str, t: str) str:     # element i of array arr (of arr
         return f"Ab_bit({arr}, {i})"
     return dec(f"{arr}->data[{i}]", elem(t))
 
+fn is_identity(e: Expr) bool:      # `fn(x) x`
+    match e:
+        Lambda(l, ty, ps, b, c, r):
+            if len(ps) != 1:
+                return false
+            match b:
+                Name(nl, nt, n, q):
+                    return q == "" and n == ps[0].name
+                _:
+                    return false
+        _:
+            return false
+
 # map / filter / sort_by: loops calling the function value on each element
 fn hof(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCtx) CE:
     xt = expr_ty(args[0])
@@ -1770,6 +2909,10 @@ fn hof(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCtx) C
         cx.pre.push(f"{ctype(xt)} {out} = {mangle(xt)}_new(0);")
         cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {ctype(et)} {v} = {elem_read(xs, i, xt)}; if ({code}({fv}, {v})) {{ {keep}{mangle(xt)}_push(&{out}, {v}); }} }}")
         return CE(out, true)
+    if f == "sort_by" and xt == "[int]" and is_identity(fa):
+        # sorted() of ints: sort a copy of the values themselves (no index or gather needed)
+        cx.pre.push(f"{ctype(xt)} {out} = {mangle(xt)}_new({n}); if ({n}) {{ {out}->len = (uint32_t){n}; memcpy({out}->data, {xs}->data, sizeof(int64_t) * (size_t){n}); tern_sort_ints({out}->data, {n}); }}")
+        return CE(out, true)
     if kt == "int" or kt == "float":
         # numbers: keys once into a flat array, stable radix sort, then gather
         ks = tmp(&g, "_ks")
@@ -1778,15 +2921,39 @@ fn hof(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCtx) C
         keep = ""
         if is_rc(g, et):
             keep = f"rt_{mangle(et)}({v}); "
-        cx.pre.push(f"uint64_t* {ks} = tern_tmp_alloc(sizeof(uint64_t) * (size_t)({n} + 1));")
+        # when its elements take 16 bytes or more, the result's storage is the sort's work
+        # space (runtime/fn.h tern_sort_order_in), so no memory of its own; otherwise the
+        # result is allocated after the sort, once its keys and scratch are freed (a lower peak)
+        sp = tmp(&g, "_sp")
+        own = tmp(&g, "_own")
+        cx.pre.push(f"bool {sp} = sizeof({stype(et)}) >= 16 && {n} > 0, {own} = true;")
+        cx.pre.push(f"{ctype(xt)} {out} = {sp} ? {mangle(xt)}_new({n}) : NULL;")
+        cx.pre.push(f"uint64_t* {ks} = {sp} ? (uint64_t*){out}->data : tern_tmp_alloc(sizeof(uint64_t) * (size_t)({n} + 1));")
         cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = tern_key_{kt}({code}({fv}, {elem_read(xs, i, xt)}));")
-        cx.pre.push(f"uint32_t* {order} = tern_sort_order({ks}, {n});")
+        cx.pre.push(f"uint32_t* {order} = {sp} ? tern_sort_order_in({ks}, {n}, (char*){out}->data, sizeof({stype(et)}) * (size_t){n}, &{own}) : tern_sort_order({ks}, {n});")
+        cx.pre.push(f"if (!{sp}) {out} = {mangle(xt)}_new({n});")
+        oi = f"{order}[{i}]"
+        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {ctype(et)} {v} = {elem_read(xs, oi, xt)}; {keep}{mangle(xt)}_push(&{out}, {v}); }}")
+        cx.pre.push(f"if ({own}) tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1));")
+        return CE(out, true)
+    if kt == "str":
+        # strings: every key once, radix on their first 8 bytes, runs refined (runtime/fn.h)
+        ks = tmp(&g, "_ks")
+        order = tmp(&g, "_ord")
+        v = tmp(&g, "_v")
+        keep = ""
+        if is_rc(g, et):
+            keep = f"rt_{mangle(et)}({v}); "
+        cx.pre.push(f"Str_t** {ks} = tern_tmp_alloc(sizeof(Str_t*) * (size_t)({n} + 1));")
+        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = {code}({fv}, {elem_read(xs, i, xt)});")
+        cx.pre.push(f"uint32_t* {order} = tern_sort_order_str({ks}, {n});")
         cx.pre.push(f"{ctype(xt)} {out} = {mangle(xt)}_new({n});")
         oi = f"{order}[{i}]"
         cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {ctype(et)} {v} = {elem_read(xs, oi, xt)}; {keep}{mangle(xt)}_push(&{out}, {v}); }}")
-        cx.pre.push(f"tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1));")
+        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) rl_s({ks}[{i}]);")
+        cx.pre.push(f"tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1)); tern_tmp_free({ks}, sizeof(Str_t*) * (size_t)({n} + 1));")
         return CE(out, true)
-    # strings: every key once, stable merge sort of the indices, then gather
+    # other keys: every key once, stable merge sort of the indices, then gather
     ks = tmp(&g, "_ks")
     ix = tmp(&g, "_ix")
     tx = tmp(&g, "_tx")
@@ -1905,7 +3072,7 @@ fn gen_serve(g: mut Gen, args: [Expr], cx: mut StmtCtx) CE:
     t.push("    if (ct->len) tern_http_header(c, \"Content-Type\", 12, ct->data, ct->len);")
     t.push(f"    {m}_t* rh = ({m}_t*)tern_dec(res.headers);")
     t.push("    for (uint32_t i = 0; i < rh->used; i++) {")
-    t.push("        if (!rh->e[i].h) continue;")
+    t.push(f"        if (!{m}_live(rh, i)) continue;")
     t.push("        Str_t* k = (Str_t*)tern_dec(rh->e[i].key); Str_t* v = (Str_t*)tern_dec(rh->e[i].val);")
     t.push("        tern_http_header(c, k->data, k->len, v->data, v->len);")
     t.push("    }")
@@ -1936,6 +3103,32 @@ fn inline_runtime(path: str) str:
         else:
             out.push(line)
     return "\n".join(out)
+
+# ---------------------------------------------------------------- releasing values on unwind
+# With TERN_UNWIND (native builds, -fexceptions), a runtime error that something catches
+# unwinds the frames in between; each owned local carries a cleanup (TERN_DROPS, from
+# gen_types) that releases it only while unwinding. Owned locals therefore start zeroed,
+# and a local whose value moves elsewhere is zeroed at the move (sink_arg, own_expr).
+
+# a parameter the function owns lives in a local with a cleanup (C can't put one on a
+# parameter): the lines copying it go in entry; returns the name to use
+fn owned_param(g: Gen, name: str, t: str, owned: bool, entry: mut [str]) str:
+    if not owned or not is_rc(g, t):
+        return name + "_p"
+    entry.push(f"    {ctype(t)} {name}_o{drop_attr(g, t)} = {name}_p;")
+    return name + "_o"
+
+fn drop_attr(g: Gen, t: str) str:        # the cleanup of an owned local of type t ("" if nothing to release)
+    if not is_rc(g, t):
+        return ""
+    return f" __attribute__((cleanup(tern_ud_{mangle(t)})))"
+
+fn local_init(g: Gen, t: str) str:       # an owned local declared before its value: cleanup, zeroed
+    if not is_rc(g, t):
+        return ""
+    if is_heap(t):
+        return drop_attr(g, t) + " = NULL"
+    return drop_attr(g, t) + " = {0}"
 
 fn is_c_ident(s: str) bool:          # Python's str.isidentifier(), for ASCII names
     if s == "" or (s.byte(0) >= 48 and s.byte(0) <= 57):
@@ -1975,14 +3168,26 @@ fn src_files(g: Gen) [str]:
 fn src_name(g: Gen, path: str, main_dir: str) str:
     lib = abs_path(g.root + "/library") + "/"
     a = abs_path(path)
+    n = ""
     if a.starts_with(lib):
-        return a[len(lib)..]
-    if a.starts_with(main_dir + "/"):
-        return a[len(main_dir) + 1..]
-    parts = a.split("/")
-    return parts[len(parts) - 1]
+        n = a[len(lib)..]
+    elif a.starts_with(main_dir + "/"):
+        n = a[len(main_dir) + 1..]
+    else:
+        parts = a.split("/")
+        n = parts[len(parts) - 1]
+    # `tern test` compiles a hidden copy, .NAME.tern_test.tn, next to NAME.tn: errors name NAME.tn
+    b = n.split("/")
+    last = b[len(b) - 1]
+    if last.starts_with(".") and last.ends_with(".tern_test.tn"):
+        b[len(b) - 1] = last[1..len(last) - len(".tern_test.tn")] + ".tn"
+    return "/".join(b)
 
-fn debug_tables(g: Gen) [str]:        # the source files and Tern functions, for runtime errors
+# how often each `tn_` identifier appears in the generated C (prototype and definition included)
+# the source files and Tern functions, for runtime errors. The functions are named by their
+# C symbols (text only: taking their addresses would stop clang from specializing them);
+# the runtime finds a crashing frame's symbol in the executable and maps it to its Tern name.
+fn debug_tables(g: Gen) [str]:
     main_dir = ""
     if len(g.srcfiles) > 0:
         d = abs_path(g.srcfiles[0]).split("/")
@@ -1994,19 +3199,25 @@ fn debug_tables(g: Gen) [str]:        # the source files and Tern functions, for
     if len(names) == 0:
         names.push("\"\"")
     tab: [str] = []
+    lines: [str] = []            # file, first line, last line, and the index of its name pair, per function
     bs = bodies(g)
     for f in bs:
-        tab.push(f"{{(void*){cfn(f.name)}, {c_lit(f.name)}}}")
+        lines.push(f"{get(g.file_ix, f.file, 0)}, {f.line}, {max(f.line, last_line(f.body))}, {len(tab)}")
+        tab.push(c_lit(cfn(f.name)) + ", " + c_lit(f.name))
     for f in bs:
         if f.name in g.u_variant:
-            tab.push(f"{{(void*){cfn(f.name)}_u, {c_lit(f.name)}}}")
+            tab.push(c_lit(cfn(f.name) + "_u") + ", " + c_lit(f.name))
+        if f.name in g.o_used:
+            tab.push(c_lit(cfn(f.name) + "_o") + ", " + c_lit(f.name))
     for i in 0..len(g.closure_codes):
-        tab.push(f"{{(void*){g.closure_codes[i]}, {c_lit("<fn in " + g.closure_owners[i] + ">")}}}")
-    tab.push("{(void*)tern_main_thread, \"main\"}")
+        lines.push(g.closure_lines[i].replace(",", ", ") + f", {len(tab)}")
+        tab.push(c_lit(g.closure_codes[i]) + ", " + c_lit("<fn in " + g.closure_owners[i] + ">"))
+    tab.push("\"tern_main_thread\", \"main\"")
+    tab.push("0")
     return ["static void* tern_main_thread(void* arg);",
             f"static const char *const tern_srcfiles_[] = {{{", ".join(names)}}};",
-            f"static const tern_fninfo tern_fntab_[] = {{{", ".join(tab)}}};",
-            f"tern_srcfiles = tern_srcfiles_; tern_nsrcfiles = {max(1, len(g.srcfiles))}; tern_fntab = tern_fntab_; tern_nfntab = {len(tab)}; "]
+            f"static const char *const tern_fnnames_[] = {{{", ".join(tab)}}};\n#ifndef TERN_FNNAMES\n#define TERN_SET_FNNAMES() ((void)tern_fnnames_)\n#endif\nstatic const int tern_fnlines_[] = {{{", ".join(lines)}, -1}};",
+            f"tern_srcfiles = tern_srcfiles_; tern_nsrcfiles = {max(1, len(g.srcfiles))}; TERN_SET_FNNAMES(); "]
 
 fn program(g: mut Gen) str:
     g.srcfiles = src_files(g)
@@ -2015,6 +3226,10 @@ fn program(g: mut Gen) str:
     analyze_uniqueness(&g)
     bs = bodies(g)
     for f in bs:
+        cps = consumed_params(g, f)
+        if len(cps) > 0 and not f.exported:
+            g.o_params[f.name] = cps
+    for f in bs:
         static_unique_locals(&g, f)
     fn_code: [str] = []
     for f in bs:
@@ -2022,6 +3237,17 @@ fn program(g: mut Gen) str:
     for f in bs:
         if f.name in g.u_variant:
             fn_code.push(gen_fn(&g, f, true))
+    done_o: {str: bool} = {}
+    more = true
+    while more:                        # (an `_o` variant may call others)
+        more = false
+        for f in bs:
+            if f.name in g.o_used and not (f.name in done_o):
+                done_o[f.name] = true
+                g.gen_o = true
+                fn_code.push(gen_fn(&g, f, false))
+                g.gen_o = false
+                more = true
     names: [str] = []
     for f in g.fns:
         names.push(f.name)
@@ -2036,7 +3262,7 @@ fn program(g: mut Gen) str:
     rt = inline_runtime(g.root + "/runtime/tern_rt.h")
     if len(g.handle_types) > 0:
         g.uses_async = true
-    g.uses_web = "web.Request" in g.tix          # import web: runtime/web.h + glue (web_glue)
+    g.uses_web = "roost.Request" in g.tix          # import web: runtime/web.h + glue (web_glue)
     if g.uses_web:
         g.uses_async = true
         g.task_defs.push(web_glue(g))
@@ -2097,6 +3323,8 @@ fn program(g: mut Gen) str:
     for f in g.fns:
         if f.name in g.u_variant:
             out.push(fn_sig(g, f, true) + ";")
+        if f.name in g.o_used:
+            out.push(o_sig(g, f) + ";")
     for x in g.env_defs:
         out.push(x)
     for x in g.task_protos:
@@ -2110,6 +3338,8 @@ fn program(g: mut Gen) str:
         out.push("")
     for t in sorted_keys(g.db_rows):
         out.push(db_rows_glue(g, t))
+    for t in sorted_keys(g.pg_rows):
+        out.push(pg_rows_glue(g, t))
     out.push("// ---- functions")
     for x in fn_code:
         out.push(x)
@@ -2131,8 +3361,16 @@ fn program(g: mut Gen) str:
         for i in 0..3:
             out.push(dt[i])
         run = "tn_main()"
+        entry = "tn_main"
+        mf = fdecl(g, "main")
+        if mf.ret != "void":            # fn main() Result[int, str]: Err prints and exits 1, Ok(n) exits n
+            node = tdecl(g, mf.ret)
+            ok = variant_index(node, "Ok")
+            out.push(f"static void tn_main_entry(void) {{ {ctype(mf.ret)} r = tn_main(); fflush(stdout); if (r.tag != {ok}) {{ Str_t* e = (Str_t*)tern_dec(r.u.Err.error); fputs(\"error: \", stderr); fwrite(e->data, 1, e->len, stderr); fputc('\\n', stderr); exit(1); }} if (r.u.Ok.value != 0) exit((int)r.u.Ok.value); }}")
+            run = "tn_main_entry()"
+            entry = "tn_main_entry"
         if g.uses_async:            # main() runs as a task (runtime/async.h)
-            run = "tern_async_main(tn_main)"
+            run = f"tern_async_main({entry})"
         out.push(f"static void* tern_main_thread(void* arg) {{ (void)arg; tern_init_chars(); tern_init_lits(); {run}; return NULL; }}")
         out.push(f"int main(int argc, char** argv) {{ tern_argc = argc; tern_argv = argv; {dt[3]}tern_init(); tern_run_main(tern_main_thread); tern_finish(); return 0; }}")
     return "\n".join(out)
@@ -2315,17 +3553,21 @@ fn foreach_chan(g: mut Gen, line: int, v: str, iter: Expr, b: [Stmt], cx: mut St
     lines.push(p + "{")
     for x in cx.pre:
         lines.push(p + "    " + x)
-    lines.push(p + f"    tern_chan* {it} = {ce.code};")
+    cattr = ""
+    if ce.owned:
+        cattr = drop_attr(g, t)
+    lines.push(p + f"    tern_chan* {it}{cattr} = {ce.code};")
     k = cur(g)
-    g.fxs[k].vars.push(VarC("", t, it, ce.owned, "", ""))
+    g.fxs[k].vars.push(VarC("", t, it, ce.owned, "", "", len(g.blocks) - 1))
     g.fxs[k].scopes.push([len(g.fxs[k].vars) - 1])
     xv = uniq(&g, v)
     body_l: [str] = []
     g.fxs[k].loops.push(len(g.fxs[k].scopes))
+    g.next_loop = true
     block(&g, b, &body_l, ind + 2, [PreDecl(v, et, xv, is_rc(g, et))])
     g.fxs[k].loops.pop()
     lines.push(p + "    for (;;) {")
-    lines.push(p + f"        {ctype(et)} {xv};")
+    lines.push(p + f"        {ctype(et)} {xv}{local_init(g, et)};")
     lines.push(p + f"        if (!tern_chan_next({it}, &{xv}, {src_line(g, line)})) break;")
     for x in body_l:
         lines.push(x)
@@ -2386,23 +3628,31 @@ fn shares_name(a: {str: bool}, b: {str: bool}) bool:
 
 # ---------------------------------------------------------------- the web framework's glue
 # between its C server (runtime/web.h) and Tern
-# handlers (std/web.tn): builds a web.Request, calls the handler closure, serializes the
-# web.Response, and runs a route's socket handler for WebSocket / event-stream responses.
+# handlers (std/web.tn): builds a roost.Request, calls the handler closure, serializes the
+# roost.Response, and runs a route's socket handler for WebSocket / event-stream responses.
 fn web_glue(g: Gen) str:
-    rq = ctype("web.Request")
-    rs = ctype("web.Response")
-    sk = ctype("web.Socket")
-    sm = ctype("web.Stream")
-    hc = mangle("fn(web.Request)web.Response") + "_code"
-    wc = mangle("fn(web.Request,web.Socket)") + "_code"
-    sc = mangle("fn(web.Request,web.Stream)") + "_code"
-    rl_rq = "rl_" + mangle("web.Request")
-    rl_rs = "rl_" + mangle("web.Response")
+    rq = ctype("roost.Request")
+    rs = ctype("roost.Response")
+    sk = ctype("roost.Socket")
+    sm = ctype("roost.Stream")
+    hc = mangle("fn(roost.Request)roost.Response") + "_code"
+    wc = mangle("fn(roost.Request,roost.Socket)") + "_code"
+    sc = mangle("fn(roost.Request,roost.Stream)") + "_code"
+    rl_rq = "rl_" + mangle("roost.Request")
+    rl_rs = "rl_" + mangle("roost.Response")
+    rt_rq = "rt_" + mangle("roost.Request")
+    rt_rs = "rt_" + mangle("roost.Response")
     t: [str] = []
+    # a handler handed off as a task (tern_web_invoke, when this worker has others waiting)
+    t.push(f"typedef struct {{ tern_fnv f; tern_fnv *h; {rq} req; }} tern_web_off;")
+    t.push(f"static void tern_web_off_drop(tern_fnv *f) {{ tern_web_off *o = (tern_web_off *)f; rl_fn(o->h); {rl_rq}(o->req); }}")
+    t.push(f"static void tern_web_off_run(tern_fnv *f, void *out) {{ tern_web_off *o = (tern_web_off *)f; *({rs} *)out = (({hc})o->h->code)(o->h, o->req); }}")
+    t.push(f"static void tern_web_res_rt(void *p) {{ {rt_rs}(*({rs} *)p); }} static void tern_web_res_rl(void *p) {{ {rl_rs}(*({rs} *)p); }}")
+    t.push(f"static const tern_ty tern_web_res_ty = {{ sizeof({rs}), tern_web_res_rt, tern_web_res_rl }};")
     t.push("static void tern_web_invoke(web_conn *c, web_req *r, web_route *rt, tern_fnv *h, Str_t *params) {")
     t.push(f"    {rq} req = {{ .method = tern_enc(web_method_str(r)), .path = tern_enc(str_from(r->path.p, r->path.n)),")
     t.push("        .raw_query = tern_enc(str_from(r->query.p, r->query.n)), .head = tern_enc(str_from(r->head.p, r->head.n)),")
-    t.push("        .body = tern_enc(str_from(r->body.p, r->body.n)), .params = tern_enc(params), .ctx = 0, .conn = c->fd };")
+    t.push("        .body = tern_enc(web_req_body(r)), .params = tern_enc(params), .ctx = 0, .conn = c->fd };")
     t.push("    tern_jmp_buf *saved = tern_catch;")
     t.push("    tern_catch = &c->jb;")
     t.push("    if (tern_setjmp(c->jb)) {              // a runtime error in the handler: 500, keep serving")
@@ -2411,7 +3661,18 @@ fn web_glue(g: Gen) str:
     t.push(f"        {rl_rq}(req);")
     t.push("        return;")
     t.push("    }")
-    t.push(f"    {rs} res = (({hc})h->code)(h, req);")
+    t.push(f"    {rs} res;")
+    t.push("    if (TERN_UNLIKELY(tern_worker_should_offload())) {")
+    t.push("        // other tasks wait on this worker, and another is idle: run the handler as a task it can take")
+    t.push("        tern_web_off *o = (tern_web_off *)tern_fn_new(sizeof(tern_web_off), NULL, tern_web_off_drop);")
+    t.push(f"        rt_fn(h); o->h = h; o->req = req; {rt_rq}(req);")
+    t.push("        tern_task *ht = tern_spawn_task_ex(&o->f, tern_web_off_run, &tern_web_res_ty, true);")
+    t.push("        bool ok = tern_join_ok(ht, &res);")
+    t.push("        rl_h(ht);")
+    t.push("        if (!ok) tern_fail();                 // (its runtime error: into c->jb, a 500)")
+    t.push("    } else {")
+    t.push(f"        res = (({hc})h->code)(h, req);")
+    t.push("    }")
     t.push("    tern_catch = saved;")
     t.push("    int64_t up = res.upgrade, st = res.status;")
     t.push("    web_respond(c, r, st, (Str_t*)tern_dec(res.content_type), (Str_t*)tern_dec(res.headers), (Str_t*)tern_dec(res.body), up);")
@@ -2427,7 +3688,7 @@ fn web_glue(g: Gen) str:
     t.push("    }")
     t.push(f"    {rl_rq}(req);")
     t.push("}")
-    t.push(f"_Static_assert(sizeof({rq}) <= sizeof(((web_conn *)0)->pend_req), \"web.Request outgrew web_conn.pend_req\");")
+    t.push(f"_Static_assert(sizeof({rq}) <= sizeof(((web_conn *)0)->pend_req), \"roost.Request outgrew web_conn.pend_req\");")
     t.push("// a WebSocket / event-stream session: the route's socket handler takes over the connection")
     t.push("static void tern_web_session(web_conn *c) {")
     t.push(f"    {rq} req;")
@@ -2451,3 +3712,16 @@ fn web_glue(g: Gen) str:
     t.push("}")
     t.push("")
     return "\n".join(t)
+
+# a + b + c on strings, as its pieces in order (a string that isn't a `+` is one piece)
+fn plus_chain(e: Expr) [Expr]:
+    match e:
+        Bin(l, t, op, a, b):
+            if t == "str" and op == "+":
+                out = plus_chain(a)
+                for x in plus_chain(b):
+                    out.push(x)
+                return out
+        _:
+            pass
+    return [e]

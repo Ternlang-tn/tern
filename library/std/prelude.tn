@@ -1,0 +1,141 @@
+# The prelude: imported by every module, so its names need no `import` (a module's own
+# definitions of the same names win).
+#
+#   enum Option[T]: Some(value: T) / None           "maybe a value": no null
+#   enum Result[T, E]: Ok(value: T) / Err(error: E)  success, or an error
+#
+# Build them bare: `Some(3)`, `None`, `Ok(v)`, `Err("bad input")`. Test with `match`, or
+# with `if o is Some(v):` (v is bound inside the `if`). `x?` returns early from a function
+# that itself returns an Option (on None) or a Result (on Err). Methods:
+#   o.unwrap_or(default: T) T      o.unwrap() T (a runtime error on None)
+#   o.expect(msg: str) T           o.is_some() bool      o.is_none() bool
+#   r.unwrap_or(default: T) T      r.unwrap() T (a runtime error on Err)
+#   r.expect(msg: str) T           r.is_ok() bool        r.is_err() bool
+#   r.ok() Option[T]               r.err() Option[E]
+#   r.context(msg: str) Result[T, str]    an Err becomes "msg: error" (for Result[T, str])
+#   r.map_err(f: fn(E) F) Result[T, F]    the Err transformed by f
+#   o.ok_or(err: E) Result[T, E]          Some(v) -> Ok(v), None -> Err(err)
+#
+# And for strings and arrays (called as methods):
+#   s.strip_prefix(p: str) str            s without p at its start (s if it doesn't start with p)
+#   s.strip_suffix(p: str) str            s without p at its end
+#   xs.extend(ys: [T])                    every element of ys pushed onto xs
+#   xs.sorted() [T]                       a sorted copy (ints, floats, strs; `sort_by` for other orders)
+
+enum Option[T]:
+    Some(value: T)
+    None
+
+enum Result[T, E]:
+    Ok(value: T)
+    Err(error: E)
+
+fn option_unwrap_or[T](o: Option[T], default: T) T:
+    match o:
+        Some(v):
+            return v
+        None:
+            return default
+
+fn option_unwrap[T](o: Option[T]) T:
+    match o:
+        Some(v):
+            return v
+        None:
+            panic("unwrap() on None")
+
+fn option_expect[T](o: Option[T], msg: str) T:
+    match o:
+        Some(v):
+            return v
+        None:
+            panic(msg)
+
+fn option_is_some[T](o: Option[T]) bool:
+    match o:
+        Some(v):
+            return true
+        None:
+            return false
+
+fn option_is_none[T](o: Option[T]) bool:
+    return not option_is_some(o)
+
+fn result_unwrap_or[T, E](r: Result[T, E], default: T) T:
+    match r:
+        Ok(v):
+            return v
+        Err(e):
+            return default
+
+fn result_unwrap[T, E](r: Result[T, E]) T:
+    match r:
+        Ok(v):
+            return v
+        Err(e):
+            panic("unwrap() on Err")
+
+fn result_expect[T, E](r: Result[T, E], msg: str) T:
+    match r:
+        Ok(v):
+            return v
+        Err(e):
+            panic(msg)
+
+fn result_is_ok[T, E](r: Result[T, E]) bool:
+    match r:
+        Ok(v):
+            return true
+        Err(e):
+            return false
+
+fn result_is_err[T, E](r: Result[T, E]) bool:
+    return not result_is_ok(r)
+
+fn result_ok[T, E](r: Result[T, E]) Option[T]:
+    match r:
+        Ok(v):
+            return Some(v)
+        Err(e):
+            return None
+
+fn result_err[T, E](r: Result[T, E]) Option[E]:
+    match r:
+        Ok(v):
+            return None
+        Err(e):
+            return Some(e)
+
+fn result_context[T](r: Result[T, str], msg: str) Result[T, str]:
+    match r:
+        Ok(v):
+            return Ok(v)
+        Err(e):
+            return Err(msg + ": " + e)
+
+fn result_map_err[T, E, F](r: Result[T, E], f: fn(E) F) Result[T, F]:
+    match r:
+        Ok(v):
+            return Ok(v)
+        Err(e):
+            return Err(f(e))
+
+fn option_ok_or[T, E](o: Option[T], err: E) Result[T, E]:
+    match o:
+        Some(v):
+            return Ok(v)
+        None:
+            return Err(err)
+
+fn strip_prefix(s: str, p: str) str:
+    return s[len(p)..] if s.starts_with(p) else s
+
+fn strip_suffix(s: str, p: str) str:
+    return s[..len(s) - len(p)] if s.ends_with(p) else s
+
+fn extend[T](xs: mut [T], ys: [T]):
+    for y in ys:
+        xs.push(y)
+
+fn sorted[T: Ord](xs: [T]) [T]:
+    return xs.sort_by(fn(x) x)

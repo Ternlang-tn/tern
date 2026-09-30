@@ -26,7 +26,19 @@
 #            task.blocking(f) T: run f (fn() T) on a pool of extra threads and wait for it;
 #            for work that would stall this core (fsync, SQLite, big files), like tokio's
 #            spawn_blocking. Only the calling task waits.
+# Groups:    task.all(fs) [T]   task.try_all(fs) Result[[T], E]   task.try_all_limit(fs, n): run the
+#            functions at once, results in order; the first Err cancels the rest (Go's errgroup;
+#            see the end of this file)
 # Shared:    task.shared(v) shared[T]  s.get() T  s.set(v)  s.update(f) (f: fn(mut T) R, returns R)
+#            task.atomic(v) Atomic: a.load() a.store(v) a.add(n) int a.cas(old, new) bool
+#            task.shared_map() SharedMap: m.put(k, v) m.get_or(k, default) str m.has(k) m.remove(k)
+#              m.count() m.add_int(k, n) int m.get_int(k) int
+#            (counters and caches without a task lock: far faster than shared under contention)
+# Locals:    task.local_set(key, value)  task.local_get(key) str ("" if unset)  task.local_clear():
+#            strings that belong to the running task (request ids, tracing context); a spawned
+#            task starts with a copy of its spawner's, and they're freed with the task. Outside
+#            tasks there's one set per thread.
+# Id:        task.id() int: the running task's (0 outside tasks)
 #
 # Copying a chan / task / shared value shares it (they're handles). Values sent through
 # a channel are copied (copy-on-write, so O(1)). One worker per core (TERN_ASYNC_THREADS
@@ -35,3 +47,143 @@
 # deep recursion works in any task and a million waiting tasks are fine.
 # Code inside `parallel:` may use channels; there it waits like a thread.
 # Not available on wasm.
+
+fn local_set(key: str, value: str):
+    _local_set(key, value)
+
+fn local_get(key: str) str:
+    return _local_get(key)
+
+fn local_clear():
+    _local_clear()
+
+# The running task's id: the same number for as long as the task runs (0 outside tasks).
+# For keeping things per task, like the connection a task's database transaction is on.
+fn id() int:
+    return _id()
+
+# ---- groups (like Go's errgroup)
+#   task.all(fs) [T]                     run every f (fn() T) at once; their results in order.
+#                                        A runtime error in one is raised here.
+#   task.try_all(fs) Result[[T], E]      every f (fn() Result[T, E]) at once: Ok with the values in
+#                                        order, or the first Err to arrive; the ones still
+#                                        running are cancelled
+#   task.try_all_limit(fs, n) Result[[T], E]     the same, at most n running at a time
+#
+#   pages = task.try_all([fn() fetch(a), fn() fetch(b), fn() fetch(c)])?
+
+fn all[T](fs: [fn() T]) [T]:
+    hs: [task[T]] = []
+    for f in fs:
+        hs.push(spawn(f))
+    out: [T] = []
+    for h in hs:
+        out.push(h.join())
+    return out
+
+fn try_all[T, E](fs: [fn() Result[T, E]]) Result[[T], E]:
+    return try_all_limit(fs, 0)
+
+struct _Done[T, E]:
+    i: int
+    r: Option[Result[T, E]]
+
+fn _run_one[T, E](ch: chan[_Done[T, E]], i: int, f: fn() Result[T, E]) int:
+    ch.send(_Done(i, Some(f())))
+    return i
+
+fn try_all_limit[T, E](fs: [fn() Result[T, E]], limit: int) Result[[T], E]:
+    n = len(fs)
+    ch: chan[_Done[T, E]] = channel(0)
+    hs: [task[int]] = []
+    vals: [Option[T]] = []
+    for k in 0..n:
+        vals.push(None)
+    started = 0
+    got = 0
+    while got < n:
+        while started < n and (limit <= 0 or started - got < limit):
+            i = started
+            f = fs[i]
+            hs.push(spawn(fn() _run_one(ch, i, f)))
+            started += 1
+        none: Option[Result[T, E]] = None
+        d = _Done(0, none)
+        if not ch.recv_timeout(&d, 10):
+            for h in hs:                           # one that failed never sends: raise its error
+                if h.done():
+                    h.join()
+            continue
+        got += 1
+        match d.r.unwrap():
+            Ok(v):
+                vals[d.i] = Some(v)
+            Err(e):
+                for h in hs:
+                    if h.done():
+                        h.join()
+                    else:
+                        h.cancel()
+                while ch.try_recv(&d):             # (results that arrived meanwhile)
+                    pass
+                return Err(e)
+    out: [T] = []
+    for v in vals:
+        out.push(v.unwrap())
+    return Ok(out)
+
+# ---- shared state without task locks (runtime/cells.h)
+# shared[T] takes a lock that parks tasks on every get / update: right for a value that
+# changes as a whole, slow for a counter or a cache that every request touches. These don't:
+#   a = task.atomic(0)          task.Atomic: an int changed by atomic instructions
+#   a.load() int   a.store(v)   a.add(n) int (the new value)   a.cas(old, new) bool (store if it was old)
+#   m = task.shared_map()       task.SharedMap: str -> str, safe from any task or thread
+#   m.put(k, v)   m.get_or(k, default) str   m.has(k) bool   m.remove(k) bool   m.count() int
+#   m.add_int(k, n) int   m.get_int(k) int   a per-key int, for counting (0 until added to)
+# Copies share the same one (like channels). Make them once, at startup: they live until the
+# program ends.
+
+struct Atomic:
+    _h: int
+
+fn atomic(v: int) Atomic:
+    return Atomic(_atomic_new(v))
+
+fn load(a: Atomic) int:
+    return _atomic_get(a._h)
+
+fn store(a: Atomic, v: int):
+    _atomic_set(a._h, v)
+
+fn add(a: Atomic, n: int) int:
+    return _atomic_add(a._h, n)
+
+fn cas(a: Atomic, old: int, v: int) bool:
+    return _atomic_cas(a._h, old, v)
+
+struct SharedMap:
+    _h: int
+
+fn shared_map() SharedMap:
+    return SharedMap(_smap_new())
+
+fn put(m: SharedMap, k: str, v: str):
+    _smap_put(m._h, k, v)
+
+fn get_or(m: SharedMap, k: str, dflt: str) str:
+    return _smap_get_or(m._h, k, dflt)
+
+fn has(m: SharedMap, k: str) bool:
+    return _smap_has(m._h, k)
+
+fn remove(m: SharedMap, k: str) bool:
+    return _smap_remove(m._h, k)
+
+fn count(m: SharedMap) int:
+    return _smap_len(m._h)
+
+fn add_int(m: SharedMap, k: str, n: int) int:
+    return _smap_add(m._h, k, n)
+
+fn get_int(m: SharedMap, k: str) int:
+    return _smap_get_int(m._h, k)

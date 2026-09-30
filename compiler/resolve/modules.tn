@@ -6,13 +6,13 @@
 # program's own names stay plain), so the checker sees one flat program.
 import fs
 import os
-from diag import fail_at, parsing
-from syntax import Arm, Capture, const_value, Expr, expr_line, Field, FPart, Func, Import, is_blank, is_const, Kw, LParam, Param, parse, Pattern, Program, Stmt, Task, TypeDecl, Variant
+from diag import fail_at, parsing, warn_at
+from syntax import Arm, Capture, const_value, Expr, expr_line, Field, FPart, Func, Import, is_blank, is_const, Kw, LParam, Param, parse, Pattern, Program, Stmt, Task, TypeAlias, TypeDecl, Variant
 from checker import handle_parts, is_builtin, is_handle
 
 # builtin functions (checker/tables.tn, including the std functions)
 fn prims() [str]:
-    return ["int", "float", "bool", "str", "ptr"]
+    return ["int", "float", "bool", "str", "ptr", "byte"]
 
 struct Module:
     name: str
@@ -26,6 +26,7 @@ struct Module:
     fns: {str: Func}
     const_names: [str]          # `const NAME = value`, in definition order
     consts: {str: Func}         # (kept as the parser marks them: see parser.tn parse_const)
+    type_aliases: {str: TypeAlias}   # `type Name = Target`, by local name
 
 struct Loader:
     root: str                   # the Tern installation (std/ lives here)
@@ -71,6 +72,20 @@ fn pkg_root(project: str) str:      # the nearest directory at or above it holdi
     return ""
 
 fn find_module(l: Loader, name: str, line: int, path: str) [str]:
+    if name == "main":
+        fail(path, line, "there can't be a module named `main`: that name is the program's own")
+    files = locate_module(l, name)
+    if len(files) > 0:
+        return files
+    root = pkg_root(l.project)
+    if root != "":
+        fail(path, line, f"can't find module `{name}` (looked in the standard library, {l.project}, and {root}/deps; add it to tern.mod and run `tern get`)")
+    fail(path, line, f"can't find module `{name}` (looked in the standard library and {l.project})")
+    return []
+
+# The files of module `name` ([] if there is none): library/std, the first-party packages in
+# library/, the program's directory, then deps/ of the enclosing tern.mod.
+fn locate_module(l: Loader, name: str) [str]:
     root = pkg_root(l.project)
     bases = [join_path(l.root, "library/std"), join_path(l.root, "library"), l.project]
     if name == "std":                  # library/std is not a module
@@ -85,14 +100,23 @@ fn find_module(l: Loader, name: str, line: int, path: str) [str]:
         entries = fs.list(d)
         files: [str] = []
         for x in sort_by(entries, fn(x) x):
-            if x.ends_with(".tn"):
+            if x.ends_with(".tn") and not x.ends_with("_test.tn"):     # a package's tests aren't part of it
                 files.push(join_path(d, x))
         if len(files) > 0:
             return files
-    if root != "":
-        fail(path, line, f"can't find module `{name}` (looked in the standard library, {l.project}, and {root}/deps; add it to tern.mod and run `tern get`)")
-    fail(path, line, f"can't find module `{name}` (looked in the standard library and {l.project})")
     return []
+
+# `import db` was the standard library's SQLite module; it is now the `sqlite` package. The
+# old name still works (as `sqlite`, under the alias `db`), with a warning, unless the program
+# has a `db` module of its own. Likewise `import web`, the framework now called `roost`.
+fn renamed_module(l: Loader, name: str, line: int, path: str) str:
+    if name == "db" and len(locate_module(l, "db")) == 0:
+        warn_at(path, line, "module `db` is now `sqlite` (SQLite moved out of the standard library into its own package): write `import sqlite`, and `sqlite.` for `db.`; the old name still works for now")
+        return "sqlite"
+    if name == "web" and len(locate_module(l, "web")) == 0:
+        warn_at(path, line, "module `web` is now `roost` (the same framework, renamed): write `import roost`, and `roost.` for `web.`; the old name still works for now")
+        return "roost"
+    return name
 
 struct Pending:             # an import to process after a module's files are read
     file: str
@@ -114,7 +138,7 @@ fn load(l: mut Loader, name: str, files: [str]):
     prefix = ""
     if name != "":
         prefix = name + "."
-    m = Module(name, files, prefix, {}, {}, [], {}, [], {}, [], {})
+    m = Module(name, files, prefix, {}, {}, [], {}, [], {}, [], {}, {})
     pending: [Pending] = []
     for f in files:
         parsing(f)
@@ -123,11 +147,15 @@ fn load(l: mut Loader, name: str, files: [str]):
             if t.name in m.types or t.name in m.fns:
                 fail(f, t.line, f"`{t.name}` is defined twice in module `{module_label(name)}`")
             m.type_names.push(t.name)
-            m.types[t.name] = TypeDecl(t.kind, t.line, t.name, t.fields, t.variants, f, [], t.cstruct, t.cheader)
+            m.types[t.name] = TypeDecl(t.kind, t.line, t.name, t.fields, t.variants, f, [], t.cstruct, t.cheader, t.tparams)
+        for a in prog.aliases:
+            if a.name in m.types or a.name in m.type_aliases:
+                fail(f, a.line, f"`{a.name}` is defined twice in module `{module_label(name)}`")
+            m.type_aliases[a.name] = TypeAlias(a.line, a.name, a.target, f)
         for fun in prog.fns:
             if is_const(fun):
                 continue
-            if fun.name in m.types or fun.name in m.fns or fun.name in m.consts:
+            if fun.name in m.types or fun.name in m.fns or fun.name in m.consts or fun.name in m.type_aliases:
                 fail(f, fun.line, f"`{fun.name}` is defined twice in module `{module_label(name)}`")
             g = fun
             g.file = f
@@ -151,6 +179,7 @@ fn load(l: mut Loader, name: str, files: [str]):
             pending.push(Pending(f, im))
     for pd in pending:
         im = pd.imp
+        im.mod = renamed_module(l, im.mod, im.line, pd.file)
         load(&l, im.mod, find_module(l, im.mod, im.line, pd.file))
         dep = l.modules[im.mod]
         if im.alias != "":
@@ -158,12 +187,21 @@ fn load(l: mut Loader, name: str, files: [str]):
         for n in im.names:
             if n.starts_with("_"):
                 fail(pd.file, im.line, f"`{n}` is private to module `{im.mod}`")
-            if not (n in dep.types) and not (n in dep.fns) and not (n in dep.consts) and not (is_builtin(im.mod + "." + n)):
+            if not (n in dep.types) and not (n in dep.type_aliases) and not (n in dep.fns) and not (n in dep.consts) and not (is_builtin(im.mod + "." + n)):
                 fail(pd.file, im.line, f"module `{im.mod}` has no `{n}`")
             m.from_names[n] = im.mod + "." + n
     l.loading.pop()
     l.order.push(name)
     l.modules[name] = m
+
+# A main-program function named like a builtin (`fn get`) is `main.get` inside the compiler,
+# so it doesn't collide with the builtin; a call picks one by its first argument (checker
+# builtin_instead). An extern or exported one is an error (C would see the name), and is
+# main.NAME too, so the builtin keeps working in every other module meanwhile.
+fn fn_key(m: Module, n: str) str:
+    if m.prefix == "" and is_builtin(n):
+        return "main." + n
+    return m.prefix + n
 
 fn module_label(name: str) str:
     if name == "":
@@ -178,8 +216,18 @@ struct Resolver:
     types: {str: TypeDecl}      # every type, by qualified name
     fns: {str: bool}            # every function's qualified name
     cvals: {str: str}           # every constant's qualified name -> its value, "kind:text"
+    gfns: {str: bool}           # the generic functions' qualified names
+    tparams: [str]              # the type parameters in scope (in a generic function or type)
+    talias: {str: str}          # every type alias's qualified name -> the type it names
 
+# A name as written -> its qualified name; a type alias -> the type it stands for.
 fn qualify(r: Resolver, name: str, line: int) str:
+    q = qualify_name(r, name, line)
+    if q in r.talias:
+        return r.talias[q]
+    return q
+
+fn qualify_name(r: Resolver, name: str, line: int) str:
     i = name.find(".")
     if i >= 0:
         alias = name[..i]
@@ -191,9 +239,11 @@ fn qualify(r: Resolver, name: str, line: int) str:
             fail(r.file, line, f"`{rest}` is private to module `{mod}`")
         return mod + "." + rest
     q = r.m.prefix + name
-    if q in r.types or q in r.fns or q in r.cvals:
+    if name in r.m.fns:
+        q = fn_key(r.m, name)
+    if q in r.types or q in r.fns or q in r.cvals or name in r.m.type_aliases:
         return q
-    if r.m.prefix != "" and is_builtin(q):   # a std module calling its own runtime functions (web._header)
+    if r.m.prefix != "" and is_builtin(q):   # a std module calling its own runtime functions (roost._header)
         return q
     if name in r.m.from_names:
         return r.m.from_names[name]
@@ -243,7 +293,7 @@ fn map_split(t: str) int:           # index of the top-level `:` in `{K:V}`
     return -1
 
 fn resolve_type(r: Resolver, t: str, line: int) str:
-    if t == "" or t in prims() or t == "void" or t == "?":
+    if t == "" or t in prims() or t == "void" or t == "?" or t in r.tparams:
         return t
     if t.starts_with("fn("):
         close = fn_close(t)
@@ -271,11 +321,121 @@ fn resolve_type(r: Resolver, t: str, line: int) str:
         for p in split_top(t[1..len(t) - 1]):
             ps.push(resolve_type(r, p, line))
         return "(" + ",".join(ps) + ")"
+    b = t.find("[")
+    if b > 0 and t.ends_with("]"):             # Pair[int, str]: a generic type's instance
+        ps: [str] = []
+        for p in split_top(t[b + 1..len(t) - 1]):
+            ps.push(resolve_type(r, p, line))
+        return qualify(r, t[..b], line) + "[" + ",".join(ps) + "]"
     return qualify(r, t, line)
+
+# `f` in f[int](x), `Pair` in Pair[int, str](...), `Tree` in Tree[int].Leaf: the generic
+# function's or type's qualified name ("" if obj doesn't name one)
+fn generic_ref(r: Resolver, obj: Expr) str:
+    name = ""
+    match obj:
+        Name(l, t, n, q):
+            name = n
+        Field(l, t, o, n):
+            match o:
+                Name(l2, t2, alias, q2):
+                    if alias in r.m.aliases:
+                        name = alias + "." + n
+                _:
+                    pass
+        _:
+            pass
+    if name == "" or name in r.tparams:
+        return ""
+    qn = qualify(r, name, expr_line(obj))
+    if qn in r.gfns or (qn in r.types and len(r.types[qn].tparams) > 0):
+        return qn
+    return ""
+
+# are the brackets' contents types (so `x.f[T](...)` is a method with type arguments, not a
+# call of a function stored in an array field, `s.handlers[i](x)`)?
+fn looks_like_types(r: Resolver, idx: Expr) bool:
+    match idx:
+        Name(l, t, n, q):
+            return n in prims() or n in r.tparams or qualify(r, n, l) in r.types
+        Field(l, t, o, n):
+            return alias_of(r, o) != ""
+        Array(l, t, items):
+            return len(items) == 1 and looks_like_types(r, items[0])
+        Map(l, t, ks, vs):
+            return len(ks) == 1 and looks_like_types(r, ks[0]) and looks_like_types(r, vs[0])
+        Tuple(l, t, items):
+            for x in items:
+                if not looks_like_types(r, x):
+                    return false
+            return true
+        Index(l, t, o, i):
+            return looks_like_types(r, o) or generic_ref(r, o) != ""
+        _:
+            return false
+
+# the type arguments in f[int, [str]] as a type string list: "int,[str]"
+fn targs_of(r: Resolver, idx: Expr) str:
+    match idx:
+        Tuple(l, t, items):
+            if t == ",":
+                ps: [str] = []
+                for x in items:
+                    ps.push(expr_to_type(r, x))
+                return ",".join(ps)
+        _:
+            pass
+    return expr_to_type(r, idx)
+
+# an expression read as a type: in type arguments, `[int]` is an array literal to the
+# parser and `{str: int}` a map literal
+fn expr_to_type(r: Resolver, e: Expr) str:
+    line = expr_line(e)
+    match e:
+        Name(l, t, n, q):
+            return resolve_type(r, n, l)
+        Field(l, t, o, n):
+            alias = alias_of(r, o)
+            if alias != "":
+                return resolve_type(r, alias + "." + n, l)
+        Array(l, t, items):
+            if len(items) == 1:
+                return "[" + expr_to_type(r, items[0]) + "]"
+        Map(l, t, ks, vs):
+            if len(ks) == 1:
+                return "{" + expr_to_type(r, ks[0]) + ":" + expr_to_type(r, vs[0]) + "}"
+        Tuple(l, t, items):
+            if t == "":
+                ps: [str] = []
+                for x in items:
+                    ps.push(expr_to_type(r, x))
+                return "(" + ",".join(ps) + ")"
+        Index(l, t, obj, idx):
+            base = ""
+            match obj:
+                Name(l2, t2, n, q):
+                    base = n
+                Field(l2, t2, o, n):
+                    alias = alias_of(r, o)
+                    if alias != "":
+                        base = alias + "." + n
+                _:
+                    pass
+            if base != "":
+                return resolve_type(r, base + "[" + targs_of(r, idx) + "]", l)
+        _:
+            pass
+    fail(r.file, line, "type arguments go in `[ ]` after a generic name, and each one must be a type, e.g. `first[int](xs)`")
+    return "?"
 
 fn enum_ref(r: Resolver, obj: Expr) str:
     name = ""
     match obj:
+        Index(l, t, o, idx):                 # Tree[int].Leaf: a generic enum with its arguments
+            g = generic_ref(r, o)
+            if g != "" and g in r.types and r.types[g].kind == "enum":
+                return g + "[" + targs_of(r, idx) + "]"
+            return ""
         Name(l, t, n, q):
             name = n
         Field(l, t, o, n):
@@ -294,6 +454,20 @@ fn enum_ref(r: Resolver, obj: Expr) str:
         return qn
     return ""
 
+# `json.Null`: a variant named through its module, when exactly one of the module's enums
+# has it ("" if none does)
+fn module_variant(r: Resolver, alias: str, n: str, line: int) str:
+    pre = r.m.aliases[alias] + "."
+    found: [str] = []
+    for tn, t in r.types:
+        if t.kind == "enum" and tn.starts_with(pre) and not tn[len(pre)..].contains("."):
+            for v in t.variants:
+                if v.name == n:
+                    found.push(copy(tn))
+    if len(found) > 1:
+        fail(r.file, line, f"`{alias}.{n}` could be {" or ".join(found)}: name the enum, like `{alias}.{found[0][len(pre)..]}.{n}`")
+    return found[0] if len(found) == 1 else ""
+
 fn alias_of(r: Resolver, e: Expr) str:      # `json` in json.encode(...), if it's an imported module
     match e:
         Name(l, t, n, q):
@@ -303,10 +477,24 @@ fn alias_of(r: Resolver, e: Expr) str:      # `json` in json.encode(...), if it'
             pass
     return ""
 
+# Some / None / Ok / Err written bare: the prelude's Option and Result variants (unless the
+# module defines something with that name)
+fn prelude_enum(r: Resolver, name: str, qn: str) str:
+    if qn in r.types or qn in r.fns or qn in r.cvals or name.find(".") >= 0:
+        return ""
+    if (name == "Some" or name == "None") and "prelude.Option" in r.types:
+        return "prelude.Option"
+    if (name == "Ok" or name == "Err") and "prelude.Result" in r.types:
+        return "prelude.Result"
+    return ""
+
 fn call_or_new(r: Resolver, line: int, name: str, args: [Expr], kw: [Kw]) Expr:
     qn = qualify(r, name, line)
     if qn in r.types:
         return Expr.New(line, "", qn, args, kw)
+    pe = prelude_enum(r, name, qn)
+    if pe != "":                                       # Some(3), Ok(v), Err("bad")
+        return Expr.Variant(line, "", pe, name, args, kw, [], false)
     if len(kw) > 0:
         fail(r.file, line, "named arguments are only for building structs")
     if qn in r.fns or is_builtin(qn):
@@ -355,6 +543,9 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
                 return Expr.Name(l, t, n, qn)        # a function used as a value (unless a local shadows it)
             if qn in r.cvals:
                 return Expr.Name(l, t, n, "=" + r.cvals[qn])     # a constant (unless a local shadows it)
+            pe = prelude_enum(r, n, qn)
+            if pe != "":                                   # None: the prelude's Option.None
+                return Expr.Variant(l, "", pe, n, [], [], [], false)
             return e
         Field(l, t, obj, n):
             o = resolve_expr(r, obj)
@@ -365,11 +556,20 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
                     return Expr.Name(l, "", qn, "=" + r.cvals[qn])
                 if qn in r.fns:                        # mod.f used as a value
                     return Expr.Name(l, "", qn, qn)
+                mv = module_variant(r, alias, n, l)
+                if mv != "":                           # json.Null
+                    return Expr.Variant(l, "", mv, n, [], [], [], false)
             en = enum_ref(r, o)
             if en != "":                               # Shape.Empty
                 return Expr.Variant(l, "", en, n, [], [], [], false)
             return Expr.Field(l, t, o, n)
         Index(l, t, obj, idx):
+            g = generic_ref(r, obj)
+            if g != "" and g in r.gfns:            # f[int] used as a value
+                inst = g + "[" + targs_of(r, idx) + "]"
+                return Expr.Name(l, t, inst, inst)
+            if g != "":
+                return e                            # (Pair[int, str], followed by a call or `.Variant`)
             return Expr.Index(l, t, resolve_expr(r, obj), resolve_expr(r, idx))
         Slice(l, t, obj, lo, hi):
             return Expr.Slice(l, t, resolve_expr(r, obj), resolve_exprs(r, lo), resolve_exprs(r, hi))
@@ -382,6 +582,10 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
                 return Expr.Variant(l, "", en, n, a, k, [], false)
             alias = alias_of(r, o)
             if alias != "":                            # json.encode(x) / http.Response(...)
+                if not ((r.m.aliases[alias] + "." + n) in r.fns):
+                    mv = module_variant(r, alias, n, l)
+                    if mv != "":                       # json.Str("x")
+                        return Expr.Variant(l, "", mv, n, a, k, [], false)
                 return call_or_new(r, l, alias + "." + n, a, k)
             qn = qualify(r, n, l)
             if qn in r.fns:
@@ -416,12 +620,36 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
             return Expr.IfExpr(l, t, resolve_expr(r, c), resolve_expr(r, a), resolve_expr(r, b))
         Tuple(l, t, items):
             return Expr.Tuple(l, t, resolve_exprs(r, items))
+        Is(l, t, x, pat, b):
+            return Expr.Is(l, t, resolve_expr(r, x), pat, b)
+        Try(l, t, x):
+            return Expr.Try(l, t, resolve_expr(r, x))
         Lambda(l, t, params, b, caps, ret):
             ps: [LParam] = []
             for p in params:
                 ps.push(LParam(p.line, p.name, p.mode, resolve_type(r, p.ty, p.line)))
             return Expr.Lambda(l, t, ps, resolve_expr(r, b), caps, ret)
         CallV(l, t, callee, args, md, ft):
+            match callee:
+                Index(il, it, obj, idx):             # f[int](x), Pair[int, str](1, "a")
+                    match obj:
+                        Field(fl, ftt, o, n):            # p.fetch[User](sql): a method with type arguments
+                            al = alias_of(r, o)
+                            if al != "" and r.m.aliases[al] == "json" and n == "schema":
+                                sn = "json.schema[" + targs_of(r, idx) + "]"     # json.schema[User]()
+                                return Expr.Call(l, t, sn, resolve_exprs(r, args), [], sn, ["?"])
+                            if al == "" and looks_like_types(r, idx):
+                                return Expr.Method(l, t, resolve_expr(r, o), n + "[" + targs_of(r, idx) + "]", resolve_exprs(r, args), [])
+                        _:
+                            pass
+                    g = generic_ref(r, obj)
+                    if g != "":
+                        inst = g + "[" + targs_of(r, idx) + "]"
+                        if g in r.gfns:
+                            return Expr.Call(l, t, inst, resolve_exprs(r, args), [], inst, ["?"])
+                        return Expr.New(l, t, inst, resolve_exprs(r, args), [])
+                _:
+                    pass
             return Expr.CallV(l, t, resolve_expr(r, callee), resolve_exprs(r, args), md, ft)
 
 fn resolve_body(r: Resolver, ss: [Stmt]) [Stmt]:
@@ -601,7 +829,7 @@ fn const_resolver(fo: Folder, q: str) Resolver:
     cv: {str: str} = {}
     for k in keys(fo.decls):
         cv[k] = ""
-    return Resolver(m, fo.decls[q].file, fo.types, fo.fns, cv)
+    return Resolver(m, fo.decls[q].file, fo.types, fo.fns, cv, {}, [], {})
 
 fn fold(fo: mut Folder, q: str, e: Expr) CV:
     r = const_resolver(fo, q)
@@ -747,19 +975,71 @@ fn fold_bin(fo: mut Folder, q: str, op: str, l: Expr, r: Expr) CV:
 
 # ---------------------------------------------------------------- loading a program
 
+# Every `type Name = Target` -> the type Target resolves to, in its own module. An alias of an
+# alias (or a type built from one, like [Other]) settles over a few passes; one that never
+# settles is a cycle.
+fn resolve_aliases(l: Loader, types: {str: TypeDecl}, fnset: {str: bool}, cvals: {str: str}, gfns: {str: bool}) {str: str}:
+    talias: {str: str} = {}
+    count = 0
+    for name in l.order:
+        count += len(l.modules[name].type_aliases)
+    changed = true
+    passes = 0
+    while changed and count > 0:
+        changed = false
+        for name in l.order:
+            m = l.modules[name]
+            for n, a in m.type_aliases:
+                r = Resolver(m, a.file, types, fnset, cvals, gfns, [], talias)
+                v = resolve_type(r, a.target, a.line)
+                if talias.get(m.prefix + n, "") != v:
+                    talias[m.prefix + n] = v
+                    changed = true
+                if passes > count:
+                    fail(a.file, a.line, f"type alias `{n}` refers back to itself (`type {n} = {a.target}`)")
+        passes += 1
+    for name in l.order:
+        m = l.modules[name]
+        for n, a in m.type_aliases:
+            v = talias[m.prefix + n]
+            if v in talias:
+                fail(a.file, a.line, f"type alias `{n}` refers back to itself (`type {n} = {a.target}`)")
+            if not v.contains("[") and not v.contains("{") and not v.contains("(") and not (v in types) and not (v in prims()):
+                fail(a.file, a.line, f"unknown type `{a.target}` in `type {n} = {a.target}`")
+    return talias
+
 fn load_program(root: str, main_path: str) Program:
     l = Loader(root, dirname(main_path), [], {}, [])
     load(&l, "", [main_path])
+    prelude = join_path(l.root, "library/std/prelude.tn")
+    if fs.exists(prelude) and not ("prelude" in l.modules):
+        load(&l, "prelude", [prelude])
+        order = l.order
+        shared = ["Option", "Result"]        # every module sees these unqualified: the types,
+        for n in l.modules["prelude"].fn_names:     # and functions like find(s, sub, start)
+            if not n.starts_with("option_") and not n.starts_with("result_") and not n.starts_with("_"):
+                shared.push(n)
+        for name in order:
+            if name == "prelude":
+                continue
+            m = l.modules[name]
+            for n in shared:
+                if not (n in m.types) and not (n in m.fns) and not (n in m.from_names):
+                    m.from_names[n] = "prelude." + n
+            l.modules[name] = m
     types: {str: TypeDecl} = {}
     type_order: [str] = []
     fnset: {str: bool} = {}
+    gfns: {str: bool} = {}
     for name in l.order:
         m = l.modules[name]
         for n in m.type_names:
             types[m.prefix + n] = m.types[n]
             type_order.push(m.prefix + n)
         for n in m.fn_names:
-            fnset[m.prefix + n] = true
+            fnset[fn_key(m, n)] = true
+            if len(m.fns[n].tparams) > 0:
+                gfns[fn_key(m, n)] = true
     fo = Folder(l.modules, types, fnset, {}, {}, {}, {})
     for name in l.order:
         m = l.modules[name]
@@ -771,12 +1051,13 @@ fn load_program(root: str, main_path: str) Program:
         for n in m.const_names:
             fold_const(&fo, m.prefix + n)
     cvals = fo.done
-    prog = Program([], [], [])
+    talias = resolve_aliases(l, types, fnset, cvals, gfns)
+    prog = Program([], [], [], [])
     for name in l.order:
         m = l.modules[name]
         for n in m.type_names:
             t = m.types[n]
-            r = Resolver(m, t.file, types, fnset, cvals)
+            r = Resolver(m, t.file, types, fnset, cvals, gfns, t.tparams, talias)
             fields: [Field] = []
             for f in t.fields:
                 fields.push(Field(f.name, resolve_type(r, f.ty, t.line)))
@@ -786,11 +1067,11 @@ fn load_program(root: str, main_path: str) Program:
                 for f in v.fields:
                     vf.push(Field(f.name, resolve_type(r, f.ty, t.line)))
                 vs.push(Variant(v.name, vf))
-            prog.types.push(TypeDecl(t.kind, t.line, m.prefix + n, fields, vs, t.file, [], t.cstruct, t.cheader))
+            prog.types.push(TypeDecl(t.kind, t.line, m.prefix + n, fields, vs, t.file, [], t.cstruct, t.cheader, t.tparams))
         for n in m.fn_names:
             f = m.fns[n]
-            r = Resolver(m, f.file, types, fnset, cvals)
+            r = Resolver(m, f.file, types, fnset, cvals, gfns, f.tparams, talias)
             g = resolve_func(r, f)
-            g.name = m.prefix + n
+            g.name = fn_key(m, n)
             prog.fns.push(g)
     return prog

@@ -1,0 +1,9 @@
+# fs.chmod: owner-only permissions, and a missing file
+import fs
+
+fn main():
+    p = fs.temp_dir("chmod") + "/key"
+    fs.write(p, "secret")
+    print(fs.chmod(p, 0o600), fs.read(p))
+    print(fs.chmod(p + ".missing", 0o600), fs.error() != "")
+    fs.remove_all(p)

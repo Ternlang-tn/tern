@@ -198,36 +198,32 @@ fn main():
 3: hint: there is no `self`: take the struct as a normal parameter, `fn area(r: Rect) float:`
 ```
 
-Structs also can't be compared with `==`. Two structs could be "equal" in more than one sense
-(all fields? only the id?), so Tern makes you say which:
-
-```tern error
-struct Point:
-    x, y: int
-
-fn main():
-    print(Point(1, 2) == Point(1, 2))
-```
-
-```error
-5: error: `==` only compares int, float, bool, or str (not Point)
-5: hint: compare the fields (or elements, in a loop) one by one, or write an `fn same(a, b) bool`
-```
+`==` compares two structs field by field (and the arrays and maps inside them element by
+element), so two points with the same coordinates are equal. When "equal" means something
+else, such as "the same id", write a function that says so:
 
 ```tern
 struct Point:
     x, y: int
 
-fn same(a: Point, b: Point) bool:
-    return a.x == b.x and a.y == b.y
+struct User:
+    id: int
+    name: str
+
+fn same_user(a: User, b: User) bool:
+    return a.id == b.id
 
 fn main():
-    print(Point(1, 2).same(Point(1, 2)), Point(1, 2).same(Point(2, 1)))
+    print(Point(1, 2) == Point(1, 2), Point(1, 2) == Point(2, 1))
+    print(User(7, "ada").same_user(User(7, "Ada L.")))
 ```
 
 ```output
 true false
+true
 ```
+
+A struct can also be a map key: `seen: {Point: bool} = {}`.
 
 ## Structs that contain structs
 

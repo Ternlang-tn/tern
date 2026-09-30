@@ -1,0 +1,40 @@
+# many requests at once: a busy worker hands handlers off to idle ones (and a handler's
+# runtime error is still a 500, leaking nothing)
+import task
+import roost
+
+fn work(req: roost.Request) roost.Response:
+    n = req.param_int("n", 0)
+    total = 0
+    for i in 0..2000:
+        total += i % (n + 1)
+    return roost.text(str(100 / n + total - total))
+
+fn client(base: str, id: int) [int]:
+    ok = 0
+    failed = 0
+    for i in 0..20:
+        n = (id + i) % 5                     # n == 0: division by zero, a 500
+        res = roost.get(f"{base}/work/{n}")
+        if res.status == 200:
+            ok += 1
+        elif res.status == 500:
+            failed += 1
+    return [ok, failed]
+
+fn main():
+    r = roost.router()
+    r.get("/work/{n}", work)
+    s = roost.start(r, 0)
+    base = f"http://127.0.0.1:{s.port}"
+    hs: [task[[int]]] = []
+    for id in 0..40:
+        hs.push(task.spawn(fn() client(base, id)))
+    ok = 0
+    failed = 0
+    for h in hs:
+        c = h.join()
+        ok += c[0]
+        failed += c[1]
+    print(ok, "ok,", failed, "failed")
+    s.stop()

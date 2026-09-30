@@ -8,7 +8,9 @@
 # load. Servers are interleaved round by round; each cell is the median of ROUNDS runs. The
 # load generator runs with GOGC=off, so its own GC pauses don't show up as latency.
 #
-#   bin/tern run bench/web2/latency.tn [-- --no-build]    env: ROUNDS (3), DUR (10s), CONNS (128), LOADPROCS (8)
+#   bin/tern run bench/web2/latency.tn [-- --no-build]    env: ROUNDS (3), DUR (10s), CONNS (128), LOADPROCS (8),
+#       THREADS (server threads, 1), LOADS (fractions of each max, "0.5,0.8,1.0,1.2"),
+#       SERVERS (e.g. "Tern,Rust": only those whose name starts with one of them; all three by default)
 import benchkit
 import fmt
 import os
@@ -61,9 +63,19 @@ fn main():
         benchkit.must(f"cd {h}/go && GOFLAGS=-mod=mod GOPROXY=off go build -o ../bin_go_server ./server", "go build server")
         benchkit.must(f"cd {h}/load && go build -o ../bin_load .", "go build load")
         benchkit.must(f"cd {h}/rust && cargo build --release -q", "cargo build")
-    servers = [Server("Tern web", "./bin_tern_server", 8093, ["TERN_ASYNC_THREADS=1"]),
-               Server("Rust axum", "./rust/target/release/server", 8094, ["THREADS=1"]),
-               Server("Go net/http", "./bin_go_server", 8095, ["GOMAXPROCS=1"])]
+    threads = os.env("THREADS", "1")
+    all = [Server("Tern web", "./bin_tern_server", 8093, ["TERN_ASYNC_THREADS=" + threads]),
+           Server("Rust axum", "./rust/target/release/server", 8094, ["THREADS=" + threads]),
+           Server("Go net/http", "./bin_go_server", 8095, ["GOMAXPROCS=" + threads])]
+    pick = os.env("SERVERS", "")
+    servers: [Server] = []
+    for sv in all:
+        keep = pick == ""
+        for p in pick.split(","):
+            if p != "" and sv.name.starts_with(p):
+                keep = true
+        if keep:
+            servers.push(sv)
     fn gen(port: int, extra: [str], d: str) str:
         a = ["-addr", f"127.0.0.1:{port}", "-c", conns, "-d", d, "-paths", "/json"]
         for x in extra:
@@ -79,7 +91,9 @@ fn main():
         return p
     loads = [benchkit.load()]
     # 1. max throughput, closed loop (3 runs each, interleaved; the median)
-    maxes: [[float]] = [[], [], []]
+    maxes: [[float]] = []
+    for sv in servers:
+        maxes.push([])
     for r in 0..3:
         for i, s in servers:
             p = up(s)
@@ -92,11 +106,14 @@ fn main():
     slowest = benchkit.best(mx)
     # 2. open loop: each server's own percentages, then common absolute rates
     steps: [Step] = []
-    for f in [0.5, 0.8, 1.0, 1.2]:
+    fracs: [float] = []
+    for w in os.env("LOADS", "0.5,0.8,1.0,1.2").split(","):
+        fracs.push(w.to_float(0.5))
+    for f in fracs:
         steps.push(Step(f"{fmt.fixed(f * 100.0, 0)}%", mx.map(fn(m) f * m), false))
-    for f in [0.5, 0.9]:
+    for f in ([0.5, 0.9] if os.env("LOADS", "") == "" else []):
         r = f * slowest
-        steps.push(Step(f"{benchkit.num(r)} req/s", [r, r, r], true))
+        steps.push(Step(f"{benchkit.num(r)} req/s", mx.map(fn(m) r), true))
     res: [[[Lat]]] = []                               # [server][step] -> runs
     for s in servers:
         per: [[Lat]] = []
@@ -122,7 +139,7 @@ fn main():
         return (f"{benchkit.num(benchkit.median(ls.map(fn(l) l.rate)))} | {benchkit.fmt_us(benchkit.median(ls.map(fn(l) l.p50)))} | " +
                 f"{benchkit.fmt_us(benchkit.median(ls.map(fn(l) l.p99)))} | {benchkit.fmt_us(benchkit.median(ls.map(fn(l) l.p999)))}")
 
-    print(f"\nGET /json, 1 server thread, {conns} connections, {dur} per run, median of {rounds} interleaved rounds. " +
+    print(f"\nGET /json, {threads} server thread(s), {conns} connections, {dur} per run, median of {rounds} interleaved rounds. " +
           f"Load average during the runs: min {fmt.fixed(benchkit.best(loads), 0)}, median {fmt.fixed(benchkit.median(loads), 0)}, " +
           f"max {fmt.fixed(benchkit.most(loads), 0)} ({benchkit.cores()} cores, shared).\n")
     maxline: [str] = []
@@ -130,6 +147,8 @@ fn main():
         maxline.push(f"{s.name} {benchkit.num(mx[i])} req/s")
     print("Max throughput (closed loop, median of 3): " + ", ".join(maxline) + "\n")
     for common in [false, true]:
+        if len(steps.filter(fn(st) st.common == common)) == 0:
+            continue
         title = "Same offered load for all three" if common else "Offered load as a fraction of each server's own max"
         print(f"### {title}\n")
         print("| server | offered | achieved req/s | p50 | p99 | p99.9 |")

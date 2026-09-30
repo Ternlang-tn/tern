@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"golang.org/x/crypto/chacha20poly1305"
 	"strings"
 	"time"
 
@@ -43,4 +44,14 @@ func main() {
 	t = time.Now()
 	k, _ := pbkdf2.Key(sha256.New, "password", []byte("somesalt"), 600000, 32)
 	fmt.Printf("pbkdf2_600k_ms %d %s\n", int(time.Since(t).Seconds()*1000*10), hex.EncodeToString(k)[:8])
+
+	aead, _ := chacha20poly1305.New([]byte(strings.Repeat("k", 32)))
+	nonce := []byte(strings.Repeat("n", 12))
+	mib := []byte(strings.Repeat("abcdefgh", 131072))
+	t = time.Now()
+	var sealed []byte
+	for i := 0; i < 64; i++ {
+		sealed = aead.Seal(sealed[:0], nonce, mib, nil)
+	}
+	fmt.Printf("chacha20poly1305_MBps %d %s\n", int(64/time.Since(t).Seconds()), hex.EncodeToString(sealed[len(sealed)-16:])[:8])
 }

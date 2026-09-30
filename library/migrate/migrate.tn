@@ -1,0 +1,219 @@
+# migrate: database migrations for PostgreSQL and SQLite, from a directory of .sql files.
+#
+#   migrations/0001_create_users.sql:
+#       -- migrate:up
+#       CREATE TABLE users (id bigserial PRIMARY KEY, name text NOT NULL);
+#       -- migrate:down
+#       DROP TABLE users;
+#
+#   import migrate
+#   import pg
+#
+#   fn main() Result[int, str]:
+#       p = pg.pool(os.env("DATABASE_URL", ""), 8)
+#       done = migrate.postgres(p).up("migrations")?        # or migrate.sqlite(sqlite.open("app.db"))
+#       print(f"applied {len(done)} migrations")
+#       ...
+#
+# Or a migration command of its own (`tern run migrate.tn -- up | down [N] | status | new NAME`):
+#
+#   fn main() Result[int, str]:
+#       return migrate.cli("migrations", os.env("DATABASE_URL", "sqlite:app.db"))
+#
+# Databases:
+#   migrate.postgres(p pg.Pool) Target     migrate.sqlite(d sqlite.Db) Target
+#   migrate.open(url str) Result[Target, str]      postgres://... or sqlite:PATH
+# Running (dir: the migrations directory; each returns the migrations it ran, in order):
+#   t.up(dir) Result[[Migration], str]              every pending migration, oldest first
+#   t.down(dir, n int) Result[[Migration], str]     undo the newest n applied migrations
+#   t.status(dir) Result[[Status], str]             Status fields: version, name, state
+#                                                   ("applied" "pending" "changed" "missing"), applied_at
+#   t.apply(ms [Migration])  t.rollback(ms, n)  t.report(ms)     the same, for migrations you
+#                                                   built in code (migrate.parse) instead of files
+# Files:
+#   migrate.load(dir) Result[[Migration], str]      Migration fields: version, name, up, down,
+#                                                   transaction, checksum
+#   migrate.parse(version int, name str, text str) Result[Migration, str]
+#   migrate.create(dir, name) Result[str, str]      a new, empty migration file; its path
+#   migrate.label(m) str                            "0001_create_users"
+#   migrate.label_of(s Status) str                  the same, for a Status
+#   migrate.cli(dir, url) Result[int, str]          up, down [N], status, new NAME (os.args())
+#   migrate.command(dir, url, args) Result[int, str]    ... with the arguments given
+#   migrate.split_statements(sql) [str]             a script's statements (quotes, $$ bodies and
+#                                                   comments understood)
+#
+# Files are named VERSION_NAME.sql: 0001_create_users.sql, or a timestamp,
+# 20260928120000_add_email.sql. The version is the number; they run in version order. A file
+# holds the up SQL, and optionally `-- migrate:down` followed by the SQL that undoes it (or
+# put that in VERSION_NAME.down.sql next to VERSION_NAME.up.sql). `-- migrate:no-transaction`
+# runs it outside a transaction, for statements that refuse one (CREATE INDEX CONCURRENTLY,
+# ALTER TYPE ... ADD VALUE on old servers, VACUUM); keep those to one statement per file.
+#
+# How it runs:
+# - Each migration runs in a transaction together with its row in the tern_migrations table,
+#   so it is applied completely or not at all. (PostgreSQL rolls back DDL too; SQLite does,
+#   except that some PRAGMAs do nothing inside a transaction.)
+# - Only one run at a time: on PostgreSQL a run holds an advisory lock on a connection of its
+#   own (so several instances of an app can all call up() as they start: one applies, the
+#   others wait and then find nothing to do); on SQLite each migration takes the write lock.
+# - An applied migration must not change: up() refuses to run if a file's up SQL differs
+#   from what was applied (state "changed"). Put the change in a new migration.
+# - A migration in the database but not in the directory ("missing": the code was rolled
+#   back to an older version) is allowed, and reported by status.
+# - A pending migration older than the newest applied one (merged from another branch) is
+#   applied like any other.
+# - Not available on wasm.
+
+import crypto
+import sqlite
+import fmt
+import fs
+import os
+import pg
+import task
+import time
+
+struct Status:
+    version: int
+    name: str
+    state: str                  # "applied", "pending", "changed", or "missing"
+    applied_at: str             # "2026-09-28T12:00:00Z" ("" if pending)
+
+fn up(t: Target, dir: str) Result[[Migration], str]:
+    ms = load(dir)?
+    return apply(t, ms)
+
+fn down(t: Target, dir: str, n: int) Result[[Migration], str]:
+    ms = load(dir)?
+    return rollback(t, ms, n)
+
+fn status(t: Target, dir: str) Result[[Status], str]:
+    ms = load(dir)?
+    return report(t, ms)
+
+fn apply(t: Target, ms: [Migration]) Result[[Migration], str]:
+    s = _begin(t)?
+    r = _apply_all(s, ms)
+    _end(s)
+    return r
+
+fn rollback(t: Target, ms: [Migration], n: int) Result[[Migration], str]:
+    s = _begin(t)?
+    r = _rollback_newest(s, ms, n)
+    _end(s)
+    return r
+
+fn report(t: Target, ms: [Migration]) Result[[Status], str]:
+    s = _begin(t)?
+    r = _applied(s)
+    _end(s)
+    return Ok(_states(ms, r?))
+
+fn label(m: Migration) str:
+    return _label(m.version, m.name)
+
+fn label_of(s: Status) str:
+    return _label(s.version, s.name)
+
+fn _label(version: int, name: str) str:
+    return f"{fmt.zero_pad(version, 4)}_{name}"
+
+# a new migration file in dir (created if needed), numbered after the newest one
+fn create(dir: str, name: str) Result[str, str]:
+    for ch in name:
+        if not (_ident_byte(ch.byte(0)) and ch != "$"):
+            return Err(f"migrate: name a migration with letters, digits and _ (like add_email), not `{name}`")
+    if not fs.exists(dir) and not fs.mkdir(dir):
+        return Err("migrate: " + fs.error())
+    files = _files(dir)?
+    path = dir + "/" + next_file(files.keys(), name)
+    fs.try_write(path, "-- migrate:up\n\n\n-- migrate:down\n\n").context("migrate")?
+    return Ok(path)
+
+fn _apply_all(s: Target, ms: [Migration]) Result[[Migration], str]:
+    done: {int: str} = {}
+    applied = _applied(s)?
+    for a in applied:
+        done[a.version] = a.checksum
+    todo: [Migration] = []
+    sorted = ms.sort_by(fn(m) m.version)
+    for m in sorted:
+        if not (m.version in done):
+            todo.push(m)
+        elif done[m.version] != m.checksum:
+            return Err(f"migrate: {label(m)} was changed after it was applied; undo the edit and put the change in a new migration")
+    ran: [Migration] = []
+    for m in todo:
+        if _apply(s, m)?:
+            ran.push(m)
+    return Ok(ran)
+
+fn _rollback_newest(s: Target, ms: [Migration], n: int) Result[[Migration], str]:
+    by_version: {int: Migration} = {}
+    for m in ms:
+        by_version[m.version] = m
+    applied = _applied(s)?
+    undo: [Migration] = []
+    i = len(applied) - 1
+    while i >= 0 and len(undo) < n:
+        a = applied[i]
+        if not (a.version in by_version):
+            return Err(f"migrate: can't roll back {_label(a.version, a.name)}: its file is gone")
+        m = by_version[a.version]
+        if m.down == "":
+            return Err(f"migrate: can't roll back {label(m)}: it has no `-- migrate:down` section")
+        undo.push(m)
+        i -= 1
+    for m in undo:
+        _revert(s, m)?
+    return Ok(undo)
+
+fn _states(ms: [Migration], applied: [Applied]) [Status]:
+    got: {int: Applied} = {}
+    for a in applied:
+        got[a.version] = a
+    known: {int: bool} = {}
+    out: [Status] = []
+    for m in ms:
+        known[m.version] = true
+        if m.version in got:
+            a = got[m.version]
+            out.push(Status(m.version, m.name, "applied" if a.checksum == m.checksum else "changed", a.applied_at))
+        else:
+            out.push(Status(m.version, m.name, "pending", ""))
+    for a in applied:
+        if not (a.version in known):
+            out.push(Status(a.version, a.name, "missing", a.applied_at))
+    return out.sort_by(fn(s) s.version)
+
+# A migration command: up, down [N], status, new NAME (from os.args()). url: see open().
+fn cli(dir: str, url: str) Result[int, str]:
+    return command(dir, url, os.args()[1..])
+
+# the same, with the arguments given
+fn command(dir: str, url: str, args: [str]) Result[int, str]:
+    cmd = args[0] if len(args) > 0 else ""
+    if cmd == "new":
+        if len(args) != 2:
+            return Err("usage: new NAME (like: new add_email)")
+        print("created", create(dir, args[1])?)
+        return Ok(0)
+    if not (cmd in ["up", "down", "status"]) or len(args) > 2 or (len(args) == 2 and cmd != "down"):
+        return Err("usage: up | down [N] | status | new NAME")
+    t = open(url)?
+    if cmd == "up":
+        ran = up(t, dir)?
+        for m in ran:
+            print("applied", label(m))
+        if len(ran) == 0:
+            print("nothing to apply")
+    elif cmd == "down":
+        n = args[1].to_int(0) if len(args) == 2 else 1
+        if n < 1:
+            return Err(f"down: N is how many migrations to undo, not `{args[1]}`")
+        for m in down(t, dir, n)?:
+            print("rolled back", label(m))
+    else:
+        for st in status(t, dir)?:
+            print(f"{fmt.pad_right(st.state, 8, " ")} {label_of(st)}  {st.applied_at}".trim())
+    return Ok(0)

@@ -1,0 +1,186 @@
+# re: regular expressions that run in linear time (no catastrophic backtracking).
+#
+#   import re
+#   r = re.compile("(\\w+)@(\\w+)\\.com")?      # Result[re.Regex, str]; or re.must(pattern)
+#   r.test(s) bool                              is there a match anywhere in s
+#   r.full(s) bool                              does the whole of s match
+#   r.search(s) Option[re.Match]                the first match
+#   r.search_at(s, at) Option[re.Match]         the first match at or after byte `at`
+#   r.find_all(s) [re.Match]                    every match, left to right, not overlapping
+#   r.count(s) int                              how many matches
+#   r.replace_all(s, repl) str                  every match replaced; repl may use $1, ${name},
+#                                               $0 (the whole match), $$ (a dollar sign)
+#   r.replace_first(s, repl) str                only the first match
+#   r.replace_with(s, f) str                    each match replaced by f(m) (f: fn(re.Match) str)
+#   r.split_all(s) [str]                        the text between matches
+#   r.names() [str]                             each group's name ("" if unnamed; [0] is the match)
+#   re.escape(s) str                            s with every special character escaped
+#   re.error() str                              why the last compile failed
+#
+# A Match: start, end (byte offsets: s[m.start..m.end] is m.text), text, groups ([0] is the
+# whole match, [i] group i, "" if it didn't take part), starts (each group's start, -1 if it
+# didn't take part), and named ({name: text} for named groups). m.group("name") reads one.
+#
+# Syntax (RE2's, shared by Go, Rust, Python and JavaScript):
+#   .  [abc]  [^a-z]  [[:alpha:]]  \d \w \s  \D \W \S       (\d \w \s are ASCII)
+#   ^ $ (text start / end; with (?m) line start / end)  \A \z  \b \B (ASCII word boundary)
+#   (x) (?:x) (?P<name>x) (?<name>x)   x|y   x* x+ x? x{n} x{n,} x{n,m}, and x*? etc. (lazy)
+#   (?i) case-insensitive, (?m) multi-line, (?s) . matches \n, (?x) spaces and # comments
+#   ignored; (?i:x) for part of a pattern. \x41 \x{1F600} \n \t, and \. \* \( ... for the
+#   characters themselves.
+# Not supported, because they need backtracking: backreferences (\1), lookahead and
+# lookbehind ((?=x), (?<=x)). \p{...} Unicode classes aren't supported either.
+#
+# Matching is by character on UTF-8 text: `.` is one character, however many bytes. Offsets
+# (start, end, starts) are in bytes, like everything else on str. Time is linear in the
+# text's length; a pattern is compiled once per program and shared by every thread.
+
+struct Regex:
+    handle: int
+    pattern: str
+    group_names: [str]      # each group's name ("" if unnamed); [0] is the whole match
+    named_groups: bool      # any of them has a name
+
+struct Match:
+    start: int
+    end: int
+    text: str
+    groups: [str]
+    starts: [int]
+    named: {str: str}
+
+# with Result: r = re.compile("[0-9]+")?   (Err: "re: missing ) to close a group (at byte 3 of the pattern)")
+fn _names_of(h: int) [str]:
+    out: [str] = []
+    for i in 0..(_groups(h)):
+        out.push(_name(h, i))
+    return out
+
+fn _any_named(names: [str]) bool:
+    for nm in names:
+        if nm != "":
+            return true
+    return false
+
+fn compile(pattern: str) Result[Regex, str]:
+    h = _compile(pattern)
+    if h == 0:
+        return Err(error())
+    names = _names_of(h)
+    return Ok(Regex(h, pattern, copy(names), _any_named(names)))
+
+# for a pattern written in the program: a bad one is a runtime error with the reason
+fn must(pattern: str) Regex:
+    h = _compile(pattern)
+    if h == 0:
+        panic(error() + ": " + pattern)
+    names = _names_of(h)
+    return Regex(h, pattern, copy(names), _any_named(names))
+
+fn test(r: Regex, s: str) bool:
+    return _test(r.handle, s)
+
+fn full(r: Regex, s: str) bool:
+    return _exec(r.handle, s, 0, 1)
+
+# the match whose slots start at slot `base` (from _exec: 0; from _find_all: i * 2 * groups)
+fn _match(r: Regex, s: str, base: int) Match:
+    return _match_of(r, s, [], base)
+
+# the same from a copy of the slots (from the runtime's when slots is empty)
+fn _match_of(r: Regex, s: str, slots: [int], base: int) Match:
+    n = len(r.group_names)
+    groups: [str] = []
+    starts: [int] = []
+    named: {str: str} = {}
+    for i in 0..n:
+        a = slots[base + 2 * i] if len(slots) > 0 else _slot(base + 2 * i)
+        b = slots[base + 2 * i + 1] if len(slots) > 0 else _slot(base + 2 * i + 1)
+        if a >= 0 and b >= a:
+            groups.push(s[a..b])
+            starts.push(a)
+        else:
+            groups.push("")
+            starts.push(-1)
+    if r.named_groups:
+        for i, nm in r.group_names:
+            if nm != "":
+                named[copy(nm)] = copy(groups[i])
+    return Match(starts[0], starts[0] + len(groups[0]), copy(groups[0]), groups, starts, named)
+
+fn search_at(r: Regex, s: str, at: int) Option[Match]:
+    if _exec(r.handle, s, at, 0):
+        return Some(_match(r, s, 0))
+    return None
+
+fn search(r: Regex, s: str) Option[Match]:
+    return search_at(r, s, 0)
+
+fn find_all(r: Regex, s: str) [Match]:
+    n = _find_all(r.handle, s)
+    per = 2 * len(r.group_names)
+    out: [Match] = []
+    for i in 0..n:
+        out.push(_match(r, s, i * per))
+    return out
+
+fn count(r: Regex, s: str) int:
+    return _count(r.handle, s)
+
+fn replace_all(r: Regex, s: str, repl: str) str:
+    return _replace(r.handle, s, repl, -1)
+
+fn replace_first(r: Regex, s: str, repl: str) str:
+    return _replace(r.handle, s, repl, 1)
+
+# (the matches' slots are copied first: f may use a regex too, which reuses them)
+fn replace_with(r: Regex, s: str, f: fn(Match) str) str:
+    n = _find_all(r.handle, s)
+    per = 2 * len(r.group_names)
+    slots = [0] * (n * per)
+    for i in 0..len(slots):
+        slots[i] = _slot(i)
+    out = ""
+    last = 0
+    for i in 0..n:
+        m = _match_of(r, s, slots, i * per)
+        out += s[last..m.start] + f(m)
+        last = m.end
+    return out + s[last..]
+
+fn split_all(r: Regex, s: str) [str]:
+    n = _find_all(r.handle, s)
+    per = 2 * len(r.group_names)
+    out: [str] = []
+    last = 0
+    for i in 0..n:
+        a = _slot(i * per)
+        b = _slot(i * per + 1)
+        if a == 0 and b == 0:
+            continue
+        out.push(s[last..a])
+        last = b
+    out.push(s[last..])
+    return out
+
+fn names(r: Regex) [str]:
+    return copy(r.group_names)
+
+# a named group's text ("" if the pattern has no such group or it didn't take part)
+fn group(m: Match, name: str) str:
+    return m.named.get(name, "")
+
+fn escape(s: str) str:
+    out = ""
+    for i in 0..len(s):
+        c = s[i..i + 1]
+        if "\\.+*?()|[]{}^$#&-~ \t\n".contains(c):
+            if c == "\n":
+                out += "\\n"
+            elif c == "\t":
+                out += "\\t"
+            else:
+                out += "\\" + c
+        else:
+            out += c
+    return out

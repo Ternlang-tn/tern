@@ -2,8 +2,7 @@
 16: error: Shape has no variant `Triangle` (it has Circle, Rect, Empty)
 18: error: Shape.Rect has 2 value(s): write `Rect(w, h)`
 22: error: Shape is an enum: use `match` to get at its values
-23: error: `==` compares enums whose variants carry no values; use `match` for Shape
 24: error: missing `h` in Shape.Rect
 25: error: Shape has no variant `Square` (it has Circle, Rect, Empty)
 30: error: can't change `s` inside a `match` on it (its values are in use); change it after the match
-8 error(s); not compiled.
+7 error(s); not compiled.

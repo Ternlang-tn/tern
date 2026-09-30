@@ -1,0 +1,166 @@
+# migrate: the migrations table, locking, and running migrations, for PostgreSQL and SQLite
+
+enum Target:
+    Postgres(p: pg.Pool)
+    Sqlite(d: sqlite.Db)
+
+struct Applied:
+    version: int
+    name: str
+    checksum: str
+    applied_at: str
+
+const TABLE = "tern_migrations"
+const LOCK_KEY = 7271047361946082313            # pg advisory lock: one migration run at a time
+
+fn postgres(p: pg.Pool) Target:
+    return Target.Postgres(p)
+
+fn sqlite(d: sqlite.Db) Target:
+    return Target.Sqlite(d)
+
+# postgres://... or postgresql://... (PostgreSQL), sqlite:PATH or a file path (SQLite)
+fn open(url: str) Result[Target, str]:
+    if url.starts_with("postgres://") or url.starts_with("postgresql://"):
+        p = pg.connect(url)
+        if not p.ok():
+            return Err("migrate: can't connect: " + pg.error())
+        return Ok(Target.Postgres(p))
+    path = url
+    if url.starts_with("sqlite://"):
+        path = url[9..]
+    elif url.starts_with("sqlite:"):
+        path = url[7..]
+    if path == "":
+        return Err("migrate: no database given (postgres://user:pass@host/db, or sqlite:app.db)")
+    return Ok(Target.Sqlite(sqlite.open(path)))
+
+# A run starts here. PostgreSQL: a connection of its own that holds the advisory lock until
+# _end (other runs wait for it); SQLite: each migration takes the write lock instead.
+fn _begin(t: Target) Result[Target, str]:
+    match t:
+        Postgres(p):
+            own = pg.connect(p.url)
+            if not own.ok():
+                return Err("migrate: can't connect: " + pg.error())
+            r = _pg_setup(own)
+            if r is Err(e):
+                own.close()
+                return Err(e)
+            return Ok(Target.Postgres(own))
+        Sqlite(d):
+            d.run_script(f"CREATE TABLE IF NOT EXISTS {TABLE} (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))").context("migrate")?
+            return Ok(t)
+
+fn _pg_setup(p: pg.Pool) Result[int, str]:
+    # Waiting runs poll instead of blocking in pg_advisory_lock(): a session blocked there is
+    # in the middle of a statement, holding a snapshot, and CREATE INDEX CONCURRENTLY in the
+    # running migration waits for every snapshot: a deadlock that PostgreSQL breaks by
+    # failing the index build.
+    wait = 5
+    while true:
+        rows = p.query("SELECT pg_try_advisory_lock($1)::int AS ok", [str(LOCK_KEY)])
+        if len(rows) == 0:
+            return Err("migrate: taking the lock: " + pg.error())
+        if rows[0]["ok"] == "1":
+            break
+        task.sleep(wait)
+        wait = min(wait * 2, 250)
+    p.run_script(f"CREATE TABLE IF NOT EXISTS {TABLE} (version bigint PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())").context("migrate")?
+    return Ok(0)
+
+fn _end(s: Target):
+    if s is Postgres(p):
+        p.close()                       # ending the session releases the lock
+
+fn _applied(s: Target) Result[[Applied], str]:
+    match s:
+        Postgres(p):
+            rows = p.fetch[Applied](f"SELECT version, name, checksum, to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS applied_at FROM {TABLE} ORDER BY version", []).context("migrate")?
+            return Ok(rows)
+        Sqlite(d):
+            rows: [Applied] = []
+            d.query_into(f"SELECT version, name, checksum, applied_at FROM {TABLE} ORDER BY version", [], &rows)
+            return Ok(rows)
+
+# Applies m and records it, together. Ok(false): another process applied it first (SQLite).
+fn _apply(s: Target, m: Migration) Result[bool, str]:
+    record = f"INSERT INTO {TABLE} (version, name, checksum) VALUES ({m.version}, {_quote(m.name)}, {_quote(m.checksum)})"
+    match s:
+        Postgres(p):
+            _pg_still_locked(p)?
+            if m.transaction:
+                _pg_tx(p, m, m.up, record)?
+            else:
+                statements = split_statements(m.up)
+                for st in statements:
+                    p.run_script(st).map_err(fn(e) _failed(m, e))?
+                p.run_script(record).context("migrate")?
+            return Ok(true)
+        Sqlite(d):
+            if not m.transaction:
+                d.run_script(m.up).map_err(fn(e) _failed(m, e))?
+                d.run_script(record).context("migrate")?
+                return Ok(true)
+            d.run_script("BEGIN IMMEDIATE").context("migrate")?
+            if len(d.query(f"SELECT 1 AS x FROM {TABLE} WHERE version = ?", [str(m.version)])) > 0:
+                d.run_script("COMMIT").context("migrate")?
+                return Ok(false)
+            _sqlite_tx(d, m, m.up, record)?
+            return Ok(true)
+
+# Undoes m (its down SQL) and forgets it, together.
+fn _revert(s: Target, m: Migration) Result[bool, str]:
+    forget = f"DELETE FROM {TABLE} WHERE version = {m.version}"
+    match s:
+        Postgres(p):
+            _pg_still_locked(p)?
+            if m.transaction:
+                _pg_tx(p, m, m.down, forget)?
+            else:
+                statements = split_statements(m.down)
+                for st in statements:
+                    p.run_script(st).map_err(fn(e) _failed(m, e))?
+                p.run_script(forget).context("migrate")?
+            return Ok(true)
+        Sqlite(d):
+            if not m.transaction:
+                d.run_script(m.down).map_err(fn(e) _failed(m, e))?
+                d.run_script(forget).context("migrate")?
+                return Ok(true)
+            d.run_script("BEGIN IMMEDIATE").context("migrate")?
+            _sqlite_tx(d, m, m.down, forget)?
+            return Ok(true)
+
+# one round trip: the migration's SQL and the bookkeeping commit or roll back together
+fn _pg_tx(p: pg.Pool, m: Migration, sql: str, then: str) Result[int, str]:
+    r = p.run_script("BEGIN;\n" + sql + "\n;\n" + then + ";\nCOMMIT;")
+    if r is Err(e):
+        p.run_script("ROLLBACK")                # the script stopped inside its transaction
+        return Err(_failed(m, e))
+    return Ok(0)
+
+fn _sqlite_tx(d: sqlite.Db, m: Migration, sql: str, then: str) Result[int, str]:
+    r = d.run_script(sql + "\n;\n" + then + ";\nCOMMIT;")
+    if r is Err(e):
+        d.run_script("ROLLBACK")
+        return Err(_failed(m, e))
+    return Ok(0)
+
+# The run's connection holds the lock; if it was lost and replaced, a new one must get it
+# back before anything else happens (pg_try_advisory_lock is re-entrant for its holder).
+fn _pg_still_locked(p: pg.Pool) Result[int, str]:
+    rows = p.query("SELECT pg_try_advisory_lock($1)::int AS ok", [str(LOCK_KEY)])
+    if len(rows) == 0 or rows[0]["ok"] != "1":
+        return Err("migrate: lost the migration lock (the connection dropped and another run holds it now); run again")
+    return Ok(0)
+
+fn _failed(m: Migration, e: str) str:
+    why = e
+    for prefix in ["pg: script failed: ", "sqlite: script failed: "]:
+        if why.starts_with(prefix):
+            why = why[len(prefix)..]
+    return f"migrate: {label(m)} failed: {why}"
+
+fn _quote(s: str) str:
+    return "'" + s.replace("'", "''") + "'"

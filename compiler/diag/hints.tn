@@ -673,13 +673,13 @@ fn _ratio(a: [int], b: [int]) float:
     return 2.0 * float(_matched(a, b, 0, len(a), 0, len(b))) / float(length)
 
 # the field names of `struct T:` as written in source (none if it isn't declared there)
-fn _struct_fields(source: str, t: str) [str]:
+fn _struct_fields(lines: [str], t: str) [str]:
     parts = t.split(".")
     name = parts[len(parts) - 1]
     out: [str] = []
     seen: {str: bool} = {}
     inside = false
-    for line in source.split("\n"):
+    for line in lines:
         code = line.split("#")[0]
         if not inside:
             inside = code.trim() == "struct " + name + ":" and not code.starts_with(" ") and not code.starts_with("\t")
@@ -712,7 +712,9 @@ fn _close(word: str, candidates: [str]) str:
             found = true
     return best
 
-fn _idents(t: Chars, out: mut {str: bool}):    # re.findall(r'\b[A-Za-z_]\w*\b')
+fn _idents(t: Chars, lines: mut {str: int}):    # re.findall(r'\b[A-Za-z_]\w*\b'), with how many lines each is on
+    last: {str: int} = {}
+    line = 1
     n = len(t.cp)
     k = 0
     while k < n:
@@ -720,10 +722,101 @@ fn _idents(t: Chars, out: mut {str: bool}):    # re.findall(r'\b[A-Za-z_]\w*\b')
             e = _wend(t, k)
             c = t.cp[k]
             if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95:
-                out[_text(t, k, e)] = true
+                w = _text(t, k, e)
+                if last.get(w, 0) != line:
+                    last[w] = line
+                    lines[w] = lines.get(w, 0) + 1
             k = e
         else:
+            if t.cp[k] == 10:
+                line += 1
             k += 1
+
+# the names an unknown name of this kind may be a misspelling of ("function", "struct" (a
+# function named like a type: types only), "variable", "type")
+fn _make_pool(hs: mut HintSrc, kind: str) Pool:
+    src = _src_chars(&hs)
+    names: {str: bool} = {}
+    if kind == "function":          # functions only: a close variable name is no help here
+        _decl_names(src, ["fn", "struct", "enum"], &names)
+        for b in _builtin_names():
+            names[b] = true
+    elif kind == "struct":
+        _decl_names(src, ["struct", "enum"], &names)
+    else:
+        lines: {str: int} = {}
+        _idents(src, &lines)
+        for w, n in lines:
+            if n > hs.unknown_lines.get(w, 0):     # (used somewhere it isn't unknown)
+                names[w] = true
+        names["true"] = true
+        names["false"] = true
+    if kind == "type":
+        for p in ["int", "float", "bool", "str"]:
+            names[p] = true
+    out = Pool([], [])
+    for p in names.keys():
+        if "." in p or p == "fn" or p == "struct" or p == "enum" or p == "import" or p == "from" or p == "return":
+            continue
+        if kind == "type" and not _is_upper_start(p) and not (p == "int" or p == "float" or p == "bool" or p == "str"):
+            continue
+        out.names.push(p)
+        out.cps.push(_cps(p))
+    return out
+
+# how many of a's characters b has (difflib's quick_ratio bound on the matches), where
+# want counts b's characters (all ASCII); left is scratch
+fn _shared(a: [int], want: [int], left: mut [int]) int:
+    for c in a:
+        if c < 128:
+            left[c] = want[c]
+    m = 0
+    for c in a:
+        if c < 128 and left[c] > 0:
+            left[c] -= 1
+            m += 1
+    return m
+
+# _close(word, the pool for kind), remembered. The first 100 searches always run; after
+# that, `work` bounds the comparisons over the whole report, so with thousands of unknown
+# names in a big file the later ones get no suggestion.
+fn _close_in(hs: mut HintSrc, kind: str, word: str) str:
+    ck = kind + " " + word
+    if ck in hs.guesses:
+        return hs.guesses[ck]
+    if hs.work <= 0 and hs.searches >= 100:
+        return ""
+    hs.searches += 1
+    if not (kind in hs.pools):
+        hs.pools[kind] = _make_pool(&hs, kind)
+    pool = hs.pools[kind]
+    b = _cps(word)
+    want = [0] * 128            # b's ASCII letters, for a bound on how many a shares with it
+    ascii = true
+    for c in b:
+        if c < 128:
+            want[c] += 1
+        else:
+            ascii = false
+    left = [0] * 128
+    best = ""
+    best_r = 0.0
+    found = false
+    for i, x in pool.names:
+        a = pool.cps[i]
+        hs.work -= 1 + len(a)
+        if x == word or 10 * min(len(a), len(b)) < 3 * (len(a) + len(b)):     # (the ratio can't reach 0.6)
+            continue
+        if ascii and 10 * _shared(a, want, &left) < 3 * (len(a) + len(b)):
+            continue
+        hs.work -= 4 * len(a) * len(b)
+        r = _ratio(a, b)
+        if r >= 0.6 and (not found or r > best_r or (r == best_r and x > best)):
+            best = x
+            best_r = r
+            found = true
+    hs.guesses[ck] = best
+    return best
 
 fn _decl_names(t: Chars, kws: [str], out: mut {str: bool}):  # re.findall(r'\b(?:kw|kw...)\s+(\w+)')
     n = len(t.cp)
@@ -822,23 +915,6 @@ fn _map_decl(t: Chars, v: [int]) bool:     # \bV\s*(:\s*\{|=\s*\{)
                 return true
     return false
 
-fn _pushes(t: Chars, v: [int]) bool:  # (\.push\(\s*|\bpush\(\s*[\w.\[\]]+\s*,\s*)V\s*\)
-    for k in 0..len(t.cp):
-        j = -1
-        if _lit(t, k, ".push("):
-            j = _ws(t, k + 6)
-        elif not _isw(t, k - 1) and _lit(t, k, "push("):
-            a = _ws(t, k + 5)
-            e = a
-            while _isw(t, e) or _in(t, e, ".[]"):
-                e += 1
-            c = _ws(t, e)
-            if e > a and _is(t, c, ","):
-                j = _ws(t, c + 1)
-        if j >= 0 and _lit_cps(t, j, v) and _is(t, _ws(t, j + len(v)), ")"):
-            return true
-    return false
-
 fn _line_starts(t: Chars) [int]:     # where `^` matches with re.M
     out = [0]
     for k in 0..len(t.cp):
@@ -932,22 +1008,108 @@ fn _is_upper_start(s: str) bool:
 fn hint(msg: str, line_text: str, source: str, root: str) str:     # hints.hint(msg, line_text, source)
     return hint_at(msg, line_text, source, root, 0)
 
+# One file's text, split and decoded once for all of its errors: a file with thousands of
+# errors would otherwise be scanned again for each one.
+struct HintSrc:
+    source: str
+    lines: [str]
+    chars: Chars
+    decoded: bool
+    do_group: int               # _has_do_group(chars): -1 until computed
+    pools: {str: Pool}          # close-spelling candidates by kind, built on first use
+    guesses: {str: str}         # _close results by pool and word
+    work: int                   # comparisons left for close spellings (see _close_in)
+    searches: int
+    unknown_lines: {str: int}   # name -> lines with an "unknown variable/type" error for it
+    seen: {str: bool}
+
+struct Pool:
+    names: [str]
+    cps: [[int]]
+
+fn hint_src(source: str) HintSrc:
+    return HintSrc(source, source.split("\n"), Chars("", [], [0], []), false, -1, {}, {}, 20000000, 0, {}, {})
+
+# every error of the file, before hints are asked for: names that are only ever used where
+# they are unknown aren't suggested as spellings of other unknown names
+fn note_error(hs: mut HintSrc, msg: str, line: int):
+    for kind in ["variable", "type"]:
+        prefix = "unknown " + kind + " `"
+        if msg.starts_with(prefix):
+            name = msg[len(prefix)..].split("`")[0]
+            key = name + ":" + str(line)
+            if not (key in hs.seen):
+                hs.seen[key] = true
+                hs.unknown_lines[name] = hs.unknown_lines.get(name, 0) + 1
+
+fn _src_chars(hs: mut HintSrc) Chars:
+    if not hs.decoded:
+        hs.chars = _chars(hs.source)
+        hs.decoded = true
+    return hs.chars
+
 fn _ends_in_brace(t: Chars) bool:  # re.search(r'\{\s*$')
     last = len(t.cp) - 1
     while last >= 0 and _iss(t, last):
         last -= 1
     return _is(t, last, "{")
 
+# a program's own `struct Result` / `enum Option` hides the built-in generic one, so uses
+# like `Result[int, str]` then fail in confusing ways
+fn _shadowed_builtin(msg: str, lines: [str]) str:
+    for name in ["Result", "Option"]:
+        if msg.contains("`" + name + "` isn't generic") or msg.contains("not " + name + "["):
+            for ln in lines:
+                for kw in ["struct ", "enum "]:
+                    if ln.starts_with(kw + name + ":") or ln.starts_with(kw + name + " "):
+                        return "this program declares its own `" + name + "` (`" + ln.trim() + "`), which hides the built-in `" + name + "[...]`; rename yours, e.g. `" + ("Outcome" if name == "Result" else "Maybe") + "`"
+    return ""
+
+# Python's re module: module-level functions that take the pattern; Tern compiles it first
+fn _re_habit(msg: str) str:
+    names = {"findall": "find_all", "finditer": "find_all", "sub": "replace_all", "subn": "replace_all", "match": "search", "search": "search", "fullmatch": "full", "split": "split_all"}
+    for py, tn in names:
+        if msg == "module `re` has no `" + py + "`" or msg == "argument 1 of `re." + py + "` should be re.Regex, not str":
+            extra = " (anchored at the start: begin the pattern with `^`)" if py == "match" else ""
+            return "compile the pattern first: `r = re.must(pattern)`, then `r." + tn + "(s)`" + extra
+    flags = "flags go in the pattern: `(?i)` case-insensitive, `(?m)` multi-line, `(?s)` dot matches newline, `(?x)` verbose"
+    for flag in ["IGNORECASE", "I", "MULTILINE", "M", "DOTALL", "S", "VERBOSE", "X"]:
+        if msg == "module `re` has no `" + flag + "`":
+            return flags
+    if msg == "`re.compile` takes 1 argument(s), got 2" or msg == "`re.must` takes 1 argument(s), got 2":
+        return flags
+    return ""
+
+# Rust's JoinHandle, Go-ish Chan: guesses at the type of a spawned task, channel or shared value
+fn _task_type_habit(msg: str) bool:
+    for n in ["Task", "Chan", "Channel", "Shared", "JoinHandle", "Handle", "Mutex"]:
+        if msg == "unknown type `task." + n + "`":
+            return true
+    return false
+
 fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
+    hs = hint_src(source)
+    return hint_in(&hs, msg, line_text, root, line)
+
+fn hint_in(hs: mut HintSrc, msg: str, line_text: str, root: str, line: int) str:
     # hints.hint(msg, line_text, source, line): `line` is the error's line number (1-based; 0 if unknown)
     prev = ""
     if line > 1:
-        lines = source.split("\n")
-        if line - 2 >= len(lines):      # (a line past the end: no hint)
+        if line - 2 >= len(hs.lines):      # (a line past the end: no hint)
             return ""
-        prev = lines[line - 2]
+        prev = hs.lines[line - 2]
     if (msg.starts_with("expected") or msg.starts_with("unexpected")) and _ends_in_brace(_chars(prev)) and not _ends_in_brace(_chars(line_text)):
         return "blocks use `:` and indentation, not braces"
+    if msg == "`find` takes 2 argument(s), got 3":
+        return "to search from an index: `s.find_from(sub, start)`"
+    shadow = _shadowed_builtin(msg, hs.lines)
+    if shadow != "":
+        return shadow
+    rh = _re_habit(msg)
+    if rh != "":
+        return rh
+    if _task_type_habit(msg):
+        return "task, channel and shared types are built in (not in the task module): `task[T]` (what task.spawn returns), `chan[T]` (task.channel), `shared[T]` (task.shared), e.g. `hs: [task[int]] = []`"
     m = _chars(msg)
     for kind in ["function", "variable", "type"]:
         prefix = "unknown " + kind + " `"
@@ -957,7 +1119,7 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
             while _isw(m, e) or _is(m, e, "."):
                 e += 1
             if e > p and _is(m, e, "`"):
-                return _unknown(kind, _text(m, p, e), line_text, source, root)
+                return _unknown(&hs, kind, _text(m, p, e), line_text, root)
     if msg.contains("` needs a tuple of ") or msg.starts_with("can't index into ("):
         known = false
         if msg.contains("needs a tuple of") and _habit_at("^\\s*\\w+\\s*,\\s*\\w+\\s*:?=\\s*\\w+\\[", _chars(_code_part(line_text)), &known):
@@ -972,14 +1134,11 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
         ty = fld.t
         if ty.starts_with("[") or ty.starts_with("{") or ty == "str" or ty == "int" or ty == "float" or ty == "bool":
             return ty + " values have no fields; functions on them are called like `x.f()`, e.g. `len(x)`, `s.upper()`"
-        guess = _close(f, _struct_fields(source, ty))
+        guess = _close(f, _struct_fields(hs.lines, ty))
         if guess != "":
             return "did you mean `" + guess + "`?"
         return ""
     e = _word_in_ticks(m, "`")
-    if e >= 0 and _lit(m, e + 1, " is a builtin and can't be redefined"):
-        name = _text(m, 1, e)
-        return "`" + name + "` is a built-in function; rename yours (e.g. `" + name + "_item`, `my_" + name + "`)"
     if _plus_str(m):
         return "convert with `str(n)` (\"n=\" + str(n)) or use an f-string: f\"n={n}\""
     mixed = "` with mismatched types "
@@ -990,10 +1149,6 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
         return "to parse a string, use `s.to_int(default)`, e.g. `\"42\".to_int(0)`"
     if msg == "int() needs a float" and not _int_call(lt, "bool"):
         return "`int()` converts a float; to parse text, use `s.to_int(default)`"
-    if e >= 0 and (_lit(m, e + 1, " was handed to a `take` parameter earlier") or _lit(m, e + 1, " is handed over inside this loop")):
-        v = _text(m, 1, e)
-        if _pushes(_chars(source), _cps(v)):
-            return "`push` moves a str, array, map, or function into the array (no copy), so `" + v + "` is gone afterwards; write `xs.push(copy(" + v + "))` to keep using it"
     if e >= 0 and _lit(m, e + 1, " takes ") and _isdigit(m, e + 8):
         d1 = _digits_end(m, e + 8)
         got = " argument(s), got "
@@ -1003,7 +1158,7 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
             n1 = _text(m, e + 8, d1)
             n2 = _text(m, d1 + len(got), d2)
             mod = _module_call(lt, _cps(name))
-            if mod != "" and mod in _std_modules(root) and not _imports(_chars(source), mod):
+            if mod != "" and mod in _std_modules(root) and not _imports(_src_chars(&hs), mod):
                 return "add `import " + mod + "` at the top of the file"
             if (name == "to_int" or name == "to_float") and n1 == "2" and n2 == "1":
                 zero = "0.0"
@@ -1016,6 +1171,8 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
         return "pass it to print separately, `print(\"xs =\", xs)`, or `import json` and use `{json.encode(xs)}`"
     if msg.starts_with("str() converts"):
         return "`print` shows any value; for text, `import json` and use `json.encode(x)`"
+    if msg.starts_with("`sorted[") and msg.contains("must be Ord"):
+        return "sort by a key instead: `xs.sort_by(fn(x) key)`, where the key is an int, float, or str"
     if msg.starts_with("sqrt() needs a float"):
         return "convert first: `sqrt(float(n))`"
     if _compares_only(m):
@@ -1023,7 +1180,7 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
     e = _word_in_ticks(m, "can't modify `")
     if e >= 0 and _lit(m, e + 1, " while looping over it"):
         v = _text(m, 14, e)
-        src = _chars(source)
+        src = _src_chars(&hs)
         vc = _cps(v)
         if _loops_over(src, vc):
             if _map_decl(src, vc):
@@ -1041,7 +1198,7 @@ fn hint_at(msg: str, line_text: str, source: str, root: str, line: int) str:
         return "to change only a local copy, copy it first (`" + v + "2 = " + v + "`) and change `" + v + "2`; to change the caller's value, declare `" + v + ": mut T` and call with `f(&x)` or `x.f()`"
     if msg.starts_with("can't tell the type of an empty"):
         return ""
-    if msg == "expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level" or msg.starts_with("expected") or msg.starts_with("unexpected") or "indentation" in msg:
+    if msg == "expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level" or msg.starts_with("expected") or msg.starts_with("unexpected") or "indentation" in msg:
         code = _chars(_code_part(line_text))
         for h in _habits():
             t = code
@@ -1125,7 +1282,7 @@ fn _compares_only(m: Chars) bool:
             close = k
     return close >= 0 and not (_lit(m, p, "fn(") and p + 3 <= close)
 
-fn _unknown(kind: str, name: str, line_text: str, source: str, root: str) str:
+fn _unknown(hs: mut HintSrc, kind: str, name: str, line_text: str, root: str) str:
     parts = name.split(".")
     base = parts[len(parts) - 1]
     table: {str: str} = {}
@@ -1137,46 +1294,27 @@ fn _unknown(kind: str, name: str, line_text: str, source: str, root: str) str:
     if kind == "type" and name in types:
         return "write " + types[name]
     if kind == "type" and _type_call(_chars(line_text), ["list", "List", "dict", "Dict", "Vec", "HashMap", "Option", "Optional"], "[<"):
-        return "array types are `[int]`, map types `{str: int}`; there are no Option/generic types"
+        return "array types are `[int]`, map types `{str: int}`, and a generic type's arguments go in `[ ]`: `Pair[int, str]`"
     if kind == "function" and (name == "spawn" or name == "go" or name == "thread" or name == "channel") and fs.exists(root + "/library/std/task.tn"):
         f = "spawn"
         if name == "channel":
             f = "channel"
         return "for parallel work, use a `parallel:` block (each line is a task; the block waits for all). For async tasks and channels, `import task`, then `task." + f + "(...)`"
     if kind == "variable":
-        src = _chars(source)
-        if _has_do_group(src) and _assigned_indented(src, _cps(name)):
+        if hs.do_group < 0:
+            hs.do_group = 1 if _has_do_group(_src_chars(&hs)) else 0
+        if hs.do_group == 1 and _assigned_indented(_src_chars(&hs), _cps(name)):
             return "variables created inside a `do:` group stay inside it; create `" + name + "` before the `parallel:` block"
     if name in table:
         return table[name]
     if base in table:
         return table[base]
-    src = _chars(source)
-    pool: {str: bool} = {}
-    if kind == "function":          # functions only: a close variable name is no help here
-        _decl_names(src, ["fn", "struct", "enum"], &pool)
-        for b in _builtin_names():
-            pool[b] = true
+    key = kind
+    if kind == "function":
         bc = _cps(base)
         if len(bc) > 0 and _upper_cp(bc[0]):     # a misspelled struct: suggest only types
-            pool = {}
-            _decl_names(src, ["struct", "enum"], &pool)
-    else:
-        _idents(src, &pool)
-        pool["true"] = true
-        pool["false"] = true
-    cands: [str] = []
-    for p in pool.keys():
-        if "." in p or p == "fn" or p == "struct" or p == "enum" or p == "import" or p == "from" or p == "return":
-            continue
-        if kind == "type" and not _is_upper_start(p):
-            continue
-        cands.push(p)
-    if kind == "type":
-        for p in ["int", "float", "bool", "str"]:
-            if not (p in cands):
-                cands.push(p)
-    guess = _close(base, cands)
+            key = "struct"
+    guess = _close_in(&hs, key, base)
     if guess != "":
         return "did you mean `" + guess + "`?"
     if kind == "function" and _method_call(_chars(line_text), _cps(base)):
@@ -1189,21 +1327,17 @@ fn _functions() {str: str}:
     return {"range": "there is no range(): write `for i in 0..n:` (or `for i in a..b:`; the end is exclusive)",
             "append": "arrays grow with `xs.push(value)`",
             "add": "arrays grow with `xs.push(value)`",
-            "extend": "push each element in a loop: `for y in ys: xs.push(y)`",
             "insert": "for a map, `m[k] = v`; arrays grow at the end with `xs.push(v)` (to insert in the middle, rebuild the array in a loop)",
             "set": "for a map, `m[k] = v`; for an array, `xs[i] = v`",
             "put": "for a map, `m[k] = v`",
             "length": "use `len(x)`",
             "size": "use `len(x)`",
             "count": "use `len(x)`, or count matches in a loop",
-            "sort": "there is no sort(): `ys = xs.sort_by(fn(x) x)` returns a sorted copy",
-            "sorted": "use `xs.sort_by(fn(x) x)` (it returns a sorted copy)",
-            "reverse": "there is no reverse(): build a reversed copy with a `while i >= 0:` loop",
-            "reversed": "there is no reversed(): build a reversed copy with a `while i >= 0:` loop",
+            "sort": "there is no in-place sort: `xs = xs.sorted()` (a sorted copy), or `xs.sort_by(fn(x) key)` for another order",
+            "reverse": "there is no in-place reverse: `xs = xs.reversed()` (a reversed copy)",
             "enumerate": "write `for i, x in xs:` to get the index and the element",
             "zip": "loop over indices: `for i in 0..len(xs):` and read `xs[i]`, `ys[i]`",
-            "sum": "there is no sum(): add in a loop (`t = 0` / `for x in xs: t += x`)",
-            "input": "there is no input(): read arguments with `os.args()` or files with `fs.read(path)`",
+            "input": "there is no input(): `import os`, then `os.read_line()` (the next line of stdin, with its \"\\n\"; `.trim()` it) or `os.read_all()`",
             "isinstance": "types are checked at compile time; for variants, use `match`",
             "type": "types are checked at compile time; there is no type()",
             "println": "use `print(...)`",
@@ -1219,6 +1353,12 @@ fn _functions() {str: str}:
             "parseFloat": "use `s.to_float(default)`",
             "strip": "use `s.trim()`",
             "lstrip": "use `s.trim()` (it trims both ends)",
+            "removeprefix": "use `s.strip_prefix(p)`",
+            "removesuffix": "use `s.strip_suffix(p)`",
+            "trim_prefix": "use `s.strip_prefix(p)`",
+            "trim_suffix": "use `s.strip_suffix(p)`",
+            "TrimPrefix": "use `s.strip_prefix(p)`",
+            "TrimSuffix": "use `s.strip_suffix(p)`",
             "rstrip": "use `s.trim()` (it trims both ends)",
             "index": "use `s.find(sub)` for strings; for arrays, search in a loop",
             "index_of": "use `s.find(sub)` for strings; for arrays, search in a loop",
@@ -1260,8 +1400,8 @@ fn _functions() {str: str}:
             "collect": "`split`, `map`, and `filter` already return arrays; there are no iterators to collect",
             "iter": "loop directly: `for x in xs:` (or `for i, x in xs:`)",
             "into_iter": "loop directly: `for x in xs:` (or `for i, x in xs:`)",
-            "unwrap": "there is no Option/Result to unwrap; values are always present",
-            "expect": "there is no Option/Result to unwrap; values are always present",
+            "unwrap": "`unwrap` is a method of Option and Result values (`o.unwrap()`); other values are always present",
+            "expect": "`expect` is a method of Option and Result values (`o.expect(\"why\")`); other values are always present",
             "new": "there are no constructors or `new`: build a struct with `Point(1, 2)`, an array with `[]`, a map with `{}`",
             "make": "build an array with `[]` or `[0] * n`, a map with `{}`",
             "spawn": "for concurrency, use a `parallel:` block: each line in it runs as a task, and the block waits for all of them",
@@ -1275,15 +1415,15 @@ fn _functions() {str: str}:
             "trim_end": "use `s.trim()` (it trims both ends)",
             "push_str": "strings join with `+`: `s += \"more\"`",
             "concat": "strings and arrays: `a + b` for strings; push in a loop for arrays",
-            "Some": "there is no Option: declare `enum MaybeInt:` with `Some(v: int)` and `Nothing`, and build `MaybeInt.Some(3)`",
-            "Ok": "there is no Result: return a struct with an `ok: bool` field, or declare an enum",
-            "Err": "there is no Result: return a struct with an `ok: bool` field, or declare an enum"}
+            "Some": "`Some(x)` builds an Option; a module that defines its own `Some` hides it",
+            "Ok": "`Ok(x)` builds a Result; a module that defines its own `Ok` hides it",
+            "Err": "`Err(e)` builds a Result; a module that defines its own `Err` hides it"}
 
 fn _variables() {str: str}:
     return {"True": "booleans are lowercase: `true`",
             "False": "booleans are lowercase: `false`",
-            "None": "there is no None: use a sentinel (`-1`, `\"\"`), a `found: bool`, or an enum with a `Nothing` variant",
-            "nil": "there is no nil: use a sentinel (`-1`, `\"\"`), a `found: bool`, or an enum with a `Nothing` variant",
+            "None": "`None` is the empty Option; a module that defines its own `None` hides it",
+            "nil": "there is no nil: a value that may be missing is an Option (`Some(x)` or `None`)",
             "undefined": "there is no undefined: every variable is created with a value",
             "HashMap": "maps are built in: `m: {str: int} = {}`, then `m[k] = v`, `m[k]`, `k in m`, `m.get(k, default)`",
             "Map": "maps are built in: `m: {str: int} = {}`, then `m[k] = v`, `m[k]`, `k in m`, `m.get(k, default)`",
@@ -1304,7 +1444,7 @@ fn _types() {str: str}:
     return {"string": "str",
             "String": "str",
             "char": "str",
-            "bytes": "str",
+            "bytes": "[byte]",
             "integer": "int",
             "Int": "int",
             "long": "int",
@@ -1312,7 +1452,8 @@ fn _types() {str: str}:
             "i16": "int",
             "i32": "int",
             "i64": "int",
-            "u8": "int",
+            "u8": "byte",
+            "uint8": "byte",
             "u16": "int",
             "u32": "int",
             "u64": "int",
@@ -1342,12 +1483,12 @@ fn _types() {str: str}:
             "void": "nothing: leave the return type out",
             "None": "nothing: leave the return type out",
             "Unit": "nothing: leave the return type out",
-            "any": "a specific type (there are no generics)",
-            "Any": "a specific type (there are no generics)",
+            "any": "a specific type, or a type parameter: `fn show[T](x: T)`",
+            "Any": "a specific type, or a type parameter: `fn show[T](x: T)`",
             "object": "a struct",
-            "Result": "a struct with an `ok: bool` field, or an enum (`enum Parsed:` / `Good(v: int)` / `Bad(msg: str)`); there is no Result type",
-            "Option": "an enum (`Some(v: int)` / `Nothing`), a `found: bool`, or a sentinel; there is no Option type",
-            "Optional": "an enum (`Some(v: int)` / `Nothing`), a `found: bool`, or a sentinel; there is no Optional type",
+            "Result": "Result[T, E], e.g. `Result[int, str]`",
+            "Option": "Option[T], e.g. `Option[int]`",
+            "Optional": "Option[T], e.g. `Option[int]`",
             "Box": "the type itself: recursive enums and `[Node]` fields need no Box",
             "Rc": "the type itself: values are shared copy-on-write automatically",
             "Arc": "the type itself: values are shared copy-on-write automatically, and `parallel` checks races",
@@ -1385,7 +1526,7 @@ fn _habits() [Habit]:          # LINE_HABITS, in order
             Habit("^\\s*struct\\s+\\w+\\s*\\{", "structs use a colon and indented fields:\n    struct Point:\n        x: int\n        y: int", false),
             Habit("^\\s*(fn|if|elif|else|while|for|struct|enum|match)\\b.*\\{\\s*$", "blocks use `:` and indentation, not braces", false),
             Habit("^\\s*\\}", "blocks end by indenting less, not with `}`", false),
-            Habit("\\b(list|List|dict|Dict|Vec|HashMap|Map|Set|set|tuple|Tuple|Option|Optional|Array)\\s*[\\[<(]", "array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types", false),
+            Habit("\\b(list|List|dict|Dict|Vec|HashMap|Map|Set|set|tuple|Tuple|Option|Optional|Array)\\s*[\\[<(]", "array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`, and a generic type's arguments go in `[ ]` (`Pair[int, str]`, `Option[int]`); there is no set type", false),
             Habit("^\\s*fn\\s+\\w+\\s*\\(\\s*(self|&self|&mut self)\\b", "there is no `self`: take the struct as a normal parameter, `fn area(r: Rect) float:`", false),
             Habit("^\\s*fn\\s+\\w+\\s*\\([^)]*\\b\\w+\\s+(int|float|str|bool|\\[)", "parameters are written `name: type`, e.g. `fn f(a: int, b: str)`", false),
             Habit("^\\s*\\w+\\s*:\\s*[\\w\\[\\]{}:, .]+\\s*$", "a variable needs a value when it is created: `x: int = 0`", false),
@@ -1396,11 +1537,11 @@ fn _habits() [Habit]:          # LINE_HABITS, in order
             Habit("\\b\\w+!\\s*[(\\[{]", "there are no macros: `print(...)`, `f\"{x}\"` for formatting, `[1, 2]` for arrays", false),
             Habit("<>", "write `!=`", false),
             Habit("===|!==", "write `==` / `!=` (there is only one kind of equality)", false),
-            Habit("`", "strings use double quotes, and f-strings interpolate: f\"total: {n}\"", false),
+            Habit("`", "`text` is a raw string (no escapes, no interpolation); f-strings interpolate: f\"total: {n}\"", false),
             Habit("^\\s*parallel\\s+for\\s+\\w+\\s+in\\s+[^.]*:\\s*$", "`parallel for` loops over a range: `parallel for i in 0..len(xs):`, then use `xs[i]`", false),
             Habit("^\\s*\\w+\\s*,\\s*\\w+\\s*:?=\\s*\\w+\\[", "a map lookup gives one value: `v = m.get(k, default)`, and `k in m` tests for the key", false),
             Habit("\\[\\]\\s*[A-Za-z]", "array types are written `[int]`, not `[]int`", false),
-            Habit("\\bfn\\s+\\w+\\s*<", "there are no generics; write the function for each type you need", false),
+            Habit("\\bfn\\s+\\w+\\s*<", "type parameters go in `[ ]`, not `< >`: `fn first[T](xs: [T]) T`", false),
             Habit("=>", "match arms are `Pattern:` followed by an indented block (or `Pattern: stmt` on one line); lambdas are `fn(x) x + 1`", false),
             Habit("::", "there are no paths or associated functions: `import mod` then `mod.f()`; enum variants are `Enum.Variant`", false),
             Habit("^\\s*package\\b", "there is no `package` line: every file is a module, and the program starts at `fn main():`", false),
@@ -1412,14 +1553,14 @@ fn _habits() [Habit]:          # LINE_HABITS, in order
             Habit("\\*\\*", "`import math`, then `math.pow(x, y)` (floats)", false),
             Habit("\\+\\+|--", "write `x += 1` / `x -= 1`", false),
             Habit(";", "statements end at the line end; remove the `;`", false),
-            Habit("'", "strings use double quotes: \"text\"", false),
+            Habit("'", "strings use double quotes: \"text\" (or `text`, raw, when it holds double quotes)", false),
             Habit("\"\"\"", "strings are one line; use `\\n` for line breaks", true),
             Habit("f\"[^\"]*\\{[^{}\"]*:[^{}\"]*\\}", "f-strings have no format specs: `import fmt`, then `{fmt.fixed(x, 2)}` (2 decimals), `fmt.zero_pad(n, 3)`, `fmt.pad_left(s, width, \" \")`", true),
-            Habit("\\bis\\s+(not\\s+)?\\w", "use `==` / `!=`", false),
+            Habit("\\bis\\s+(not\\s+)?\\w", "`x is Some(v)` tests an enum's variant (`not (x is None)` for the opposite); compare values with `==` / `!=`", false),
             Habit("\\bnot\\s+in\\b", "write `not (x in xs)`", false),
             Habit("\\bprint\\s*\\(.*\\b(end|sep|file)\\s*=", "print takes values only; build the line in a string first", false),
             Habit("\\bfn\\s*\\([^)]*\\)\\s*:", "a lambda is one expression with no colon: `fn(x) x * 2`; for more lines, define a nested `fn name(...)` and pass `name`", false),
             Habit("\\t", "indent with spaces (4 per level), not tabs", true)]
 
 fn _builtin_names() [str]:     # the builtins and string functions without a dot (checker/tables.tn)
-    return ["abs", "byte", "chr", "contains", "copy", "ends_with", "filter", "find", "float", "get", "int", "is_null", "join", "json_quote", "keys", "len", "lower", "map", "max", "min", "pop", "print", "push", "remove", "repeat", "replace", "sort_by", "split", "sqrt", "starts_with", "str", "to_float", "to_int", "trim", "upper", "url_decode", "values"]
+    return ["abs", "byte", "chr", "contains", "copy", "ends_with", "filter", "find", "find_from", "float", "get", "int", "is_null", "join", "json_quote", "keys", "len", "lower", "map", "max", "min", "panic", "assert", "pop", "print", "push", "remove", "repeat", "replace", "reversed", "sort_by", "split", "sqrt", "starts_with", "str", "string_at", "sum", "to_float", "to_int", "trim", "upper", "url_decode", "values"]

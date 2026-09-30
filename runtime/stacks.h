@@ -144,7 +144,7 @@ static void tern_run_main(void *(*fn)(void *)) { fn(NULL); }
 #ifdef __wasm__
 // wasm threads: the program runs on the thread that started it (in a browser that may be a
 // Worker; a thread of its own would only add a join the host thread may not block on)
-static void tern_run_main(void *(*fn)(void *)) { fn(NULL); }
+static void tern_run_main(void *(*fn)(void *)) { tern_wid = tern_nworkers; fn(NULL); }
 #endif
 static void tern_start(void) {
     tern_started = 1;
@@ -161,14 +161,23 @@ static void tern_start(void) {
 
 // the program itself also runs on a Tern stack
 #ifndef __wasm__
+static void *(*tern_main_fn)(void *);
+static void *tern_main_tramp(void *arg) {
+    tern_wid = tern_nworkers;            // the main thread has a deque of its own
+    return tern_main_fn(arg);
+}
 static void tern_run_main(void *(*fn)(void *)) {
     tern_segv_install();
     pthread_attr_t attr;
     tern_stack_attr(&attr);
     pthread_t th;
-    int rc = tern_thread_create(&th, &attr, fn, NULL);
+    tern_main_fn = fn;
+    int rc = tern_thread_create(&th, &attr, tern_main_tramp, NULL);
     pthread_attr_destroy(&attr);
-    if (rc) tern_thread_failed(rc);
+    if (rc) {                          // (not tern_panic: this thread isn't on a Tern stack)
+        fprintf(stderr, "runtime error: can't start the program's thread: %s\n", strerror(rc));
+        exit(2);
+    }
     pthread_join(th, NULL);
 }
 #endif
@@ -178,8 +187,8 @@ static inline void tern_spawn(tern_scope *sc, tern_job *j, tern_fn fn, void *env
     j->fn = fn; j->env = env; j->lo = lo; j->hi = hi; j->sc = sc;
     if (tern_nworkers == 1) { tern_call(sc, fn, env, lo, hi); return; }
     if (TERN_UNLIKELY(!tern_started)) tern_start();
-    __atomic_fetch_add(&sc->pending, 1, __ATOMIC_RELAXED);
-    if (!tern_push(j)) { __atomic_fetch_sub(&sc->pending, 1, __ATOMIC_RELAXED); tern_call(sc, fn, env, lo, hi); }
+    sc->spawned++;
+    if (!tern_push(j)) { sc->spawned--; tern_call(sc, fn, env, lo, hi); }
 }
 
 // Split [lo, hi) into chunks, one job each; idle workers steal whole chunks.
@@ -204,12 +213,21 @@ static void tern_spawn_for(tern_scope *sc, tern_job *jobs, tern_fn fn, void *env
 }
 
 // Wait for a scope's tasks, running other queued work meanwhile (never blocks a worker).
-static void tern_wait(tern_scope *sc) {
-    while (__atomic_load_n(&sc->pending, __ATOMIC_ACQUIRE) > 0) {
+// The loop is out of line: inlined, its registers made every call of a function with a
+// `parallel:` block save and restore 12 of them, even the calls that return early
+// (fine-grained fork-join: 15% more CPU).
+__attribute__((noinline)) static void tern_wait_slow(tern_scope *sc) {
+    int idle = 0;
+    while (sc->spawned - sc->ran > __atomic_load_n(&sc->done, __ATOMIC_ACQUIRE)) {
         tern_job *j = tern_pop();
-        if (!j) j = tern_steal();
-        if (j) tern_run(j); else TERN_RELAX();
+        if (j) { tern_run_popped(sc, j); idle = 0; }
+        else if ((j = tern_steal())) { tern_run(j); idle = 0; }
+        else if (++idle < 64) TERN_RELAX();
+        else sched_yield();              // (the thread running our job may need this core)
     }
+}
+static inline void tern_wait(tern_scope *sc) {
+    if (sc->spawned - sc->ran > __atomic_load_n(&sc->done, __ATOMIC_ACQUIRE)) tern_wait_slow(sc);
     if (TERN_UNLIKELY(sc->failed)) {
         snprintf(tern_panic_msg, sizeof tern_panic_msg, "%s", sc->msg ? sc->msg : "task failed");
         free(sc->msg);

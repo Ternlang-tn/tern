@@ -1,7 +1,7 @@
 # TechEmpower-style app: JSON serialization, one random DB row, N random DB rows.
 import http
 import json
-import db
+import sqlite
 import random
 
 struct Message:
@@ -11,12 +11,12 @@ struct World:
     id: int
     randomNumber: int
 
-fn fetch(d: db.Db, id: int) World:
+fn fetch(d: sqlite.Db, id: int) World:
     w = World(0, 0)
     d.query_into("SELECT id, randomNumber FROM world WHERE id = ?", [str(id)], &w)
     return w
 
-fn handle(req: http.Request, d: db.Db) http.Response:
+fn handle(req: http.Request, d: sqlite.Db) http.Response:
     if req.path == "/json":
         return http.json(json.encode(Message("Hello, World!")))
     if req.path == "/db":
@@ -30,4 +30,4 @@ fn handle(req: http.Request, d: db.Db) http.Response:
     return http.not_found()
 
 fn main():
-    http.serve(8093, handle, db.open("world.db"))
+    http.serve(8093, handle, sqlite.open("world.db"))

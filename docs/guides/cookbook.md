@@ -179,17 +179,11 @@ This keeps the first occurrence of each value and the original order.
 
 ## Reverse an array or a string
 
-There is no `reverse()`. Walk backwards with a `while` loop, since `for` ranges only count up.
+`xs.reversed()` returns a reversed copy of an array. For a string, build a new one; to
+walk an array backwards without copying it, use a `while` loop, since `for` ranges only
+count up.
 
 ```tern
-fn reversed_ints(xs: [int]) [int]:
-    out: [int] = []
-    i = len(xs) - 1
-    while i >= 0:
-        out.push(xs[i])
-        i -= 1
-    return out
-
 fn reversed_str(s: str) str:
     out = ""
     for ch in s:
@@ -197,11 +191,19 @@ fn reversed_str(s: str) str:
     return out
 
 fn main():
-    print(reversed_ints([1, 2, 3, 4]), reversed_str("stressed"))
+    print([1, 2, 3, 4].reversed(), reversed_str("stressed"))
+    xs = [10, 20, 30]
+    i = len(xs) - 1
+    while i >= 0:
+        print(xs[i])
+        i -= 1
 ```
 
 ```output
 [4, 3, 2, 1] desserts
+30
+20
+10
 ```
 
 `reversed_str` works byte by byte, which is right for ASCII text. Reversing UTF-8 text
@@ -410,12 +412,12 @@ fn default_config() Config:
 
 fn main():
     cfg = default_config()
-    if not json.decode("{\"port\": 9000, \"admins\": [\"ada\"]}", &cfg):
+    if not json.decode(`{"port": 9000, "admins": ["ada"]}`, &cfg):
         print("bad config")
     print(cfg)
     print(json.encode(cfg))
     broken = default_config()
-    print(json.decode("{\"port\": \"not a number\"}", &broken), broken.port)
+    print(json.decode(`{"port": "not a number"}`, &broken), broken.port)
 ```
 
 ```output

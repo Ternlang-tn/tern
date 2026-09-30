@@ -1,0 +1,10 @@
+while held: -1 pg: no connection free after 200 ms: the pool's one connection is in use (a bigger pool, shorter transactions, or a longer ?pool_timeout=) true
+timeouts 1 waits 1 waiting 0 in use 0 idle 1 open 1
+after waiting: [{"n": "7"}] true
+replaced after max_lifetime: true 2 1
+open after the busy spell: 3
+open after idling: 1 closed 3 idle 1
+after a restart: true 1
+named statements, cache off: 0
+named statements, cache on: true
+after close: 0 [{"n": "5"}] 1

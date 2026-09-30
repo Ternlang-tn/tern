@@ -1,0 +1,10 @@
+# \x and \u escapes: a byte, a code point as UTF-8; everything else as before
+fn main():
+    print(len("\x01"), "\x41\x42", len("\xff"), "\xff".byte(0), "\x00" == chr(0))
+    print("caf\u00e9", len("\u00e9"), "\u{e9}" == "\u00e9", "\u{1F600}", len("\u{1F600}"), "\u{10FFFF}".byte(0))
+    print("\u0041\u{42}C", "a\qb", len("a\qb"), "tab[\t] quote[\"] back[\\]")
+    sep = "\u0001"
+    k = "a" + sep + "b"
+    print(len(k), k.split(sep), k[k.find(sep) + 1..])
+    n = 3
+    print(f"\u{7b}literal\u{7d} {n} caf\u00e9")

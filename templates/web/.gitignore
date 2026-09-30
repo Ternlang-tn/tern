@@ -1,0 +1,6 @@
+/build/
+/deps/
+*.db
+*.db-shm
+*.db-wal
+/__NAME__

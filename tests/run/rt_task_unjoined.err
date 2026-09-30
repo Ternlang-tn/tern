@@ -1,1 +1,1 @@
-task failed: runtime error (line 5): division by zero
+task failed: runtime error in boom (rt_task_unjoined.tn:5): division by zero

@@ -1,0 +1,286 @@
+# sqlgen: from described queries to Tern code (see sqlgen.tn)
+
+enum Database:
+    Postgres(p: pg.Pool)
+    Sqlite(d: sqlite.Db)
+
+struct Col:
+    name: str
+    ty: str                     # the Tern type: int, float, bool, str, or Option of one
+    db_type: str                # as the database calls it
+    table: str                  # the table a column comes from ("" for an expression, a parameter)
+    enum_oid: int               # a PostgreSQL enum type (0: not one): ty is the Tern enum made for it
+
+struct Described:
+    q: Query
+    sql: str
+    params: [Col]
+    cols: [Col]
+    model: str                  # the table whose struct the rows use ("": a struct of its own)
+
+fn reserved() [str]:           # builtins a function can't be named
+    return ["print", "len", "push", "pop", "chr", "copy", "float", "int", "sqrt", "abs", "min", "max", "str", "join", "split", "find", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower", "to_int", "to_float", "byte", "repeat", "get", "remove", "keys", "values", "is_null", "string_at", "map", "filter", "sort_by", "url_decode", "json_quote", "panic", "assert", "main"]
+
+fn keywords() [str]:
+    return ["struct", "fn", "if", "elif", "else", "while", "for", "in", "return", "parallel", "do", "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from", "extern", "export", "null", "enum", "const", "match", "is"]
+
+# a PostgreSQL type name -> the Tern type its values are read as (text for the rest:
+# timestamps, uuid, json, arrays, enums, ...)
+fn pg_tern_type(pg_type: str) str:
+    if pg_type.starts_with("_") and not is_time(pg_type[1..]) and pg_tern_type(pg_type[1..]) != "str":
+        return "[" + pg_tern_type(pg_type[1..]) + "]"      # int8[] -> [int]
+    if pg_type in ["_text", "_varchar", "_bpchar", "_name", "_uuid", "_citext"]:
+        return "[str]"
+    if is_time(pg_type):
+        return "float"                                      # seconds since 1970, like time.now()
+    if pg_type in ["int2", "int4", "int8", "oid"]:
+        return "int"
+    if pg_type in ["float4", "float8", "numeric"]:
+        return "float"
+    if pg_type == "bool":
+        return "bool"
+    return "str"
+
+fn describe_query(dbase: Database, q: Query, cols_of: {str: str}) Result[Described, str]:
+    where = f"{q.file}:{q.line}: {q.name}"
+    match dbase:
+        Postgres(p):
+            pr = prepare(q, "$")?
+            if len(pr.col_types) > 0:
+                return Err(f"{where}: PostgreSQL gives the column types; to read one differently, cast it in the SQL (price::text AS price)")
+            s = p.describe(pr.sql).map_err(fn(e) where + ": " + e.replace("pg: describe failed: ", ""))?
+            params: [Col] = []
+            for i, t in s.params:
+                name = pr.params[i] if i < len(pr.params) else f"arg{i + 1}"
+                eo = s.param_oids[i] if s.param_kinds[i] == "e" else 0
+                ty = enum_name(t) if eo != 0 else pg_tern_type(t)
+                if name in pr.param_types:
+                    ty = pr.param_types[name]
+                    eo = 0
+                if name in pr.nullable:
+                    ty = f"Option[{ty}]"
+                params.push(Col(name, ty, t, "", eo))
+            raw: [Col] = []
+            nn: [bool] = []
+            for c in s.columns:
+                t = c.base_type if c.kind == "d" else c.type_name
+                raw.push(Col(c.name, enum_name(t) if c.kind == "e" else pg_tern_type(t), t, c.table, c.type_oid if c.kind == "e" else 0))
+                nn.push(c.not_null)
+            return _finish(q, pr, params, raw, nn)
+        Sqlite(d):
+            pr = prepare(q, "?")?
+            s = d.describe(pr.sql).map_err(fn(e) where + ": " + e.replace("sqlite: describe failed: ", ""))?
+            guessed = infer_params(pr.sql, len(s.params), cols_of)
+            params: [Col] = []
+            for i, pn in s.params:
+                name = f"arg{i + 1}"
+                if i < len(pr.params):
+                    name = pr.params[i]
+                elif pn != "" and not pn.starts_with("?"):
+                    name = pn[1..]
+                ty = guessed[i] if guessed[i] != "" else "str"
+                if name in pr.param_types:
+                    ty = pr.param_types[name]
+                if name in pr.nullable:
+                    ty = f"Option[{ty}]"
+                params.push(Col(name, ty, "", "", 0))
+            raw: [Col] = []
+            nn: [bool] = []
+            for c in s.columns:
+                ty = sqlite_type(c.decl_type)
+                if c.name in pr.col_types:
+                    ty = pr.col_types[c.name]
+                raw.push(Col(c.name, ty, c.decl_type, c.table, 0))
+                nn.push(c.not_null)
+            return _finish(q, pr, params, raw, nn)
+
+# names checked, nullability decided: a column is an Option unless it's a NOT NULL table
+# column in a query without outer joins, or the query says otherwise ("col!" / "col?")
+fn _finish(q: Query, pr: Prepared, params: [Col], raw: [Col], not_null: [bool]) Result[Described, str]:
+    where = f"{q.file}:{q.line}: {q.name}"
+    for p in params:
+        if not is_ident(p.name) or p.name in keywords() or p.name in ["pool", "conn"]:
+            return Err(f"{where}: `{p.name}` can't be a parameter name; use @name parameters")
+    outer = has_outer_join(pr.sql)
+    cols: [Col] = []
+    names: {str: bool} = {}
+    for i, c in raw:
+        if not is_ident(c.name) or c.name in keywords():
+            return Err(f"{where}: column `{c.name}` can't be a field name; name it with AS, like `count(*) AS n`")
+        if c.name in names:
+            return Err(f"{where}: two columns are named {c.name}; rename one with AS")
+        names[c.name] = true
+        nullable = not not_null[i] or outer
+        if c.name in pr.forced:
+            nullable = pr.forced[c.name]
+        cols.push(Col(c.name, f"Option[{c.ty}]" if nullable else c.ty, c.db_type, "" if outer or c.name in pr.forced or c.name in pr.col_types else c.table, c.enum_oid))
+    for f in pr.forced.keys():
+        if not (f in names):
+            return Err(f"{where}: \"{f}!\" / \"{f}?\" doesn't name a column it returns")
+    if q.cmd != "exec" and len(cols) == 0:
+        return Err(f"{where}: returns no rows; use :exec")
+    return Ok(Described(q, pr.sql, params, cols, ""))
+
+# LEFT / RIGHT / FULL joins can make any table's columns null
+fn has_outer_join(sql: str) bool:
+    words = sql.upper().replace("\n", " ").replace("\t", " ").split(" ").filter(fn(w) w != "")
+    for i in 0..len(words) - 1:
+        if words[i] in ["LEFT", "RIGHT", "FULL"] and words[i + 1] in ["JOIN", "OUTER"]:
+            return true
+    return false
+
+fn emit(dbase: Database, ds: [Described], enums: [EnumType], sources: str) str:
+    lite = dbase is Sqlite(_)
+    module = "sqlite" if lite else "pg"
+    out = f"# Code generated by sqlgen from {sources}. DO NOT EDIT.\n\nimport {module}\n"
+    for e in enums:
+        out += emit_enum(e)
+    done: {str: bool} = {}
+    for d in ds:                           # the tables' structs first
+        if d.model != "" and not (d.model in done):
+            done[d.model] = true
+            out += f"\n# a row of {d.cols[0].table}\nstruct {d.model}:\n"
+            for c in d.cols:
+                out += f"    {c.name}: {c.ty}\n"
+    helpers: {str: Col} = {}               # _text_or_null_ helpers, by name
+    for d in ds:
+        out += "\n" + emit_query(dbase, d)
+        for c in d.params:
+            if c.ty.starts_with("Option["):
+                helpers[helper_suffix(c)] = Col("v", c.ty[7..len(c.ty) - 1], c.db_type, "", c.enum_oid)
+    for k in helpers.keys().sort_by(fn(k) k):
+        v = helpers[k]
+        out += f"\nfn _text_or_null_{k}(x: Option[{v.ty}]) str:\n    if x is Some(v):\n        return {to_text(v, lite)}\n    return {module}.NULL\n"
+    if out.contains("time.format("):
+        out = out.replace(f"\nimport {module}\n", f"\nimport {module}\nimport time\n")
+    return out
+
+fn emit_query(dbase: Database, d: Described) str:
+    q = d.q
+    lite = dbase is Sqlite(_)
+    single = q.cmd != "exec" and len(d.cols) == 1
+    row = camel(q.name) + "Row"
+    if single:
+        row = "_" + row
+    if d.model != "":
+        row = d.model
+    out = ""
+    if q.cmd != "exec" and d.model == "":
+        out += f"struct {row}:\n"
+        for c in d.cols:
+            out += f"    {c.name}: {c.ty}\n"
+        out += "\n"
+    args = ["conn: sqlite.Db" if lite else "pool: pg.Pool"]
+    vals: [str] = []
+    for c in d.params:
+        args.push(f"{c.name}: {c.ty}")
+        vals.push(to_text(c, lite))
+    sql = quote(d.sql)
+    ps = "[" + ", ".join(vals) + "]"
+    item = d.cols[0].ty if single else row
+    pick = f".{d.cols[0].name}" if single else ""
+    for line in q.docs:
+        out += ("# " + line).trim() + "\n"
+    head = f"fn {q.name}(" + ", ".join(args) + ")"
+    if lite:
+        if q.cmd == "exec":
+            return out + f"{head} int:\n    conn.exec({sql}, {ps})\n    return conn.query(\"SELECT changes() AS n\", [])[0][\"n\"].to_int(0)\n"
+        body = f"    _rows: [{row}] = []\n    conn.query_into({sql}, {ps}, &_rows)\n"
+        if q.cmd == "one":
+            return out + f"{head} Option[{item}]:\n{body}    if len(_rows) == 0:\n        return None\n    return Some(_rows[0]{pick})\n"
+        if single:
+            return out + f"{head} [{item}]:\n{body}    return _rows.map(fn(_x) _x{pick})\n"
+        return out + f"{head} [{item}]:\n{body}    return _rows\n"
+    if q.cmd == "exec":
+        return out + f"{head} Result[int, str]:\n    return pool.run({sql}, {ps})\n"
+    if q.cmd == "one" and single:
+        return out + f"{head} Result[Option[{item}], str]:\n    _r = pool.fetch_one[{row}]({sql}, {ps})?\n    if _r is Some(_row):\n        return Ok(Some(_row{pick}))\n    return Ok(Option[{item}].None)\n"
+    if q.cmd == "one":
+        return out + f"{head} Result[Option[{item}], str]:\n    return pool.fetch_one[{row}]({sql}, {ps})\n"
+    if single:
+        return out + f"{head} Result[[{item}], str]:\n    _rows = pool.fetch[{row}]({sql}, {ps})?\n    return Ok(_rows.map(fn(_x) _x{pick}))\n"
+    return out + f"{head} Result[[{item}], str]:\n    return pool.fetch[{row}]({sql}, {ps})\n"
+
+# a parameter as the text the database reads (SQLite keeps booleans as 1 / 0)
+fn to_text(c: Col, lite: bool) str:
+    if c.ty.starts_with("Option["):
+        return f"_text_or_null_{helper_suffix(c)}({c.name})"
+    if c.enum_oid != 0:                                  # its label
+        return f"{label_fn(c.db_type)}({c.name})"
+    if c.ty == "float" and is_time(c.db_type):          # microseconds, UTC
+        return f"time.format({c.name}, \"%Y-%m-%d %H:%M:%S.%f+00\")"
+    if c.ty.starts_with("["):
+        return f"pg.array_{c.ty[1..len(c.ty) - 1]}({c.name})"
+    if c.ty == "str":
+        return c.name
+    if c.ty == "bool":
+        return f"\"1\" if {c.name} else \"0\"" if lite else f"\"true\" if {c.name} else \"false\""
+    return f"str({c.name})"
+
+fn camel(name: str) str:
+    out = ""
+    up = true
+    for ch in name:
+        if ch == "_":
+            up = true
+        elif up:
+            out += ch.upper()
+            up = false
+        else:
+            out += ch
+    return out
+
+# a Tern string literal
+fn quote(s: str) str:
+    return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t").replace("\n", "\\n") + "\""
+
+# A query that returns a whole table's columns, in order (SELECT * FROM users), gets the
+# table's struct (User), shared by every such query, instead of one of its own.
+fn use_models(dbase: Database, ds: mut [Described]):
+    table_cols: {str: [str]} = {}
+    names: {str: str} = {}                 # struct name -> table
+    for i in 0..len(ds):
+        d = ds[i]
+        if d.q.cmd == "exec" or len(d.cols) < 2:
+            continue
+        t = d.cols[0].table
+        if t == "" or len(d.cols.filter(fn(c) c.table != t)) > 0:
+            continue
+        if not (t in table_cols):
+            table_cols[t] = table_columns(dbase, t)
+        if d.cols.map(fn(c) c.name) != table_cols[t]:
+            continue
+        name = model_name(t)
+        if name in names and names[name] != t:
+            name = camel(t) + "Table"
+        names[name] = t
+        ds[i].model = name
+
+fn table_columns(dbase: Database, table: str) [str]:
+    match dbase:
+        Postgres(p):
+            rows = p.query("SELECT attname::text AS n FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum", [table])
+            return rows.map(fn(r) r["n"])
+        Sqlite(d):
+            rows = d.query("SELECT name AS n FROM pragma_table_info(?) ORDER BY cid", [table])
+            return rows.map(fn(r) r["n"])
+
+# users -> User, people -> Person, categories -> Category, addresses -> Address, user_roles -> UserRole
+fn model_name(table: str) str:
+    t = table
+    if t == "people":
+        t = "person"
+    elif t.ends_with("ies") and len(t) > 3:
+        t = t[..len(t) - 3] + "y"
+    elif t.ends_with("sses") or t.ends_with("xes") or t.ends_with("ches") or t.ends_with("shes"):
+        t = t[..len(t) - 2]
+    elif t.ends_with("s") and not t.ends_with("ss") and not t.ends_with("us"):
+        t = t[..len(t) - 1]
+    return camel(t)
+
+fn helper_suffix(c: Col) str:         # Option[[int]] -> list_int; a timestamp: float_time
+    ty = c.ty[7..len(c.ty) - 1] if c.ty.starts_with("Option[") else c.ty
+    return ty.replace("[", "list_").replace("]", "") + ("_time" if is_time(c.db_type) else "")
+
+fn is_time(pg_type: str) bool:
+    return pg_type == "timestamptz" or pg_type == "timestamp"

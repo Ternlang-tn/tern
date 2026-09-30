@@ -1,8 +1,9 @@
 # Compute benchmarks: builds each one in Tern, Go and Rust, checks they print the same
 # answer, and reports the best and median wall time of RUNS interleaved runs (a, b, c, a,
-# b, c, ...: background load hits them all alike) plus the peak RSS. "vs Tern" compares medians.
+# b, c, ...: background load hits them all alike), the peak RSS, and on macOS the instructions
+# retired (load-independent). "vs Tern" compares medians.
 #
-#   bin/tern run bench/run.tn [-- [--no-build] [tasks fib nbody sieve trees]]     env: RUNS (5)
+#   bin/tern run bench/run.tn [-- [--no-build] [tasks fib nbody sieve trees words lines intmap sort json]]     env: RUNS (5)
 #
 # Tern is built with --native and Rust with -C target-cpu=native: both tuned for this CPU.
 import benchkit
@@ -32,6 +33,15 @@ fn benches() [Bench]:
         # Rust + mimalloc is the fair row (Tern ships its own allocator); system malloc for reference
         Bench("trees", [Entry("Tern", "tern_trees"), Entry("Go", "go_trees"), Entry("Rust  + mimalloc", "rust_trees_mimalloc"),
                         Entry("Rust  system malloc", "rust_trees")]),
+        # everyday strings and maps. Rust's std HashMap hashes with SipHash (DoS-resistant, slow);
+        # the foldhash rows use the fast hasher hashbrown defaults to
+        Bench("words", [Entry("Tern", "tern_words"), Entry("Go", "go_words"), Entry("Rust  std HashMap", "rust_words"),
+                        Entry("Rust  + foldhash", "rust_words_fold")]),
+        Bench("lines", [Entry("Tern", "tern_lines"), Entry("Go", "go_lines"), Entry("Rust", "rust_lines")]),
+        Bench("intmap", [Entry("Tern", "tern_intmap"), Entry("Go", "go_intmap"), Entry("Rust  std HashMap", "rust_intmap"),
+                         Entry("Rust  + foldhash", "rust_intmap_fold")]),
+        Bench("sort", [Entry("Tern  sort_by", "tern_sort"), Entry("Go    sort.SliceStable", "go_sort"), Entry("Rust  sort_by (stable)", "rust_sort")]),
+        Bench("json", [Entry("Tern  json", "tern_json"), Entry("Go    encoding/json", "go_json"), Entry("Rust  serde_json", "rust_json")]),
     ]
     out: [Bench] = []
     for b in bs:                      # every benchmark also gets a Tern --portable row
@@ -44,14 +54,14 @@ fn benches() [Bench]:
 fn build(here: str, tern: str):
     bin = here + "/bin"
     fs.mkdir(bin)
-    for b in ["tasks", "fib", "nbody", "sieve", "trees"]:
+    for b in ["tasks", "fib", "nbody", "sieve", "trees", "words", "lines", "intmap", "sort", "json"]:
         src = benchkit.q(f"{here}/tern/{b}.tn")
         benchkit.must(f"{benchkit.q(tern)} build --native {src} -o {benchkit.q(bin + "/tern_" + b)}", "tern build " + b)
         benchkit.must(f"{benchkit.q(tern)} build --native --portable {src} -o {benchkit.q(bin + "/tern_portable_" + b)}", "tern build --portable " + b)
-    for d in ["tasks", "tasks_batched", "fib", "nbody", "sieve", "trees"]:
+    for d in ["tasks", "tasks_batched", "fib", "nbody", "sieve", "trees", "words", "lines", "intmap", "sort", "json"]:
         benchkit.must(f"cd {benchkit.q(here + "/go")} && go build -o {benchkit.q(bin + "/go_" + d)} ./{d}", "go build " + d)
     benchkit.must(f"cd {benchkit.q(here + "/rust")} && RUSTFLAGS='-C target-cpu=native' cargo build --release --offline -q", "cargo build")
-    for d in ["tasks", "tasks_std", "fib", "nbody", "sieve", "sieve_bits", "trees", "trees_mimalloc"]:
+    for d in ["tasks", "tasks_std", "fib", "nbody", "sieve", "sieve_bits", "trees", "trees_mimalloc", "words", "words_fold", "lines", "intmap", "intmap_fold", "sort", "json"]:
         fs.rename(f"{here}/rust/target/release/{d}", f"{bin}/rust_{d}")
 
 # Float answers compare to 9 decimals (compilers may fuse multiply-adds differently).
@@ -96,10 +106,12 @@ fn main():
         times: [[float]] = []
         outs: [str] = []
         peaks: [int] = []
+        instrs: [[float]] = []
         for e in b.rows:
             times.push([])
             outs.push("")
             peaks.push(0)
+            instrs.push([])
         for r in 0..runs:
             for i, e in b.rows:
                 run = benchkit.timed(here, [], here + "/bin/" + e.bin, [])
@@ -109,9 +121,10 @@ fn main():
                 times[i].push(run.secs)
                 outs[i] = run.out.trim()
                 peaks[i] = max(peaks[i], run.rss)
+                instrs[i].push(float(run.instr))
         print(f"\n## {b.name}\n")
-        print(f"| {fmt.pad_right("implementation", 30, " ")} | {fmt.pad_left("best", 9, " ")} | {fmt.pad_left("median", 9, " ")} | {fmt.pad_left("vs Tern", 8, " ")} | {fmt.pad_left("peak RAM", 9, " ")} |")
-        print("|" + "-" * 32 + "|" + "-" * 10 + ":|" + "-" * 10 + ":|" + "-" * 9 + ":|" + "-" * 10 + ":|")
+        print(f"| {fmt.pad_right("implementation", 30, " ")} | {fmt.pad_left("best", 9, " ")} | {fmt.pad_left("median", 9, " ")} | {fmt.pad_left("vs Tern", 8, " ")} | {fmt.pad_left("peak RAM", 9, " ")} | {fmt.pad_left("instructions", 12, " ")} |")
+        print("|" + "-" * 32 + "|" + "-" * 10 + ":|" + "-" * 10 + ":|" + "-" * 9 + ":|" + "-" * 10 + ":|" + "-" * 13 + ":|")
         base = benchkit.median(times[0])
         answers: {str: int} = {}
         for i, e in b.rows:
@@ -119,7 +132,7 @@ fn main():
             answers[normalize(outs[i])] = 1
             cells = [fmt.pad_right(e.label, 30, " "), fmt.pad_left(fmt.fixed(benchkit.best(times[i]) * 1000.0, 0) + "ms", 9, " "),
                      fmt.pad_left(fmt.fixed(med * 1000.0, 0) + "ms", 9, " "), fmt.pad_left(fmt.fixed(med / base, 2) + "x", 8, " "),
-                     fmt.pad_left(fmt.fixed(float(peaks[i]) / 1048576.0, 0) + "MB", 9, " ")]
+                     fmt.pad_left(fmt.fixed(float(peaks[i]) / 1048576.0, 0) + "MB", 9, " "), fmt.pad_left(instr_cell(instrs[i]), 12, " ")]
             print("| " + " | ".join(cells) + " |")
         mismatch = ""
         if len(answers) != 1:
@@ -127,6 +140,14 @@ fn main():
         print(f"\nanswer: {last_line(outs[0])}{mismatch}")
         os.flush()
     print(f"\nload average at the end: {fmt.fixed(benchkit.load(), 1)}")
+
+# instructions retired (median; macOS's /usr/bin/time -l reports them): unlike time, they
+# don't depend on what else the machine is doing
+fn instr_cell(xs: [float]) str:
+    m = benchkit.median(xs)
+    if m <= 0.0:
+        return "-"
+    return fmt.fixed(m / 1e9, 2) + "G"
 
 fn json_keys(m: {str: int}) str:
     return " / ".join(m.keys())

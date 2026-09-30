@@ -7,6 +7,7 @@ struct Token:
     kind: str       # kw name sym int float str fstr newline indent dedent eof
     val: str
     line: int
+    col: int        # 1-based byte offset in its line (0 for newline, indent, dedent, eof)
 
 fn keywords() [str]:
     return ["struct", "fn", "if", "elif", "else", "while", "for", "in", "return", "parallel", "do",
@@ -16,7 +17,7 @@ fn symbols() [str]:
     # longest first, so "==" wins over "="
     return [">>>=", ">>>", "<<=", ">>=", "<<", ">>", "->", "==", "!=", "<=", ">=", "..", "+=", "-=", "*=", "/=",
             "%=", "&=", "|=", "^=", "&&", "||", "(", ")", "[", "]", "{", "}", ",", ":", ".", "=", "+", "-", "*", "/", "%", "<",
-            ">", "&", "|", "^", "~"]
+            ">", "&", "|", "^", "~", "?"]
 
 fn is_digit(c: int) bool:
     return c >= 48 and c <= 57
@@ -52,6 +53,57 @@ fn escape_char(c: int) str:
     if c == 92:             # backslash
         return "\\"
     return "\\" + chr(c)
+
+# code point cp as UTF-8
+fn utf8(cp: int) str:
+    if cp < 128:
+        return chr(cp)
+    if cp < 2048:
+        return chr(192 + cp / 64) + chr(128 + cp % 64)
+    if cp < 65536:
+        return chr(224 + cp / 4096) + chr(128 + cp / 64 % 64) + chr(128 + cp % 64)
+    return chr(240 + cp / 262144) + chr(128 + cp / 4096 % 64) + chr(128 + cp / 64 % 64) + chr(128 + cp % 64)
+
+# the value of hex digits src[a..b], or -1 if one isn't a hex digit
+fn hex_at(src: str, a: int, b: int) int:
+    if a >= b or b > len(src):
+        return -1
+    v = 0
+    for k in a..b:
+        d = digit_value(src.byte(k))
+        if d > 15:
+            return -1
+        v = v * 16 + d
+    return v
+
+# the escape at src[j] (a backslash): what it stands for, and how many source bytes it takes.
+# \xNN is one byte; \u{1F600} and \u00e9 are a code point, as UTF-8
+fn read_escape(src: str, j: int, line: int) (str, int):
+    c = src.byte(j + 1)
+    if c == 120:            # x
+        v = hex_at(src, j + 2, j + 4)
+        if v < 0:
+            fail(line, "`\\x` needs two hex digits: `\\x41` is `A`, `\\x00` a zero byte (write `\\\\x` for a backslash and an x)")
+        return (chr(v), 4)
+    if c == 117:            # u
+        if j + 2 < len(src) and src.byte(j + 2) == 123:
+            close = src[j + 3..].find("}")
+            cp = hex_at(src, j + 3, j + 3 + close) if close >= 1 and close <= 6 else -1
+            if cp < 0:
+                fail(line, "`\\u{...}` needs 1 to 6 hex digits: `\\u{e9}` is `é`, `\\u{1F600}` an emoji (write `\\\\u` for a backslash and a u)")
+            return (_code_point(cp, src[j..j + close + 4], line), close + 4)
+        cp = hex_at(src, j + 2, j + 6)
+        if cp < 0:
+            fail(line, "`\\u` needs four hex digits or braces: `\\u00e9` or `\\u{1F600}` (write `\\\\u` for a backslash and a u)")
+        return (_code_point(cp, src[j..j + 6], line), 6)
+    return (escape_char(c), 2)
+
+fn _code_point(cp: int, written: str, line: int) str:
+    if cp > 1114111:
+        fail(line, "`" + written + "` is past the last Unicode code point, `\\u{10FFFF}`")
+    if cp >= 55296 and cp <= 57343:
+        fail(line, "`" + written + "` is half of a UTF-16 surrogate pair, not a character: write the character's own code point, like `\\u{1F600}` for 😀")
+    return utf8(cp)
 
 struct Num:                 # a number literal: its token kind and value, and where it ends
     kind: str
@@ -151,6 +203,7 @@ fn lex(src: str) [Token]:
     i = 0
     n = len(src)
     line = 1
+    ls = 0                  # where the current line starts
     depth = 0
     at_start = true
     while i < n:
@@ -168,6 +221,7 @@ fn lex(src: str) [Token]:
             if src.byte(j) == 10:
                 line += 1
                 i = j + 1
+                ls = i
                 continue
             if src.byte(j) == 35:
                 while j < n and src.byte(j) != 10:
@@ -176,11 +230,11 @@ fn lex(src: str) [Token]:
                 continue
             if width > indents[len(indents) - 1]:
                 indents.push(width)
-                toks.push(Token("indent", "", line))
+                toks.push(Token("indent", "", line, 0))
             else:
                 while width < indents[len(indents) - 1]:
                     indents.pop()
-                    toks.push(Token("dedent", "", line))
+                    toks.push(Token("dedent", "", line, 0))
                 if width != indents[len(indents) - 1]:
                     fail(line, "this line's indentation doesn't match any enclosing block")
             i = j
@@ -189,9 +243,10 @@ fn lex(src: str) [Token]:
         c = src.byte(i)
         if c == 10:
             if depth == 0 and len(toks) > 0 and last_kind(toks) != "newline":
-                toks.push(Token("newline", "", line))
+                toks.push(Token("newline", "", line, 0))
             line += 1
             i += 1
+            ls = i
             at_start = depth == 0
         elif c == 32 or c == 9 or c == 13:
             i += 1
@@ -201,10 +256,11 @@ fn lex(src: str) [Token]:
         elif c == 92 and i + 1 < n and src.byte(i + 1) == 10:
             i += 2
             line += 1
+            ls = i
         elif is_digit(c):
             after_minus = len(toks) > 0 and toks[len(toks) - 1].kind == "sym" and toks[len(toks) - 1].val == "-"
             num = number(src, i, line, after_minus)
-            toks.push(Token(num.kind, num.val, line))
+            toks.push(Token(num.kind, num.val, line, i - ls + 1))
             i = num.end
         elif is_alpha(c) and not (c == 102 and i + 1 < n and src.byte(i + 1) == 34):
             j = i
@@ -212,10 +268,42 @@ fn lex(src: str) [Token]:
                 j += 1
             w = src[i..j]
             if w in kws:
-                toks.push(Token("kw", w, line))
+                toks.push(Token("kw", w, line, i - ls + 1))
             else:
-                toks.push(Token("name", w, line))
+                toks.push(Token("name", w, line, i - ls + 1))
             i = j
+        elif c == 96:                                   # `raw`: no escapes, may span lines
+            k = src[i + 1..].find("`")
+            if k < 0:
+                fail(line, "unterminated raw string: it starts with ` and ends at the next `")
+            d = src[i + 1..i + 1 + k].find("${")
+            if d >= 0 and i + 3 + d < n and is_alpha(src.byte(i + 3 + d)):
+                fail(line, "a `raw` string keeps `${...}` as written; to put a value in, use an f-string: f\"total: {n}\" (for the text ${...} itself, use \"\"\"...\"\"\")")
+            toks.push(Token("str", src[i + 1..i + 1 + k].replace("\r\n", "\n"), line, i - ls + 1))
+            span = src[i..i + k + 2]
+            i = i + k + 2
+            nl = span.split("\n")
+            if len(nl) > 1:
+                line += len(nl) - 1
+                ls = i - len(nl[len(nl) - 1])
+        elif (c == 34 and src[i..i + 3] == "\"\"\"") or (c == 102 and src[i + 1..i + 4] == "\"\"\""):
+            fmt = c == 102                              # """text""": may span lines, indentation removed
+            start = i + (4 if fmt else 3)
+            k = start
+            while k < n and src[k..k + 3] != "\"\"\"":
+                k += 2 if src.byte(k) == 92 else 1
+            if k >= n:
+                fail(line, "unterminated string: it starts with \"\"\" and ends at the next \"\"\"")
+            body = src[start..k].replace("\r\n", "\n")
+            if body.contains("\n"):
+                body = dedent(body)
+            toks.push(Token("fstr" if fmt else "str", cook(body, fmt, line), line, i - ls + 1))
+            span = src[i..k + 3]
+            i = k + 3
+            nl = span.split("\n")
+            if len(nl) > 1:
+                line += len(nl) - 1
+                ls = i - len(nl[len(nl) - 1])
         elif c == 34 or (c == 102 and i + 1 < n and src.byte(i + 1) == 34):
             fmt = c == 102
             j = i + 1
@@ -241,17 +329,21 @@ fn lex(src: str) [Token]:
                     j = j + k + 2
                     continue
                 if b == 92 and j + 1 < n and fdepth == 0:
-                    out += escape_char(src.byte(j + 1))
-                    j += 2
+                    e = read_escape(src, j, line)
+                    if fmt and (e.0 == "{" or e.0 == "}"):
+                        out += e.0 + e.0          # an escaped brace in an f-string is a literal one
+                    else:
+                        out += e.0
+                    j += e.1
                 else:
                     out += src[j..j + 1]
                     j += 1
             if j >= n or src.byte(j) != 34:
                 fail(line, "unterminated string")
             if fmt:
-                toks.push(Token("fstr", out, line))
+                toks.push(Token("fstr", out, line, i - ls + 1))
             else:
-                toks.push(Token("str", out, line))
+                toks.push(Token("str", out, line, i - ls + 1))
             i = j + 1
         else:
             matched = ""
@@ -273,12 +365,64 @@ fn lex(src: str) [Token]:
                 depth += 1
             elif matched == ")" or matched == "]" or matched == "}":
                 depth = max(0, depth - 1)
-            toks.push(Token("sym", matched, line))
+            toks.push(Token("sym", matched, line, i - ls + 1))
             i += len(matched)
     if len(toks) > 0 and last_kind(toks) != "newline":
-        toks.push(Token("newline", "", line))
+        toks.push(Token("newline", "", line, 0))
     while len(indents) > 1:
         indents.pop()
-        toks.push(Token("dedent", "", line))
-    toks.push(Token("eof", "", line))
+        toks.push(Token("dedent", "", line, 0))
+    toks.push(Token("eof", "", line, 0))
     return toks
+
+# A """ string's lines: a blank first and last line are dropped (the ones the quotes sit
+# on), and the indentation every other line shares is removed, so the text can be indented
+# with the code around it.
+fn dedent(body: str) str:
+    lines = body.split("\n")
+    if len(lines) > 1 and lines[0].trim() == "":
+        lines = lines[1..]
+    if len(lines) > 1 and lines[len(lines) - 1].trim() == "":
+        lines = lines[..len(lines) - 1]
+    common = -1
+    for l in lines:
+        if l.trim() == "":
+            continue
+        w = 0
+        while w < len(l) and (l.byte(w) == 32 or l.byte(w) == 9):
+            w += 1
+        if common < 0 or w < common:
+            common = w
+    out: [str] = []
+    for l in lines:
+        out.push("" if l.trim() == "" else l[max(common, 0)..])
+    return "\n".join(out)
+
+# a string's text with its escapes applied (in an f-string, {{ and escaped braces stay doubled
+# for the parser, and {expressions} are kept as written)
+fn cook(body: str, fmt: bool, line: int) str:
+    out = ""
+    j = 0
+    n = len(body)
+    fdepth = 0
+    while j < n:
+        b = body.byte(j)
+        if fmt and b == 123:
+            if fdepth == 0 and j + 1 < n and body.byte(j + 1) == 123:
+                out += "{{"
+                j += 2
+                continue
+            fdepth += 1
+        elif fmt and b == 125 and fdepth > 0:
+            fdepth -= 1
+        if b == 92 and j + 1 < n and fdepth == 0:
+            e = read_escape(body, j, line)
+            if fmt and (e.0 == "{" or e.0 == "}"):
+                out += e.0 + e.0
+            else:
+                out += e.0
+            j += e.1
+        else:
+            out += body[j..j + 1]
+            j += 1
+    return out

@@ -36,23 +36,25 @@ fn main():
 ```
 
 For a value whose type comes from a module, `x.f` also looks in that module:
-`d.exec(sql, params)` calls `db.exec(d, sql, params)` because `d` is a `db.Db`.
+`d.exec(sql, params)` calls `sqlite.exec(d, sql, params)` because `d` is a `sqlite.Db`.
 
 The signatures below use `T`, `K`, and `V` for "any type" (an element type, a map's key and
-value types). Tern has no generics for your own functions; only builtins work on every type.
+value types). Your own functions can be generic too: `fn first[T](xs: [T]) T` (see the
+reference, §7).
 
-## Reserved names
-
-These names can't be used for your own functions (`fn get(...)` is an error), though they
-are fine as variable and field names:
+## Your functions with builtin names
 
 ```text
-print len push pop chr copy float int sqrt abs min max str join split find contains
+print len push pop chr copy float int sqrt abs sum min max str join split find contains
 starts_with ends_with replace trim upper lower to_int to_float byte repeat get remove
-keys values is_null map filter sort_by url_decode json_quote
+keys values is_null map filter sort_by reversed url_decode json_quote to_bytes to_str
 ```
 
-```tern error
+A function of your own may have one of these names. A call goes to yours when its first
+parameter fits the first argument (and the argument count matches), and to the builtin
+otherwise; so `find` on a string still means the builtin here:
+
+```tern
 fn find(xs: [int], v: int) int:
     for i, x in xs:
         if x == v:
@@ -60,13 +62,15 @@ fn find(xs: [int], v: int) int:
     return -1
 
 fn main():
-    print(find([1, 2], 2))
+    print(find([1, 2], 2), [5, 6].find(6), "hello".find("l"))
 ```
 
-```error
-1: error: `find` is a builtin and can't be redefined
-1: hint: `find` is a built-in function; rename yours (e.g. `find_item`, `my_find`)
+```output
+1 1 2
 ```
+
+Functions in an `extern` block and `export fn` functions can't have a builtin's name: C
+sees their names.
 
 ## Output
 
@@ -146,8 +150,8 @@ fn int(x: float) int
 Converts a float to an int by cutting off the fraction (rounding toward zero): `int(2.9)`
 is `2` and `int(-2.9)` is `-2`. To round instead, use `int(math.round(x))` or
 `int(math.floor(x))` (see [math](std/math.md)). The result for NaN, infinity, or a value
-outside the `int` range is unspecified. `int` of anything but a `float` is a compile error;
-to parse a string, use `to_int`.
+outside the `int` range is unspecified. `int(b)` of a `byte` gives its value. `int` of anything
+else is a compile error; to parse a string, use `to_int`.
 
 ### float
 
@@ -209,12 +213,25 @@ The absolute value. The result has the argument's type. `abs` of the most negati
 ```text
 fn min(a: int, b: int) int
 fn min(a: float, b: float) float
-fn max(a: int, b: int) int
-fn max(a: float, b: float) float
+fn min(xs: [int]) int
+fn min(xs: [float]) float
+fn max(...)                     # the same four forms
 ```
 
-The smaller or larger of two numbers of the **same type**; mixing `int` and `float` is a
-compile error. They take exactly two arguments; for an array, loop.
+The smaller or larger of two numbers of the **same type** (mixing `int` and `float` is a
+compile error), or the smallest or largest element of an array of numbers. An empty array
+is a runtime error, `max() of an empty array`: check `len(xs) > 0` first. In a float array,
+NaN elements are skipped.
+
+```tern
+fn main():
+    scores = [70, 95, 82]
+    print(max(3, 8), min(2.5, 1.0), max(scores), scores.min(), max(scores.map(fn(s) s / 10)))
+```
+
+```output
+8 1.0 95 70 9
+```
 
 ### sqrt
 
@@ -283,24 +300,24 @@ fn push(xs: mut [T], v: T)
 
 Adds `v` to the end of `xs`; write `xs.push(v)`. Adding is amortized constant time.
 
-`push` **moves** its argument into the array instead of copying it. If `v` is a variable
-holding a string, array, map, function, or a struct with any of those inside, the variable
-can't be used afterwards; push `copy(v)` if you still need it. (Numbers, bools, and
-structs of them are always copied.)
+`push` copies `v` into the array, the way `=` does: the copy is lazy (the two share
+storage until one is written), and when `v` is a variable that isn't used afterwards, its
+value moves in without even that.
 
-```tern error
+```tern
 fn main():
     names: [str] = []
     name = "ada"
     names.push(name)
-    print(name)
+    name += "!"
+    print(name, names)
 ```
 
-```error
-5: error: `name` was pushed into an array earlier and is gone (push `copy(name)` to keep it)
+```output
+ada! ["ada"]
 ```
 
-Other compile errors: pushing a value of the wrong type (`argument 2 of push should be int, not str`), and
+Compile errors: pushing a value of the wrong type (`argument 2 of push should be int, not str`), and
 pushing onto the array a `for` loop is iterating over.
 
 ### pop
@@ -320,7 +337,7 @@ fn main():
     stack.push("a")
     stack.push("b")
     word = "c"
-    stack.push(copy(word))
+    stack.push(word)
     print(stack, word)
     top = stack.pop()
     print(top, stack)
@@ -394,6 +411,43 @@ fn main():
 ["ada", "cy", "bob"]
 ["Fig", "apple", "pear"] ["apple", "Fig", "pear"] ["Fig", "pear", "apple"]
 ["ada"]
+```
+
+### sum
+
+```text
+fn sum(xs: [int]) int
+fn sum(xs: [float]) float
+```
+
+The elements added up, in order; `0` (or `0.0`) for an empty array. Int sums wrap on
+overflow, like `+`. Any other element type is a compile error:
+`sum() needs an array of numbers ([int] or [float]), not [str]`.
+
+### sorted, reversed
+
+```text
+fn sorted(xs: [T]) [T]          # T is int, float, or str
+fn reversed(xs: [T]) [T]
+```
+
+A sorted copy (smallest first) and a copy in reverse order. `xs` is not changed; to sort
+in place, write `xs = xs.sorted()`. For other orders, use `sort_by`. (`sorted` comes from the
+prelude rather than the language, so it isn't in the list of builtin names above; a function
+of yours named `sorted` takes its place.)
+
+```tern
+fn main():
+    xs = [3, 1, 2]
+    print(sum(xs), xs.sum(), sum([0.5, 1.25]), sum(xs.filter(fn(x) x > 5)))
+    print(xs.sorted(), xs.reversed(), xs.sorted().reversed(), xs)
+    print(["pear", "fig"].sorted())
+```
+
+```output
+6 6 1.75 0
+[1, 2, 3] [2, 1, 3] [3, 2, 1] [3, 1, 2]
+["fig", "pear"]
 ```
 
 ## Strings
@@ -569,10 +623,14 @@ bad port
 ### byte
 
 ```text
+fn byte(n: int) byte
 fn byte(s: str, i: int) int
 ```
 
-The byte at index `i` as a number from 0 to 255. An index outside the string is a runtime
+`byte(n)` makes a [byte](reference.md#bytes) from an int, keeping its low 8 bits:
+`byte(300)` is `44`, `byte(-1)` is `255`.
+
+`s.byte(i)` is the byte at index `i`, as an `int` from 0 to 255. An index outside the string is a runtime
 error, as with `s[i]` (which gives a one-byte string instead of a number).
 
 ```tern
@@ -590,6 +648,29 @@ fn main():
 
 ```output
 3 97 195 169 1
+```
+
+### to_bytes, to_str
+
+```text
+fn to_bytes(s: str) [byte]
+fn to_str(bs: [byte]) str
+```
+
+A string's bytes as a `[byte]`, and back. Neither copies: a `str` and a `[byte]` are stored
+the same way, so both share the block until one of them is changed. `to_str` doesn't check
+that the bytes are valid UTF-8.
+
+```tern
+fn main():
+    bs = "abc".to_bytes()
+    for i in 0..len(bs):
+        bs[i] = byte(bs[i] - 32)          # ASCII lowercase to uppercase
+    print(bs, bs.to_str())
+```
+
+```output
+[65, 66, 67] ABC
 ```
 
 ## Maps
@@ -671,7 +752,7 @@ byte. A `%` not followed by two hex digits is kept as it is. `http.query_param` 
 ```tern
 fn main():
     name = "Ada \"the first\"\n"
-    print("{\"name\": " + json_quote(name) + "}")
+    print(`{"name": ` + json_quote(name) + "}")
     print(url_decode("caf%C3%A9+au+lait"), url_decode("100%25"), url_decode("50%"))
 ```
 
@@ -704,7 +785,7 @@ true true
 ## Runtime errors
 
 These builtins can stop a program at run time. The program prints
-`runtime error (line N): <message>` to standard error and exits with status 2 (inside a
+`runtime error in f (prog.tn:N): <message>` to standard error and exits with status 2 (inside a
 web request handler, the request gets a 500 instead; see [http](std/http.md#errors-in-handlers)):
 
 | Call | Message |

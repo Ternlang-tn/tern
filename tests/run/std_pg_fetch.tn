@@ -1,0 +1,49 @@
+# pg with Result: fetch[T] decodes rows into a struct type (inferred from the variable `?`
+# assigns, or written as fetch[T]), fetch_one gives an Option, run gives rows affected.
+# Skipped when there's no PostgreSQL server (see std_pg.tn).
+import os
+import pg
+
+struct Item:
+    id: int
+    name: str
+    price: float
+    tags: str                   # NULL -> ""
+
+fn cheap(db: pg.Pool, limit: float) Result[[Item], str]:
+    items: [Item] = db.fetch("SELECT id, name, price, tags FROM tern_items WHERE price < $1 ORDER BY id", [str(limit)])?
+    return Ok(items)
+
+fn name_of(db: pg.Pool, id: int) Result[str, str]:
+    found = db.fetch_one[Item]("SELECT id, name, price, tags FROM tern_items WHERE id = $1", [str(id)])?
+    if found is Some(it):
+        return Ok(it.name)
+    return Err("no item " + str(id))
+
+fn main():
+    url = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    db = pg.pool(url, 2)
+    if not db.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    db.run("DROP TABLE IF EXISTS tern_items", [])
+    print(db.run("CREATE TABLE tern_items (id serial PRIMARY KEY, name text, price float8, tags text)", []).is_ok())
+    print(db.run("INSERT INTO tern_items (name, price, tags) VALUES ('tea', 3.5, 'hot'), ('cake', 4.25, NULL), ('gold', 999, 'shiny')", []).unwrap_or(-1))
+    for it in cheap(db, 10.0).unwrap_or([]):
+        print(it)
+    print(name_of(db, 2).unwrap_or("?"))
+    missing = name_of(db, 42)
+    if missing is Err(e):
+        print("Err:", e)
+    bad: Result[[Item], str] = db.fetch("SELECT * FROM tern_nope", [])
+    if bad is Err(e):
+        print("Err:", e)
+    wrong: Result[[Item], str] = db.fetch("SELECT 'x' AS id", [])
+    if wrong is Err(e):
+        print("Err:", e)
+    dup = db.run("INSERT INTO tern_items (id, name) VALUES (1, 'again')", [])
+    if dup is Err(e):
+        print("Err:", e)
+    print(db.run("UPDATE tern_items SET price = price * 2 WHERE price < $1", ["5"]).unwrap_or(-1))
+    db.run("DROP TABLE tern_items", [])
+    db.close()

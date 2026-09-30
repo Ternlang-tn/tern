@@ -222,7 +222,7 @@ fn main():
 ```
 
 ```error
-3: error: unexpected character '?'
+3: error: expected end of line, found 'big'
 3: hint: there is no `c ? a : b`; write `a if c else b`
 ```
 

@@ -1,0 +1,19 @@
+# ChaCha20-Poly1305: the RFC 8439 test vector, tampering, wrong keys, seal / unseal
+import crypto
+
+fn main():
+    # RFC 8439 section 2.8.2
+    key = crypto.unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    nonce = crypto.unhex("070000004041424344454647")
+    aad = crypto.unhex("50515253c0c1c2c3c4c5c6c7")
+    pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    out = crypto.chacha20_poly1305(key, nonce, aad, pt)
+    print(crypto.hex(out[..16]), crypto.hex(out[len(out) - 16..]))
+    print(crypto.chacha20_poly1305_open(key, nonce, aad, out) == pt)
+    bad = out[..5] + "X" + out[6..]
+    print(crypto.chacha20_poly1305_open(key, nonce, aad, bad) == "", crypto.error())
+    k = crypto.random_bytes(32)
+    s = crypto.seal(k, "sk-ant-secret")
+    print(len(s), crypto.unseal(k, s), crypto.try_unseal(crypto.random_bytes(32), s).is_err(), crypto.unseal(k, "short") == "", crypto.error())
+    print(crypto.seal("short key", "x") == "", crypto.error())
+    print(crypto.unseal(k, crypto.seal(k, "")) == "", crypto.error() == "")

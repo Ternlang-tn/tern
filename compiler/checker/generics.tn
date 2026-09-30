@@ -1,0 +1,560 @@
+# Generics: instances of generic functions and types, made on demand (monomorphization).
+#
+# A generic function (`fn first[T](xs: [T]) T`) or type (`struct Pair[A, B]`) is a template:
+# it is never checked or compiled itself. A use with concrete types, written
+# (`first[int](xs)`, `Pair[int, str]`) or inferred from the arguments, makes an instance: a
+# copy named `first[int]` / `Pair[int,str]` with the parameters replaced in every type
+# position. The instance is then an ordinary function or type, checked and compiled like any
+# other, so it runs exactly like code written by hand for those types. See design/generics.md.
+from syntax import Arm, Expr, FPart, Field, Func, Kw, LParam, Param, Pattern, Stmt, Task, TypeDecl, Variant
+
+# ---------------------------------------------------------------- type strings
+
+fn is_generic_app(t: str) bool:        # Pair[int,str], util.Box[T] (not an array, a handle, a tuple, ...)
+    b = t.find("[")
+    if b <= 0 or not t.ends_with("]") or is_handle(t):
+        return false
+    return not (t.starts_with("fn(") or t.starts_with("(") or t.starts_with("{"))
+
+fn generic_base(t: str) str:           # Pair[int,str] -> Pair
+    return t[..t.find("[")]
+
+fn generic_args(t: str) [str]:         # Pair[int,[str]] -> ["int", "[str]"]
+    return split_top(t[t.find("[") + 1..len(t) - 1])
+
+fn is_ident_byte(b: int) bool:         # letters, digits, `_`, and `.` (qualified names are one token)
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b == 46
+
+# t with each whole name in names replaced by the matching entry of vals: T -> int in [T], fn(T)T
+fn subst_type(t: str, names: [str], vals: [str]) str:
+    if len(names) == 0 or t == "":
+        return t
+    out = ""
+    i = 0
+    n = len(t)
+    while i < n:
+        if not is_ident_byte(t.byte(i)):
+            out += t[i..i + 1]
+            i += 1
+            continue
+        j = i
+        while j < n and is_ident_byte(t.byte(j)):
+            j += 1
+        w = t[i..j]
+        k = -1
+        for m in 0..len(names):
+            if names[m] == w:
+                k = m
+        if k >= 0:
+            out += vals[k]
+        else:
+            out += w
+        i = j
+    return out
+
+fn nesting(t: str) int:            # how deeply brackets nest in a type
+    d = 0
+    most = 0
+    for i in 0..len(t):
+        b = t.byte(i)
+        if b == 91 or b == 40 or b == 123:
+            d += 1
+            most = max(most, d)
+        elif b == 93 or b == 41 or b == 125:
+            d -= 1
+    return most
+
+fn mentions(t: str, names: [str]) bool:       # does type t use any of the names?
+    if len(names) == 0:
+        return false
+    marks: [str] = []
+    for x in names:
+        marks.push(chr(1))
+    return subst_type(t, names, marks) != t
+
+# Unifies a parameter's type (the pattern, which mentions the type parameters `names`) with
+# an argument's type, binding the parameters. Returns "" or the name of a parameter bound
+# two ways (bind then holds its first type).
+fn unify(pat: str, t: str, names: [str], bind: mut {str: str}) str:
+    if t == "?" or t == "" or t == "void" or not mentions(pat, names):
+        return ""
+    if pat in names:
+        if pat in bind:
+            if bind[pat] != t:
+                return pat
+            return ""
+        bind[pat] = t
+        return ""
+    if is_arr(pat) and is_arr(t):
+        return unify(elem(pat), elem(t), names, &bind)
+    if is_map(pat) and is_map(t):
+        kp = map_kv(pat)
+        kt = map_kv(t)
+        r = unify(kp.k, kt.k, names, &bind)
+        if r != "":
+            return r
+        return unify(kp.v, kt.v, names, &bind)
+    if is_tuple(pat) and is_tuple(t):
+        ps = tuple_elems(pat)
+        ts = tuple_elems(t)
+        if len(ps) == len(ts):
+            for i in 0..len(ps):
+                r = unify(ps[i], ts[i], names, &bind)
+                if r != "":
+                    return r
+        return ""
+    if is_fn(pat) and is_fn(t):
+        fp = fn_parts(pat)
+        ft = fn_parts(t)
+        if len(fp.types) == len(ft.types):
+            for i in 0..len(fp.types):
+                r = unify(fp.types[i], ft.types[i], names, &bind)
+                if r != "":
+                    return r
+            if ft.ret != "?":
+                return unify(fp.ret, ft.ret, names, &bind)
+        return ""
+    if (is_handle(pat) and is_handle(t)) or (is_generic_app(pat) and is_generic_app(t)):
+        bp = pat[..pat.find("[")]
+        bt = t[..t.find("[")]
+        if bp == bt:
+            ps = split_top(pat[pat.find("[") + 1..len(pat) - 1])
+            ts = split_top(t[t.find("[") + 1..len(t) - 1])
+            if len(ps) == len(ts):
+                for i in 0..len(ps):
+                    r = unify(ps[i], ts[i], names, &bind)
+                    if r != "":
+                        return r
+    return ""
+
+# pat with the bound parameters replaced, and the unbound ones as `?` (an expected type
+# for a lambda whose result isn't known yet)
+fn partial_type(pat: str, names: [str], bind: {str: str}) str:
+    vals: [str] = []
+    for n in names:
+        if n in bind:
+            vals.push(bind[n])
+        else:
+            vals.push("?")
+    return subst_type(pat, names, vals)
+
+# ---------------------------------------------------------------- constraints
+
+fn bound_ok(c: Checker, bound: str, t: str) bool:
+    if bound == "Ord":
+        return t == "int" or t == "float" or t == "str" or t == "byte"
+    if bound == "Eq":
+        return eq_ok(c, t, [])
+    if bound == "Hash":
+        return hash_ok(c, t, [])
+    return true
+
+fn bound_says(bound: str) str:
+    if bound == "Ord":
+        return "Ord (int, float, or str)"
+    if bound == "Eq":
+        return "Eq (comparable with `==`)"
+    if bound == "Hash":
+        return "Hash (usable as a map key: int, str, bool, or arrays, structs, enums, or tuples of those)"
+    return bound
+
+fn known_bound(b: str) bool:
+    return b == "Ord" or b == "Eq" or b == "Hash"
+
+# ---------------------------------------------------------------- instances
+
+# The instance of generic function g for the type arguments targs (made the first time):
+# its name, or "" after reporting why it can't be made.
+fn instantiate_fn(c: mut Checker, g: str, targs: [str], line: int) str:
+    name = g + "[" + ",".join(targs) + "]"
+    if name in c.fix:
+        return name
+    f = c.fns[c.fix[g]]
+    if nesting(name) > 24:
+        err(&c, line, f"`{g}` would need endlessly many versions: each call makes its type arguments bigger ({name[..min(80, len(name))]}...)")
+        return ""
+    if len(targs) != len(f.tparams):
+        err(&c, line, f"`{g}` takes {len(f.tparams)} type argument(s) ({", ".join(f.tparams)}), got {len(targs)}")
+        return ""
+    for i in 0..len(targs):
+        if not note_type(&c, targs[i], line):
+            return ""
+        if targs[i] == "void":
+            err(&c, line, f"`{f.tparams[i]}` in `{g}` can't be void")
+            return ""
+        for b in f.bounds[i].split("+"):
+            if b != "" and known_bound(b) and not bound_ok(c, b, targs[i]):
+                err(&c, line, f"`{name}`: `{f.tparams[i]}` must be {bound_says(b)}, and {targs[i]} isn't")
+                return ""
+    inst = f
+    inst.name = name
+    inst.tparams = []
+    inst.bounds = []
+    ps: [Param] = []
+    for p in f.params:
+        ps.push(Param(p.line, p.name, p.mode, subst_type(p.ty, f.tparams, targs)))
+    inst.params = ps
+    inst.ret = subst_type(f.ret, f.tparams, targs)
+    inst.body = subst_stmts(f.body, f.tparams, targs)
+    c.fix[name] = len(c.fns)
+    c.fns.push(copy(inst))
+    c.inst_note[name] = f" (in `{name}`, used on line {line})"
+    c.inst_targs[name] = targs
+    for p in inst.params:
+        note_type(&c, p.ty, p.line)
+    if inst.ret != "void":
+        note_type(&c, inst.ret, inst.line)
+    return name
+
+# The instance of generic type t = Base[args]: registered before its fields are noted, so
+# recursive types (enum List[T]: Cons(head: T, tail: List[T])) finish.
+fn instantiate_type(c: mut Checker, t: str, line: int) bool:
+    base = generic_base(t)
+    if not (base in c.tix) or len(c.types[c.tix[base]].tparams) == 0:
+        if base in c.tix:
+            err(&c, line, f"`{base}` isn't generic, so it takes no type arguments")
+        else:
+            err(&c, line, f"unknown type `{base}`")
+        return false
+    tmpl = c.types[c.tix[base]]
+    targs = generic_args(t)
+    if len(targs) != len(tmpl.tparams):
+        err(&c, line, f"`{base}` takes {len(tmpl.tparams)} type argument(s) ({", ".join(tmpl.tparams)}), got {len(targs)}")
+        return false
+    for a in targs:
+        if a == "void":
+            err(&c, line, f"`{base}` can't hold void")
+            return false
+        if not note_type(&c, a, line):
+            return false
+    nf: [Field] = []
+    for f in tmpl.fields:
+        nf.push(Field(f.name, subst_type(f.ty, tmpl.tparams, targs)))
+    vs: [Variant] = []
+    for v in tmpl.variants:
+        vf: [Field] = []
+        for f in v.fields:
+            vf.push(Field(f.name, subst_type(f.ty, tmpl.tparams, targs)))
+        vs.push(Variant(v.name, vf))
+    # once the declared types are done, only this instance and those its fields add can
+    # become recursive: older types were registered with all their fields' types
+    first = 0
+    if c.types_done:
+        first = len(c.types)
+    c.tix[t] = len(c.types)
+    c.types.push(TypeDecl(tmpl.kind, tmpl.line, t, nf, vs, tmpl.file, [], "", [], []))
+    for f in nf:
+        note_type(&c, f.ty, line)
+    for v in vs:
+        for f in v.fields:
+            note_type(&c, f.ty, line)
+    box_recursive_enums(&c, first)
+    state: {str: int} = {}
+    visit(&c, &state, t, line)
+    return true
+
+fn is_template_fn(c: Checker, name: str) bool:
+    return name in c.fix and len(c.fns[c.fix[name]].tparams) > 0
+
+fn is_template_type(c: Checker, name: str) bool:
+    return name in c.tix and len(c.types[c.tix[name]].tparams) > 0
+
+fn empty_or_lambda(e: Expr) bool:       # arguments checked only once the types are known
+    match e:
+        Lambda(l, t, ps, b, cs, r):
+            return true
+        Array(l, t, items):
+            return len(items) == 0
+        Map(l, t, ks, vs):
+            return len(ks) == 0
+        _:
+            return false
+
+# The type of an argument, for inference ("" when it can't tell yet)
+fn arg_type(c: mut Checker, a: Expr) str:
+    match a:
+        Ref(l, t, place):
+            return place_type(&c, place).ty
+        _:
+            return expr_ty(expr(&c, a, ""))
+
+# A call of generic function g: infer its type arguments from the arguments (then from the
+# expected type, then from lambdas), and return the instance ("" after an error)
+fn infer_call(c: mut Checker, line: int, g: str, args: [Expr], expected: str) str:
+    f = c.fns[c.fix[g]]
+    names = f.tparams
+    if len(args) != len(f.params):
+        err(&c, line, f"`{g}` takes {len(f.params)} argument(s), got {len(args)}")
+        return ""
+    bind: {str: str} = {}
+    for i in 0..len(args):
+        pt = f.params[i].ty
+        if not mentions(pt, names) or empty_or_lambda(args[i]):
+            continue
+        at = arg_type(&c, args[i])
+        bad = unify(pt, at, names, &bind)
+        if bad != "":
+            err(&c, line, f"`{bad}` in `{g}` is {bind[bad]} from an earlier argument, but argument {i + 1} is {at}")
+            return ""
+    if expected != "" and expected != "?" and mentions(f.ret, names):
+        trial = bind
+        if unify(f.ret, expected, names, &trial) == "":
+            bind = trial
+    for i in 0..len(args):
+        pt = f.params[i].ty
+        match args[i]:
+            Lambda(l, t, ps, b, cs, r):
+                if mentions(pt, names):
+                    x = expr(&c, args[i], partial_type(pt, names, bind))
+                    trial = bind
+                    if unify(pt, expr_ty(x), names, &trial) == "":
+                        bind = trial
+            _:
+                pass
+    for n in names:
+        if not (n in bind):
+            err(&c, line, f"can't tell what `{n}` is in this call to `{g}`; write it: `{g}[{example_targs(names)}](...)`")
+            return ""
+    targs: [str] = []
+    for n in names:
+        targs.push(bind[n])
+    return instantiate_fn(&c, g, targs, line)
+
+fn an_type(t: str) str:            # "an Option", "a Pair"
+    shown = t[last_dot(t) + 1..]
+    if shown != "" and "AEIOU".contains(shown[..1]):
+        return "an " + shown
+    return "a " + shown
+
+fn example_targs(names: [str]) str:
+    parts: [str] = []
+    for n in names:
+        parts.push("int")
+    return ", ".join(parts)
+
+# Infers a generic struct's or enum variant's type arguments from its field values (and the
+# expected type): the instance's name, or "" after an error. fields/vals are matched by name.
+fn infer_type_args(c: mut Checker, line: int, base: str, ftypes: [str], vals: [Expr], expected: str, what: str) str:
+    tmpl = c.types[c.tix[base]]
+    names = tmpl.tparams
+    if expected != "" and expected != "?" and expected != base and not (is_generic_app(expected) and generic_base(expected) == base):
+        err(&c, line, f"`{what}` makes {an_type(base)}, but {expected} is expected here")
+        return ""
+    bind: {str: str} = {}
+    from_expected = false
+    if expected != "" and is_generic_app(expected) and generic_base(expected) == base:
+        ea = generic_args(expected)
+        if len(ea) == len(names):
+            for i in 0..len(names):
+                if ea[i] != "?":
+                    bind[names[i]] = ea[i]
+            from_expected = true
+    for i in 0..len(vals):
+        if i >= len(ftypes) or not mentions(ftypes[i], names) or empty_or_lambda(vals[i]):
+            continue
+        at = arg_type(&c, vals[i])
+        bad = unify(ftypes[i], at, names, &bind)
+        if bad != "" and from_expected:
+            err(&c, line, f"this `{what}` should hold {subst_type(ftypes[i], names, generic_args(expected))} here (the expected type is {expected}), not {at}")
+            return ""
+        if bad != "":
+            err(&c, line, f"`{bad}` in `{base}` is {bind[bad]} from one value but {at} from another")
+            return ""
+    for n in names:
+        if not (n in bind):
+            spelled = f"{base}[{example_targs(names)}]"
+            if what != base:
+                spelled += "." + what
+            err(&c, line, f"can't tell what kind of `{what}` this is; give it a type, e.g. `x: {base}[{example_targs(names)}] = ...`, or write `{spelled}`")
+            return ""
+    targs: [str] = []
+    for n in names:
+        targs.push(bind[n])
+    t = base + "[" + ",".join(targs) + "]"
+    if not note_type(&c, t, line):
+        return ""
+    return t
+
+# Pair(1, "a"): the generic struct's instance, from the values of its fields
+fn infer_new(c: mut Checker, line: int, base: str, pos: [Expr], kw: [Kw], expected: str) str:
+    tmpl = c.types[c.tix[base]]
+    ftys: [str] = []
+    vals: [Expr] = []
+    for i in 0..min(len(pos), len(tmpl.fields)):
+        ftys.push(tmpl.fields[i].ty)
+        vals.push(pos[i])
+    for k in kw:
+        for f in tmpl.fields:
+            if f.name == k.name:
+                ftys.push(f.ty)
+                vals.push(k.val)
+    return infer_type_args(&c, line, base, ftys, vals, expected, base)
+
+# Option.Some(3) / Tree.Leaf: the generic enum's instance, from the variant's values
+fn infer_variant(c: mut Checker, line: int, base: str, name: str, args: [Expr], kw: [Kw], expected: str) str:
+    tmpl = c.types[c.tix[base]]
+    fields: [Field] = []
+    found = false
+    for v in tmpl.variants:
+        if v.name == name:
+            fields = v.fields
+            found = true
+    if not found:
+        vnames: [str] = []
+        for v in tmpl.variants:
+            vnames.push(v.name)
+        err(&c, line, f"{base} has no variant `{name}` (it has {", ".join(vnames)})")
+        return ""
+    ftys: [str] = []
+    vals: [Expr] = []
+    for i in 0..min(len(args), len(fields)):
+        ftys.push(fields[i].ty)
+        vals.push(args[i])
+    for k in kw:
+        for f in fields:
+            if f.name == k.name:
+                ftys.push(f.ty)
+                vals.push(k.val)
+    return infer_type_args(&c, line, base, ftys, vals, expected, name)
+
+# ---------------------------------------------------------------- copying a template's body
+
+fn subst_stmts(ss: [Stmt], names: [str], vals: [str]) [Stmt]:
+    out: [Stmt] = []
+    for s in ss:
+        out.push(subst_stmt(s, names, vals))
+    return out
+
+fn subst_exprs(xs: [Expr], names: [str], vals: [str]) [Expr]:
+    out: [Expr] = []
+    for x in xs:
+        out.push(subst_expr(x, names, vals))
+    return out
+
+fn subst_kws(kw: [Kw], names: [str], vals: [str]) [Kw]:
+    out: [Kw] = []
+    for k in kw:
+        out.push(Kw(k.name, subst_expr(k.val, names, vals)))
+    return out
+
+fn subst_generic_name(s: str, names: [str], vals: [str]) str:      # f[T] -> f[int] (other names unchanged)
+    if s.find("[") < 0 or s.starts_with("="):
+        return s
+    return subst_type(s, names, vals)
+
+fn subst_expr(e: Expr, names: [str], vals: [str]) Expr:
+    match e:
+        Lit(l, t, k, x):
+            return e
+        FStr(l, t, parts):
+            ps: [FPart] = []
+            for p in parts:
+                if p.is_lit:
+                    ps.push(p)
+                else:
+                    ps.push(FPart(false, "", [subst_expr(p.e[0], names, vals)]))
+            return Expr.FStr(l, t, ps)
+        Name(l, t, n, q):
+            return Expr.Name(l, t, subst_generic_name(n, names, vals), subst_generic_name(q, names, vals))
+        Field(l, t, o, n):
+            return Expr.Field(l, t, subst_expr(o, names, vals), n)
+        Index(l, t, o, i):
+            return Expr.Index(l, t, subst_expr(o, names, vals), subst_expr(i, names, vals))
+        Slice(l, t, o, lo, hi):
+            return Expr.Slice(l, t, subst_expr(o, names, vals), subst_exprs(lo, names, vals), subst_exprs(hi, names, vals))
+        Method(l, t, o, n, args, kw):
+            return Expr.Method(l, t, subst_expr(o, names, vals), subst_generic_name(n, names, vals), subst_exprs(args, names, vals), subst_kws(kw, names, vals))
+        Call(l, t, f, args, kw, lc, md):
+            return Expr.Call(l, t, subst_generic_name(f, names, vals), subst_exprs(args, names, vals), subst_kws(kw, names, vals), subst_generic_name(lc, names, vals), md)
+        New(l, t, s, pos, kw):
+            return Expr.New(l, t, subst_generic_name(s, names, vals), subst_exprs(pos, names, vals), subst_kws(kw, names, vals))
+        Variant(l, t, en, n, args, kw, vs, ck):
+            return Expr.Variant(l, t, subst_generic_name(en, names, vals), n, subst_exprs(args, names, vals), subst_kws(kw, names, vals), subst_exprs(vs, names, vals), ck)
+        Bin(l, t, op, a, b):
+            return Expr.Bin(l, t, op, subst_expr(a, names, vals), subst_expr(b, names, vals))
+        Neg(l, t, x):
+            return Expr.Neg(l, t, subst_expr(x, names, vals))
+        Not(l, t, x):
+            return Expr.Not(l, t, subst_expr(x, names, vals))
+        BitNot(l, t, x):
+            return Expr.BitNot(l, t, subst_expr(x, names, vals))
+        Ref(l, t, x):
+            return Expr.Ref(l, t, subst_expr(x, names, vals))
+        Array(l, t, items):
+            return Expr.Array(l, t, subst_exprs(items, names, vals))
+        Map(l, t, ks, vs):
+            return Expr.Map(l, t, subst_exprs(ks, names, vals), subst_exprs(vs, names, vals))
+        Fill(l, t, v, n):
+            return Expr.Fill(l, t, subst_expr(v, names, vals), subst_expr(n, names, vals))
+        IfExpr(l, t, cnd, a, b):
+            return Expr.IfExpr(l, t, subst_expr(cnd, names, vals), subst_expr(a, names, vals), subst_expr(b, names, vals))
+        Tuple(l, t, items):
+            return Expr.Tuple(l, t, subst_exprs(items, names, vals))
+        Is(l, t, x, pat, b):
+            return Expr.Is(l, t, subst_expr(x, names, vals), pat, b)
+        Try(l, t, x):
+            return Expr.Try(l, t, subst_expr(x, names, vals))
+        Lambda(l, t, params, body, caps, ret):
+            ps: [LParam] = []
+            for p in params:
+                ps.push(LParam(p.line, p.name, p.mode, subst_type(p.ty, names, vals)))
+            return Expr.Lambda(l, t, ps, subst_expr(body, names, vals), caps, ret)
+        CallV(l, t, callee, args, md, ft):
+            return Expr.CallV(l, t, subst_expr(callee, names, vals), subst_exprs(args, names, vals), md, ft)
+
+fn subst_func(f: Func, names: [str], vals: [str]) Func:
+    g = f
+    ps: [Param] = []
+    for p in f.params:
+        ps.push(Param(p.line, p.name, p.mode, subst_type(p.ty, names, vals)))
+    g.params = ps
+    g.ret = subst_type(f.ret, names, vals)
+    g.body = subst_stmts(f.body, names, vals)
+    return g
+
+fn subst_stmt(s: Stmt, names: [str], vals: [str]) Stmt:
+    match s:
+        Decl(l, n, annot, e, t):
+            return Stmt.Decl(l, n, subst_type(annot, names, vals), subst_expr(e, names, vals), t)
+        Assign(l, target, e):
+            return Stmt.Assign(l, subst_expr(target, names, vals), subst_expr(e, names, vals))
+        ExprStmt(l, e):
+            return Stmt.ExprStmt(l, subst_expr(e, names, vals))
+        Return(l, es):
+            return Stmt.Return(l, subst_exprs(es, names, vals))
+        Break(l):
+            return s
+        Continue(l):
+            return s
+        Pass(l):
+            return s
+        If(l, cnd, th, el):
+            return Stmt.If(l, subst_expr(cnd, names, vals), subst_stmts(th, names, vals), subst_stmts(el, names, vals))
+        While(l, cnd, b):
+            return Stmt.While(l, subst_expr(cnd, names, vals), subst_stmts(b, names, vals))
+        For(l, v, lo, hi, b):
+            return Stmt.For(l, v, subst_expr(lo, names, vals), subst_expr(hi, names, vals), subst_stmts(b, names, vals))
+        Foreach(l, v, v2, it, b, ts):
+            return Stmt.Foreach(l, v, v2, subst_expr(it, names, vals), subst_stmts(b, names, vals), ts)
+        Parallel(l, tasks, h):
+            ts: [Task] = []
+            for t in tasks:
+                ts.push(Task(t.kind, t.line, t.var, subst_exprs(t.lo, names, vals), subst_exprs(t.hi, names, vals), subst_stmts(t.body, names, vals), t.unique_names))
+            return Stmt.Parallel(l, ts, h)
+        Do(l, b):
+            return Stmt.Do(l, subst_stmts(b, names, vals))
+        Match(l, subj, arms, ex):
+            as: [Arm] = []
+            for a in arms:
+                pat = a.pat
+                match a.pat:
+                    PLit(pl, pe):
+                        pat = Pattern.PLit(pl, subst_expr(pe, names, vals))
+                    _:
+                        pass
+                as.push(Arm(pat, subst_stmts(a.body, names, vals)))
+            return Stmt.Match(l, subst_expr(subj, names, vals), as, ex)
+        FnDecl(l, f, caps, t):
+            return Stmt.FnDecl(l, subst_func(f, names, vals), caps, t)
+        Unpack(l, targets, e, nw):
+            return Stmt.Unpack(l, subst_exprs(targets, names, vals), subst_expr(e, names, vals), nw)

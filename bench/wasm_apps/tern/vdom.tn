@@ -1,0 +1,53 @@
+# Virtual DOM: build a page of 2,000 items as a tree, render it to HTML, change 10% of the
+# items and diff the two trees, 50 times.
+struct Attr:
+    key: str
+    value: str
+
+struct Node:
+    tag: str
+    attrs: [Attr]
+    text: str
+    kids: [Node]
+
+fn item(i: int, gen: int) Node:
+    label = f"item {i}"
+    if i % 10 == gen % 10:
+        label = f"item {i} (updated {gen})"
+    return Node("li", [Attr("class", "row"), Attr("data-id", str(i))], "", [
+        Node("span", [], label, []),
+        Node("button", [Attr("onclick", "remove")], "x", [])])
+
+fn page(gen: int) Node:
+    items: [Node] = []
+    for i in 0..2000:
+        items.push(item(i, gen))
+    return Node("div", [Attr("id", "app")], "", [Node("h1", [], "Todo", []), Node("ul", [], "", items)])
+
+fn render(n: Node, out: mut str):
+    out += "<" + n.tag
+    for a in n.attrs:
+        out += " " + a.key + "=\"" + a.value + "\""
+    out += ">" + n.text
+    for k in n.kids:
+        render(k, &out)
+    out += "</" + n.tag + ">"
+
+fn diff(a: Node, b: Node) int:
+    if a.tag != b.tag or a.text != b.text or len(a.attrs) != len(b.attrs) or len(a.kids) != len(b.kids):
+        return 1
+    changed = 0
+    for i in 0..len(a.kids):
+        changed += diff(a.kids[i], b.kids[i])
+    return changed
+
+fn main():
+    check = 0
+    prev = page(0)
+    for gen in 1..51:
+        cur = page(gen)
+        html = ""
+        render(cur, &html)
+        check += len(html) + diff(prev, cur)
+        prev = cur
+    print(check)

@@ -45,6 +45,8 @@ enum Expr:
     Fill(line: int, ty: str, v: Expr, n: Expr)             # [v] * n
     IfExpr(line: int, ty: str, cond: Expr, a: Expr, b: Expr)     # a if cond else b
     Tuple(line: int, ty: str, items: [Expr])               # (a, b): a C struct with fields _0, _1, ...
+    Is(line: int, ty: str, e: Expr, pat: Pattern, bind: bool)     # e is Some(v); bind: an if/while condition's own test (checker)
+    Try(line: int, ty: str, e: Expr)                       # e?: the value of Some/Ok, else return None/Err
     Lambda(line: int, ty: str, params: [LParam], body: Expr, captures: [Capture], ret: str)
     CallV(line: int, ty: str, callee: Expr, args: [Expr], modes: [str], fnty: str)
 
@@ -102,6 +104,7 @@ struct TypeDecl:            # a struct or an enum
     boxed: [str]            # "Variant.field" of recursive enum fields stored boxed
     cstruct: str            # an extern struct: the C struct it crosses to C as ("" if not one)
     cheader: [str]          # ... and its extern block's header (0 or 1 item)
+    tparams: [str]          # a generic type's parameters: struct Pair[A, B] (none: not generic)
 
 struct Param:
     line: int
@@ -124,6 +127,8 @@ struct Func:
     links: [str]
     file: str
     ret_owned: bool         # extern `take str` result: Tern frees the C string
+    tparams: [str]          # a generic function's type parameters: fn first[T] (none: not generic)
+    bounds: [str]           # ... and each one's constraints: "" or "Ord" or "Ord+Hash"
 
 struct Import:
     line: int
@@ -131,10 +136,17 @@ struct Import:
     alias: str              # "" for `from m import ...`
     names: [str]
 
+struct TypeAlias:           # `type Name = Target`: Name is another name for Target
+    line: int
+    name: str
+    target: str             # as written
+    file: str
+
 struct Program:
     imports: [Import]
     types: [TypeDecl]
     fns: [Func]
+    aliases: [TypeAlias]
 
 fn expr_line(e: Expr) int:
     match e:
@@ -177,6 +189,10 @@ fn expr_line(e: Expr) int:
         IfExpr(line, t, c, a, b):
             return line
         Tuple(line, t, xs):
+            return line
+        Is(line, t, x, p, b):
+            return line
+        Try(line, t, x):
             return line
         Lambda(line, t, ps, b, c, r):
             return line
@@ -224,6 +240,10 @@ fn expr_ty(e: Expr) str:
         IfExpr(l, ty, c, a, b):
             return ty
         Tuple(l, ty, xs):
+            return ty
+        Is(l, ty, x, p, b):
+            return ty
+        Try(l, ty, x):
             return ty
         Lambda(l, ty, ps, b, c, r):
             return ty

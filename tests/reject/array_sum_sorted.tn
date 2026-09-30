@@ -1,0 +1,6 @@
+fn main():
+    print(sum(["a", "b"]))
+    print(sum([true]))
+    print([[1]].sorted())
+    print(max(["a"]))
+    print(min(1, 2, 3))

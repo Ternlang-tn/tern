@@ -21,6 +21,24 @@
 #
 # Times are UTC. Each line is one write(2), so lines from different threads never mix;
 # a call below the level costs almost nothing (the fields aren't formatted).
+#
+# The last 100 records at warn and above are also kept in memory, whatever the level, for
+# error reporters (Sentry breadcrumbs, a crash page):
+#   log.recent(n int) [Record]        the newest n, oldest first (Record: time, level, msg, fields)
+#   log.keep(name str) bool           keep records from this level up instead ("info", "off", ...)
+
+import json
+
+struct Record:
+    time: float                 # seconds since 1970
+    level: str
+    msg: str
+    fields: {str: str}
+
+fn recent(n: int) [Record]:
+    out: [Record] = []
+    json.decode(_recent(n), &out)
+    return out
 
 fn _log(level: int, msg: str, fields: {str: str}):
     if not _enabled(level):

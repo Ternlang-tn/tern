@@ -1,0 +1,10 @@
+# `|` joins patterns that bind nothing; a variant with names gets its own arm
+enum E:
+    A(x: int)
+    B(y: int)
+
+fn main():
+    e = E.A(1)
+    match e:
+        A(x) | B(x):
+            print(x)

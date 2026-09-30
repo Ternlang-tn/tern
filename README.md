@@ -1,25 +1,26 @@
 # Tern
 
-Tern is an experimental language that tries to be **as easy to write as Python,
-as simple as Go, and as safe and fast as Rust.** It gets there by having no
-references at all.
+Tern is a **readable compiled language for fast, memory-efficient concurrent
+programs, with value semantics that make them easier to reason about.**
+It is experimental, with the ambition to be as easy to write as Python,
+as simple as Go, and as safe and fast as Rust.
 
 ```python
 import http
-import db
+import sqlite
 import json
 
 struct Todo:
     id: int
     title: str
 
-fn handle(req: http.Request, d: db.Db) http.Response:
+fn handle(req: http.Request, d: sqlite.Db) http.Response:
     todos: [Todo] = []
     d.query_into("SELECT id, title FROM todos", [], &todos)
     return http.json(json.encode(todos))
 
 fn main():
-    http.serve(8080, handle, db.open("todos.db"))   # a ~70KB binary
+    http.serve(8080, handle, sqlite.open("todos.db"))   # a ~70KB binary
 ```
 
 `tern` compiles Tern to C, and clang `-O3` builds the C. The compiler is written in Tern
@@ -35,10 +36,10 @@ tern guide strings                               # the language reference, or on
 tern emit  examples/02_parallel.tn               # show the generated C
 TERN_STATS=1 tern run ...                        # count allocations, frees, leaks, copies
 tern run tests/runner/main.tn -- all             # the test suites
-python3 bench/run.py                             # compute benchmarks vs Go and Rust
-python3 bench/web/run.py                         # web server benchmark vs Go and Rust
-python3 bench/app/run.py                         # JSON + database app benchmark vs Go and Rust
-python3 bench/platforms.py                       # wasm, C boundary, and closure benchmarks vs Rust
+tern run bench/run.tn                            # compute benchmarks vs Go and Rust
+tern run bench/web2/run.tn                       # web framework benchmark vs Go and Rust
+tern run bench/app/run.tn                        # JSON + database app benchmark vs Go and Rust
+tern run bench/platforms.tn                      # wasm, C boundary, and closure benchmarks vs Rust
 tern build --target wasm prog.tn                 # also: --target ios, ios-sim, android
 tern build --lib lib.tn -o libx.a                # a C library + x.h (--shared: .dylib / .so)
 ```
@@ -75,7 +76,7 @@ fn total(xs: [int]) int:
 fn main():
     a = Point(3, -4)              # `x = value` creates a variable; types are inferred
     b = a                         # always a copy (cheap: storage is shared until written)
-    scale(&b, 10)                 # `&` marks every place a value can change
+    scale(&b, 10)                 # `&` marks an argument the call can change
     xs = [0] * 1000               # arrays: literals, [value] * n, xs.push(v), len(xs)
     parallel for i in 0..len(xs): # data-parallel loop across all cores
         xs[i] = i * i             # iteration i may only write xs[i]
@@ -102,14 +103,14 @@ The whole language:
 - `parallel:` runs each line as a task (`do:` groups lines into one task);
   `parallel for` spreads a loop across cores.
 - `x.f(args)` means `f(x, args)`; it also finds `f` in the module that defines `x`'s
-  type, so `d.exec(...)` calls `db.exec`.
+  type, so `d.exec(...)` calls `sqlite.exec`.
 - Strings: `+`, `*`, comparisons, `s[i]`, `s[a..b]`, f-strings, `x in s`, and `find contains
   starts_with ends_with replace trim upper lower split join to_int to_float byte repeat`.
 - Arrays and strings slice with `xs[a..b]`, `xs[..b]`, `xs[a..]`; `x in xs` searches.
 - Maps: `m[k]`, `m[k] = v`, `k in m`, `m.get(k, default)`, `m.remove(k)`, `m.keys()`,
   `m.values()`, `len(m)`. A missing key in `m[k]` is a runtime error.
-- Builtins: `print len push pop copy abs min max sqrt float int str chr url_decode json_quote`,
-  and `map filter sort_by`, which take a function.
+- Builtins: `print len push pop copy abs sum min max sqrt float int str chr url_decode json_quote`,
+  and `map filter sort_by`, which take a function; `xs.sorted()` and `xs.reversed()` return copies.
 
 ## Functions as values
 
@@ -167,7 +168,7 @@ extern "SDL.h" link "SDL2":
 |---|---|
 | `int` `float` `bool` `ptr` | `int64_t` `double` `bool` `void*` (with a header, C converts to narrower types) |
 | `str` | `const char*`: no copy when the string has room for the terminating NUL (most do; literals always). A `str` result is copied; declare it `take str` when C hands over a `malloc`'d string, and Tern frees it |
-| `[int]` / `[float]` | `const int64_t*` / `const double*`; with `mut`, writable (made unique first) |
+| `[int]` / `[float]` / `[byte]` | `const int64_t*` / `const double*` / `const uint8_t*`; with `mut`, writable (made unique first) |
 | `mut int` etc. | `int64_t*` (an out-parameter) |
 | `fn(int) int` | `int64_t (*)(void* ud, int64_t)` plus `void* ud`: C calls the Tern closure back |
 | an `extern` struct | the C struct, converted field by field (so 32-bit `int`, `float`, and `unsigned char` fields work). By value, or with `mut` as a pointer (`T*` or `const T*`), with changes copied back |
@@ -225,7 +226,7 @@ fail skip the error handling entirely. Returned strings are freed with `tern_fre
   still apply). With **`--target wasm-threads`** they run in parallel: the generated loader
   starts a pool of Web Workers (worker_threads in Node) on the module's shared memory, and
   threads are started through `Atomics`, without the event loop. In a browser, load it from a
-  Worker, on a page served with cross-origin isolation (`examples/wasm/threads/serve.py`):
+  Worker, on a page served with cross-origin isolation (`examples/wasm/threads/serve.tn`):
   counting primes goes from 326ms on 1 thread to 22ms on 14 in Chromium. The same host runs
   any WASI-threads module (Rust's too; see the benchmarks). `tern run --target wasm-threads`
   runs programs under Node. SQLite and the web server aren't available on wasm.
@@ -293,11 +294,11 @@ Names starting with `_` are private to their module. See `tests/run/packages/`.
 |---|---|
 | `task` | `spawn(f) task[T]`, `join done cancel`; `channel(n) chan[T]`: `send recv next try_recv recv_timeout close`, `for x in ch`, `select(chans, &x, ms)`; `shared(v) shared[T]`: `get set update`; `sleep yield_now blocking` |
 | `net` | TCP for tasks: `listen listen_on accept port stop connect ok error read read_line read_exact write close peer` |
-| `web` | axum-style: `router` with `get post put delete patch route any nest fallback ws sse layer wrap`, `serve start`, extractors, middleware (`logger cors request_id timeout bearer_auth auth gzip`), WebSockets, SSE, and an HTTP client (`get post fetch ws_connect`) |
+| `roost` | axum-style: `router` with `get post put delete patch route any nest fallback ws sse layer wrap`, `serve start`, extractors, middleware (`logger cors request_id timeout bearer_auth auth gzip`), WebSockets, SSE, and an HTTP client (`get post fetch ws_connect`) |
 | `queue` | client for the `ternq` broker: `connect connect_many connect_auth publish publish_batch publish_delayed publish_async subscribe next fetch fetch_wait ack nack stats` |
 | `http` | `serve(port, handler[, app])`, `Request`, `Response`, `text html json status not_found redirect`, `query_param`, `header`, `match(path, "/users/{id}", &params)` |
 | `json` | `encode(any value)` and `decode(text, &value)`: generated per type, no reflection; decode is all-or-nothing |
-| `db` | SQLite: `open`, `exec`, `query` (rows as `{str: str}`), `query_into(sql, params, &structs)`; parameters are always bound (no SQL injection) |
+| `sqlite` | SQLite (package): `open`, `exec`, `query` (rows as `{str: str}`), `query_into(sql, params, &structs)`; parameters are always bound (no SQL injection) |
 | `fs` | `read write append exists remove list mkdir` |
 | `os` | `env args exit` |
 | `time` | `now now_ms sleep` |
@@ -378,16 +379,16 @@ page 2
   lock-free ring that idle workers steal half of at a time.
 - Not on wasm (no threads or stack switching there).
 
-## The `web` framework (axum-style)
+## The `roost` framework (axum-style)
 
-`import web` gives routing with path parameters, extractors, middleware, WebSockets,
+`import roost` gives routing with path parameters, extractors, middleware, WebSockets,
 server-sent events, and an HTTP client, on the task runtime: every connection is a task,
 so a handler may wait (a channel, `time.sleep`, an HTTP call) without holding up other
 requests. Handlers are closures, so app state is just what they capture (`shared[T]` for
 state that changes).
 
 ```tern check
-import web
+import roost
 import json
 import task
 
@@ -395,44 +396,44 @@ struct User:
     id: int
     name: str
 
-fn show_user(req: web.Request) web.Response:
+fn show_user(req: roost.Request) roost.Response:
     id = req.param_int("id", -1)
     if id < 0:
-        return web.status(400, "bad id")
-    return web.json(json.encode(User(id, "ada")))
+        return roost.status(400, "bad id")
+    return roost.json(json.encode(User(id, "ada")))
 
 fn bump(n: mut int) int:
     n += 1
     return n
 
-fn chat(req: web.Request, ws: web.Socket):
+fn chat(req: roost.Request, ws: roost.Socket):
     msg = ""
     while ws.next(&msg):
         ws.send("echo: " + msg)
 
 fn main():
     hits = task.shared(0)
-    r = web.router()
-    r.get("/", fn(req) web.text("hello"))
+    r = roost.router()
+    r.get("/", fn(req) roost.text("hello"))
     r.get("/users/{id}", show_user)
-    r.post("/hits", fn(req) web.text(str(hits.update(bump))))
+    r.post("/hits", fn(req) roost.text(str(hits.update(bump))))
     r.ws("/chat", chat)
-    r.layer(web.logger())                  # middleware for the routes above
-    r.layer(web.cors("*"))
-    web.serve(r, 8080)
+    r.layer(roost.logger())                  # middleware for the routes above
+    r.layer(roost.cors("*"))
+    roost.serve(r, 8080)
 ```
 
 - Routes: `get post put delete patch route any nest fallback ws sse`, paths with `{id}` and
   `{*rest}`, automatic 404 / 405 (with `Allow`) / HEAD.
-- Extractors on `web.Request`: `param param_int query header cookie form json(&v)`.
+- Extractors on `roost.Request`: `param param_int query header cookie form json(&v)`.
 - Middleware is `fn(req, next) Response`, applied with `r.layer(mw)` (the routes so far) or
   `r.wrap(mw)` (everything). Built in: `logger cors request_id timeout bearer_auth auth gzip`.
   A runtime error in any handler answers 500 and the server keeps running.
-- Client: `web.get(url)`, `web.post(url, body, type)`, `web.fetch(web.ClientRequest(...))`,
-  with pooled keep-alive connections, timeouts, and redirects (`http://` only, no TLS yet).
+- Client: `roost.get(url)`, `roost.post(url, body, type)`, `roost.fetch(roost.ClientRequest(...))`,
+  with pooled keep-alive connections, timeouts, and redirects (`https://` with `import tls`).
 - HTTP parsing, the route trie, WebSocket framing, and response writing are C
   (`runtime/web.h`); routing, middleware composition, and the extractors are Tern.
-  `library/web/web.tn` lists every function; `examples/web2/app.tn` is a todo API with a live
+  `library/roost/roost.tn` lists every function; `examples/web2/app.tn` is a todo API with a live
   event feed, a WebSocket chat, and the middleware stack.
 
 ## A message queue broker: `ternq` and `import queue`
@@ -483,33 +484,52 @@ size limit. The whole app compiles to one small binary.
 Examples: `examples/web/hello.tn`, `api.tn` (JSON API with shared data), `todo.tn`
 (create/update/delete with shared changing state), `crash.tn` (runtime errors become 500s).
 
+**SQL, typed.** Two first-party packages cover what Go and Rust projects get from
+golang-migrate and sqlc / sqlx. `migrate` applies numbered `.sql` files (up, down, status;
+each in a transaction; one run at a time) to PostgreSQL or SQLite. `sqlgen` reads your
+queries (`-- name: get_user :one` over plain SQL with `@id` parameters), asks the database
+for their types, and writes a module of structs and functions:
+`get_user(pool, id) Result[Option[GetUserRow], str]`, with `Option` fields for nullable
+columns. Run against a scratch database built from the migrations (`--migrations`), with
+`--check` in CI, a renamed column or a new NULL is a compile error rather than a production
+one. See `examples/sql/`, [docs/std/migrate.md](docs/std/migrate.md), and
+[docs/std/sqlgen.md](docs/std/sqlgen.md).
+
 ## Performance
 
-Apple M4 Pro, 14 cores, macOS, unless a table says otherwise. Every implementation prints the
-same answer, runs are interleaved (Tern, Rust, Go, Tern, ...) so background load hits them
-alike, and each directory's `results.md` has the full output, the method, and the load average
-during the runs. Linux (epoll) numbers are in `bench/linux_results.md`.
-
-> DRAFT: the compute and async tables below are being re-measured on a quiet machine after
-> the current runtime changes land. The numbers here come from runs at load average 20+ and
-> will change; the conclusions are not expected to.
+Apple M4 Pro, 14 cores, macOS, 2026-09-28, unless a table says otherwise. Every implementation
+prints the same answer, runs are interleaved (Tern, Rust, Go, Tern, ...) so background load
+hits them alike, and each directory's `results.md` has the full output, the method, the
+compiler build, and the load average during the runs. The same benchmarks on Linux (epoll, in
+a VM) are in `bench/linux_results.md`. Library benchmarks (TLS, PostgreSQL, Redis, crypto) are
+in `bench/std/results.md`, and a full web service (auth, Postgres, Redis) in
+`bench/shop/results.md`.
 
 The short version:
-- **Compute: a tie with Rust.** Where both compile the same loop to the same machine code
-  (parallel tasks, fork-join, a bit-vector sieve) they're within noise. Rust is 7-13% faster
-  on n-body.
-- **Allocation-heavy work: ahead of Rust with the system allocator (2.5x on binary-trees) and
-  about even with Rust + mimalloc**, thanks to Tern's per-thread allocator. The same holds on
-  wasm, where Rust's default wasm allocator is one global lock.
-- **Concurrency: ahead of Go everywhere, and ahead of tokio on spawning, timers, and memory per
-  task.** tokio wins ping-pong on one worker, and both Go and tokio win the 8-producer channel
-  benchmark on many threads (Tern wins it on one).
-- **Servers: the highest throughput and the lowest CPU per request on one thread**, 3-10x less
-  RAM than Go, and the smallest binaries (70-200 KB).
-- **Where Rust wins:** n-body (7-13%), ping-pong on one tokio worker, multi-threaded mpsc,
-  batch publishing in the queue broker, and memory while consuming there.
+- **Compute: ahead of Rust on n-body (9%: 8.9G instructions vs 10.5G), a tie** on parallel
+  tasks, fork-join and the sieve.
+- **WebAssembly apps: fastest of the three on all nine workloads in `bench/wasm_apps`** (JSON,
+  a request handler, a virtual DOM, text, an image filter, regex, base64, sorting, and an
+  expression parser: from ties on the handler and text to 3.2x Rust on sorting), with the smallest
+  modules everywhere; Go is 2-160x slower with 40x larger modules.
+- **Allocation-heavy work: ahead, thanks to Tern's per-thread allocator.** Binary-trees runs
+  1.3x faster than Rust + mimalloc and 2.9x faster than Rust with the system allocator,
+  natively and on threaded wasm. Single-threaded wasm is the exception: there Rust + mimalloc
+  wins (2.84s vs 3.75s).
+- **Concurrency: on macOS, ahead of Go and tokio on every task benchmark** (spawn, ping-pong,
+  channels, timers, memory per waiting task). On Linux too, except many-threaded mpsc,
+  where Go is 15% faster (198 vs 227 ms).
+- **Databases: PostgreSQL rows into structs 1.6x as fast as Rust tokio-postgres** (100-row pages
+  on one client thread: 101K vs 62K req/s, under half the instructions, half the memory; Go
+  pgx 30K, sqlx 21K). `pg.fetch` decodes with code the compiler writes for the row type.
+- **Servers: the highest throughput and the lowest CPU per request on one thread**, the lowest
+  tail latency at equal load (on Linux at one of two rates), 3-10x less RAM
+  than Go, and the smallest binaries (0.1-0.5 MB).
+- **Where Rust wins:** single-threaded wasm binary-trees against mimalloc, tail latency
+  near saturation on one server thread (at 4 threads it's a tie), and maximum throughput in the full `shop` service (83K vs 76K
+  req/s; Tern has the lower p99 and a quarter of the memory). Go wins many-threaded mpsc.
 
-**Web and app servers** (`bench/web`, `bench/app`): the same app in Tern, Go (`net/http`,
+**Web and app servers** (`bench/web`, `bench/app`, measured 2026-09-27): the same app in Tern, Go (`net/http`,
 `database/sql` + go-sqlite3) and Rust (axum/tokio, serde, rusqlite), 128 keep-alive
 connections. With 8 server threads all three hit the load generator's ceiling on this one
 machine, so the rows below restrict the server to 1–2 threads, making it the bottleneck.
@@ -529,46 +549,57 @@ The 20-row win comes mostly from Tern's per-request read snapshot. Rust can do t
 by hand (the parenthesized number); Tern does it by default and is still faster.
 Go and Rust use real JSON encoders (`encoding/json`, serde), as does Tern (`json.encode`).
 
-**Tasks and channels** (`bench/async`, best of 7, interleaved; `bench/async/results.md`).
-The Rust programs spawn their body as a task where that's faster. Code in `#[tokio::main]`'s
-own future runs on the main thread, off the workers, and an earlier version of this table
-measured that by mistake (it made tokio look 70x slower on ping-pong).
+**Tasks and channels** (`bench/async`, median of 7 interleaved runs; `bench/async/results.md`).
+An earlier version of this table ran the Rust ping-pong and mpsc in `#[tokio::main]`'s own
+future, which runs on the main thread, off the workers. That made tokio look 70x slower than
+it is. The Rust programs now spawn their body as a task wherever that's faster for Rust.
 
 | | Tern | Rust tokio | Go |
 |---|---:|---:|---:|
-| spawn 1M tasks, join all | **64 ms, 95 MB** | 221 ms, 139 MB | 560 ms, 189 MB |
-| ping-pong 1M messages | 165 ms, 1.9 MB | **137 ms**, 2.3 MB | 269 ms, 4.3 MB |
-| ping-pong, 1 worker thread each | **161 ms** | 188 ms | 185 ms |
-| 8 producers, 1 consumer, 8M messages | 412 ms | 490 ms | **327 ms** |
-| the same, 1 worker thread each | **93 ms** | 1,615 ms | 177 ms |
-| 100k tasks sleeping 10 ms | **32 ms, 24.6 MB** | 58 ms, 28.8 MB | 98 ms, 93 MB |
-| 100k tasks all waiting (1 s) | **24.7 MB** | 28.9 MB | 278 MB |
+| ping-pong 1M messages | **75 ms, 1.9 MB** | 106 ms, 2.4 MB | 206 ms, 4.2 MB |
+| 8 producers, 1 consumer, 8M messages | **67 ms** | 849 ms | 377 ms |
+| the same, 1 worker thread each | **68 ms** | 978 ms | 138 ms |
+| spawn 1M tasks, join all | **93 ms, 95 MB** | 249 ms, 139 MB | 326 ms, 173 MB |
+| 100k tasks sleeping 10 ms | **21 ms, 26 MB** | 56 ms, 29 MB | 116 ms, 120 MB |
+| 100k tasks all waiting (1 s) | **27 MB** | 29 MB | 276 MB |
 | TCP echo, 256 connections, 2 threads (`bench/async/echo`) | **148k/s, 2.5 MB** | 131k/s, 6.1 MB | 115k/s, 10.9 MB |
 
-A waiting Tern task costs about 210 bytes (tokio: about 270, Go: about 2.7KB). Channel
-hand-offs between cores are where Tern is weakest: with 8 producers on 8 cores, the channel's
-lock and the wake-ups cost Tern more than Go's channels. On one core, Tern's are the fastest
-of the three.
+A waiting Tern task costs about 210 bytes (tokio: about 270, Go: about 2.7KB). A task
+waiting on a channel can move to the thread that wakes it (its frames are copied to the new
+worker's stack and the addresses in them rebased), so a producer and its consumer end up on
+one core, as in Go; tasks that compute go to idle workers instead. That took the
+8-producer benchmark on Linux (4 threads) from 227 ms, behind Go's 198, to 59 ms (Go 184,
+tokio 483).
 
 **The web framework** (`bench/web2`, 1 server thread so the server is the bottleneck;
 best of 3 interleaved; `bench/web2/results.md`):
 
-| | Tern `web` | Rust axum | Go net/http |
+| | Tern `roost` | Rust axum | Go net/http |
 |---|---:|---:|---:|
-| plaintext (req/s) | **163k** | 149k | 119k |
-| JSON | **165k** | 146k | 119k |
-| `/users/{id}` | **162k** | 142k | 116k |
-| logging + CORS + request-id middleware | **157k** | 104k | 101k |
-| POST JSON echo | **157k** | 136k | 104k |
-| WebSocket echo (msg/s) | **170k** | 149k | 154k |
-| SSE fan-out (events/s) | **15.0M** | 3.75M | 0.55M |
-| HTTP client, 64 tasks (req/s) | **160k** | 130k (reqwest) | 108k |
-| idle RSS / binary | **2.9 MB / 192 KB** | ~10 MB / 1.3 MB | ~10 MB / 8.1 MB |
+| plaintext (req/s) | **170k** | 151k | 127k |
+| JSON | **168k** | 152k | 129k |
+| `/users/{id}` | **167k** | 148k | 122k |
+| logging + CORS + request-id middleware | **162k** | 108k | 101k |
+| POST JSON echo | **164k** | 142k | 103k |
+| WebSocket echo (msg/s) | **171k** | 157k | 155k |
+| SSE fan-out (events/s) | **16.0M** | 3.7M | 0.6M |
+| HTTP client, 64 tasks (req/s) | **190k** | 145k (reqwest) | 110k |
+| server CPU per request | **5.9-6.2 µs** | 6.8-14.2 µs | 6.5-10.2 µs |
+| idle RSS / binary | **3.0 MB / 319 KB** | 10.3 MB / 1.3 MB | 10.6 MB / 8.1 MB |
 
-Tern's p99 latency and CPU per request were the lowest in every row. With 4 server
-threads the load generator is the ceiling: Tern still wins every throughput median, with a
-few secondary cells within noise (JSON p99 1.03 vs 0.98 ms for axum; client peak memory
-9.4 vs 8.5 MB).
+**Latency under load** (`bench/web2/latency.tn`: open loop, wrk2-style, latency counted from
+when each request was due; GET /json, 1 server thread):
+
+| p50 / p99 / p99.9 | Tern `roost` | Rust axum | Go net/http |
+|---|---:|---:|---:|
+| 55k req/s offered to all three | **21µs / 68µs / 0.70ms** | 22µs / 169µs / 3.96ms | 27µs / 414µs / 5.77ms |
+| 99k req/s offered to all three | **24µs / 160µs / 7.9ms** | 26µs / 1.67ms / 9.7ms | 131µs / 11.0ms / 25.1ms |
+| 80% of each server's own max | 35µs / 10.4ms / 24ms (131k) | **30µs / 3.7ms / 15ms** (114k) | 36µs / 4.9ms / 18ms (88k) |
+
+At equal load Tern has the lowest tail. Near its own saturation on one thread its tail grows
+faster than axum's; with 4 server threads the two are within noise at 50/80/95% of max. On
+Linux (`bench/linux_results.md`) Tern's p99 at equal load is lower at 79k req/s (0.9 vs
+7.4 ms) and a little higher at 143k (1.9 vs 1.6 ms).
 
 **The queue broker** (`bench/queue`, the same broker design and protocol in Rust tokio and Go;
 100-byte messages, median of 5; `bench/queue/results.md`):
@@ -588,45 +619,48 @@ producers without fsync (1.05M vs Rust's 1.14M) and 4 queues (1.32M vs 1.40M), b
 measured while the machine was busy; Tern's results there vary more than tokio's. And 1
 producer without fsync, where Go leads by 4%.
 
-**Compute** (`bench/`, median of 7 interleaved runs; `bench/results.md`):
+**Compute** (`bench/`, median of 7 interleaved runs, 2026-09-28 09:49; `bench/results.md`):
 
 | Benchmark | Tern | Go | Rust |
 |---|---:|---:|---:|
-| 2M tiny parallel tasks | 56ms | 901ms one goroutine each, 97ms batched | 60ms rayon |
-| Fork-join fib(44) | 300ms | 476ms | 277ms rayon |
-| N-body, single thread | 1472ms | 3575ms | **1282ms** |
-| Sieve to 200M | **1130ms, 25MB** | 1514ms, 196MB | 1297ms, 25MB bit vector; 1451ms, 192MB `Vec<bool>` |
-| Binary-trees, parallel | **851ms, 67MB** | 4118ms, 245MB | 930ms, 96MB with mimalloc; 2265ms, 72MB system malloc |
+| 2M tiny parallel tasks | 25ms | 444ms one goroutine each, 35ms batched | 24ms rayon |
+| Fork-join fib(44) | 118ms | 196ms | 116ms rayon |
+| N-body, single thread | **1003ms** | 2956ms | 1094ms |
+| Sieve to 200M | **666ms, 25MB** | 767ms, 196MB | 685ms, 192MB `Vec<bool>`; 745ms, 25MB bit vector |
+| Binary-trees, parallel | **297ms, 67MB** | 1735ms, 178MB | 392ms, 96MB with mimalloc; 853ms, 75MB system malloc |
 
-- **Tern beats Go on every benchmark** (1.3x to 16x), usually with far less memory.
-- **Against Rust it's a tie on compute** (parallel tasks, fork-join, and the sieve once Rust
-  uses a bit vector like Tern's `[bool]`). **Rust is faster on n-body**, where both
-  compilers generate nearly the same unrolled loop. Binary-trees shows Tern's allocator:
-  2.5x ahead of Rust's default allocator, and about even with Rust + mimalloc (which uses 40%
-  more memory).
+- **Tern beats Go on every benchmark** (1.2x to 18x), usually with far less memory.
+- **Against Rust it's a tie on parallel tasks, fork-join and the sieve** (with 8x less
+  memory than `Vec<bool>`, and ahead of a hand-written bit vector). **Tern is 9% faster on
+  n-body** (8.9G instructions to Rust's 10.5G): it fuses multiply-adds after vectorizing, so
+  the square roots and divides run two at a time (`bench/float/README.md`).
+- Binary-trees shows Tern's allocator: 1.3x ahead of Rust + mimalloc (with 30% less memory)
+  and 2.9x ahead of Rust's default allocator.
 - When both compile the same algorithm to essentially the same machine code, a tie is the
   ceiling. Tern's wins come from things its design allows that Rust's defaults don't.
 
-**WebAssembly, the C boundary, closures** (`bench/platforms.py`, full table in
+**WebAssembly, the C boundary, closures** (`bench/platforms.tn`, full table in
 `bench/platforms_results.md`; wasm runs under wasmtime, Rust built for `wasm32-wasip1`;
 threaded wasm runs both languages' `wasm32-wasip1-threads` builds under Node through Tern's host,
 with rayon for Rust):
 
 | | Tern | Rust |
 |---|---:|---:|
-| wasm binary-trees | **3.65s** | 5.98s |
-| wasm sieve | **731ms, 33MB** | 747ms, 199MB |
-| wasm fib / tasks / nbody | 1.76s / 354ms / 1.42s | 1.76s / 357ms / **1.37s** |
-| `.wasm` size (the five programs) | **32–44 KB** | 49–113 KB |
-| threaded wasm (14 threads, Node): binary-trees | **0.51s** | TBD with mimalloc; 150s with the default allocator (wasi-libc's dlmalloc is one global lock) |
-| threaded wasm: fib / tasks | 210ms / 120ms | 217ms / 121ms |
-| calling C: 200M calls + 5M string arguments | **200ms** | 245ms |
-| called from C: 200M calls + 2M string calls | **392ms** | 428ms |
-| closures: map/filter/sort_by on 2M structs + 50M closure calls | **187ms, 93MB** | 202ms, 103MB |
+| wasm binary-trees | 3.75s | **2.84s** with mimalloc; 5.99s with the default allocator |
+| wasm sieve | **735ms, 33MB** | 773ms, 199MB |
+| wasm fib / tasks / nbody | 1.81s / 377ms / **1.18s** | 1.82s / 382ms / 1.42s |
+| `.wasm` size (the five programs) | **33–44 KB** | 49–113 KB (226 KB with mimalloc) |
+| threaded wasm (14 threads, Node): binary-trees | **0.48s** | 0.63s with mimalloc (213s with the default allocator: one global lock) |
+| threaded wasm: fib / tasks | 227ms / 118ms | 223ms / 118ms |
+| calling C: 200M calls + 5M string arguments | **217ms** | 261ms |
+| called from C: 200M calls + 2M string calls | **369ms** | 449ms |
+| closures: map/filter/sort_by on 2M structs + 50M closure calls | **195ms, 94MB** | 215ms, 103MB |
 
 Where Tern is ahead here: strings go to C without a copy, exported functions that can't fail
 skip error handling, `sort_by` on numbers is a radix sort, and an array growing at the end of
-the heap region grows in place. N-body stays about 4% behind Rust on wasm, as it does natively.
+the heap region grows in place. N-body is 17% faster than Rust on wasm (wasm SIMD). On single-threaded
+wasm, Rust + mimalloc beats Tern's allocator on binary-trees. The old "297x" threaded row only
+measured wasi-libc's default allocator lock, not either language.
 
 ## Why it's safe without references
 
@@ -684,27 +718,28 @@ emitted as one C file (see `bootstrap/README.md`).
 
 ## Honest limits
 
-- **N-body is about 5% behind Rust.**
 - **Heap limits.** All heap data shares one region of up to 32GB (at a fixed address in
   the fast native runtime; wherever it fits in the portable one, down to 256MB).
   Arrays hold at most 4 billion elements; a value shared by over 16 million holders
   becomes immortal instead of overflowing its count. Stacks reserve 64MB per thread.
-  Freed memory is reused, not returned to the OS (except big arrays).
+  Freed memory is reused, not returned to the OS (except big arrays, after a short delay).
 - **No pointers or slices.** Graph-shaped data uses arrays of indices; you pass an array
   plus bounds instead of a view.
 - **Copies can hide.** `ys = xs` then `ys[0] = 1` copies all of `xs`.
 - **Conservative checks.** For example, `transfer(&pair[0], &pair[1])` is refused.
-- **Missing language features:** generics, multi-line lambdas (use a nested `fn`),
-  error values (`fs.read` returns `""` on failure; SQL errors are runtime errors),
-  constants, and good error recovery in the compiler.
-- **Web gaps:** no TLS (use a proxy), no HTTP/2, no chunked request bodies.
+- **Missing language features:** multi-line lambdas (use a nested `fn`) and good error
+  recovery in the compiler (syntax errors stop at the first).
+- **Errors are values only in part of std.** `Result` and `?` exist, and `fs` has `try_*`
+  versions, but most `sqlite` calls stop with a runtime error on a bad query.
+- **Web gaps:** no HTTP/2. TLS needs `import tls` (the older `http` module has none), and
+  chunked request bodies need a `post_stream` route.
 - **Platforms:** macOS (arm64, x86-64), Linux (arm64, x86-64), WebAssembly (with or without
   threads), iOS, and Android run the test suite. No Windows yet. On plain `wasm`, `parallel`
   is sequential. On wasm a runtime error in a *program* ends it (a wasm *library* recovers, like
   native ones). In browsers, threaded wasm needs a cross-origin-isolated page and a Worker.
 - **Errors in library calls leak.** When an exported function stops with a runtime error, the
   values it was building aren't freed (the call unwinds past them); successful calls never leak.
-- **C boundary:** numbers, `bool`, `str`, `ptr`, `[int]`, `[float]`, extern structs of those,
+- **C boundary:** numbers, `bool`, `str`, `ptr`, `[int]`, `[float]`, `[byte]`, extern structs of those,
   and functions of numbers cross it; C unions and arrays inside C structs don't yet. A callback given to C must be called during that call and
   on that thread, unless the program is built with `--portable` (or is a library).
 
@@ -723,7 +758,7 @@ compiler/             the compiler, in Tern: the `tern` command. Each directory 
   lsp/, format/       language server; formatter
 runtime/              the C runtime, one header per subsystem (tern_rt.h lists them); js/: wasm hosts
 library/std/          the standard library, documented at the top of each file
-library/web/, queue/, pg/   first-party packages, imported by name like std (`import web`)
+library/roost/, queue/, pg/   first-party packages, imported by name like std (`import roost`)
 bootstrap/ternc.c     stage 0: the compiler as C, for a checkout with no `tern` binary
 docs/                 reference.md (the whole language, tested examples), grammar.md (EBNF),
                       tour/, guides/, std/ (one page per module), builtins.md, errors.md, cli.md
@@ -731,13 +766,20 @@ llms.txt              an index for LLMs; llms-full.txt (tools/llms.tn) is everyt
 tests/                run/ (programs with expected output, zero leaks required), reject/
                       (programs the compiler must reject, with the exact errors), embed/ (C,
                       JavaScript, and Python host programs); runner/: the test suites, in Tern
-tools/                llms.tn (regenerates llms-full.txt), site/ (the docs website: `tern run tools/site/main.tn`)
+tools/                llms.tn (regenerates llms-full.txt and llms.txt's module lists: `tern x llms`), site/ (the docs website: `tern run tools/site/main.tn`)
 examples/             small programs; web/ (web apps), embed/ (Tern from C), wasm/ (Tern from
                       JavaScript), mobile/ (Swift on iOS, JNI on Android), queue/ (the ternq broker)
 bench/                compute benchmarks (tern/, go/, rust/); bench/web and bench/app for servers;
-                      platforms.py (wasm, ffi/, closures/ vs Rust)
+                      platforms.tn (wasm, ffi/, closures/ vs Rust)
 ```
 
 Ideas borrowed from Hylo (mutable value semantics), Swift (exclusivity), Koka/Lean
 (Perceus reference counting), rayon/Cilk (work stealing), Python (syntax), and Go
 (simplicity, packages, return types).
+
+## License
+
+Tern is dual-licensed under the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option. Contributions are accepted under the
+same terms. Programs that `import tls` link aws-lc, which has its own licenses: see
+[docs/std/tls.md](docs/std/tls.md#licenses).

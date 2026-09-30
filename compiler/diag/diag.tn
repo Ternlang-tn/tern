@@ -36,6 +36,12 @@ fn fail_at(file: str, line: int, msg: str):
     report([Diag(f, line, msg)], os.env("TERN_DIAG_MAIN", ""), mode == "json")
     os.exit(1)
 
+# A warning that doesn't stop compiling (`file:line: warning: msg` on stderr). Only from the
+# `tern` command's text mode: JSON output and the stage programs stay as they were.
+fn warn_at(file: str, line: int, msg: str):
+    if os.env("TERN_DIAG", "") == "text":
+        eprint(f"{shown(file)}:{line}: warning: {msg}")
+
 fn abs_path(p: str) str:           # os.path.abspath, using $PWD for the working directory
     q = p
     if not q.starts_with("/"):
@@ -61,24 +67,30 @@ fn shown(file: str) str:           # relative to the working directory when it's
     return file
 
 fn report(errors: [Diag], main_path: str, as_json: bool):
-    sources: {str: str} = {}
-    root = os.env("TERN_ROOT", ".")
-    items = ""
-    text_out = ""
+    report_with(errors, main_path, as_json, "")
+
+# the same, with more JSON fields after "errors" (`check --json --symbols`: `"symbols": {...}`)
+fn report_with(errors: [Diag], main_path: str, as_json: bool, extra: str):
+    srcs: [HintSrc] = []            # each file read and split once
+    which: {str: int} = {}
     for e in errors:
-        file = e.file
-        if file == "" or file == "?":
-            file = main_path
-        if not (file in sources):
+        file = diag_file(e, main_path)
+        if not (file in which):
             src = ""
             if fs.exists(file):
                 src = fs.read(file)
-            sources[file] = src
-        lines = sources[file].split("\n")
+            which[file] = len(srcs)
+            srcs.push(hint_src(src))
+        note_error(&srcs[which[file]], e.msg, e.line)
+    root = os.env("TERN_ROOT", ".")
+    items = ""
+    for e in errors:
+        file = diag_file(e, main_path)
+        k = which[file]
         text = ""
-        if e.line > 0 and e.line <= len(lines):
-            text = lines[e.line - 1]
-        h = hint_at(e.msg, text, sources[file], root, e.line)
+        if e.line > 0 and e.line <= len(srcs[k].lines):
+            text = srcs[k].lines[e.line - 1]
+        h = hint_in(&srcs[k], e.msg, text, root, e.line)
         name = shown(file)
         if as_json:
             if items != "":
@@ -93,9 +105,17 @@ fn report(errors: [Diag], main_path: str, as_json: bool):
             if h != "":
                 eprint(f"{name}:{e.line}: hint: {h}")
     if as_json:
-        print("{\n \"ok\": false,\n \"errors\": [\n" + items + "\n ]\n}")
+        more = ""
+        if extra != "":
+            more = ",\n " + extra
+        print("{\n \"ok\": false,\n \"errors\": [\n" + items + "\n ]" + more + "\n}")
     else:
         eprint(f"{len(errors)} error(s); not compiled.")
+
+fn diag_file(e: Diag, main_path: str) str:
+    if e.file == "" or e.file == "?":
+        return main_path
+    return e.file
 
 fn hex4(n: int) str:
     digits = "0123456789abcdef"

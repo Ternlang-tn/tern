@@ -1,0 +1,28 @@
+# for w in s.split("sep") walks the pieces without building an array: same results, incl.
+# empty pieces, continue/break, keeping w, and changing the source string inside the loop
+fn main():
+    text = "a,bb,,ccc,dd,"
+    kept: [str] = []
+    counts: {str: int} = {}
+    for w in text.split(","):
+        if w == "":
+            continue
+        kept.push(w)
+        counts[w] = counts.get(w, 0) + 1
+        text = "changed"                  # the loop keeps the original
+    print(kept, counts, text)
+    for w in "one<>two<>three".split("<>"):
+        if w == "three":
+            break
+        print(w)
+    n = 0
+    for w in "".split(" "):
+        n += 1
+        print(f"[{w}]")
+    for line in "x\ny\n".split("\n"):
+        print(len(line), line)
+    long = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    total = 0
+    for w in long.split(" "):
+        total += len(w)
+    print(n, total)

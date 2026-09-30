@@ -1,0 +1,14 @@
+# native only: the error that ends the program is reported too, before it exits (reports
+# are delivered by a thread of their own; wasm has none)
+import os
+
+fn average(xs: [int]) int:
+    total = 0
+    for x in xs:
+        total += x
+    return total / len(xs)
+
+fn main():
+    os.on_error(fn(r: os.ErrorReport) print("reported:", r.message, "| function:", r.function))
+    print(average([2, 4]))
+    print(average([]))

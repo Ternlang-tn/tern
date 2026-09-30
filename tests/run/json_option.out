@@ -1,0 +1,7 @@
+false []
+true [R{id: 1, email: None, score: Some(2.5), inner: Some(Inner{k: 3}), tags: Some(["a"])}, R{id: 2, email: Some("a@b"), score: None, inner: None, tags: None}]
+[{"id":1,"email":null,"score":2.5,"inner":{"k":3},"tags":["a"]},{"id":2,"email":"a@b","score":null,"inner":null,"tags":null}]
+true Some(5)
+true None "hi"
+true R{id: 10, email: None, score: None, inner: None, tags: None}
+{"$ref":"#/$defs/R","$defs":{"R":{"type":"object","properties":{"id":{"type":"integer","format":"int64"},"email":{"anyOf":[{"type":"string"},{"type":"null"}]},"score":{"anyOf":[{"type":"number","format":"double"},{"type":"null"}]},"inner":{"anyOf":[{"$ref":"#/$defs/Inner"},{"type":"null"}]},"tags":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]}},"required":["id","email","score","inner","tags"]},"Inner":{"type":"object","properties":{"k":{"type":"integer","format":"int64"}},"required":["k"]}}}

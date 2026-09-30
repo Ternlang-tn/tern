@@ -1,0 +1,24 @@
+# An int-keyed map under churn: insert 2M keys, look them all up, update, remove half, sum.
+
+fn main():
+    m: {int: int} = {}
+    x = 7
+    keys: [int] = []
+    for i in 0..2_000_000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        k = (x >> 20) & 0xffffffffff
+        keys.push(k)
+        m[k] = i
+    hits = 0
+    for round in 0..3:
+        for k in keys:
+            if k in m:
+                hits += 1
+                m[k] += 1
+    for i in 0..len(keys):
+        if i % 2 == 0:
+            m.remove(keys[i])
+    s = 0
+    for k, v in m:
+        s += v % 1000
+    print(len(m), hits, s)

@@ -4,13 +4,13 @@ import os
 import task
 import time
 import tls
-import web
+import roost
 
 fn fetch_one(url: str, close: bool) int:
-    cr = web.request("GET", url)
+    cr = roost.request("GET", url)
     if close:
-        cr.headers = web.header_line("Connection", "close")
-    res = web.fetch(cr)
+        cr.headers = roost.header_line("Connection", "close")
+    res = roost.fetch(cr)
     if res.status != 200:
         print("FAIL", res.body)
         os.exit(1)

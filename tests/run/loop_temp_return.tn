@@ -1,0 +1,59 @@
+# returning from inside a loop or match whose header built temporaries (a closure, a
+# struct holding the array) releases them: nothing leaks
+struct M:
+    v: int
+    s: str
+
+struct Box:
+    items: [M]
+    tag: str
+
+fn make_box(n: int) Box:
+    items: [M] = []
+    for i in 0..n:
+        items.push(M(i, "m" + str(i)))
+    return Box(items, "box" + str(n))
+
+fn first_sorted(ms: [M], want: int) Result[str, str]:
+    for m in ms.sort_by(fn(m) -m.v):              # the closure is a temporary
+        if m.v == want:
+            return Ok(f"found {m.s}")
+    return Err("none")
+
+fn from_box(n: int, want: int) str:
+    for m in make_box(n).items:                   # borrowed from a temporary Box
+        if m.v == want:
+            return m.s
+    return ""
+
+fn filtered(ms: [M], k: int) int:
+    for i, m in ms.filter(fn(m) m.v >= k):
+        if i == 1:
+            return m.v
+    return -1
+
+fn head(ms: [M]) Option[M]:
+    if len(ms) == 0:
+        return None
+    return Some(ms[0])
+
+fn pick(ms: [M], k: int) str:
+    match head(ms.filter(fn(m) m.v == k)):      # the closure is a temporary
+        Some(m):
+            return m.s
+        None:
+            return "no"
+
+fn tag_of(n: int) str:
+    match make_box(n).tag:                        # borrowed from a temporary Box
+        "box2":
+            return "two"
+        _:
+            return "other"
+
+fn main():
+    ms = [M(1, "a" + str(1)), M(2, "b" + str(2)), M(3, "c" + str(3))]
+    print(first_sorted(ms, 2), first_sorted(ms, 9))
+    print(from_box(4, 2), from_box(2, 7) == "")
+    print(filtered(ms, 2), filtered(ms, 3))
+    print(pick(ms, 1), pick(ms, 5), tag_of(2), tag_of(3))

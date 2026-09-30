@@ -24,7 +24,7 @@ JavaScript libraries need only Node or a browser.
 
 ## Building and running a program
 
-Any program that doesn't use `db` or `http` builds for wasm unchanged:
+Any program that doesn't use `sqlite` or `http` builds for wasm unchanged:
 
 ```tern
 import os
@@ -71,7 +71,7 @@ gives the program the current directory, `/tmp`, and the environment. When you r
 returns `""` and `fs.write` returns `false`, as they do for any unreadable path, and
 without `-S inherit-env=y`, `os.env` returns its default.
 
-A runtime error in a wasm *program* prints `runtime error (line N): ...` to stderr and exits
+A runtime error in a wasm *program* prints `runtime error in f (prog.tn:N): ...` to stderr and exits
 with status 2, the same as natively.
 
 ## Building a library for JavaScript
@@ -278,10 +278,10 @@ tern run --target wasm-threads prog.tn        # programs run under Node
 - **One thread on `wasm`.** With `--target wasm`, the tasks of a `parallel:` block and the
   iterations of a `parallel for` run one after another (use `wasm-threads` for real threads).
   The race checks still apply, so the same code is correct everywhere.
-- **No database or web server.** `import db` and `http.serve` are compile errors on wasm:
+- **No database or web server.** `import sqlite` and `http.serve` are compile errors on wasm:
 
 ```text
-app.tn:1: error: `import db` (SQLite) is not available on wasm
+app.tn:1: error: `import sqlite` is not available on wasm
 ```
 
 - **Runtime errors in programs** end the program (exit status 2). Only libraries recover and
@@ -296,7 +296,7 @@ app.tn:1: error: `import db` (SQLite) is not available on wasm
 
 ## Performance
 
-`bench/platforms.py` runs the compute benchmarks under wasmtime against Rust built for
+`bench/platforms.tn` runs the compute benchmarks under wasmtime against Rust built for
 `wasm32-wasip1` (full table in `bench/platforms_results.md`; median of 5 runs):
 
 | benchmark | Tern | Rust | |
@@ -305,8 +305,24 @@ app.tn:1: error: `import db` (SQLite) is not available on wasm
 | sieve | 731 ms, 33 MB | 747 ms, 199 MB | tie, 6x less memory |
 | fib | 1.76 s | 1.76 s | tie |
 | tasks | 354 ms | 357 ms | tie |
-| n-body | 1.42 s | 1.37 s | Rust 4% faster |
+| n-body | 1.18 s | 1.42 s | Tern 1.2x faster (wasm SIMD) |
 | `.wasm` size | 32–44 KB | 49–113 KB | |
+
+Tern builds use wasm SIMD, which browsers, Node, and wasmtime all support; set
+`TERN_WASM_SIMD=0` when compiling for a host that rejects it. Programs shaped like what wasm
+is used for are compared with Rust and Go in `bench/wasm_apps/README.md`:
+
+| workload | Tern | Rust | Go |
+|---|---:|---:|---:|
+| JSON: encode + decode 100k records, 5 times | **137 ms, 64 MB** | 190 ms, 64 MB | 2238 ms, 259 MB |
+| request handler (cold start) | **6 ms, 76 KB module** | 7 ms, 154 KB | 20 ms, 3129 KB |
+| virtual DOM: build, render, diff | **20 ms, 10 MB** | 32 ms, 11 MB | 162 ms, 35 MB |
+| text: split 2M words, count them | 56 ms, **30 MB** | **55 ms**, 38 MB | 286 ms, 104 MB |
+| image: grayscale + blur, 1024x1024 `[byte]` | **16 ms, 15 MB** | 29 ms, 15 MB | 83 ms, 35 MB |
+| regex: find emails in 2MB of text | **28 ms, 114 KB module** | 33 ms, 1171 KB | 944 ms |
+| base64: encode + decode 3MB | **57 ms** | 60 ms | 125 ms |
+| sort: 1M records by int, 200k strings | **53 ms** | 171 ms | 9854 ms |
+| expressions: parse into trees, evaluate | **43 ms** | 72 ms | 171 ms |
 
 With threads (`wasm32-wasip1-threads` for both, 14 threads under Node, Rust using rayon):
 
@@ -317,5 +333,5 @@ With threads (`wasm32-wasip1-threads` for both, 14 threads under Node, Rust usin
 | tasks | 120 ms | 121 ms | tie |
 
 To check that your own programs behave the same on wasm, the test suite runs on it too:
-`tern run tests/runner/main.tn -- run --target=wasm` or `--target=wasm-threads` (tests that use `db` or `http`
+`tern run tests/runner/main.tn -- run --target=wasm` or `--target=wasm-threads` (tests that use `sqlite` or `http`
 are skipped).

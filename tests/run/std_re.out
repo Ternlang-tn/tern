@@ -1,0 +1,46 @@
+a+ | caaab aa -> ["1-4:aaa", "6-8:aa"]
+\d{3}-\d{4} | call 555-1234 or 555-9876 -> ["5-13:555-1234", "17-25:555-9876"]
+(?i)hello | HeLLo hello HELLO -> ["0-5:HeLLo", "6-11:hello", "12-17:HELLO"]
+colou?r | color colour colouur -> ["0-5:color", "6-12:colour"]
+^\w+ | first second -> ["0-5:first"]
+(?m)^\w+ | first line
+second line -> ["0-5:first", "11-17:second"]
+\bcat\b | cat concat cat's bobcat -> ["0-3:cat", "11-14:cat"]
+a.c | abc a
+c aéc -> ["0-3:abc", "8-12:aéc"]
+(?s)a.c | a
+c -> ["0-3:a
+c"]
+[^aeiou\s]+ | hello world -> ["0-1:h", "2-4:ll", "6-7:w", "8-11:rld"]
+[[:upper:]][[:lower:]]+ | Hello World FOO -> ["0-5:Hello", "6-11:World"]
+x* | axxb -> ["0-0:", "1-3:xx", "4-4:"]
+a|ab|abc | abc -> ["0-1:a"]
+(a+?)(b*) | aaabbb -> ["0-1:a", "1-2:a", "2-6:abbb"]
+é+ | cafééé -> ["3-9:ééé"]
+[à-ÿ]+ | garçon naïve -> ["3-5:ç", "10-12:ï"]
+\x{1F600} | hi 😀! -> ["3-7:😀"]
+(?x) \d+  # digits
+  - \d+ | 10-20 -> ["0-5:10-20"]
+a{2,3} | aaaaaaa -> ["0-3:aaa", "3-6:aaa"]
+(ab)+ | ababab abab -> ["0-6:ababab", "7-11:abab"]
+ | abc -> ["0-0:", "1-1:", "2-2:", "3-3:"]
+$ | abc -> ["3-3:"]
+(a -> re: missing ) to close a group (at byte 2 of the pattern)
+a) -> re: unmatched ) (write \) for the character) (at byte 1 of the pattern)
+[z-a] -> re: a range's end comes before its start (like z-a) (at byte 4 of the pattern)
+(a)\1 -> re: backreferences (\1) aren't supported: they need backtracking, which can take exponential time (at byte 5 of the pattern)
+(?=a) -> re: lookahead (?= ...) isn't supported (it needs backtracking) (at byte 2 of the pattern)
+*a -> re: a quantifier (* + ?) with nothing before it: write \* for the character (at byte 0 of the pattern)
+a{1001} -> re: a count in {n,m} is over 1000 (at byte 7 of the pattern)
+["ada@acme.com", "ada", "acme.com"] [5, 5, 9] acme.com ada ["", "user", "host"]
+acme.com:ada ($), x.org:bob ($)
+[a@b] c@d 2
+["a", "b", "c", "d"] ["", "a", "", "b", ""]
+a1b2c3
+true false true
+true false 1\+1=2\?\ \(yes\)\ \[a\.b\]
+true false
+Some(re.Match{start: 5, end: 6, text: "o", groups: ["o"], starts: [5], named: {}})
+false true
+true re: missing ) to close a group (at byte 3 of the pattern)
+true 3 3 6

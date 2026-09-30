@@ -1,0 +1,40 @@
+# html: HTML escaping and templates that escape by default.
+#
+#   import html
+#   import json
+#   page = html.render_file("templates/users.html", json.encode(users_page))   # any value
+#   return roost.html(page)
+#
+#   html.escape(s str) str                   & < > " ' as entities
+#   html.render(template str, data str) str  data: JSON (json.encode of a struct, map, array...)
+#   html.render_file(path str, data str) str the template in a file, parsed once and kept (it's
+#                                            reloaded when the file changes); {{> other.html}}
+#                                            includes another file, relative to this one
+#   html.error() str                         why the last render failed ("" after a success; a
+#                                            failed render returns "")
+#
+# Templates:
+#   {{name}}  {{user.name}}  {{.}}           a value, HTML-escaped; null / missing prints nothing
+#   {{{name}}}                               a value as is: only for HTML you trust
+#   {{json name}}                            a value as JSON, safe inside <script> (< > & escaped)
+#   {{#each items}} {{name}} {{@index}} {{/each}}     once per element (names look in the
+#                                            element first, then outward)
+#   {{#if x}} ... {{else}} ... {{/if}}       x is false if false, null, 0, "", [] or {}
+#   {{#unless x}} ... {{/unless}}            {{! a comment }}
+#
+# Escaping covers element content and quoted attribute values. It doesn't make a URL safe in
+# href="{{link}}" (a javascript: URL stays a javascript: URL): check URLs you didn't make.
+
+# with Result: page = html.try_render_file(path, json.encode(data))?
+#   (Err: "html: render failed: line 3: {{#...}} is never closed")
+fn try_render(template: str, data: str) Result[str, str]:
+    out = render(template, data)
+    if error() != "":
+        return Err("html: render failed: " + error())
+    return Ok(out)
+
+fn try_render_file(path: str, data: str) Result[str, str]:
+    out = render_file(path, data)
+    if error() != "":
+        return Err("html: render failed: " + error())
+    return Ok(out)

@@ -1,0 +1,15 @@
+# parallel tasks may write different elements of one array when the indexes are literals
+fn fib(n: int) int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+fn main():
+    xs = [0, 0, 0]
+    ys = xs
+    grid = [[0] * 3] * 2
+    parallel:
+        xs[0] = fib(20)
+        xs[1] = fib(21)
+        do:
+            xs[2] = fib(10)
+            grid[1][2] = 7
+        grid[0][0] = 1
+    print(xs, ys, grid)

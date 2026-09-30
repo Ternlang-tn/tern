@@ -1,0 +1,12 @@
+# __NAME__: a web app with accounts and notes: a JSON API on SQLite and a page in public/.
+# See README.md.
+import app
+import log
+import roost
+
+fn main() Result[int, str]:
+    c = app.config()
+    a = app.open(c)?
+    log.info_with("starting", {"port": str(c.port)})
+    roost.serve(app.routes(a), c.port)           # until SIGINT / SIGTERM, then drains
+    return Ok(0)

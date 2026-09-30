@@ -1,0 +1,22 @@
+# Sort: 1,000,000 records by an int key and 200,000 strings, 3 times (stable sorts).
+struct Rec:
+    id: int
+    score: int
+
+fn main():
+    recs: [Rec] = []
+    x = 1
+    for i in 0..1000000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        recs.push(Rec(i, (x >>> 33) % 1000000))
+    names: [str] = []
+    for i in 0..200000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        names.push(f"n{(x >>> 33) % 1000000}")
+    check = 0
+    for round in 0..3:
+        by = recs.sort_by(fn(r) r.score)
+        check += by[0].id + by[len(by) - 1].id + by[500000].score + by[500000].id
+        ns = names.sort_by(fn(s) s)
+        check += len(ns[0]) + len(ns[len(ns) - 1]) + ns[100000].byte(1)
+    print(check)

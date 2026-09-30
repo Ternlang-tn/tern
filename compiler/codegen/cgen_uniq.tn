@@ -1,7 +1,7 @@
 # Static uniqueness: proving arrays are never shared, so copy-on-write checks vanish;
 # plus the AST walkers the generator needs (names_in, assigned_names).
-from syntax import Arm, Capture, Expr, FPart, Func, Kw, Param, Pattern, Program, Stmt, Task
-from checker import is_arr, Path, place_path
+from syntax import Arm, Capture, Expr, expr_line, FPart, Func, Kw, Param, Pattern, Program, Stmt, stmt_line, Task
+from checker import is_arr, order_children, Path, place_path
 
 fn analyze_uniqueness(g: mut Gen):
     # C functions (extern) only see an array's data during the call: they can't keep
@@ -316,6 +316,7 @@ fn static_unique_locals(g: mut Gen, f: Func):
 #   "len"   names passed whole as `&x` to push or to a param that may change its length
 #   "asg"   names assigned to, or passed as `&name`
 #   "names" every name (names_in: kw dicts and the serve handler aren't walked)
+#   "places" every name read, fields on a name as their path "p.src" (places_in)
 
 fn length_changers(g: Gen, body: [Stmt]) {str: bool}:
     out: {str: bool} = {}
@@ -329,8 +330,15 @@ fn assigned_names(g: Gen, body: [Stmt]) {str: bool}:
 
 fn names_in(e: Expr) {str: bool}:
     out: {str: bool} = {}
-    g0 = new_gen("", Program([], [], []), {}, {}, {})
+    g0 = new_gen("", Program([], [], [], []), {}, {}, {})
     gw_expr(g0, e, "names", &out)
+    return out
+
+# the places e reads, as field paths ("p.src"; a bare name for anything else it reads)
+fn places_in(e: Expr) {str: bool}:
+    out: {str: bool} = {}
+    g0 = new_gen("", Program([], [], [], []), {}, {}, {})
+    gw_expr(g0, e, "places", &out)
     return out
 
 fn gw_stmts(g: Gen, ss: [Stmt], mode: str, out: mut {str: bool}):
@@ -423,10 +431,13 @@ fn gw_expr(g: Gen, e: Expr, mode: str, out: mut {str: bool}):
                 if not p.is_lit:
                     gw_expr(g, p.e[0], mode, &out)
         Name(l, t, n, q):
-            if mode == "names":
+            if mode == "names" or mode == "places":
                 out[n] = true
         Field(l, t, obj, n):
-            gw_expr(g, obj, mode, &out)
+            if mode == "places" and field_path(e) != "":
+                out[field_path(e)] = true
+            else:
+                gw_expr(g, obj, mode, &out)
         Index(l, t, obj, idx):
             gw_expr(g, obj, mode, &out)
             gw_expr(g, idx, mode, &out)
@@ -678,3 +689,601 @@ fn ha_stmts(g: Gen, ss: [Stmt], written: mut {str: bool}, whole: mut {str: bool}
                     ha_stmts(g, a.body, &written, &whole, &has_scope)
             _:
                 pass
+
+# ---------------------------------------------------------------- arrays in struct fields
+# A loop writing `h.items[i]` (h a variable, items an array field, maybe through more fields)
+# can make h.items unique once before the loop and then read and write it through a plain
+# pointer, as long as nothing in the loop uses h, h.items, or anything between them whole
+# (a copy, an assignment, `&h`, a push) and no task runs in it. hoistable_fields returns
+# those paths ("h.items").
+
+fn field_path(e: Expr) str:        # "h.items" for a field chain from a variable; "" otherwise
+    match e:
+        Name(l, t, n, q):
+            return n
+        Field(l, t, o, n):
+            p = field_path(o)
+            if p == "":
+                return ""
+            return p + "." + n
+        _:
+            return ""
+
+fn hoistable_fields(g: Gen, body: [Stmt], extra: [Expr]) [str]:
+    written: {str: bool} = {}
+    whole: {str: bool} = {}
+    has_scope = false
+    hf_stmts(body, &written, &whole, &has_scope)
+    for e in extra:
+        hf_expr(e, &written, &whole)
+    out: [str] = []
+    if has_scope:
+        return out
+    for p in sorted_keys(written):
+        ok = p.find(".") > 0
+        for q in keys(whole):
+            if q == p or p.starts_with(q + ".") or q.starts_with(p + "."):
+                ok = false
+        if ok:
+            out.push(p)
+    return out
+
+fn hf_place(e: Expr, written: mut {str: bool}, whole: mut {str: bool}):     # a place written (or passed as `&`)
+    match e:
+        Index(l, t, obj, idx):
+            hf_expr(idx, &written, &whole)
+            p = field_path(obj)
+            if p != "":
+                written[p] = true
+            else:
+                hf_place(obj, &written, &whole)
+        Field(l, t, obj, n):
+            p = field_path(e)
+            if p != "":
+                whole[p] = true
+            else:
+                hf_place(obj, &written, &whole)
+        Name(l, t, n, q):
+            whole[n] = true
+        _:
+            hf_expr(e, &written, &whole)
+
+fn hf_expr(e: Expr, written: mut {str: bool}, whole: mut {str: bool}):
+    match e:
+        Name(l, t, n, q):
+            whole[n] = true
+            return
+        Field(l, t, obj, n):
+            p = field_path(e)
+            if p != "":
+                whole[p] = true
+                return
+        Index(l, t, obj, idx):
+            if field_path(obj) != "":           # an element read: fine
+                hf_expr(idx, &written, &whole)
+                return
+        Ref(l, t, place):
+            hf_place(place, &written, &whole)
+            return
+        Call(l, t, f, args, kw, lc, md):
+            if f == "len" and len(args) == 1 and field_path(args[0]) != "":
+                return
+        Lambda(l, t, ps, b, caps, r):
+            for c in caps:
+                whole[c.name] = true
+            return
+        _:
+            pass
+    for x in order_children(e):
+        hf_expr(x, &written, &whole)
+
+fn hf_stmts(ss: [Stmt], written: mut {str: bool}, whole: mut {str: bool}, has_scope: mut bool):
+    for st in ss:
+        match st:
+            Decl(l, name, annot, e, ty):
+                hf_expr(e, &written, &whole)
+                whole[name] = true                  # (a new variable shadowing the root)
+            Unpack(l, targets, e, nw):
+                hf_expr(e, &written, &whole)
+                for x in targets:
+                    hf_place(x, &written, &whole)
+            Assign(l, target, e):
+                hf_expr(e, &written, &whole)
+                hf_place(target, &written, &whole)
+            If(l, c, th, el):
+                hf_expr(c, &written, &whole)
+                hf_stmts(th, &written, &whole, &has_scope)
+                hf_stmts(el, &written, &whole, &has_scope)
+            While(l, c, b):
+                hf_expr(c, &written, &whole)
+                hf_stmts(b, &written, &whole, &has_scope)
+            For(l, var, lo, hi, b):
+                hf_expr(lo, &written, &whole)
+                hf_expr(hi, &written, &whole)
+                whole[var] = true
+                hf_stmts(b, &written, &whole, &has_scope)
+            Foreach(l, var, var2, it, b, ts):
+                p = field_path(it)
+                if p != "":
+                    whole[p] = true
+                else:
+                    hf_expr(it, &written, &whole)
+                whole[var] = true
+                whole[var2] = true
+                hf_stmts(b, &written, &whole, &has_scope)
+            Return(l, es):
+                for x in es:
+                    hf_expr(x, &written, &whole)
+            ExprStmt(l, e):
+                hf_expr(e, &written, &whole)
+            Parallel(l, tasks, h):
+                has_scope = true
+            FnDecl(l, f, caps, ty):
+                for c in caps:
+                    whole[c.name] = true
+                whole[f.name] = true
+            Match(l, subj, arms, ex):
+                hf_expr(subj, &written, &whole)
+                for a in arms:
+                    match a.pat:
+                        PVariant(pl, vn, q, binds):
+                            for b in binds:
+                                whole[b] = true
+                        _:
+                            pass
+                    hf_stmts(a.body, &written, &whole, &has_scope)
+            Do(l, b):
+                hf_stmts(b, &written, &whole, &has_scope)
+            _:
+                pass
+
+# ---------------------------------------------------------------- counting a variable's uses
+# (for moves at the last use: cgen.tn movable). Declarations of the same name count too.
+
+fn name_uses(e: Expr, name: str) int:
+    n = 0
+    match e:
+        Name(l, t, nm, q):
+            if nm == name:
+                n += 1
+        Lambda(l, t, ps, b, caps, r):
+            for c in caps:
+                if c.name == name:
+                    n += 1
+        _:
+            pass
+    for x in order_children(e):
+        n += name_uses(x, name)
+    return n
+
+fn names_uses(xs: [Expr], name: str) int:
+    n = 0
+    for x in xs:
+        n += name_uses(x, name)
+    return n
+
+fn stmts_uses(ss: [Stmt], name: str) int:
+    n = 0
+    for s in ss:
+        n += stmt_uses(s, name)
+    return n
+
+fn stmt_uses(s: Stmt, name: str) int:
+    match s:
+        Decl(l, n, a, e, t):
+            return name_uses(e, name) + (1 if n == name else 0)
+        Assign(l, target, e):
+            return name_uses(target, name) + name_uses(e, name)
+        ExprStmt(l, e):
+            return name_uses(e, name)
+        Return(l, es):
+            return names_uses(es, name)
+        If(l, c, th, el):
+            return name_uses(c, name) + stmts_uses(th, name) + stmts_uses(el, name)
+        While(l, c, b):
+            return name_uses(c, name) + stmts_uses(b, name)
+        For(l, v, lo, hi, b):
+            return name_uses(lo, name) + name_uses(hi, name) + stmts_uses(b, name) + (1 if v == name else 0)
+        Foreach(l, v, v2, it, b, ts):
+            return name_uses(it, name) + stmts_uses(b, name) + (1 if v == name or v2 == name else 0)
+        Parallel(l, tasks, h):
+            n = 0
+            for t in tasks:
+                n += names_uses(t.lo, name) + names_uses(t.hi, name) + stmts_uses(t.body, name) + (1 if t.var == name else 0)
+            return n
+        Do(l, b):
+            return stmts_uses(b, name)
+        Match(l, subj, arms, ex):
+            n = name_uses(subj, name)
+            for a in arms:
+                match a.pat:
+                    PLit(pl, pe):
+                        n += name_uses(pe, name)
+                    PVariant(pl, vn, q, binds):
+                        if name in binds:
+                            n += 1
+                    _:
+                        pass
+                n += stmts_uses(a.body, name)
+            return n
+        FnDecl(l, f, caps, t):
+            n = 1 if f.name == name else 0
+            for c in caps:
+                if c.name == name:
+                    n += 1
+            return n
+        Unpack(l, targets, e, nw):
+            return names_uses(targets, name) + name_uses(e, name)
+        _:
+            return 0
+
+# ---------------------------------------------------------------- parameters passed on whole
+# The read-only parameters of f (holding refcounted values) that its body passes on whole:
+# `y = p`, `x = p`, `return p`, `P(p)`, `[p]`. An `_o` variant takes those owned (cgen.tn).
+fn consumed_params(g: Gen, f: Func) [str]:
+    cands: {str: bool} = {}
+    for p in f.params:
+        if p.mode == "let" and is_rc(g, p.ty):
+            cands[p.name] = true
+    out: {str: bool} = {}
+    if len(cands) > 0:
+        cp_stmts(f.body, cands, &out)
+    return sorted_keys(out)
+
+fn cp_whole(e: Expr, cands: {str: bool}, out: mut {str: bool}):
+    match e:
+        Name(l, t, n, q):
+            if n in cands and q == "":
+                out[n] = true
+        _:
+            pass
+
+fn cp_expr(e: Expr, cands: {str: bool}, out: mut {str: bool}):
+    match e:
+        New(l, t, s, pos, kw):
+            for k in kw:
+                cp_whole(k.val, cands, &out)
+        Array(l, t, items):
+            for x in items:
+                cp_whole(x, cands, &out)
+        Variant(l, t, en, n, args, kw, vals, ck):
+            for x in vals:
+                cp_whole(x, cands, &out)
+        Lambda(l, t, ps, b, caps, r):
+            return
+        _:
+            pass
+    for x in order_children(e):
+        cp_expr(x, cands, &out)
+
+fn cp_stmts(ss: [Stmt], cands: {str: bool}, out: mut {str: bool}):
+    for s in ss:
+        match s:
+            Decl(l, n, a, e, t):
+                cp_whole(e, cands, &out)
+                cp_expr(e, cands, &out)
+            Assign(l, target, e):
+                cp_whole(e, cands, &out)
+                cp_expr(e, cands, &out)
+            Return(l, es):
+                for x in es:
+                    cp_whole(x, cands, &out)
+                    cp_expr(x, cands, &out)
+            ExprStmt(l, e):
+                cp_expr(e, cands, &out)
+            If(l, c, th, el):
+                cp_stmts(th, cands, &out)
+                cp_stmts(el, cands, &out)
+            While(l, c, b):
+                cp_stmts(b, cands, &out)
+            For(l, v, lo, hi, b):
+                cp_stmts(b, cands, &out)
+            Foreach(l, v, v2, it, b, ts):
+                cp_stmts(b, cands, &out)
+            Match(l, subj, arms, ex):
+                for a in arms:
+                    cp_stmts(a.body, cands, &out)
+            _:
+                pass
+
+# ---------------------------------------------------------------- copy in, change, copy back
+# `v = P` ... changes to v ... `P = v` (P a place: `m["a"]`, `g[i]`, `s.f`) holds two
+# references to one value while v changes, so the first change copies it. When nothing in
+# between touches P's variable or anything P's indexes read, returns, breaks, or makes a
+# closure, and v isn't used afterwards, the changes can go to P directly: that is what
+# copy_in_out rewrites the statements to. (The place is evaluated once more per use, which
+# is harmless: its indexes are variables or literals that don't change in between.)
+
+fn pure_place(e: Expr) bool:         # a place whose indexes are variables or literals
+    match e:
+        Name(l, t, n, q):
+            return q == ""
+        Field(l, t, o, n):
+            return pure_place(o)
+        Index(l, t, o, i):
+            ok = false
+            match i:
+                Name(l2, t2, n2, q2):
+                    ok = q2 == ""
+                Lit(l2, t2, k, x):
+                    ok = true
+                _:
+                    pass
+            return ok and pure_place(o)
+        _:
+            return false
+
+fn place_names(e: Expr, out: mut {str: bool}):       # the variables a pure place reads
+    match e:
+        Name(l, t, n, q):
+            out[n] = true
+        Field(l, t, o, n):
+            place_names(o, &out)
+        Index(l, t, o, i):
+            place_names(o, &out)
+            place_names(i, &out)
+        _:
+            pass
+
+fn copy_in_out(ss: [Stmt]) [Stmt]:
+    out: [Stmt] = []
+    i = 0
+    while i < len(ss):
+        s = ss[i]
+        j = -1
+        match s:
+            Decl(l, v, annot, e, ty):
+                if pure_place(e) and not is_name(e):
+                    j = copy_back_at(ss, i, v, e)
+            _:
+                pass
+        if j < 0:
+            out.push(copy(s))
+            i += 1
+            continue
+        match s:
+            Decl(l, v, annot, e, ty):
+                for k in i + 1..j:
+                    out.push(rename_stmt(ss[k], v, e))
+            _:
+                pass
+        i = j + 1
+    return out
+
+# the index of the `P = v` that ends the pattern started by `v = P` at ss[i], or -1
+fn copy_back_at(ss: [Stmt], i: int, v: str, p: Expr) int:
+    touched: {str: bool} = {}
+    place_names(p, &touched)
+    j = i + 1
+    while j < len(ss):
+        s = ss[j]
+        back = false
+        match s:
+            Assign(l, target, e):
+                if is_name(e) and name_of(e) == v and same_place(target, p):
+                    back = true
+            _:
+                pass
+        if back:
+            if stmts_uses(ss[j + 1..], v) > 0:
+                return -1
+            return j
+        for n in keys(touched):
+            if stmt_uses(s, n) > 0:
+                return -1
+        if not plain_stmt(s):
+            return -1
+        j += 1
+    return -1
+
+fn plain_stmt(s: Stmt) bool:          # no return/break/continue/`?`, closure, or task inside
+    match s:
+        Return(l, es):
+            return false
+        Break(l):
+            return false
+        Continue(l):
+            return false
+        Parallel(l, ts, h):
+            return false
+        FnDecl(l, f, c, t):
+            return false
+        Decl(l, n, a, e, t):
+            return plain_expr(e)
+        Assign(l, target, e):
+            return plain_expr(target) and plain_expr(e)
+        ExprStmt(l, e):
+            return plain_expr(e)
+        If(l, c, th, el):
+            return plain_expr(c) and plain_stmts(th) and plain_stmts(el)
+        While(l, c, b):
+            return plain_expr(c) and plain_stmts(b)
+        For(l, v, lo, hi, b):
+            return plain_expr(lo) and plain_expr(hi) and plain_stmts(b)
+        Foreach(l, v, v2, it, b, ts):
+            return plain_expr(it) and plain_stmts(b)
+        Match(l, subj, arms, ex):
+            for a in arms:
+                if not plain_stmts(a.body):
+                    return false
+            return plain_expr(subj)
+        Unpack(l, targets, e, nw):
+            return plain_expr(e)
+        _:
+            return true
+
+fn plain_stmts(ss: [Stmt]) bool:
+    for s in ss:
+        if not plain_stmt(s):
+            return false
+    return true
+
+fn plain_expr(e: Expr) bool:
+    match e:
+        Lambda(l, t, ps, b, c, r):
+            return false
+        Try(l, t, x):
+            return false
+        _:
+            pass
+    for x in order_children(e):
+        if not plain_expr(x):
+            return false
+    return true
+
+# ---- replacing a variable by a place (in plain statements)
+
+fn rename_stmts(ss: [Stmt], v: str, p: Expr) [Stmt]:
+    out: [Stmt] = []
+    for s in ss:
+        out.push(rename_stmt(s, v, p))
+    return out
+
+fn rename_exprs(xs: [Expr], v: str, p: Expr) [Expr]:
+    out: [Expr] = []
+    for x in xs:
+        out.push(rename(x, v, p))
+    return out
+
+fn rename_kws(kw: [Kw], v: str, p: Expr) [Kw]:
+    out: [Kw] = []
+    for k in kw:
+        out.push(Kw(k.name, rename(k.val, v, p)))
+    return out
+
+fn rename_stmt(s: Stmt, v: str, p: Expr) Stmt:
+    match s:
+        Decl(l, n, a, e, t):
+            return Stmt.Decl(l, n, a, rename(e, v, p), t)
+        Assign(l, target, e):
+            return Stmt.Assign(l, rename(target, v, p), rename(e, v, p))
+        ExprStmt(l, e):
+            return Stmt.ExprStmt(l, rename(e, v, p))
+        If(l, c, th, el):
+            return Stmt.If(l, rename(c, v, p), rename_stmts(th, v, p), rename_stmts(el, v, p))
+        While(l, c, b):
+            return Stmt.While(l, rename(c, v, p), rename_stmts(b, v, p))
+        For(l, var, lo, hi, b):
+            return Stmt.For(l, var, rename(lo, v, p), rename(hi, v, p), rename_stmts(b, v, p))
+        Foreach(l, var, var2, it, b, ts):
+            return Stmt.Foreach(l, var, var2, rename(it, v, p), rename_stmts(b, v, p), ts)
+        Match(l, subj, arms, ex):
+            as: [Arm] = []
+            for a in arms:
+                as.push(Arm(a.pat, rename_stmts(a.body, v, p)))
+            return Stmt.Match(l, rename(subj, v, p), as, ex)
+        Unpack(l, targets, e, nw):
+            return Stmt.Unpack(l, rename_exprs(targets, v, p), rename(e, v, p), nw)
+        _:
+            return s
+
+fn rename(e: Expr, v: str, p: Expr) Expr:
+    match e:
+        Name(l, t, n, q):
+            if n == v and q == "":
+                return p
+            return e
+        Lit(l, t, k, x):
+            return e
+        FStr(l, t, parts):
+            ps: [FPart] = []
+            for part in parts:
+                if part.is_lit:
+                    ps.push(part)
+                else:
+                    ps.push(FPart(false, "", [rename(part.e[0], v, p)]))
+            return Expr.FStr(l, t, ps)
+        Field(l, t, o, n):
+            return Expr.Field(l, t, rename(o, v, p), n)
+        Index(l, t, o, i):
+            return Expr.Index(l, t, rename(o, v, p), rename(i, v, p))
+        Slice(l, t, o, lo, hi):
+            return Expr.Slice(l, t, rename(o, v, p), rename_exprs(lo, v, p), rename_exprs(hi, v, p))
+        Method(l, t, o, n, args, kw):
+            return Expr.Method(l, t, rename(o, v, p), n, rename_exprs(args, v, p), rename_kws(kw, v, p))
+        Call(l, t, f, args, kw, lc, md):
+            return Expr.Call(l, t, f, rename_exprs(args, v, p), rename_kws(kw, v, p), lc, md)
+        New(l, t, s, pos, kw):
+            return Expr.New(l, t, s, rename_exprs(pos, v, p), rename_kws(kw, v, p))
+        Variant(l, t, en, n, args, kw, vals, ck):
+            return Expr.Variant(l, t, en, n, rename_exprs(args, v, p), rename_kws(kw, v, p), rename_exprs(vals, v, p), ck)
+        Bin(l, t, op, a, b):
+            return Expr.Bin(l, t, op, rename(a, v, p), rename(b, v, p))
+        Neg(l, t, x):
+            return Expr.Neg(l, t, rename(x, v, p))
+        Not(l, t, x):
+            return Expr.Not(l, t, rename(x, v, p))
+        BitNot(l, t, x):
+            return Expr.BitNot(l, t, rename(x, v, p))
+        Ref(l, t, x):
+            return Expr.Ref(l, t, rename(x, v, p))
+        Array(l, t, items):
+            return Expr.Array(l, t, rename_exprs(items, v, p))
+        Map(l, t, ks, vs):
+            return Expr.Map(l, t, rename_exprs(ks, v, p), rename_exprs(vs, v, p))
+        Fill(l, t, x, n):
+            return Expr.Fill(l, t, rename(x, v, p), rename(n, v, p))
+        IfExpr(l, t, c, a, b):
+            return Expr.IfExpr(l, t, rename(c, v, p), rename(a, v, p), rename(b, v, p))
+        Tuple(l, t, items):
+            return Expr.Tuple(l, t, rename_exprs(items, v, p))
+        Is(l, t, x, pat, b):
+            return Expr.Is(l, t, rename(x, v, p), pat, b)
+        Try(l, t, x):
+            return Expr.Try(l, t, rename(x, v, p))
+        Lambda(l, t, ps, b, caps, r):
+            return e
+        CallV(l, t, callee, args, md, ft):
+            return Expr.CallV(l, t, rename(callee, v, p), rename_exprs(args, v, p), md, ft)
+
+# ---------------------------------------------------------------- the last line of a body
+# (a function's lines, for naming the function a runtime error happened in: cgen.tn debug_tables)
+
+fn last_line_expr(e: Expr) int:
+    n = expr_line(e)
+    match e:
+        Lambda(l, t, ps, b, caps, r):
+            n = max(n, last_line_expr(b))
+        _:
+            pass
+    for x in order_children(e):
+        n = max(n, last_line_expr(x))
+    return n
+
+fn last_line(ss: [Stmt]) int:
+    n = 0
+    for s in ss:
+        n = max(n, stmt_line(s))
+        match s:
+            Decl(l, name, a, e, t):
+                n = max(n, last_line_expr(e))
+            Assign(l, target, e):
+                n = max(n, last_line_expr(e))
+            ExprStmt(l, e):
+                n = max(n, last_line_expr(e))
+            Return(l, es):
+                for x in es:
+                    n = max(n, last_line_expr(x))
+            If(l, c, th, el):
+                n = max(n, max(last_line(th), last_line(el)))
+            While(l, c, b):
+                n = max(n, last_line(b))
+            For(l, v, lo, hi, b):
+                n = max(n, last_line(b))
+            Foreach(l, v, v2, it, b, ts):
+                n = max(n, last_line(b))
+            Parallel(l, tasks, h):
+                for t in tasks:
+                    n = max(n, last_line(t.body))
+            Do(l, b):
+                n = max(n, last_line(b))
+            Match(l, subj, arms, ex):
+                for a in arms:
+                    n = max(n, last_line(a.body))
+            FnDecl(l, f, caps, t):
+                n = max(n, last_line(f.body))
+            Unpack(l, ts, e, nw):
+                n = max(n, last_line_expr(e))
+            _:
+                pass
+    return n

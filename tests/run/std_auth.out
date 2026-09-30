@@ -6,7 +6,7 @@ expired malformed token
 true 1234567890 {"sub":"1234567890","name":"John Doe","iat":1516239022}
 401
 you are user-7
-401 unauthorized: bad signature
+401 {"error":"unauthorized: bad signature"}
 true true
 ada (admin)
 401

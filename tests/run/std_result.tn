@@ -1,0 +1,70 @@
+# The Result forms of the std APIs: try_ functions and dial, errors as
+# "<module>: <what failed>: <reason>", and `?` passing them up.
+import auth
+import crypto
+import fs
+import html
+import net
+import time
+import tls
+import roost
+
+fn show[T](r: Result[T, str]):
+    if r is Err(e):
+        print("Err:", e)
+    else:
+        print("Ok")
+
+fn read_config(path: str) Result[int, str]:
+    text = fs.try_read(path)?
+    port = text.trim().to_int(-1)
+    if port < 0:
+        return Err("config: not a port number: " + text.trim())
+    return Ok(port)
+
+fn main():
+    dir = "/tmp/tern_std_result"
+    fs.mkdir(dir)
+    print(fs.try_write(dir + "/port", "8080\n").unwrap_or(-1), fs.try_append(dir + "/port", "").unwrap_or(-1))
+    print(read_config(dir + "/port").unwrap_or(0))
+    show(read_config(dir + "/missing"))
+    fs.try_write(dir + "/bad", "eighty")
+    show(read_config(dir + "/bad"))
+    show(fs.try_list("/nonexistent/dir"))
+    print(fs.try_list(dir).unwrap_or([]).sort_by(fn(x) x))
+    print(fs.try_stat(dir + "/port").unwrap_or(fs.Info(false, false, 0, 0.0)).size)
+    show(fs.try_stat(dir + "/nope"))
+    f = fs.try_open(dir + "/port")
+    if f is Ok(file):
+        print(file.read_line().trim())
+        file.close()
+    show(fs.try_open(dir + "/nope"))
+    fs.remove(dir + "/port")
+    fs.remove(dir + "/bad")
+    fs.remove(dir)
+
+    show(net.dial("127.0.0.1", 1))
+    show(tls.dial("127.0.0.1", 1))
+    print(time.try_parse_rfc3339("2026-09-28T00:00:00Z").unwrap_or(0.0))
+    show(time.try_parse_rfc3339("yesterday"))
+    show(time.try_parse("28/09", "%Y-%m-%d"))
+    print(time.try_parse_duration("1m30s").unwrap_or(0.0))
+    show(time.try_parse_duration("soon"))
+    print(crypto.try_unhex("7465726e").unwrap_or("?"), crypto.try_base64url_decode("dGVybg").unwrap_or("?"))
+    show(crypto.try_unhex("xyz"))
+    show(crypto.try_base64_decode("!!"))
+    print(html.try_render("<b>{{x}}</b>", "{\"x\":\"&\"}").unwrap_or("?"))
+    show(html.try_render("{{#each x}}", "{}"))
+    show(html.try_render_file("/nonexistent.html", "{}"))
+    show(roost.try_get("http://127.0.0.1:1/"))
+    r = roost.router()
+    r.get("/", fn(req) roost.status(404, "nope"))
+    srv = roost.start(r, 0)
+    res = roost.try_get(f"http://127.0.0.1:{srv.port}/")
+    if res is Ok(resp):
+        print("Ok", resp.status)
+    srv.stop()
+    tok = auth.jwt_for("user-1", "k", 60)
+    print(auth.verify(tok, "k").unwrap_or("?"))
+    show(auth.verify(tok, "other"))
+    show(auth.verify(auth.jwt_encode("{\"sub\":\"x\",\"exp\":1}", "k"), "k"))

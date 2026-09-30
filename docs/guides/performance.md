@@ -131,8 +131,8 @@ total: 15
 ```
 
 On the 100,000-element example above, `fn record(counts: take [int], bucket: int) [int]`
-called as `counts = record(counts, i % 7)` also makes zero copies. `xs.push(v)` takes `v`
-the same way, so pushing a freshly built string or array into a list never copies it.
+called as `counts = record(counts, i % 7)` also makes zero copies. `xs.push(v)` moves `v`
+when it isn't used afterwards, so pushing a freshly built string or array into a list never copies it.
 Use `mut` when the function changes a value in place, and `take` when it keeps or returns it.
 
 ## Use flat arrays of numbers
@@ -221,9 +221,9 @@ order, push the pieces and join them in a reversed loop.
 ## Sort by numbers when you can
 
 `xs.sort_by(key)` computes each key once and sorts stably. Number keys (`int` or `float`)
-use a radix sort; string keys use a merge sort that compares strings. On 1,000,000 structs,
-sorting by an `int` field took about 20ms, and sorting by a `str` field holding the same
-numbers took about 490ms.
+use a radix sort. String keys are radix-sorted on their first 8 bytes, and only keys that
+share those are compared as whole strings. On 1,000,000 structs, sorting by an `int` field
+took about 22ms, and sorting by a `str` field holding the same numbers took about 37ms.
 
 ```tern
 struct Order:
@@ -235,7 +235,7 @@ fn main():
     orders = [Order(3, 9.5, "cy"), Order(1, 20.0, "ada"), Order(2, 9.5, "bob")]
     by_id = orders.sort_by(fn(o) o.id)                # radix sort
     biggest = orders.sort_by(fn(o) -o.total)          # descending: negate a number key
-    by_name = orders.sort_by(fn(o) o.customer)        # merge sort on strings
+    by_name = orders.sort_by(fn(o) o.customer)        # radix on the first 8 bytes, then compares
     print(by_id[0].id, biggest[0].id, biggest[1].id, by_name[2].customer)
 ```
 
@@ -335,57 +335,73 @@ unshared there, usually because it is also copied, reassigned, or passed whole i
 
 ## Benchmarks against Go and Rust
 
-These are the repository's own benchmarks, on an Apple M4 Pro (14 cores), median of 5 runs.
-Every implementation prints the same answer. Run them with `python3 bench/run.py`,
-`bench/web/run.py`, `bench/app/run.py`, and `bench/platforms.py`; full tables are in
-`bench/results.md`, `bench/web/results.md`, `bench/app/results.md`, and
-`bench/platforms_results.md`.
+These are the repository's own benchmarks, on an Apple M4 Pro (14 cores), 2026-09-28, with
+runs interleaved across languages and every implementation printing the same answer. Run
+them with `tern run bench/run.tn`, `bench/async/run.tn`, `bench/web2/run.tn`, and
+`bench/platforms.tn`. The full tables, with the method and the load during each run, are in
+`bench/results.md`, `bench/async/results.md`, `bench/web2/results.md`,
+`bench/platforms_results.md`, and `bench/linux_results.md` (Linux, in a VM).
 
-**Compute** (`bench/results.md`):
+**Compute** (median of 7; `bench/results.md`):
 
 | Benchmark | Tern | Go | Rust |
 |---|---:|---:|---:|
-| 2M tiny tasks (`parallel for`) | 26ms, 18MB | 433ms per-goroutine, 36ms batched | **26ms** rayon, 17MB |
-| Fork-join fib(44) | 116ms | 171ms | **114ms** rayon |
-| N-body, one thread | 1083ms | 2719ms | **1007ms** |
-| Sieve to 200M | **645ms, 25MB** | 729ms, 196MB | 651ms, 192MB |
-| Binary trees, parallel | **277ms, 66MB** | 1575ms, 164MB | 810ms, 75MB; 371ms with mimalloc |
+| 2M tiny tasks (`parallel for`) | 25ms, 18MB | 444ms per-goroutine, 35ms batched | 24ms rayon, 18MB |
+| Fork-join fib(44) | 118ms | 196ms | 116ms rayon |
+| N-body, one thread | **1003ms** | 2956ms | 1094ms |
+| Sieve to 200M | **666ms, 25MB** | 767ms, 196MB | 685ms, 192MB (`Vec<bool>`); 745ms, 25MB (bit vector) |
+| Binary trees, parallel | **297ms, 67MB** | 1735ms, 178MB | 392ms, 96MB (mimalloc); 853ms, 75MB (system malloc) |
 
-**Servers** (`bench/web`, `bench/app`; requests per second, 128 keep-alive connections,
-server limited to 1 or 2 threads so it is the bottleneck):
+**Tasks and servers** (`bench/async/results.md`, `bench/web2/results.md`; servers on 1 thread):
 
-| | Tern | Go | Rust (axum) |
+| | Tern | Go | Rust |
 |---|---:|---:|---:|
-| plaintext, 1 thread | **170,905** | 123,340 | 151,773 |
-| JSON, 2 threads | **180,517** | 159,578 | 176,622 |
-| 1 DB row as JSON, 2 threads | **156,204** | 114,109 | 142,488 |
-| 20 DB rows as JSON, 2 threads | **103,919** | 17,214 | 26,937 (88,297 with a hand-written transaction) |
+| ping-pong, 1M messages | **75ms** | 206ms | 106ms (tokio) |
+| 8 producers into 1 channel, 8M messages | **207ms** | 400ms | 884ms |
+| 100k tasks sleeping 10ms | **21ms, 26MB** | 116ms, 120MB | 56ms, 29MB |
+| roost: JSON requests/s | **168k** | 129k | 152k (axum) |
+| roost: logging + CORS + request-id middleware | **162k** | 101k | 108k |
+| roost: p99 at 99k requests/s offered (open loop) | **160µs** | 11.0ms | 1.67ms |
 
-With 8 server threads, all three reach the load generator's limit on the same machine
-(about 150,000 to 165,000 requests per second), so that setup can't tell them apart.
-
-**WebAssembly, the C boundary, closures** (`bench/platforms_results.md`):
+**WebAssembly and the C boundary** (`bench/platforms_results.md`):
 
 | | Tern | Rust |
 |---|---:|---:|
-| wasm binary trees | **3647ms** | 5978ms |
-| wasm sieve | **731ms, 33MB** | 747ms, 199MB |
-| wasm fib / tasks | 1760ms / 354ms | 1759ms / 357ms |
-| wasm n-body | 1422ms | **1366ms** |
-| calling C: 200M calls + 5M string arguments | **200ms** | 245ms |
-| called from C: 200M calls + 2M string calls | **392ms** | 428ms |
-| closures: map/filter/sort_by on 2M structs + 50M calls | **187ms, 93MB** | 202ms, 103MB |
+| wasm binary trees | 3.75s | **2.84s** (mimalloc); 5.99s (default allocator) |
+| wasm sieve | **735ms, 33MB** | 773ms, 199MB |
+| wasm fib / tasks / n-body | 1.81s / 377ms / **1.18s** | 1.82s / 382ms / 1.42s |
+| threaded wasm binary trees (14 threads) | **0.48s** | 0.63s (mimalloc) |
+| calling C: 200M calls + 5M string arguments | **217ms** | 261ms |
+| closures: map/filter/sort_by on 2M structs + 50M calls | **195ms, 94MB** | 215ms, 103MB |
+
+**Copy-on-write snapshots** (keeping snapshots of a big value while changing it, median of 7;
+`bench/cow/README.md`):
+
+| | Tern | Go | Rust `.clone()` | Rust `Rc::make_mut` |
+|---|---:|---:|---:|---:|
+| 200k-int array, a snapshot per step | 46ms | 78ms | **45ms** | 46ms |
+| 1000x1000 grid, one write + a snapshot per step | 14ms | 1532ms | 752ms | **11ms** |
+| 100k-entry map, a snapshot per step | 21ms | 47ms | **14ms** (`HashMap`); 51ms (`IndexMap`, ordered like Tern's) | **14ms** |
 
 Reading these honestly:
 
-- **Rust wins n-body**, by about 7% natively and 4% on wasm. Both compile it to nearly the
-  same loop; Tern is a little behind, and no tuning tip on this page closes that gap.
-- **Fork-join, parallel tasks, and wasm fib are ties.** When both compilers generate
-  essentially the same machine code, a tie is the best either can do.
-- **Tern's wins come from its design**, not from out-optimizing LLVM: its allocator (binary
-  trees; Rust gets much closer with mimalloc), bit-packed `[bool]` (sieve memory),
-  radix-sorted number keys, strings passed to C without a copy, and one read transaction per
-  web request (the 20-row database route; Rust matches most of it with a hand-written
-  transaction).
-- **Go is slower on every benchmark here**, from 1.1× (sieve) to about 17× (one goroutine
-  per task), and uses more memory.
+- **Tern wins n-body**, by 9% natively (8.9G instructions against Rust's 10.5G) and 17% on
+  wasm: it fuses multiply-adds after vectorizing (`-ffp-contract=fast`, `bench/float/`), and
+  uses wasm SIMD. Fork-join is a tie. Rust is ahead on single-threaded wasm binary trees with
+  mimalloc (its nodes are half the size on wasm32).
+- **Parallel tasks, fork-join and the sieve are ties or close.** When both compilers generate essentially the
+  same machine code, a tie is the best either can do.
+- **Tern's wins come from its design**, not from out-optimizing LLVM: its per-thread allocator
+  (binary trees, 1.3x ahead of mimalloc), bit-packed `[bool]` (sieve memory), copied task
+  stacks (a waiting task costs about 210 bytes), radix-sorted number keys, strings passed to C
+  without a copy, and one read transaction per web request.
+- **Copy-on-write costs what an explicit copy costs**, and for nested values it copies only the
+  row written, so the obvious Tern beats the obvious Rust 55x on the grid. Rust written with
+  `Rc::make_mut` is 1.2x faster there (plain counts, where Tern's are atomic). Rust's
+  unordered `HashMap` copies 1.5x faster than Tern's insertion-ordered map, which is 2.4x
+  faster than Rust's ordered `IndexMap`.
+- **Go wins one:** 8 producers into one channel with many threads on Linux (198ms vs 227ms),
+  because Go moves a woken goroutine onto the waking thread. Everywhere else Go is slower,
+  from 1.2x (sieve) to 18x (one goroutine per tiny task), and uses more memory.
+- **Near saturation on one server thread, axum's tail latency is lower than Tern's.** At equal
+  load Tern's is the lowest on macOS, and with 4 server threads the two are within noise.

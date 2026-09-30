@@ -1,0 +1,76 @@
+# Paths that keep big inputs linear: find_from without copying, `s = s + a + b` appending
+# in place, Two-Way search for long needles, the shared empty map, streaming regex replace.
+import json
+import re
+
+struct Doc:
+    title: str
+    tags: {str: int}
+
+struct Src:
+    src: str
+    out: str
+    cp: int
+
+fn emit_to(p: mut Src, to: int):
+    p.out += p.src[p.cp..to]          # another field of p: appended in place
+    p.cp = to
+
+fn twice(p: mut Src):
+    p.out = p.out + "[" + p.out + "]"   # reads p.out itself: built first
+
+fn build(n: int) str:
+    s = ""
+    for i in 0..n:
+        s = s + str(i % 10) + ","
+    return s
+
+fn main():
+    s = "a,b,,c"
+    print(s.find_from(",", 0), s.find_from(",", 2), s.find_from(",", 4), s.find_from(",", 6))
+    print(s.find_from("", 3), s.find_from("", 6), s.find_from("x", 0), s.find_from(",", -1), s.find_from(",", 7))
+    print(len(build(1000)), build(3))
+
+    t = "ab"
+    t = t + t + "!"                  # reads t on the right: not appended in place
+    print(t)
+    xs = ["x", "y"]
+    xs[1] = xs[1] + "1" + "2"
+    xs[0] = xs[0] + xs[0] + "z"
+    d = Doc("t", {})
+    d.title = d.title + "-" + str(len(d.tags)) + f"{1 + 1}"
+    print(xs, d.title)
+    sp = Src("abcdef", "", 0)
+    for k in 1..7:
+        emit_to(&sp, k)
+    twice(&sp)
+    print(sp.out)
+
+    long = "a" * 300 + "b"
+    hay = "a" * 5000
+    print(hay.find(long), hay.contains(long), (hay + long).find(long), len((hay + long + hay).split(long)[1]))
+    per = "abc" * 100
+    text = "abcab" + per + "abx" + per + "!"
+    print(text.find(per + "!"), text.find_from(per, 6), text.replace(per, "P"))
+
+    e: {str: int} = {}
+    print(e, len(e), "k" in e, e.get("k", 7), e == {}, json.encode(e))
+    e.remove("k")
+    f = e
+    e["a"] = 1
+    print(e, f, d.tags)
+    d.tags["x"] = 2
+    for k, v in d.tags:
+        print(k, v)
+
+    v = json.parse(`{"a": 1, "b": 2, "a": 3}`).unwrap()
+    m = v.to_map()
+    print(len(m), m["a"].int_or(0), m["b"].int_or(0), v.field("a").int_or(0), len(json.Value.Null.to_map()))
+
+    r = re.must("[a-z]+(\\d+)")
+    d2 = re.must("\\d")
+    src = "ab12 cd345 e6"
+    print(r.replace_all(src, "<$1>"), r.replace_first(src, "#"), r.replace_all(src, "$$"))
+    print(r.replace_with(src, fn(mm) d2.replace_all(mm.groups[1], "#") + str(mm.start)))
+    print(r.split_all(src), re.must("x*").split_all("axbc"), re.must(",").split_all(",a,,b,"))
+    print(len(r.find_all(src)), r.find_all(src)[1].named, r.count(src))

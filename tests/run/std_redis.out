@@ -7,5 +7,8 @@ error true true
 42 true 1
 counter 1000
 calls whose error() wasn't their own: 0
+try_get v
+try_get missing true
+true
 ["tern:news:one", "tern:ev.x:two", "tern:news:three"]
 false true

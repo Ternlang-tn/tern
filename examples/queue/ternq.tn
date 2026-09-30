@@ -23,6 +23,9 @@
 #                       --port from that data, as the next epoch)
 #   --promote-ms N      [3000]
 #   --replicas N        ack publishes only once N followers have them on disk too [0]
+#   --max-queues N      publishing to (or subscribing to) a new queue fails with an error
+#                       once there are N; each queue keeps 2 files open [a quarter of the
+#                       open files limit, which ternq raises to the hard limit; 0: no limit]
 import os
 import task
 import broker
@@ -33,6 +36,7 @@ fn main():
     cfg.token = os.env("TERNQ_TOKEN", "")
     args = os.args()
     follow = ""
+    cfg.max_queues = max(broker.qio_nofile() / 4, 16)
     i = 1
     while i < len(args):
         a = args[i]
@@ -75,6 +79,8 @@ fn main():
             cfg.promote_ms = v.to_int(3000)
         elif a == "--replicas":
             cfg.replicas = v.to_int(0)
+        elif a == "--max-queues":
+            cfg.max_queues = max(v.to_int(0), 0)
         else:
             print("unknown option " + a + " (see the top of ternq.tn)")
             os.exit(2)

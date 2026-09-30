@@ -72,7 +72,7 @@ What `run` does on each target:
   or building a library and linking it into an Xcode app.
 
 Exit codes work as on the desktop: a runtime error prints
-`runtime error (line N): ...` and the program exits with status 2, on the Simulator and
+`runtime error in f (prog.tn:N): ...` and the program exits with status 2, on the Simulator and
 on Android alike.
 
 Command-line programs are mostly for testing. On a phone, Tern code normally lives inside
@@ -318,14 +318,14 @@ can fail; the others skip the error handling entirely.
   Apple-silicon Macs. Android builds are arm64 or x86-64; there is no 32-bit ARM target.
 - **Minimum versions.** iOS 15.0 and Android API level 24, fixed by the compiler's target
   triples.
-- **SQLite.** On iOS, `db` links against the SDK's SQLite. The NDK has no SQLite, so
-  `import db` is a compile error on Android:
-  `` `import db` (SQLite) is not available on android ``.
+- **SQLite.** On iOS, `sqlite` links against the SDK's SQLite. The NDK has no SQLite, so
+  `import sqlite` is a compile error on Android:
+  `` `import sqlite` is not available on android ``.
 - **The web server.** `http.serve` runs on Android (the epoll server path). The repository
   has no iOS example or test that uses it.
 - **Heap size.** Phones limit address space, so the runtime reserves the largest heap
-  region it can get, starting at 32GB and halving down to 256MB. All heap data shares that
-  region. See [How memory works](memory.md).
+  region it can get, starting at 32GB and halving down to 256MB, and maps more as the heap
+  outgrows it. See [How memory works](memory.md).
 - **What crosses the boundary.** Numbers, `bool`, and `str` for exported functions; no
   structs, arrays, or maps. Pass structured data as text (JSON with `json.encode`, or CSV
   as above), or as several calls.

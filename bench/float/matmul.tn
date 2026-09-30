@@ -1,0 +1,18 @@
+fn main():
+    n = 400
+    a = [0.0] * (n * n)
+    b = [0.0] * (n * n)
+    for i in 0..n * n:
+        a[i] = float(i % 13) * 0.5
+        b[i] = float(i % 7) * 0.25
+    c = [0.0] * (n * n)
+    for rep in 0..5:
+        for i in 0..n:
+            for k in 0..n:
+                aik = a[i * n + k]
+                for j in 0..n:
+                    c[i * n + j] += aik * b[k * n + j]
+    t = 0.0
+    for x in c:
+        t += x
+    print(t)

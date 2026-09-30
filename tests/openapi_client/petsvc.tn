@@ -1,0 +1,492 @@
+# petsvc: a typed client for Pet Service 1.2.0, generated from its OpenAPI
+# document by tools/openapi_client.tn. Don't edit it by hand: regenerate it.
+#
+#   import petsvc
+#
+#   c = petsvc.client("https://eu.pets.example.com/v1", os.env("TOKEN", ""))
+#   r = petsvc.get_pet(c, pet_id)
+#   if r is Ok(v): ...                   # else r.err(): status, body, message
+#
+# Client (every operation takes one first, so c.op(...) works too):
+#   petsvc.client(base_url str, token str) Client     base_url "": default_base_url(); token is sent as "Authorization: Bearer <token>"
+#   petsvc.default_base_url() str                    "https://eu.pets.example.com/v1"
+#   petsvc.with_bearer(c Client, token str) Client   petsvc.with_api_key(c Client, header str, key str) Client
+#   petsvc.with_query_key(c Client, name str, key str) Client   petsvc.with_basic(c Client, user str, password str) Client
+#   petsvc.with_header(c Client, name str, value str) Client    petsvc.with_timeout(c Client, ms int) Client
+# Every operation returns Result[T, Error]. Error fields: status (0: no response), body, message.
+# T is the 2xx response decoded (missing or mistyped fields get zero values / None), or int (the
+# status) when there is no body, or str when the body isn't JSON. Optional parameters are Option[T];
+# `body` is JSON (or form-encoded, a[b][0]=c, when the operation takes a form). str fields and
+# parameters marked "raw JSON" hold JSON text (a JSON object passed as a query parameter is sent
+# as key[a][b]=v).
+#
+# Operations:
+#   petsvc.list_owner_pets(c Client, owner_id int, status str, limit Option[int], tags Option[[str]], x_trace_id Option[str]) Result[[Pet], Error]    GET /owners/{ownerId}/pets
+#   petsvc.create_pet(c Client, body NewPet) Result[Pet, Error]    POST /pets
+#   petsvc.get_pet(c Client, pet_id int) Result[Pet, Error]    GET /pets/{petId}
+#   petsvc.delete_pet(c Client, pet_id int) Result[int, Error]    DELETE /pets/{petId}
+#   petsvc.set_labels(c Client, pet_id int, body SetLabelsBody) Result[SetLabelsResponse, Error]    POST /pets/{petId}/labels
+#   petsvc.get_search(c Client, q str, filter Option[str]) Result[str, Error]    GET /search
+#
+# Constructors for request structs (the required fields; optional ones start as None):
+#   petsvc.new_new_pet(name str) NewPet
+#   petsvc.new_set_labels_body() SetLabelsBody
+
+import json
+import tls
+import roost
+
+struct Error:
+    status: int                 # the HTTP status; 0 when no response came (message says why)
+    body: str                   # the response body as it came
+    message: str                # the API's error message if the body has one, else "HTTP <status>"
+
+struct Client:
+    base_url: str               # no trailing slash
+    auth_header: str            # the header auth_value goes in ("Authorization")
+    auth_value: str             # "" sends no auth header
+    auth_query: str             # "name=value" added to every query ("" for none)
+    headers: str                # extra "Name: value\r\n" lines sent with every request (a User-Agent to start)
+    timeout_ms: int
+
+# the base URL the spec names first ("" if it names none, or only a relative one)
+fn default_base_url() str:
+    return "https://eu.pets.example.com/v1"
+
+# a client for base_url ("" for default_base_url()); token as the spec's security scheme
+# wants it ("" for no auth)
+fn client(base_url: str, token: str) Client:
+    url = base_url if base_url != "" else default_base_url()
+    c = Client(url.strip_suffix("/"), "Authorization", "", "", "User-Agent: petsvc-tern-client\r\n", 30000)
+    if token != "":
+        c.auth_value = "Bearer " + token
+    return c
+
+fn with_bearer(c: Client, token: str) Client:
+    out = c
+    out.auth_header = "Authorization"
+    out.auth_value = "Bearer " + token
+    return out
+
+fn with_api_key(c: Client, header: str, key: str) Client:
+    out = c
+    out.auth_header = header
+    out.auth_value = key
+    return out
+
+fn with_query_key(c: Client, name: str, key: str) Client:
+    out = c
+    out.auth_query = roost.url_encode(name) + "=" + roost.url_encode(key)
+    return out
+
+fn with_basic(c: Client, user: str, password: str) Client:
+    out = c
+    out.auth_header = "Authorization"
+    out.auth_value = "Basic " + _b64(user + ":" + password)
+    return out
+
+fn with_header(c: Client, name: str, value: str) Client:
+    out = c
+    out.headers += roost.header_line(name, value)
+    return out
+
+fn with_timeout(c: Client, ms: int) Client:
+    out = c
+    out.timeout_ms = ms
+    return out
+
+# ---------------------------------------------------------------- operations
+
+# GET /owners/{ownerId}/pets: List an owner's pets
+#   status: one of "available", "pending", "sold"
+fn list_owner_pets(c: Client, owner_id: int, status: str, limit: Option[int], tags: Option[[str]], x_trace_id: Option[str]) Result[[Pet], Error]:
+    _path = "/owners/" + _seg(str(owner_id)) + "/pets"
+    _q = ""
+    _h = ""
+    _q = _qp(_q, "status", status)
+    if limit is Some(v):
+        _q = _qp(_q, "limit", str(v))
+    if tags is Some(v):
+        for e in v:
+            _q = _qp(_q, "tags", e)
+    if x_trace_id is Some(v):
+        _h += roost.header_line("X-Trace-Id", v)
+    _r = _send(c, "GET", _path, _q, _h, "", "")?
+    return Ok(_d_arr_Pet(_json(_r)?))
+
+# POST /pets: Add a pet
+fn create_pet(c: Client, body: NewPet) Result[Pet, Error]:
+    _path = "/pets"
+    _q = ""
+    _h = ""
+    _r = _send(c, "POST", _path, _q, _h, _e_NewPet(body), "application/json")?
+    return Ok(_d_Pet(_json(_r)?))
+
+# GET /pets/{petId}: Get a pet by id
+fn get_pet(c: Client, pet_id: int) Result[Pet, Error]:
+    _path = "/pets/" + _seg(str(pet_id))
+    _q = ""
+    _h = ""
+    _r = _send(c, "GET", _path, _q, _h, "", "")?
+    return Ok(_d_Pet(_json(_r)?))
+
+# DELETE /pets/{petId}: Delete a pet
+fn delete_pet(c: Client, pet_id: int) Result[int, Error]:
+    _path = "/pets/" + _seg(str(pet_id))
+    _q = ""
+    _h = ""
+    _r = _send(c, "DELETE", _path, _q, _h, "", "")?
+    return Ok(_r.status)
+
+# POST /pets/{petId}/labels: Set labels (a form-encoded body)
+fn set_labels(c: Client, pet_id: int, body: SetLabelsBody) Result[SetLabelsResponse, Error]:
+    _path = "/pets/" + _seg(str(pet_id)) + "/labels"
+    _q = ""
+    _h = ""
+    _r = _send(c, "POST", _path, _q, _h, _form(_e_SetLabelsBody(body)), "application/x-www-form-urlencoded")?
+    return Ok(_d_SetLabelsResponse(_json(_r)?))
+
+# GET /search: Search with a deepObject filter
+#   filter: raw JSON: any of several shapes
+fn get_search(c: Client, q: str, filter: Option[str]) Result[str, Error]:
+    _path = "/search"
+    _q = ""
+    _h = ""
+    _q = _qp(_q, "q", q)
+    if filter is Some(v):
+        _q = _qraw(_q, "filter", v)
+    _r = _send(c, "GET", _path, _q, _h, "", "")?
+    return Ok(_r.body)
+
+# ---------------------------------------------------------------- types
+
+# A pet.
+struct Pet:
+    id: int
+    name: str
+    tag: Option[str]    # A free-form label.
+    status: Option[str]    # one of "available", "pending", "sold"
+    weight: Option[float]
+    vaccinated: Option[bool]
+    photo_urls: [str]    # JSON "photoUrls"
+    owner: Option[Owner]
+    attributes: Option[{str: str}]
+    extra: Option[str]    # raw JSON: one of several shapes; Anything.
+    address: Option[PetAddress]
+    children: Option[[Pet]]
+    plus_1: Option[int]    # JSON "+1"
+    in_: Option[str]    # JSON "in"
+    links: Option[PetLinks]    # JSON "_links"
+    nickname: Option[str]
+
+struct Owner:
+    id: int
+    name: str
+    best_friend: Option[Owner]
+
+struct PetAddress:
+    street: Option[str]
+    city: str
+
+struct PetLinks:
+    self: Option[str]
+
+struct NewPet:
+    name: str
+    tag: Option[str]
+    photo_urls: Option[[str]]    # JSON "photoUrls"
+    attributes: Option[{str: str}]
+    extra: Option[str]    # raw JSON: any of several shapes
+
+fn new_new_pet(name: str) NewPet:
+    return NewPet(name, None, None, None, None)
+
+struct SetLabelsBody:
+    labels: Option[[str]]
+    meta: Option[{str: str}]
+    note: Option[str]
+
+fn new_set_labels_body() SetLabelsBody:
+    return SetLabelsBody(None, None, None)
+
+struct SetLabelsResponse:
+    received: Option[str]
+
+# ---------------------------------------------------------------- JSON
+
+fn _d_arr_Pet(v: json.Value) [Pet]:
+    out: [Pet] = []
+    for x in v.elems():
+        out.push(_d_Pet(x))
+    return out
+
+fn _d_Pet(v: json.Value) Pet:
+    return Pet(
+        _int(v.field("id")),
+        _str(v.field("name")),
+        _d_opt_str(v.field("tag")),
+        _d_opt_str(v.field("status")),
+        _d_opt_float(v.field("weight")),
+        _d_opt_bool(v.field("vaccinated")),
+        _d_arr_str(v.field("photoUrls")),
+        _d_opt_Owner(v.field("owner")),
+        _d_opt_map_str(v.field("attributes")),
+        _d_opt_raw(v.field("extra")),
+        _d_opt_PetAddress(v.field("address")),
+        _d_opt_arr_Pet(v.field("children")),
+        _d_opt_int(v.field("+1")),
+        _d_opt_str(v.field("in")),
+        _d_opt_PetLinks(v.field("_links")),
+        _d_opt_str(v.field("nickname")))
+
+fn _d_SetLabelsResponse(v: json.Value) SetLabelsResponse:
+    return SetLabelsResponse(
+        _d_opt_str(v.field("received")))
+
+fn _d_opt_str(v: json.Value) Option[str]:
+    if v is Null:
+        return None
+    return Some(_str(v))
+
+fn _d_opt_float(v: json.Value) Option[float]:
+    if v is Null:
+        return None
+    return Some(_float(v))
+
+fn _d_opt_bool(v: json.Value) Option[bool]:
+    if v is Null:
+        return None
+    return Some(_bool(v))
+
+fn _d_arr_str(v: json.Value) [str]:
+    out: [str] = []
+    for x in v.elems():
+        out.push(_str(x))
+    return out
+
+fn _d_opt_Owner(v: json.Value) Option[Owner]:
+    if v is Null:
+        return None
+    return Some(_d_Owner(v))
+
+fn _d_opt_map_str(v: json.Value) Option[{str: str}]:
+    if v is Null:
+        return None
+    return Some(_d_map_str(v))
+
+fn _d_opt_raw(v: json.Value) Option[str]:
+    if v is Null:
+        return None
+    return Some(json.dump(v))
+
+fn _d_opt_PetAddress(v: json.Value) Option[PetAddress]:
+    if v is Null:
+        return None
+    return Some(_d_PetAddress(v))
+
+fn _d_opt_arr_Pet(v: json.Value) Option[[Pet]]:
+    if v is Null:
+        return None
+    return Some(_d_arr_Pet(v))
+
+fn _d_opt_int(v: json.Value) Option[int]:
+    if v is Null:
+        return None
+    return Some(_int(v))
+
+fn _d_opt_PetLinks(v: json.Value) Option[PetLinks]:
+    if v is Null:
+        return None
+    return Some(_d_PetLinks(v))
+
+fn _d_Owner(v: json.Value) Owner:
+    return Owner(
+        _int(v.field("id")),
+        _str(v.field("name")),
+        _d_opt_Owner(v.field("best_friend")))
+
+fn _d_map_str(v: json.Value) {str: str}:
+    out: {str: str} = {}
+    if v is Obj(keys, vals):
+        for i, k in keys:
+            out[k] = _str(vals[i])
+    return out
+
+fn _d_PetAddress(v: json.Value) PetAddress:
+    return PetAddress(
+        _d_opt_str(v.field("street")),
+        _str(v.field("city")))
+
+fn _d_PetLinks(v: json.Value) PetLinks:
+    return PetLinks(
+        _d_opt_str(v.field("self")))
+
+fn _e_NewPet(x: NewPet) str:
+    s = ""
+    s += ",\"name\":" + json.encode(x.name)
+    if x.tag is Some(e):
+        s += ",\"tag\":" + json.encode(e)
+    if x.photo_urls is Some(e):
+        s += ",\"photoUrls\":" + _e_arr_str(e)
+    if x.attributes is Some(e):
+        s += ",\"attributes\":" + _e_map_str(e)
+    if x.extra is Some(e):
+        s += ",\"extra\":" + _raw_out(e)
+    if s == "":
+        return "{}"
+    return "{" + s[1..] + "}"
+
+fn _e_SetLabelsBody(x: SetLabelsBody) str:
+    s = ""
+    if x.labels is Some(e):
+        s += ",\"labels\":" + _e_arr_str(e)
+    if x.meta is Some(e):
+        s += ",\"meta\":" + _e_map_str(e)
+    if x.note is Some(e):
+        s += ",\"note\":" + json.encode(e)
+    if s == "":
+        return "{}"
+    return "{" + s[1..] + "}"
+
+fn _e_arr_str(x: [str]) str:
+    parts: [str] = []
+    for e in x:
+        parts.push(json.encode(e))
+    return "[" + ",".join(parts) + "]"
+
+fn _e_map_str(x: {str: str}) str:
+    parts: [str] = []
+    for k, e in x:
+        parts.push(json.encode(k) + ":" + json.encode(e))
+    return "{" + ",".join(parts) + "}"
+
+# ---------------------------------------------------------------- internals
+
+fn _send(c: Client, method: str, path: str, query: str, headers: str, body: str, content_type: str) Result[roost.Response, Error]:
+    url = c.base_url + path
+    q = query
+    if c.auth_query != "":
+        q = c.auth_query if q == "" else q + "&" + c.auth_query
+    if q != "":
+        url += "?" + q
+    h = "Accept: application/json\r\n" + c.headers + headers
+    if c.auth_value != "":
+        h += roost.header_line(c.auth_header, c.auth_value)
+    if content_type != "":
+        h += roost.header_line("Content-Type", content_type)
+    res = roost.fetch(roost.ClientRequest(method, url, h, body, c.timeout_ms, 5))
+    if roost.failed(res):
+        return Err(Error(0, res.body, "request failed: " + res.body))
+    if res.status < 200 or res.status > 299:
+        return Err(Error(res.status, res.body, _message(res.status, res.body)))
+    return Ok(res)
+
+fn _message(status: int, body: str) str:
+    p = json.parse(body)
+    if p is Ok(v):
+        for k in ["message", "error_description", "detail", "title", "error"]:
+            m = v.field(k)
+            if m is Str(s):
+                return s
+            if m is Obj(_, _):
+                s = m.field("message").str_or("")
+                if s != "":
+                    return s
+    return "HTTP " + str(status)
+
+fn _json(r: roost.Response) Result[json.Value, Error]:
+    if r.body.trim() == "":
+        return Ok(json.Value.Null)
+    p = json.parse(r.body)
+    if p is Ok(v):
+        return Ok(v)
+    return Err(Error(r.status, r.body, "the response is not JSON"))
+
+fn _seg(s: str) str:
+    return roost.url_encode(s)
+
+fn _qp(q: str, key: str, value: str) str:
+    kv = roost.url_encode(key) + "=" + roost.url_encode(value)
+    return kv if q == "" else q + "&" + kv
+
+# a JSON object or array as key[a][0]=... (deepObject / Stripe style); anything else as it is
+fn _qraw(q: str, key: str, text: str) str:
+    p = json.parse(text)
+    if p is Ok(v):
+        if v is Obj(_, _) or v is Arr(_):
+            parts: [str] = []
+            _flat(&parts, key, v)
+            if len(parts) == 0:
+                return q
+            kv = "&".join(parts)
+            return kv if q == "" else q + "&" + kv
+    return _qp(q, key, text)
+
+fn _form(text: str) str:
+    parts: [str] = []
+    p = json.parse(text)
+    if p is Ok(v):
+        _flat(&parts, "", v)
+    return "&".join(parts)
+
+fn _flat(out: mut [str], prefix: str, v: json.Value):
+    match v:
+        Obj(keys, vals):
+            for i, k in keys:
+                _flat(&out, k if prefix == "" else prefix + "[" + k + "]", vals[i])
+        Arr(items):
+            for i, x in items:
+                _flat(&out, prefix + "[" + str(i) + "]", x)
+        Str(s):
+            out.push(roost.url_encode(prefix) + "=" + roost.url_encode(s))
+        Num(_, t):
+            out.push(roost.url_encode(prefix) + "=" + t)
+        Bool(b):
+            out.push(roost.url_encode(prefix) + "=" + str(b))
+        Null:
+            pass
+
+fn _str(v: json.Value) str:
+    match v:
+        Str(s):
+            return s
+        Num(_, t):
+            return t
+        Bool(b):
+            return str(b)
+        _:
+            return ""
+
+fn _int(v: json.Value) int:
+    if v is Str(s):
+        return s.to_int(0)
+    return v.int_or(0)
+
+fn _float(v: json.Value) float:
+    if v is Str(s):
+        return s.to_float(0.0)
+    return v.float_or(0.0)
+
+fn _bool(v: json.Value) bool:
+    if v is Str(s):
+        return s == "true"
+    return v.bool_or(false)
+
+fn _raw_out(s: str) str:
+    return "null" if s == "" else s
+
+fn _b64(s: str) str:
+    t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    out = ""
+    n = len(s)
+    i = 0
+    while i < n:
+        b0 = s.byte(i)
+        b1 = s.byte(i + 1) if i + 1 < n else 0
+        b2 = s.byte(i + 2) if i + 2 < n else 0
+        out += t[b0 >> 2]
+        out += t[((b0 & 3) << 4) | (b1 >> 4)]
+        out += t[((b1 & 15) << 2) | (b2 >> 6)] if i + 1 < n else "="
+        out += t[b2 & 63] if i + 2 < n else "="
+        i += 3
+    return out

@@ -1,0 +1,54 @@
+# functions may be named like builtins (get, find, len, push, print, ...): a call uses the
+# function when its first parameter fits the first argument, else the builtin
+import bag
+from bag import find, contains
+
+struct Stack:
+    items: [int]
+
+struct Point:
+    x, y: int
+
+fn push(s: mut Stack, v: int):
+    s.items.push(v)
+
+fn pop(s: mut Stack) int:
+    return s.items.pop()
+
+fn len(s: Stack) int:
+    return len(s.items)
+
+fn str(p: Point) str:
+    return f"({p.x}, {p.y})"
+
+fn print(p: Point):
+    print("point", str(p))
+
+fn join(parts: [int], sep: str) str:     # the builtin join is sep.join([str])
+    out = ""
+    for i in 0..len(parts):
+        if i > 0:
+            out += sep
+        out += str(parts[i])
+    return out
+
+fn get(s: Stack, i: int) int:
+    return s.items[i]
+
+fn main():
+    s = Stack([])
+    s.push(1)
+    push(&s, 2)
+    print(len(s), s.len(), len([1, 2, 3]), len("ab"), get(s, 1), s.get(0))
+    print(s.pop(), len(s), {"a": 1}.get("a", 0), get({"b": 2}, "b", 0))
+    p = Point(1, 2)
+    print(str(p), str(5), p.str())
+    print(p)
+    print([1, 2, 3].join("-"), "+".join(["x", "y"]), join([4, 5], ","))
+    f = len
+    print(f(s))
+
+    b = bag.Bag(["p", "q"])
+    print(bag.get(b, 1), b.get(0), find(b, "q"), b.find("z"), bag.first_of(b))
+    print(bag.lookup({"k": 2}, "k"), "abc".find("c"), "abc".contains("b"))
+    print(contains([1, 2], 2), [3].contains(4), bag.contains(["a"], "a"))

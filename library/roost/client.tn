@@ -1,0 +1,68 @@
+# Part of the roost package (see roost.tn for the overview): the HTTP client.
+
+fn request(method: str, url: str) ClientRequest:
+    return ClientRequest(method.upper(), url, "", "", 30000, 5)
+
+fn get(url: str) Response:
+    return fetch(ClientRequest("GET", url, "", "", 30000, 5))
+
+fn post(url: str, body: str, content_type: str) Response:
+    return fetch(ClientRequest("POST", url, "Content-Type: " + content_type + "\r\n", body, 30000, 5))
+
+fn _origin(url: str) str:
+    skip = 7
+    if url.starts_with("https://"):
+        skip = 8
+    rest = url[skip..]
+    i = rest.find("/")
+    if i < 0:
+        return url
+    return url[..skip + i]
+
+fn _resolve(base: str, loc: str) str:
+    if loc.starts_with("http://") or loc.starts_with("https://"):
+        return loc
+    if loc.starts_with("/"):
+        return _origin(base) + loc
+    cut = base
+    q = cut.find("?")
+    if q >= 0:
+        cut = cut[..q]
+    skip = len(_origin(cut)) - 1
+    i = len(cut) - 1
+    while i > skip and cut[i] != "/":
+        i -= 1
+    if i <= skip:
+        return cut + "/" + loc
+    return cut[..i + 1] + loc
+
+fn fetch(cr: ClientRequest) Response:
+    method = cr.method
+    url = cr.url
+    body = cr.body
+    headers = cr.headers
+    hops = 0
+    while true:
+        res = _fetch(method, url, headers, body, cr.timeout_ms)
+        if res.status < 300 or res.status >= 400 or res.status == 304 or hops >= cr.redirects:
+            return res
+        loc = _header(res.headers, "location")
+        if loc == "":
+            return res
+        url = _resolve(url, loc)
+        hops += 1
+        if res.status == 303 or ((res.status == 301 or res.status == 302) and method == "POST"):
+            method = "GET"
+            body = ""
+    return Response(0, "", "", "", 0)
+
+# with Result: res = roost.try_get(url)?   Err only when there's no response at all ("web:
+# request failed: connect: Connection refused"); 4xx / 5xx responses are Ok
+fn try_fetch(cr: ClientRequest) Result[Response, str]:
+    res = fetch(cr)
+    if res.status == 0:
+        return Err("roost: request failed: " + res.body)
+    return Ok(res)
+
+fn try_get(url: str) Result[Response, str]:
+    return try_fetch(ClientRequest("GET", url, "", "", 30000, 5))

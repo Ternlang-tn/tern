@@ -53,8 +53,9 @@ scenarios and in recovery, and ties on 64 producers with fsync. Where it doesn't
   (1199k vs 1108k), but Tern's spread was wide (896k to 1343k, Rust's 1082k to 1145k). So
   Tern's throughput here is less steady than tokio's under background load. Profiling
   showed every worker about 30% busy and evenly loaded, so this is latency across task
-  hand-offs, not a busy core. Tern's tasks can't move between cores (their frames are
-  restored at fixed stack addresses), so tokio-style work stealing isn't an option.
+  hand-offs, not a busy core. (These runs predate task migration: a waiting task can now
+  move to the worker that wakes it, which took the 8-producer channel benchmark from 227 to
+  59 ms on Linux. This table hasn't been re-run since.)
 - **1 producer without fsync**: Go leads by 4%, Tern is 4% ahead of Rust.
 - **p50 latency**: Go by 2 us; Tern has the best p99.
 

@@ -1,115 +1,115 @@
 # web: middleware (layer / wrap order, CORS, request ids, timeouts, auth, gzip) and
 # runtime errors in handlers becoming 500s while the server keeps running
-import web
+import roost
 import task
 
-fn tag(name: str) fn(web.Request, fn(web.Request) web.Response) web.Response:
-    return fn(req: web.Request, next: fn(web.Request) web.Response) tagged(req, next, name)
+fn tag(name: str) fn(roost.Request, fn(roost.Request) roost.Response) roost.Response:
+    return fn(req: roost.Request, next: fn(roost.Request) roost.Response) tagged(req, next, name)
 
-fn tagged(req: web.Request, next: fn(web.Request) web.Response, name: str) web.Response:
+fn tagged(req: roost.Request, next: fn(roost.Request) roost.Response, name: str) roost.Response:
     r2 = req
     r2.set_ctx("trail", req.ctx_value("trail") + name + ">")
     res = next(r2)
     res.body += " <" + name
     return res
 
-fn slow(ms: int) web.Response:
+fn slow(ms: int) roost.Response:
     task.sleep(ms)
-    return web.text("finally")
+    return roost.text("finally")
 
-fn divide(req: web.Request) web.Response:
-    return web.text(str(100 / req.param_int("n", 0)))
+fn divide(req: roost.Request) roost.Response:
+    return roost.text(str(100 / req.param_int("n", 0)))
 
-fn is_admin(req: web.Request) bool:
+fn is_admin(req: roost.Request) bool:
     return req.header("x-role") == "admin"
 
-fn show(label: str, res: web.Response):
+fn show(label: str, res: roost.Response):
     print(label, res.status, res.body)
 
 fn main():
-    admin = web.router()
-    admin.get("/stats", fn(req) web.text("secret stats"))
-    admin.layer(web.auth(is_admin))
+    admin = roost.router()
+    admin.get("/stats", fn(req) roost.text("secret stats"))
+    admin.layer(roost.auth(is_admin))
 
-    r = web.router()
-    r.get("/early", fn(req) web.text("trail " + req.ctx_value("trail")))
+    r = roost.router()
+    r.get("/early", fn(req) roost.text("trail " + req.ctx_value("trail")))
     r.layer(tag("a"))
     r.layer(tag("b"))
-    r.get("/late", fn(req) web.text("trail " + req.ctx_value("trail")))
+    r.get("/late", fn(req) roost.text("trail " + req.ctx_value("trail")))
     r.get("/divide/{n}", divide)
     r.get("/slow/{ms}", fn(req) slow(req.param_int("ms", 0)))
-    r.get("/id", fn(req) web.text(req.header("x-request-id")))
-    r.get("/big", fn(req) web.text("tern " * 1000))
-    r.get("/private", fn(req) web.text("you're in"))
+    r.get("/id", fn(req) roost.text(req.header("x-request-id")))
+    r.get("/big", fn(req) roost.text("tern " * 1000))
+    r.get("/private", fn(req) roost.text("you're in"))
     r.nest("/admin", admin)
-    r.layer(web.timeout(100))
-    r.layer(web.request_id())
-    r.layer(web.gzip())
+    r.layer(roost.timeout(100))
+    r.layer(roost.request_id())
+    r.layer(roost.gzip())
     r.get("/crash/{n}", divide)                  # (no layers: they come before it)
-    r.wrap(web.cors("https://app.example"))
-    r.wrap(web.logger())
+    r.wrap(roost.cors("https://app.example"))
+    r.wrap(roost.logger())
 
-    locked = web.router()
-    locked.get("/", fn(req) web.text("token ok"))
-    locked.layer(web.bearer_auth("s3cret"))
+    locked = roost.router()
+    locked.get("/", fn(req) roost.text("token ok"))
+    locked.layer(roost.bearer_auth("s3cret"))
     r.nest("/locked", locked)
 
-    s = web.start(r, 0)
+    s = roost.start(r, 0)
     base = f"http://127.0.0.1:{s.port}"
 
-    show("early", web.get(base + "/early"))
-    show("late", web.get(base + "/late"))
+    show("early", roost.get(base + "/early"))
+    show("late", roost.get(base + "/late"))
 
     # runtime errors: 500, and the server keeps going
-    show("divide 4", web.get(base + "/divide/4"))
-    show("divide 0", web.get(base + "/divide/0"))
-    show("divide 5", web.get(base + "/divide/5"))
-    show("crash 0", web.get(base + "/crash/0"))
-    show("crash 2", web.get(base + "/crash/2"))
+    show("divide 4", roost.get(base + "/divide/4"))
+    show("divide 0", roost.get(base + "/divide/0"))
+    show("divide 5", roost.get(base + "/divide/5"))
+    show("crash 0", roost.get(base + "/crash/0"))
+    show("crash 2", roost.get(base + "/crash/2"))
 
     # timeout
-    show("slow 10", web.get(base + "/slow/10"))
-    show("slow 400", web.get(base + "/slow/400"))
+    show("slow 10", roost.get(base + "/slow/10"))
+    show("slow 400", roost.get(base + "/slow/400"))
 
     # request ids: made up when missing, passed through when given
-    res = web.get(base + "/id")
+    res = roost.get(base + "/id")
     print("id", len(res.body), res.body == res.get_header("x-request-id"), res.body[14] == "4", res.body[8] == "-")
-    given = web.request("GET", base + "/id")
-    given.headers = web.header_line("X-Request-Id", "abc-123")
-    res = web.fetch(given)
+    given = roost.request("GET", base + "/id")
+    given.headers = roost.header_line("X-Request-Id", "abc-123")
+    res = roost.fetch(given)
     print("id given", res.body, res.get_header("x-request-id"))
 
     # gzip: only for clients that ask
-    res = web.get(base + "/big")
+    res = roost.get(base + "/big")
     print("plain", len(res.body), res.get_header("content-encoding"))
-    zipped = web.request("GET", base + "/big")
-    zipped.headers = web.header_line("Accept-Encoding", "gzip, deflate")
-    res = web.fetch(zipped)
+    zipped = roost.request("GET", base + "/big")
+    zipped.headers = roost.header_line("Accept-Encoding", "gzip, deflate")
+    res = roost.fetch(zipped)
     print("gzip", len(res.body) < 200, res.get_header("content-encoding"), res.get_header("vary"), res.body.byte(0), res.body.byte(1))
 
     # CORS (a wrap: it also answers for 404s and preflights of any path)
-    pre = web.request("OPTIONS", base + "/late")
-    pre.headers = web.header_line("Origin", "https://app.example") + web.header_line("Access-Control-Request-Method", "POST") + web.header_line("Access-Control-Request-Headers", "content-type")
-    res = web.fetch(pre)
+    pre = roost.request("OPTIONS", base + "/late")
+    pre.headers = roost.header_line("Origin", "https://app.example") + roost.header_line("Access-Control-Request-Method", "POST") + roost.header_line("Access-Control-Request-Headers", "content-type")
+    res = roost.fetch(pre)
     print("preflight", res.status, res.get_header("access-control-allow-origin"), res.get_header("access-control-allow-headers"), res.get_header("vary"))
-    other = web.request("GET", base + "/nowhere")
-    other.headers = web.header_line("Origin", "https://evil.example")
-    res = web.fetch(other)
+    other = roost.request("GET", base + "/nowhere")
+    other.headers = roost.header_line("Origin", "https://evil.example")
+    res = roost.fetch(other)
     print("other origin", res.status, "[" + res.get_header("access-control-allow-origin") + "]")
-    other.headers = web.header_line("Origin", "https://app.example")
-    res = web.fetch(other)
+    other.headers = roost.header_line("Origin", "https://app.example")
+    res = roost.fetch(other)
     print("our origin", res.status, res.get_header("access-control-allow-origin"))
 
     # auth
-    show("admin anon", web.get(base + "/admin/stats"))
-    as_admin = web.request("GET", base + "/admin/stats")
-    as_admin.headers = web.header_line("X-Role", "admin")
-    show("admin", web.fetch(as_admin))
-    res = web.get(base + "/locked")
+    show("admin anon", roost.get(base + "/admin/stats"))
+    as_admin = roost.request("GET", base + "/admin/stats")
+    as_admin.headers = roost.header_line("X-Role", "admin")
+    show("admin", roost.fetch(as_admin))
+    res = roost.get(base + "/locked")
     print("locked", res.status, res.get_header("www-authenticate"))
-    tok = web.request("GET", base + "/locked")
-    tok.headers = web.header_line("Authorization", "Bearer s3cret")
-    show("token", web.fetch(tok))
-    tok.headers = web.header_line("Authorization", "Bearer nope")
-    show("bad token", web.fetch(tok))
+    tok = roost.request("GET", base + "/locked")
+    tok.headers = roost.header_line("Authorization", "Bearer s3cret")
+    show("token", roost.fetch(tok))
+    tok.headers = roost.header_line("Authorization", "Bearer nope")
+    show("bad token", roost.fetch(tok))
     s.stop()

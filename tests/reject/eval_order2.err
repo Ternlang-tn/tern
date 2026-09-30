@@ -1,9 +1,8 @@
 7: error: can't read `x` here: a call later in this expression changes it with `&x`, and that call runs first. Read `x` into a variable on the line before
 9: error: can't read `x` here: a call later in this expression changes it with `&x`, and that call runs first. Read `x` into a variable on the line before
 10: error: can't read `x` here: a call later in this expression changes it with `&x`, and that call runs first. Read `x` into a variable on the line before
-15: error: `name` was pushed into an array earlier and is gone (push `copy(name)` to keep it)
 16: error: float() needs an int
 17: error: argument 2 of `find` should be str, not int
 19: error: argument 2 of `push` should be int, not str
 22: error: can't modify `m` while looping over it; loop over a copy of its keys instead: `for k in m.keys():`
-8 error(s); not compiled.
+7 error(s); not compiled.

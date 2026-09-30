@@ -1,0 +1,54 @@
+# Expressions: generate 200 random arithmetic expressions (1,024 numbers each) as text, then
+# parse each into a tree and evaluate it, 5 times: the work of a parser or a rules engine.
+enum Expr:
+    Num(v: int)
+    Bin(op: int, a: Expr, b: Expr)
+
+fn gen(d: int, x: mut int) str:
+    x = x * 6364136223846793005 + 1442695040888963407
+    if d == 0:
+        return str((x >>>33) % 100)
+    op = ["+", "-", "*"][(x >>> 40) % 3]
+    a = gen(d - 1, &x)
+    b = gen(d - 1, &x)
+    return "(" + a + op + b + ")"
+
+fn parse(s: str, i: mut int) Expr:
+    if s.byte(i) == 40:                  # (
+        i += 1
+        a = parse(s, &i)
+        op = s.byte(i)
+        i += 1
+        b = parse(s, &i)
+        i += 1                            # )
+        return Expr.Bin(op, a, b)
+    n = 0
+    while i < len(s) and s.byte(i) >= 48 and s.byte(i) <= 57:
+        n = n * 10 + s.byte(i) - 48
+        i += 1
+    return Expr.Num(n)
+
+fn eval(e: Expr) int:
+    match e:
+        Num(v):
+            return v
+        Bin(op, a, b):
+            x = eval(a)
+            y = eval(b)
+            if op == 43:
+                return x + y
+            if op == 45:
+                return x - y
+            return x * y
+
+fn main():
+    x = 1
+    texts: [str] = []
+    for i in 0..200:
+        texts.push(gen(10, &x))
+    check = 0
+    for round in 0..5:
+        for t in texts:
+            i = 0
+            check += eval(parse(t, &i))
+    print(check)

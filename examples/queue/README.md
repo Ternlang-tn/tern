@@ -84,7 +84,9 @@ acked by every consumer group.
   so it holds about what's in flight; delayed messages are a min-heap. The queue task
   waits on its inbox with a timeout set to the next deadline (or a waiting pull's).
 - **Pulls** (`F`, prefetch 0) answer right away, or with a wait (`c.fetch_wait`) hold on
-  until a message arrives or the time is up.
+  until a message arrives or the time is up. Waiting pulls sit in a FIFO per group and
+  their deadlines in a min-heap, and pull-only consumers are kept apart from the push
+  ones, so thousands of pull consumers cost the queue's loop no more than ten.
 - **Attempts** are counted per delivery. Failed ones (nack, timeout, consumer gone) are
   logged, so after a crash or restart a message keeps its count and still ends up in the
   dead-letter queue after `--max-attempts`.
@@ -93,6 +95,14 @@ acked by every consumer group.
   deleted. Messages acked by every group are dropped from memory right away. A new
   group starts at the oldest message some group still needs (or the oldest retained
   message when the queue has no groups yet).
+- **Open files.** A queue keeps two files open (its current segment and `acks.log`), and
+  queues are made by their first publish or subscribe. `--max-queues` caps how many there
+  can be (by default a quarter of the open files limit, which ternq first raises to the
+  hard limit); past it, a request that would make a new queue gets `E <id> too many
+  queues`. A queue whose files can't be opened anyway (the limit is shared with
+  connections) answers its publishes with `E <id> queue ... is unavailable: <why>` and
+  tries again (at most every 100 ms) on the next command, while the broker and every
+  other queue carry on.
 - **Graceful shutdown** (SIGINT, SIGTERM, or an `X` command): stop accepting, every
   queue writes and fsyncs what it has and checkpoints its groups, then connections close.
 
@@ -133,7 +143,7 @@ the loopback address.
 ## On disk
 
 `<data>/epoch` holds the data's epoch (see Replication); `<data>/fenced`, if present,
-says a newer primary took over. `<data>/<queue>/`: segments
+says a newer primary took over; `<data>/.sync/` is a follower's copy in progress. `<data>/<queue>/`: segments
 `00000000000000000000.log` (named by their first seq) of records `"<seq>
 <deliver_at_ms> <len> <crc32>\n" <body>`; `acks.log` with `G <group> <floor>`,
 `A <group> <seq>...` and `T <group> <seq> <attempts>` (a failed delivery) lines;
@@ -156,7 +166,10 @@ after a crash an ack may be lost and the message redelivered, which at-least-onc
 - **Replication**: `ternq --data ./replica --port 7071 --follow primary:7070` mirrors the
   primary's log, file for file: first everything so far, then every batch as the
   primary writes it (plus acks, checkpoints, and deleted segments), confirming each
-  batch. One primary, any number of followers.
+  batch. One primary, any number of followers. Each time a follower (re)connects, the
+  primary sends everything again; the follower builds that copy in `<data>/.sync/` and
+  swaps it in per queue only once it's complete, so a primary that dies mid-copy leaves
+  the previous complete copy to promote.
   - **Synchronous with `--replicas N`** on the primary: a publish is acked, and a
     message delivered, only once N followers have it on disk. Then a failover loses no
     acked message. Without it, replication is asynchronous: acks come after the

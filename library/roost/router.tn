@@ -1,0 +1,192 @@
+# Part of the roost package (see roost.tn for the overview): the router.
+
+fn _no_ws(req: Request, ws: Socket):
+    pass
+
+fn _no_sse(req: Request, out: Stream):
+    pass
+
+fn _not_found_handler(req: Request) Response:
+    return not_found()
+
+fn router() Router:
+    return Router([], [], [], _not_found_handler, 0, false, 0)
+
+# GET path answers with Prometheus metrics (text format 0.0.4): tern_http_requests_total and
+# tern_http_request_duration_seconds by route, method and status (counted from now on, for
+# every server in the program), tern_http_connections, process CPU / memory / uptime, and the
+# program's own roost.metric_add / roost.metric_set values.
+fn metrics(r: mut Router, path: str):
+    _metrics_enable()
+    route(&r, "GET", path, _metrics_page)
+
+fn _metrics_page(req: Request) Response:
+    return Response(200, "text/plain; version=0.0.4; charset=utf-8", _metrics_text(), "", 0)
+
+# At most n connections at once (0: no limit, the default; TERN_WEB_MAX_CONNS sets it too).
+# Past the limit the server stops accepting until a connection closes; new clients wait in
+# the kernel's queue rather than being refused.
+fn max_connections(r: mut Router, n: int):
+    r.max_conns = n
+
+fn route(r: mut Router, method: str, path: str, h: fn(Request) Response):
+    r.routes.push(Route(method.upper(), path, h, _no_ws, _no_sse, len(r.layers), false))
+
+# r.get / r.post / ... (the compiler maps these method names on a Router to route_*,
+# since roost.get and roost.post are the HTTP client's)
+fn route_get(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "GET", path, h)
+
+fn route_post(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "POST", path, h)
+
+fn route_put(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "PUT", path, h)
+
+fn route_delete(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "DELETE", path, h)
+
+fn route_patch(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "PATCH", path, h)
+
+fn any(r: mut Router, path: str, h: fn(Request) Response):
+    route(&r, "*", path, h)
+
+# Streaming uploads: the handler runs as soon as the headers arrive, and reads the body
+# itself, a piece at a time (no size limit, constant memory). req.body is "".
+fn post_stream(r: mut Router, path: str, h: fn(Request) Response):
+    r.routes.push(Route("POST", path, h, _no_ws, _no_sse, len(r.layers), true))
+
+fn put_stream(r: mut Router, path: str, h: fn(Request) Response):
+    r.routes.push(Route("PUT", path, h, _no_ws, _no_sse, len(r.layers), true))
+
+# the next piece of a streamed body, up to max bytes ("" at the end)
+fn read_body(req: Request, max: int) str:
+    return _body_read(max)
+
+# the rest of a streamed body into a file: bytes written, or -1 (roost.error() says why)
+fn save_body(req: Request, path: str) int:
+    return _body_save(path, false)
+
+# a streamed multipart/form-data body, part by part: next_part fills p (its data is "") and
+# is false after the last part; read_part / save_part then read that part's bytes
+fn next_part(req: Request, p: mut Part) bool:
+    np = _part_next()
+    if np.name == "" and np.filename == "":
+        return false
+    p = np
+    return true
+
+fn read_part(req: Request, max: int) str:
+    return _part_read(max)
+
+fn save_part(req: Request, path: str) int:
+    return _body_save(path, true)
+
+# r.files("/assets", "./public"): GET /assets/app.js serves ./public/app.js (a directory
+# serves its index.html). Content types from the file extension, ETag / Last-Modified with
+# 304 answers, single byte ranges (206), and big files streamed from disk. Paths with ".."
+# or dot files (other than .well-known) are 404.
+fn files(r: mut Router, prefix: str, dir: str):
+    p = prefix
+    while p.ends_with("/"):
+        p = p[..len(p) - 1]
+    h = fn(req: Request) _static(dir, req.param("path"), req.head)
+    route(&r, "GET", p + "/{*path}", h)
+    if p != "":
+        route(&r, "GET", p, h)
+    else:
+        route(&r, "GET", "/", h)
+
+fn file_response(path: str, req: Request) Response:
+    return _static("", path, req.head)
+
+fn _ws_upgrade(req: Request) Response:
+    if _header(req.head, "upgrade").lower() != "websocket":
+        return status(426, "this endpoint takes WebSocket connections")
+    key = _header(req.head, "sec-websocket-key")
+    if key == "" or _header(req.head, "sec-websocket-version") != "13":
+        return status(400, "bad WebSocket handshake")
+    return Response(101, "", "", "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + _ws_accept(key) + "\r\n", 1)
+
+fn _sse_open(req: Request) Response:
+    return Response(200, "text/event-stream", "", "Cache-Control: no-cache\r\n", 2)
+
+fn ws(r: mut Router, path: str, h: fn(Request, Socket)):
+    r.routes.push(Route("GET", path, _ws_upgrade, h, _no_sse, len(r.layers), false))
+
+fn sse(r: mut Router, path: str, h: fn(Request, Stream)):
+    r.routes.push(Route("GET", path, _sse_open, _no_ws, h, len(r.layers), false))
+
+fn fallback(r: mut Router, h: fn(Request) Response):
+    r.fallback_handler = h
+    r.fallback_layers = len(r.layers)
+    r.has_fallback = true
+
+fn layer(r: mut Router, mw: fn(Request, fn(Request) Response) Response):
+    r.layers.push(copy(mw))
+
+fn wrap(r: mut Router, mw: fn(Request, fn(Request) Response) Response):
+    r.wraps.push(copy(mw))
+
+# h inside mws[first], mws[first + 1], ... (the last one is outermost)
+fn _compose(h: fn(Request) Response, mws: [fn(Request, fn(Request) Response) Response], first: int) fn(Request) Response:
+    out = h
+    i = first
+    while i < len(mws):
+        mw = mws[i]
+        inner = out
+        out = fn(req: Request) mw(req, inner)
+        i += 1
+    return out
+
+fn _join_path(prefix: str, pattern: str) str:
+    p = prefix
+    if p.ends_with("/"):
+        p = p[..len(p) - 1]
+    if pattern == "/":
+        if p == "":
+            return "/"
+        return p
+    return p + pattern
+
+fn nest(r: mut Router, prefix: str, sub: Router):
+    for rt in sub.routes:
+        h = _compose(_compose(rt.handler, sub.layers, rt.layers), sub.wraps, 0)
+        r.routes.push(Route(rt.method, _join_path(prefix, rt.pattern), h, rt.ws, rt.sse, len(r.layers), rt.stream))
+    if sub.has_fallback:
+        fb = _compose(_compose(sub.fallback_handler, sub.layers, sub.fallback_layers), sub.wraps, 0)
+        r.routes.push(Route("*", _join_path(prefix, "/{*rest}"), fb, _no_ws, _no_sse, len(r.layers), false))
+
+fn _405(allow: str) Response:
+    return Response(405, "text/plain; charset=utf-8", "method not allowed", "Allow: " + allow + "\r\n", 0)
+
+fn _method_not_allowed(allow: str) fn(Request) Response:
+    return fn(req: Request) _405(allow)
+
+# the routes with their middleware applied, plus a 405 answer for each path
+fn _finished_routes(r: Router) [Route]:
+    out: [Route] = []
+    allow: {str: str} = {}
+    first: {str: int} = {}
+    has_any: {str: bool} = {}
+    for rt in r.routes:
+        h = _compose(_compose(rt.handler, r.layers, rt.layers), r.wraps, 0)
+        out.push(Route(rt.method, rt.pattern, h, rt.ws, rt.sse, rt.layers, rt.stream))
+        if rt.method == "*":
+            has_any[rt.pattern] = true
+            continue
+        m = rt.method
+        if m == "GET":
+            m = "GET, HEAD"
+        if rt.pattern in allow:
+            allow[rt.pattern] = allow[rt.pattern] + ", " + m
+            first[rt.pattern] = min(first[rt.pattern], rt.layers)
+        else:
+            allow[rt.pattern] = m
+            first[rt.pattern] = rt.layers
+    for pat, methods in allow:
+        if not (pat in has_any):
+            h = _compose(_compose(_method_not_allowed(methods), r.layers, first[pat]), r.wraps, 0)
+            out.push(Route("*", pat, h, _no_ws, _no_sse, 0, false))
+    return out

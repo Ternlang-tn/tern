@@ -39,7 +39,8 @@ fn describe(b: str) str:
             return "100k tasks each sleep 10ms"
         "idle":
             return "100k tasks all waiting at once (each sleeps 1s): memory per waiting task"
-    return b
+        _:
+            return b
 
 fn build(here: str, names: [str]):
     bin = here + "/bin"

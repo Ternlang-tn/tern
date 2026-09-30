@@ -188,7 +188,8 @@ tab:	quote:" backslash:\
 ```
 
 Strings use double quotes only, and a string must fit on one line (use `\n` for a line
-break). The usual escapes work: `\n`, `\t`, `\"`, `\\`. [Chapter 7](07-strings.md) covers
+break). The usual escapes work: `\n`, `\t`, `\"`, `\\`, and `\u00e9` or `\u{1F600}` for any
+Unicode character. [Chapter 7](07-strings.md) covers
 strings in depth: slicing, searching, splitting, and formatting numbers.
 
 ## Comments

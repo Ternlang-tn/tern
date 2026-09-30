@@ -1,0 +1,69 @@
+# TCP echo server: Tern (a task per connection) vs Rust tokio vs Go (a goroutine per
+# connection). One load generator (Go) drives each server in turn: CONNS connections, each
+# sending a SIZE-byte message and waiting for its echo, for DUR seconds. The server is
+# limited to THREADS worker threads, so it's the bottleneck (the load generator gets the
+# rest of the machine). Reports round trips per second, p99 latency, and server RSS; runs
+# interleaved, RUNS times.
+#
+#   bin/tern run bench/async/echo/run.tn [-- --no-build]
+#   THREADS=2 CONNS=512 SIZE=4096 bin/tern run bench/async/echo/run.tn
+import benchkit
+import fmt
+import os
+import time
+
+struct Rt:                     # one run
+    rate: float
+    p99: int
+    rss: float
+    cpu_us: float
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench/async/echo"
+    threads = os.env("THREADS", "2")
+    conns = os.env("CONNS", "256")
+    size = os.env("SIZE", "64")
+    dur = os.env("DUR", "4s")
+    runs = benchkit.env_int("RUNS", 3)
+    if not ("--no-build" in os.args()):
+        h = benchkit.q(here)
+        benchkit.must(f"{benchkit.q(benchkit.tern(root))} build {h}/tern/echo.tn -o {h}/bin_tern", "tern build")
+        benchkit.must(f"cd {h}/go && go build -o ../bin_go .", "go build")
+        benchkit.must(f"cd {h}/load && go build -o ../bin_load .", "go build load")
+        benchkit.must(f"cd {h}/rust && cargo build --release --offline -q", "cargo build")
+    servers = [benchkit.Server("Tern", "bin_tern", ["TERN_ASYNC_THREADS=" + threads], 9100),
+               benchkit.Server("Rust tokio", "rust/target/release/echo", ["TOKIO_WORKER_THREADS=" + threads], 9102),
+               benchkit.Server("Go", "bin_go", ["GOMAXPROCS=" + threads], 9101)]
+    res: [[Rt]] = [[], [], []]
+    secs = dur.replace("s", "").to_float(4.0)
+    for r in 0..runs:
+        for i, s in servers:
+            env = ["PORT=" + str(s.port)]
+            for e in s.env:
+                env.push(e)
+            p = benchkit.start(here, env, "./" + s.cmd, [])
+            time.sleep(400)
+            ws = benchkit.words(benchkit.output(here, [], "./bin_load", ["-addr", f"127.0.0.1:{s.port}", "-c", conns, "-size", size, "-d", dur], 120000))
+            rss = benchkit.rss_mb(p.pid())
+            cpu = benchkit.cpu_s(p.pid())
+            benchkit.stop(p)
+            if len(ws) < 2:
+                os.eprint(f"{s.name}: the load generator failed")
+                os.exit(1)
+            rate = ws[0].to_float(0.0)
+            res[i].push(Rt(rate, ws[1].to_int(0), rss, cpu / max(rate * secs, 1.0) * 1e6))
+    print(f"## TCP echo: {conns} connections, {size}-byte messages, server on {threads} threads " +
+          f"(best of {runs}, interleaved; load average {fmt.fixed(benchkit.load(), 1)})\n")
+    print("| | round trips/s | p99 latency | server CPU per round trip | server RSS |")
+    print("|---|---:|---:|---:|---:|")
+    top = 0.0
+    for rs in res:
+        top = max(top, benchkit.most(rs.map(fn(x) x.rate)))
+    for i, s in servers:
+        b = res[i][0]
+        for x in res[i]:
+            if x.rate > b.rate:
+                b = x
+        mark = "**" if b.rate == top else ""
+        print(f"| {s.name} | {mark}{fmt.fixed(b.rate / 1000.0, 0)}k{mark} | {b.p99} us | {fmt.fixed(benchkit.best(res[i].map(fn(x) x.cpu_us)), 2)} us | {fmt.fixed(benchkit.most(res[i].map(fn(x) x.rss)), 1)} MB |")

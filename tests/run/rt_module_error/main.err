@@ -1,1 +1,1 @@
-runtime error (util.tn, line 3): division by zero
+runtime error in util.ratio (util.tn:3): division by zero

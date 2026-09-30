@@ -1,7 +1,7 @@
 # web: rate limiting (429 + Retry-After), client addresses, Prometheus metrics, and input
 # validation (422 with every problem).
 import json
-import web
+import roost
 
 struct Signup:
     name: str
@@ -9,11 +9,11 @@ struct Signup:
     age: int
     plan: str
 
-fn signup(req: web.Request) web.Response:
+fn signup(req: roost.Request) roost.Response:
     s = Signup("", "", 0, "")
     if not req.json(&s):
-        return web.status(400, "bad json")
-    v = web.check()
+        return roost.status(400, "bad json")
+    v = roost.check()
     v.required("name", s.name)
     v.max_len("name", s.name, 10)
     v.email("email", s.email)
@@ -21,63 +21,63 @@ fn signup(req: web.Request) web.Response:
     v.one_of("plan", s.plan, ["free", "pro"])
     if not v.valid():
         return v.problems()
-    web.metric_add("signups_total", "plan=\"" + s.plan + "\"", 1.0)
-    return web.text("welcome " + s.name)
+    roost.metric_add("signups_total", "plan=\"" + s.plan + "\"", 1.0)
+    return roost.text("welcome " + s.name)
 
 fn main():
-    r = web.router()
+    r = roost.router()
     r.metrics("/metrics")
     r.post("/signup", signup)
-    r.get("/hi/{name}", fn(req) web.text("hi " + req.param("name")))
-    r.get("/ip", fn(req) web.text(req.client_ip()))
-    r.get("/peer", fn(req) web.text(req.peer()))
-    limited = web.router()
-    limited.get("/", fn(req) web.text("ok"))
-    limited.layer(web.rate_limit_by(1.0, 3, fn(req) req.header("x-key")))
+    r.get("/hi/{name}", fn(req) roost.text("hi " + req.param("name")))
+    r.get("/ip", fn(req) roost.text(req.client_ip()))
+    r.get("/peer", fn(req) roost.text(req.peer()))
+    limited = roost.router()
+    limited.get("/", fn(req) roost.text("ok"))
+    limited.layer(roost.rate_limit_by(1.0, 3, fn(req) req.header("x-key")))
     r.nest("/limited", limited)
-    srv = web.start(r, 0)
+    srv = roost.start(r, 0)
     base = f"http://127.0.0.1:{srv.port}"
 
-    ok = web.post(base + "/signup", "{\"name\":\"ada\",\"email\":\"ada@example.com\",\"age\":36,\"plan\":\"pro\"}", "application/json")
+    ok = roost.post(base + "/signup", "{\"name\":\"ada\",\"email\":\"ada@example.com\",\"age\":36,\"plan\":\"pro\"}", "application/json")
     print(ok.status, ok.body)
-    bad = web.post(base + "/signup", "{\"name\":\"\",\"email\":\"nope\",\"age\":7,\"plan\":\"gold\"}", "application/json")
+    bad = roost.post(base + "/signup", "{\"name\":\"\",\"email\":\"nope\",\"age\":7,\"plan\":\"gold\"}", "application/json")
     print(bad.status, bad.content_type)
     errs: {str: {str: str}} = {}
     json.decode(bad.body, &errs)
     for k in ["name", "email", "age", "plan"]:
         print(" ", k, errs["errors"][k])
-    long = web.post(base + "/signup", "{\"name\":\"a very long name\",\"email\":\"a@b.co\",\"age\":20,\"plan\":\"free\"}", "application/json")
+    long = roost.post(base + "/signup", "{\"name\":\"a very long name\",\"email\":\"a@b.co\",\"age\":20,\"plan\":\"free\"}", "application/json")
     print(long.status, long.body)
 
     codes: [int] = []
     for i in 0..5:
-        cr = web.request("GET", base + "/limited")
-        cr.headers = web.header_line("X-Key", "alice")
-        codes.push(web.fetch(cr).status)
-    other = web.request("GET", base + "/limited")
-    other.headers = web.header_line("X-Key", "bob")
-    res = web.fetch(other)
+        cr = roost.request("GET", base + "/limited")
+        cr.headers = roost.header_line("X-Key", "alice")
+        codes.push(roost.fetch(cr).status)
+    other = roost.request("GET", base + "/limited")
+    other.headers = roost.header_line("X-Key", "bob")
+    res = roost.fetch(other)
     print(codes, res.status)
-    cr = web.request("GET", base + "/limited")
-    cr.headers = web.header_line("X-Key", "alice")
-    limited_res = web.fetch(cr)
+    cr = roost.request("GET", base + "/limited")
+    cr.headers = roost.header_line("X-Key", "alice")
+    limited_res = roost.fetch(cr)
     print(limited_res.status, limited_res.get_header("retry-after"))
 
-    print(web.get(base + "/ip").body)
-    p = web.get(base + "/peer").body
+    print(roost.get(base + "/ip").body)
+    p = roost.get(base + "/peer").body
     port = p[p.find(":") + 1..].to_int(0)
     print(p.starts_with("127.0.0.1:"), port > 0 and port != srv.port)
-    web.trust_proxies(1)
-    xf = web.request("GET", base + "/ip")
-    xf.headers = web.header_line("X-Forwarded-For", "6.6.6.6, 10.1.2.3")
-    print(web.fetch(xf).body)
-    web.trust_proxies(0)
+    roost.trust_proxies(1)
+    xf = roost.request("GET", base + "/ip")
+    xf.headers = roost.header_line("X-Forwarded-For", "6.6.6.6, 10.1.2.3")
+    print(roost.fetch(xf).body)
+    roost.trust_proxies(0)
 
     for i in 0..3:
-        web.get(base + f"/hi/{i}")
-    web.get(base + "/missing")
-    web.metric_set("queue_depth", "", 42.0)
-    m = web.get(base + "/metrics")
+        roost.get(base + f"/hi/{i}")
+    roost.get(base + "/missing")
+    roost.metric_set("queue_depth", "", 42.0)
+    m = roost.get(base + "/metrics")
     print(m.status, m.content_type)
     for line in m.body.split("\n"):
         if line.contains("route=\"/hi/{name}\"") and line.starts_with("tern_http_requests_total"):

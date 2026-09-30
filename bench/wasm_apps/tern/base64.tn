@@ -1,0 +1,14 @@
+# Base64: encode and decode a 3MB buffer, 20 times.
+import crypto
+
+fn main():
+    bs = [byte(0)] * 3000000
+    for i in 0..len(bs):
+        bs[i] = byte((i * 2654435761) >>> 24)
+    data = bs.to_str()
+    check = 0
+    for round in 0..20:
+        enc = crypto.base64(data)
+        dec = crypto.base64_decode(enc)
+        check += len(enc) + len(dec) + dec.byte(round * 1000)
+    print(check)

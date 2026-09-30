@@ -1,0 +1,490 @@
+# sentry: report errors and messages to Sentry (sentry.io or self-hosted) from any task.
+#
+#   import sentry
+#   import tls                                   # for an https:// DSN
+#
+#   o = sentry.options()                         # defaults; change the fields you need
+#   o.release = "shop@1.4.2"
+#   c = sentry.init(os.env("SENTRY_DSN", ""), o) # an empty DSN: capturing does nothing
+#   sentry.install(c)                            # runtime errors (crashes, failed tasks, 500s)
+#   r.layer(sentry.middleware(c))                # ...with the request and route they happened in
+#   c.capture_message("disk almost full", "warning")
+#   c.capture_result(fs.try_read(path))          # an Err becomes an error event
+#   c.close()                                    # before main returns: send what's queued
+#
+#   sentry.options() Options          release ($SENTRY_RELEASE), environment ($SENTRY_ENVIRONMENT
+#                                     or "production"), server_name ($HOSTNAME), sample_rate 1.0,
+#                                     max_queue 100, breadcrumbs 50, timeout_ms 10000, scrub [...]
+#   sentry.init(dsn str, o Options) Client
+#   c.ok() bool                       false for an empty or bad DSN; c.error() says which
+#   c.capture_message(msg str, level str) str     "fatal" "error" "warning" "info" "debug"
+#   c.capture_error(r os.ErrorReport) str         a runtime error, with its native stack trace
+#   c.capture_result(r Result[T, str]) str        Err(e): an error event with message e; Ok: none
+#                                     (each returns the event id, "" if nothing was queued)
+#   c.flush(timeout_ms int) bool      wait until everything queued was sent (or dropped)
+#   c.close()                         flush for up to 2 s, then stop sending
+#   c.sent() int   c.dropped() int    events delivered / dropped (queue full, rate limited, failed)
+#   sentry.install(c)                 os.on_error reports every runtime error to c, sending each
+#                                     before the handler returns (so one that ends the program
+#                                     is sent too)
+#   sentry.middleware(c)              web middleware: events from a request carry its method,
+#                                     URL, headers, and the route as the transaction name
+#   sentry.set_tag(key, value)   sentry.set_extra(key, value)   sentry.set_user(id, email)
+#   sentry.clear_scope()              data for events from this task (and tasks it spawns)
+#
+# Events are queued (up to max_queue) and sent by a background task, so capturing never waits
+# for the network. Sending retries after network errors and 5xx (after 1 s, 2 s, 4 s), and
+# follows Sentry's rate limits (429, X-Sentry-Rate-Limits): events are dropped until the
+# time passes. Header, query parameter, and field names containing one of o.scrub (lowercase:
+# auth, cookie, password, passwd, secret, token, key, session, credential; add your own) have
+# their values replaced with "[Filtered]". Each event carries the last o.breadcrumbs records
+# from log.recent (warn and up; log.keep("info") keeps more). Stack traces are native
+# addresses that Sentry symbolicates from the binary's debug file (docs/std/sentry.md).
+
+import crypto
+import fs
+import json
+import log
+import os
+import task
+import time
+import roost
+
+const SDK_VERSION = "0.1.0"
+const FILTERED = "[Filtered]"
+
+struct Options:
+    release: str
+    environment: str
+    server_name: str
+    sample_rate: float          # the share of events sent, 0.0 to 1.0
+    max_queue: int              # events waiting to be sent; more are dropped
+    breadcrumbs: int            # recent log records sent with each event
+    timeout_ms: int             # per request to Sentry
+    scrub: [str]                # names to hide (lowercase; a name containing one is hidden)
+
+fn options() Options:
+    return Options(os.env("SENTRY_RELEASE", ""), os.env("SENTRY_ENVIRONMENT", "production"),
+                   os.env("HOSTNAME", ""), 1.0, 100, 50, 10000,
+                   ["auth", "cookie", "password", "passwd", "secret", "token", "key", "session", "credential"])
+
+struct Stats:
+    pending: int                # queued or being sent
+    sent: int
+    dropped: int
+    hold_until: float           # rate limited until this time.now()
+
+struct Client:
+    dsn: str
+    endpoint: str               # <scheme>://<host>/api/<project>/envelope/ ("" when off)
+    auth: str                   # the X-Sentry-Auth header
+    why: str
+    opts: Options
+    queue: chan[str]            # envelopes for the sender
+    stats: shared[Stats]
+
+fn init(dsn: str, o: Options) Client:
+    q: chan[str] = task.channel(0)
+    c = Client(dsn, "", "", "", o, q, task.shared(Stats(0, 0, 0, 0.0)))
+    if dsn == "":
+        c.why = "sentry: no DSN, so nothing is sent"
+        return c
+    d = parse_dsn(dsn)
+    if d.why != "":
+        c.why = "sentry: bad DSN: " + d.why
+        return c
+    c.endpoint = d.endpoint
+    c.auth = d.auth
+    task.spawn(fn() _send_loop(c))
+    return c
+
+fn ok(c: Client) bool:
+    return c.endpoint != ""
+
+fn error(c: Client) str:
+    return c.why
+
+fn sent(c: Client) int:
+    return c.stats.get().sent
+
+fn dropped(c: Client) int:
+    return c.stats.get().dropped
+
+# ---- DSN: <scheme>://<public_key>[:<secret>]@<host>[:<port>][/<path>]/<project_id>
+struct Dsn:
+    endpoint: str
+    auth: str
+    why: str
+
+fn parse_dsn(dsn: str) Dsn:
+    scheme = ""
+    for s in ["https://", "http://"]:
+        if dsn.starts_with(s):
+            scheme = s
+    if scheme == "":
+        return Dsn("", "", "it must start with https:// or http://")
+    rest = dsn[len(scheme)..]
+    at = rest.find("@")
+    if at <= 0:
+        return Dsn("", "", "no public key before @")
+    key = rest[..at]
+    colon = key.find(":")
+    if colon >= 0:
+        key = key[..colon]
+    hostpath = rest[at + 1..]
+    while hostpath.ends_with("/"):
+        hostpath = hostpath[..len(hostpath) - 1]
+    last = len(hostpath) - 1
+    while last >= 0 and hostpath[last] != "/":
+        last -= 1
+    if last <= 0:
+        return Dsn("", "", "no project id at the end")
+    project = hostpath[last + 1..]
+    if project == "" or project.to_int(-1) < 0:
+        return Dsn("", "", "the project id isn't a number")
+    endpoint = scheme + hostpath[..last] + "/api/" + project + "/envelope/"
+    auth = f"Sentry sentry_version=7, sentry_key={key}, sentry_client=sentry.tern/{SDK_VERSION}"
+    return Dsn(endpoint, auth, "")
+
+# ---- the task's scope: tags, extra, user, and the request (kept in a task-local)
+struct User:
+    id: str
+    email: str
+
+struct RequestInfo:
+    method: str
+    url: str
+    query_string: str
+    headers: {str: str}
+    env: {str: str}
+
+struct Scope:
+    tags: {str: str}
+    extra: {str: str}
+    user: User
+    request: RequestInfo
+    transaction: str
+
+fn _empty_scope() Scope:
+    return Scope({}, {}, User("", ""), RequestInfo("", "", "", {}, {}), "")
+
+fn _scope() Scope:
+    s = _empty_scope()
+    text = task.local_get("sentry.scope")
+    if text != "":
+        json.decode(text, &s)
+    return s
+
+fn _save(s: Scope):
+    task.local_set("sentry.scope", json.encode(s))
+
+fn set_tag(key: str, value: str):
+    s = _scope()
+    s.tags[key] = value
+    _save(s)
+
+fn set_extra(key: str, value: str):
+    s = _scope()
+    s.extra[key] = value
+    _save(s)
+
+fn set_user(id: str, email: str):
+    s = _scope()
+    s.user = User(id, email)
+    _save(s)
+
+fn clear_scope():
+    task.local_set("sentry.scope", "")
+
+# ---- scrubbing
+fn _secret(name: str, scrub: [str]) bool:
+    n = name.lower()
+    for s in scrub:
+        if s != "" and n.contains(s):
+            return true
+    return false
+
+fn _scrub_map(m: {str: str}, scrub: [str]) {str: str}:
+    out: {str: str} = {}
+    for k, v in m:
+        out[k] = FILTERED if _secret(k, scrub) else v
+    return out
+
+fn _scrub_query(q: str, scrub: [str]) str:
+    if q == "":
+        return q
+    parts: [str] = []
+    for p in q.split("&"):
+        eq = p.find("=")
+        name = p[..eq] if eq >= 0 else p
+        if eq >= 0 and _secret(url_decode(name), scrub):
+            parts.push(name + "=" + FILTERED)
+        else:
+            parts.push(p)
+    return "&".join(parts)
+
+# ---- capturing
+fn capture_message(c: Client, message: str, level: str) str:
+    return _capture(c, level, "\"message\":{\"formatted\":" + json_quote(message) + "},", _scope())
+
+fn capture_result[T](c: Client, r: Result[T, str]) str:
+    if r is Err(e):
+        return capture_message(c, e, "error")
+    return ""
+
+# (with the scope of the task that failed: the report carries its task-locals)
+fn capture_error(c: Client, r: os.ErrorReport) str:
+    s = _empty_scope()
+    if "sentry.scope" in r.locals and r.locals["sentry.scope"] != "":
+        json.decode(r.locals["sentry.scope"], &s)
+    return _capture(c, "error", _exception(r) + _debug_meta(r), s)
+
+# Queues an event (the level and the JSON fields that make it what it is); its id or "".
+fn _capture(c: Client, level: str, body: str, scope: Scope) str:
+    if not c.ok() or not _sampled(c.opts.sample_rate) or not _admit(c):
+        return ""
+    id = crypto.uuid4().replace("-", "")
+    now = time.now()
+    ev = "{\"event_id\":\"" + id + "\",\"timestamp\":" + json_quote(time.rfc3339(now))
+    ev += ",\"platform\":\"native\",\"level\":" + json_quote(_level(level)) + ",\"logger\":\"tern\","
+    ev += body + _common(c.opts) + _scope_json(scope, c.opts.scrub) + _breadcrumbs(c.opts) + "}"
+    head = "{\"event_id\":\"" + id + "\",\"sent_at\":" + json_quote(time.rfc3339(now)) + ",\"dsn\":" + json_quote(c.dsn) + "}"
+    item = "{\"type\":\"event\",\"length\":" + str(len(ev)) + "}"
+    c.queue.send(head + "\n" + item + "\n" + ev + "\n")
+    return id
+
+fn _level(l: str) str:
+    if l == "warn":
+        return "warning"
+    if l in ["fatal", "error", "warning", "info", "debug"]:
+        return l
+    return "error"
+
+fn _sampled(rate: float) bool:
+    if rate >= 1.0:
+        return true
+    return float(crypto.random_int(0, 999999)) < rate * 1000000.0
+
+# room in the queue, and not rate limited: count it as pending
+fn _admit(c: Client) bool:
+    max = c.opts.max_queue
+    now = time.now()
+    fn admit(s: mut Stats) bool:
+        if s.pending >= max or s.hold_until > now:
+            s.dropped += 1
+            return false
+        s.pending += 1
+        return true
+    return c.stats.update(admit)
+
+fn _common(o: Options) str:
+    out = "\"sdk\":{\"name\":\"sentry.tern\",\"version\":\"" + SDK_VERSION + "\"}"
+    out += ",\"contexts\":{\"runtime\":{\"name\":\"tern\"}}"
+    if o.release != "":
+        out += ",\"release\":" + json_quote(o.release)
+    if o.environment != "":
+        out += ",\"environment\":" + json_quote(o.environment)
+    if o.server_name != "":
+        out += ",\"server_name\":" + json_quote(o.server_name)
+    return out
+
+fn _scope_json(s: Scope, scrub: [str]) str:
+    out = ""
+    if len(s.tags) > 0:
+        out += ",\"tags\":" + json.encode(s.tags)
+    if len(s.extra) > 0:
+        out += ",\"extra\":" + json.encode(_scrub_map(s.extra, scrub))
+    if s.user.id != "" or s.user.email != "":
+        out += ",\"user\":{\"id\":" + json_quote(s.user.id) + ",\"email\":" + json_quote(s.user.email) + "}"
+    if s.request.method != "":
+        r = s.request
+        r.headers = _scrub_map(r.headers, scrub)
+        r.query_string = _scrub_query(r.query_string, scrub)
+        out += ",\"request\":" + json.encode(r)
+    if s.transaction != "":
+        out += ",\"transaction\":" + json_quote(s.transaction)
+    return out
+
+struct Crumb:
+    timestamp: str
+    level: str
+    category: str
+    message: str
+    data: {str: str}
+
+fn _breadcrumbs(o: Options) str:
+    if o.breadcrumbs <= 0:
+        return ""
+    crumbs: [Crumb] = []
+    for r in log.recent(o.breadcrumbs):
+        crumbs.push(Crumb(time.rfc3339(r.time), _level(r.level), "log", r.msg, _scrub_map(r.fields, o.scrub)))
+    if len(crumbs) == 0:
+        return ""
+    return ",\"breadcrumbs\":{\"values\":" + json.encode(crumbs) + "}"
+
+# ---- runtime errors: an exception with a native stack trace, and the image to symbolicate it
+fn _hex(n: int) str:
+    if n == 0:
+        return "0x0"
+    digits = "0123456789abcdef"
+    out = ""
+    v = n
+    while v != 0:
+        out = digits[v & 15] + out
+        v = v >>> 4
+    return "0x" + out
+
+fn _in_app(f: str) bool:
+    if f == "" or f.starts_with("tern_") or f.starts_with("_") or f.starts_with("<"):
+        return f.starts_with("<fn in ")
+    dot = f.find(".")
+    if dot > 0:
+        return not (f[..dot] in ["roost", "web", "pg", "redis", "auth", "html", "task", "os", "fs", "json", "log",
+                                 "net", "tls", "crypto", "time", "sqlite", "http", "sentry", "queue"])
+    return not (f in ["start", "thread_start", "_pthread_start", "__libc_start_main", "__libc_start_call_main", "clone", "clone3"])
+
+fn _exception(r: os.ErrorReport) str:
+    kind = "runtime error"
+    value = r.message
+    i = r.message.find("): ")
+    if r.message.starts_with("runtime error") and i > 0:
+        p = r.message.find(" (")
+        kind = r.message[..p]
+        value = r.message[i + 3..]
+    # frames: outermost first (Sentry's order), without the reporter's own
+    fs_json: [str] = []
+    n = len(r.frames)
+    skip = 0
+    while skip < n and (r.frames[skip].function.starts_with("tern_report") or r.frames[skip].function == "tern_panic"):
+        skip += 1
+    top = skip                  # the frame the file and line belong to: the failing function's
+    for j in skip..n:
+        if r.frames[j].function == r.function or _in_app(r.frames[j].function):
+            top = j
+            break
+    k = n - 1
+    while k >= skip:
+        f = r.frames[k]
+        one = "{\"instruction_addr\":\"" + _hex(f.pc) + "\",\"in_app\":" + str(_in_app(f.function))
+        if f.function != "":
+            one += ",\"function\":" + json_quote(f.function)
+        if k == top and r.file != "":
+            one += ",\"filename\":" + json_quote(r.file) + ",\"lineno\":" + str(r.line)
+        fs_json.push(one + "}")
+        k -= 1
+    st = ""
+    if len(fs_json) > 0:
+        st = ",\"stacktrace\":{\"frames\":[" + ",".join(fs_json) + "]}"
+    return "\"exception\":{\"values\":[{\"type\":" + json_quote(kind) + ",\"value\":" + json_quote(value) + st + "}]},"
+
+# the executable, for Sentry to find its debug file: Mach-O by UUID, ELF by GNU build id
+fn _debug_meta(r: os.ErrorReport) str:
+    if r.build_id == "" or r.image_base == 0:
+        return ""
+    id = (r.build_id + "0".repeat(32))[..32]
+    elf = fs.exists("/proc/self/exe")
+    if elf:                     # the build id's first three fields, little-endian (a GUID)
+        id = id[6..8] + id[4..6] + id[2..4] + id[..2] + id[10..12] + id[8..10] + id[14..16] + id[12..14] + id[16..]
+    uuid = id[..8] + "-" + id[8..12] + "-" + id[12..16] + "-" + id[16..20] + "-" + id[20..32]
+    img = "{\"type\":\"" + ("elf" if elf else "macho") + "\",\"debug_id\":\"" + uuid + "\",\"image_addr\":\"" + _hex(r.image_base) + "\""
+    if elf:
+        img += ",\"code_id\":\"" + r.build_id + "\""
+    return "\"debug_meta\":{\"images\":[" + img + ",\"code_file\":" + json_quote(os.args()[0]) + "}]},"
+
+# ---- sending
+fn _send_loop(c: Client):
+    env = ""
+    while c.queue.next(&env):
+        _deliver(c, env)
+
+fn _deliver(c: Client, env: str):
+    headers = roost.header_line("Content-Type", "application/x-sentry-envelope") + roost.header_line("X-Sentry-Auth", c.auth)
+    delays = [1000, 2000, 4000]
+    sent = false
+    for attempt in 0..4:
+        res = roost.fetch(roost.ClientRequest("POST", c.endpoint, headers, env, c.opts.timeout_ms, 0))
+        hold = _retry_after(res)
+        if hold > 0.0:
+            _hold(c, hold)
+        if res.status >= 200 and res.status < 300:
+            sent = true
+            break
+        if res.status != 0 and res.status < 500:
+            break                               # 429, or a 4xx that won't change on retrying
+        if attempt < 3:
+            task.sleep(delays[attempt])
+    fn done(s: mut Stats):
+        s.pending -= 1
+        if sent:
+            s.sent += 1
+        else:
+            s.dropped += 1
+    c.stats.update(done)
+
+# how long Sentry asks us to stop sending error events (seconds; 0: it doesn't)
+fn _retry_after(res: roost.Response) float:
+    h = res.get_header("x-sentry-rate-limits")
+    if h != "":
+        best = 0.0
+        for entry in h.split(","):
+            parts = entry.trim().split(":")
+            secs = parts[0].to_float(0.0)
+            cats = parts[1] if len(parts) > 1 else ""
+            applies = cats == ""
+            for cat in cats.split(";"):
+                if cat == "error" or cat == "default":
+                    applies = true
+            if applies and secs > best:
+                best = secs
+        return best
+    if res.status == 429:
+        return res.get_header("retry-after").to_float(60.0)
+    return 0.0
+
+fn _hold(c: Client, secs: float):
+    until = time.now() + secs
+    fn set(s: mut Stats):
+        if until > s.hold_until:
+            s.hold_until = until
+    c.stats.update(set)
+
+fn flush(c: Client, timeout_ms: int) bool:
+    deadline = time.mono_ms() + timeout_ms
+    while c.stats.get().pending > 0:
+        if time.mono_ms() >= deadline:
+            return false
+        task.sleep(10)
+    return true
+
+fn close(c: Client):
+    flush(c, 2000)
+    c.queue.close()
+
+# ---- integrations
+fn install(c: Client):
+    os.on_error(fn(r) _report(c, r))
+
+# a runtime error: queue it and wait until it's sent (the program may be ending)
+fn _report(c: Client, r: os.ErrorReport):
+    if capture_error(c, r) != "":
+        flush(c, c.opts.timeout_ms)
+
+fn middleware(c: Client) fn(roost.Request, fn(roost.Request) roost.Response) roost.Response:
+    roost.track_routes()
+    scrub = c.opts.scrub
+    return fn(req: roost.Request, next: fn(roost.Request) roost.Response) _around(req, next, scrub)
+
+fn _around(req: roost.Request, next: fn(roost.Request) roost.Response, scrub: [str]) roost.Response:
+    s = _scope()
+    host = req.header("host")
+    proto = req.header("x-forwarded-proto")
+    if proto == "":
+        proto = "http"
+    env: {str: str} = {"REMOTE_ADDR": req.client_ip()}
+    s.request = RequestInfo(req.method, proto + "://" + host + req.path, req.raw_query, req.headers(), env)
+    route = req.matched_route()
+    s.transaction = req.method + " " + (route if route != "" else req.path)
+    _save(s)
+    res = next(req)
+    clear_scope()
+    return res

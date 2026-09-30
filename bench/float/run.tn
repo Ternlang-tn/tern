@@ -1,0 +1,87 @@
+# Float kernels under three settings of the C compiler's -ffp-contract, the rule for fusing
+# a*b+c into one multiply-add instruction: `on` (clang's default: within an expression,
+# before vectorizing), `fast` (anywhere, after vectorizing; what `tern build` uses), and
+# `off` (never, like Rust). Each kernel's C comes from `tern emit` once and is compiled
+# three ways with tern build's other flags; reports the median cycles (macOS; wall time
+# elsewhere) of RUNS interleaved runs, relative to `on`, and whether the outputs agree.
+#
+#   bin/tern run bench/float/run.tn [-- kernel ...]      env: RUNS (5), CC (clang)
+import benchkit
+import fmt
+import fs
+import os
+
+fn kernels(here: str) [str]:
+    ks: [str] = []
+    for f in fs.list(here):
+        if f.ends_with(".tn") and f != "run.tn":
+            ks.push(here + "/" + f)
+    ks.push(benchkit.root() + "/bench/tern/nbody.tn")
+    return ks.sort_by(fn(k) k)
+
+fn name_of(path: str) str:
+    parts = path.split("/")
+    return parts[len(parts) - 1].replace(".tn", "")
+
+fn build(tern: str, bin: str, k: str, cc: str) bool:
+    n = name_of(k)
+    c = bin + "/" + n + ".c"
+    r = benchkit.sh(f"{benchkit.q(tern)} emit {benchkit.q(k)} > {benchkit.q(c)}")
+    if r.status != 0:
+        os.eprint(f"tern emit {k} failed:\n{r.err}")
+        return false
+    arch = "-mcpu=native"
+    if benchkit.is_linux() and not os.run("uname", ["-m"]).out.contains("aarch64"):
+        arch = "-march=native"
+    for v in ["on", "fast", "off"]:
+        benchkit.must(f"{cc} -O3 {arch} -std=gnu11 -w -fexceptions -DTERN_UNWIND -ffp-contract={v} {benchkit.q(c)} -o {benchkit.q(bin + "/" + n + "_" + v)} -lm -lpthread", f"cc {n} {v}")
+    return true
+
+fn main():
+    here = benchkit.root() + "/bench/float"
+    bin = here + "/bin"
+    fs.mkdir(bin)
+    runs = benchkit.env_int("RUNS", 5)
+    cc = os.env("CC", "clang")
+    only: [str] = []
+    args = os.args()
+    for i in 1..len(args):
+        only.push(args[i])
+    tern = benchkit.tern(benchkit.root())
+    print(f"load average {fmt.fixed(benchkit.load(), 1)}; median of {runs} interleaved runs\n")
+    print("| kernel | on | fast | off | fast vs on | off vs on | outputs |")
+    print("|---|---:|---:|---:|---:|---:|---|")
+    for k in kernels(here):
+        n = name_of(k)
+        if len(only) > 0 and not (n in only):
+            continue
+        if not build(tern, bin, k, cc):
+            os.exit(1)
+        vs = ["on", "fast", "off"]
+        ms: [[float]] = [[], [], []]
+        outs = ["", "", ""]
+        for r in 0..runs:
+            for i, v in vs:
+                run = benchkit.timed(here, [], bin + "/" + n + "_" + v, [])
+                if run.status != 0:
+                    os.eprint(f"{n}_{v} failed:\n{run.err}")
+                    os.exit(1)
+                m = float(run.cycles)
+                if m == 0.0:
+                    m = run.secs * 1.0e9
+                ms[i].push(m)
+                outs[i] = run.out.trim()
+        med = [benchkit.median(ms[0]), benchkit.median(ms[1]), benchkit.median(ms[2])]
+        same = "same"
+        if outs[0] != outs[1] or outs[0] != outs[2]:
+            same = "last digits differ"
+        print(f"| {n} | {fmt.fixed(med[0] / 1.0e9, 3)} G | {fmt.fixed(med[1] / 1.0e9, 3)} G | {fmt.fixed(med[2] / 1.0e9, 3)} G | {pct(med[1], med[0])} | {pct(med[2], med[0])} | {same} |")
+        os.flush()
+    print(f"\n(G = billions of cycles on macOS, else nanoseconds of wall time)")
+
+fn pct(x: float, base: float) str:
+    d = (x / base - 1.0) * 100.0
+    s = fmt.fixed(d, 0) + "%"
+    if d > 0.0:
+        s = "+" + s
+    return s

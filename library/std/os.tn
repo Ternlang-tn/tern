@@ -15,7 +15,7 @@
 #   os.wait_signal() str                    wait for SIGINT, SIGTERM, SIGHUP, SIGUSR1 or SIGUSR2 and
 #                                           return its name; the first call makes those signals
 #                                           events instead of ending the program. Each signal goes
-#                                           to one waiter. (web.serve drains and returns on
+#                                           to one waiter. (roost.serve drains and returns on
 #                                           SIGINT / SIGTERM by itself.)
 #   os.spawn(cmd str, args [str]) Process   start a program and keep going; its stdin and stdout
 #                                           are pipes, its stderr is ours
@@ -34,6 +34,16 @@
 #   p.pid() int
 #   os.cwd() str   os.chdir(dir) bool   os.setenv(name, value)  (value "" removes it)
 #   os.error() str                          why the last spawn / chdir on this thread failed
+#   os.on_error(f fn(ErrorReport))          call f with a report of every runtime error from now on,
+#                                           caught ones too (a failed task, a web handler's 500):
+#                                           message, file, line, function, frames [Frame{function,
+#                                           pc}], image_base, slide, build_id, task_id, thread_id,
+#                                           time (ns), locals (the failing task's task-locals).
+#                                           f runs on a thread of its own, one report at a
+#                                           time; its own errors are dropped. Stack overflows aren't
+#                                           reported. (For error trackers like Sentry.)
+#   os.last_error_report() ErrorReport      the most recent report (message "" if none); recording
+#                                           starts with the first on_error or last_error_report call
 # Reading stdin or waiting for a subprocess or a signal parks only the task (in a task).
 #
 #   r = os.run("git", ["rev-parse", "HEAD"])
@@ -100,3 +110,45 @@ fn wait_ms(p: Process, ms: int) int:
 
 fn kill(p: Process, sig: int) bool:
     return _kill(p.h, sig)
+
+# ---- error reports
+struct Frame:
+    function: str          # the Tern function (or the C symbol; "" if unknown)
+    pc: int
+
+struct ErrorReport:
+    message: str           # "runtime error (...): ..." as printed
+    file: str              # the source file ("" if unknown)
+    line: int
+    function: str          # the Tern function the error happened in ("" if unknown)
+    frames: [Frame]        # innermost first
+    image_base: int        # where the executable is loaded, and its ASLR slide
+    slide: int
+    build_id: str          # Mach-O LC_UUID / ELF GNU build id, in hex (for symbolicating)
+    task_id: int           # 0 outside tasks
+    thread_id: int
+    time: int              # nanoseconds since the Unix epoch
+    locals: {str: str}     # the failing task's task-locals (task.local_set), up to about 4KB
+
+fn on_error(f: fn(ErrorReport)):
+    _on_error(fn(s: str) f(_decode_report(s)))
+
+fn last_error_report() ErrorReport:
+    return _decode_report(_last_report())
+
+fn _decode_report(s: str) ErrorReport:
+    p = s.split(chr(31))
+    locals: {str: str} = {}
+    if len(p) < 11:
+        return ErrorReport("", "", 0, "", [], 0, 0, "", 0, 0, 0, locals)
+    kv = p[10].split(chr(30))
+    j = 0
+    while j + 1 < len(kv):
+        locals[kv[j]] = kv[j + 1]
+        j += 2
+    frames: [Frame] = []
+    i = 11
+    while i + 1 < len(p):
+        frames.push(Frame(p[i + 1], p[i].to_int(0)))
+        i += 2
+    return ErrorReport(p[0], p[1], p[2].to_int(0), p[3], frames, p[4].to_int(0), p[5].to_int(0), p[6], p[7].to_int(0), p[8].to_int(0), p[9].to_int(0), locals)

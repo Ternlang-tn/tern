@@ -2,21 +2,21 @@
 # require_jwt middleware, and signed-cookie sessions.
 import auth
 import crypto
-import web
+import roost
 
-fn whoami(req: web.Request) web.Response:
-    return web.text("you are " + req.ctx_value("jwt.sub"))
+fn whoami(req: roost.Request) roost.Response:
+    return roost.text("you are " + req.ctx_value("jwt.sub"))
 
-fn login(req: web.Request) web.Response:
-    res = web.text("logged in")
+fn login(req: roost.Request) roost.Response:
+    res = roost.text("logged in")
     auth.set_session(&res, "s3cret", {"user": req.query("user"), "role": "admin"})
     return res
 
-fn me(req: web.Request) web.Response:
+fn me(req: roost.Request) roost.Response:
     s = auth.session(req, "s3cret")
     if not ("user" in s):
-        return web.status(401, "no session")
-    return web.text(s["user"] + " (" + s["role"] + ")")
+        return roost.status(401, "no session")
+    return roost.text(s["user"] + " (" + s["role"] + ")")
 
 fn main():
     secret = "k3y-with-enough-entropy"
@@ -36,31 +36,31 @@ fn main():
     e = auth.jwt_verify(ex, "your-256-bit-secret")
     print(e.ok, e.subject, e.payload)
 
-    r = web.router()
-    api = web.router()
+    r = roost.router()
+    api = roost.router()
     api.get("/whoami", whoami)
     api.layer(auth.require_jwt(secret))
     r.nest("/api", api)
     r.get("/login", login)
     r.get("/me", me)
-    srv = web.start(r, 0)
+    srv = roost.start(r, 0)
     base = f"http://127.0.0.1:{srv.port}"
-    print(web.get(base + "/api/whoami").status)
-    cr = web.request("GET", base + "/api/whoami")
-    cr.headers = web.header_line("Authorization", "Bearer " + tok)
-    print(web.fetch(cr).body)
-    cr.headers = web.header_line("Authorization", "Bearer " + forged)
-    res = web.fetch(cr)
+    print(roost.get(base + "/api/whoami").status)
+    cr = roost.request("GET", base + "/api/whoami")
+    cr.headers = roost.header_line("Authorization", "Bearer " + tok)
+    print(roost.fetch(cr).body)
+    cr.headers = roost.header_line("Authorization", "Bearer " + forged)
+    res = roost.fetch(cr)
     print(res.status, res.body)
 
-    li = web.get(base + "/login?user=ada")
+    li = roost.get(base + "/login?user=ada")
     cookie = li.get_header("set-cookie")
     print(cookie.contains("HttpOnly"), cookie.contains("Max-Age=2592000"))
     value = cookie[..cookie.find(";")]
-    m = web.request("GET", base + "/me")
-    m.headers = web.header_line("Cookie", value)
-    print(web.fetch(m).body)
+    m = roost.request("GET", base + "/me")
+    m.headers = roost.header_line("Cookie", value)
+    print(roost.fetch(m).body)
     tampered = value.replace(".", "x.")
-    m.headers = web.header_line("Cookie", tampered)
-    print(web.fetch(m).status)
+    m.headers = roost.header_line("Cookie", tampered)
+    print(roost.fetch(m).status)
     srv.stop()

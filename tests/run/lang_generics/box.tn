@@ -1,0 +1,13 @@
+struct Box[T]:
+    items: [T]
+    count: int
+
+fn empty[T]() Box[T]:
+    return Box([], 0)
+
+fn add[T](b: mut Box[T], x: T):
+    b.items.push(x)
+    b.count += 1
+
+fn size[T](b: Box[T]) int:
+    return len(b.items)

@@ -1,0 +1,30 @@
+fn ev(i: int, j: int) float:
+    return 1.0 / float((i + j) * (i + j + 1) / 2 + i + 1)
+
+fn times(v: [float], out: mut [float], tr: bool):
+    n = len(v)
+    for i in 0..n:
+        s = 0.0
+        for j in 0..n:
+            if tr:
+                s += ev(j, i) * v[j]
+            else:
+                s += ev(i, j) * v[j]
+        out[i] = s
+
+fn main():
+    n = 2000
+    u = [1.0] * n
+    v = [0.0] * n
+    t = [0.0] * n
+    for k in 0..10:
+        times(u, &t, false)
+        times(t, &v, true)
+        times(v, &t, false)
+        times(t, &u, true)
+    vbv = 0.0
+    vv = 0.0
+    for i in 0..n:
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+    print(sqrt(vbv / vv))

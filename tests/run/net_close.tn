@@ -1,8 +1,9 @@
 import net
 import task
 
-fn read_all(c: net.Conn) str:
-    got = ""
+fn read_all(c: net.Conn, first: chan[int]) str:
+    got = c.read(100)                  # "partial" (waits for it)
+    first.send(1)
     while true:
         s = c.read(100)
         if s == "":
@@ -17,9 +18,11 @@ fn main():
     c = net.connect("127.0.0.1", port)
     s = srv.join()
     # a task blocked reading the connection...
-    reader = task.spawn(fn() read_all(s))
+    first: chan[int] = task.channel(1)
+    reader = task.spawn(fn() read_all(s, first))
     c.write("partial")
-    task.sleep(20)
+    first.recv()                      # it has the data...
+    task.sleep(20)                    # ...and is (almost surely) blocked in read again
     # ...is woken by close() from another task, and sees the end of the stream
     s.close()
     print(reader.join())
@@ -29,7 +32,10 @@ fn main():
     waiter = task.spawn(fn() l.accept())
     task.sleep(10)
     l.stop()
-    task.sleep(10)
+    for i in 0..300:                  # (under load it can take a moment: poll, up to 3s)
+        if waiter.done():
+            break
+        task.sleep(10)
     print(waiter.done())
     waiter.cancel()                   # (its error is expected: don't end the program with it)
     # connecting again after a failed connect (the same fd number gets reused)

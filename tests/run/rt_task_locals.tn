@@ -1,0 +1,21 @@
+# task-locals: strings that belong to the running task; a spawned task starts with a copy
+import task
+
+fn handle(id: str) str:
+    task.local_set("request", id)
+    child = task.spawn(fn() "child sees " + task.local_get("request"))
+    task.sleep(1)
+    return task.local_get("request") + " / " + child.join()
+
+fn main():
+    print(task.local_get("request") == "")
+    hs: [task[str]] = []
+    for i in 0..3:
+        hs.push(task.spawn(fn() handle(f"req-{i}")))
+    for h in hs:
+        print(h.join())
+    task.local_set("user", "ada")
+    task.local_set("user", "grace")
+    print(task.local_get("user"))
+    task.local_clear()
+    print(task.local_get("user") == "")

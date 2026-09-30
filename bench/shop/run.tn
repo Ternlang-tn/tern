@@ -1,0 +1,157 @@
+# bench/shop: the shop service in Tern (examples/shop), Rust (rust/) and Go (go/) under the
+# same mixed load (load/load.go); see results.md.
+#
+#   bin/tern run bench/shop/run.tn [-- SECONDS ROUNDS]      env: SHOP_RATE (open loop, req/s)
+#
+# Each server gets 8 threads in all: Tern and Rust 4 for requests + at most 4 for blocking
+# work (Argon2 password hashing runs there), Go GOMAXPROCS=8 (its goroutines hash inline); a
+# 16-connection PostgreSQL pool, its own database (shop_tern / shop_rust / shop_go) and Redis
+# db, and logging at warn level. Memory and CPU are measured in the timed phase only (after
+# the load generator's setup: signups and logins). Needs PostgreSQL ($SHOP_PG, default
+# postgres://postgres:tern@127.0.0.1:55432) with the three databases, and Redis
+# ($SHOP_REDIS_BASE, default redis://127.0.0.1:56379). SHOP_NOBUILD=1 skips the builds.
+import benchkit
+import fmt
+import os
+import task
+import time
+import roost
+
+struct Impl:
+    name: str
+    env: [str]
+    redis_db: int
+
+struct Result:
+    rps: float
+    p50: float
+    p99: float
+    p999: float
+    rss_mb: float
+    cpu_per_1k: float
+    kinds: {str: float}             # "product" -> its p99 in ms
+
+fn build(root: str, bin: str):
+    h = benchkit.q(root + "/bench/shop")
+    b = benchkit.q(bin)
+    benchkit.must(f"mkdir -p {b}", "mkdir")
+    benchkit.must(f"cd {benchkit.q(root + "/examples/shop")} && {benchkit.q(benchkit.tern(root))} build main.tn -o {b}/tern", "tern build")
+    benchkit.must(f"cd {h}/go && go build -ldflags='-s -w' -o {b}/go .", "go build")
+    benchkit.must(f"cd {h}/rust && RUSTFLAGS='-C target-cpu=native' cargo build --release -q && cp target/release/shop {b}/rust", "cargo build")
+    benchkit.must(f"cd {h}/load && go build -o {b}/load .", "go build load")
+    for n in ["tern", "go", "rust"]:
+        benchkit.must(f"strip -o {b}/{n}.stripped {b}/{n}", "strip")
+
+fn sample_rss(pid: int, stop: chan[bool]) float:
+    peak = 0.0
+    x = false
+    while not stop.recv_timeout(&x, 250):
+        peak = max(peak, benchkit.rss_mb(pid))
+    return peak
+
+fn one(root: str, bin: str, im: Impl, port: int, secs: str, rate: str) Result:
+    pg = os.env("SHOP_PG", "postgres://postgres:tern@127.0.0.1:55432")
+    rb = os.env("SHOP_REDIS_BASE", "redis://127.0.0.1:56379")
+    env = [f"SHOP_PORT={port}", f"SHOP_DB={pg}/shop_{im.name}", f"SHOP_REDIS={rb}/{im.redis_db}",
+           "SHOP_SECRET=bench-secret-bench-secret-bench", "SHOP_PUBLIC=" + root + "/examples/shop/public"]
+    for e in im.env:
+        env.push(e)
+    srv = benchkit.start(root + "/examples/shop", env, bin + "/" + im.name, [])
+    for i in 0..200:
+        if roost.get(f"http://127.0.0.1:{port}/healthz").status == 200:
+            break
+        time.sleep(50)
+    args = [f"http://127.0.0.1:{port}", "200", "64", secs]
+    if rate != "":
+        args = [f"http://127.0.0.1:{port}", "200", "256", secs, rate]
+    load = os.spawn_with(bin + "/load", args, os.ProcOpts(root + "/bench/shop", [], "pipe", "null"))
+    ready = load.out_line()                         # the setup (signups, logins) is done
+    cpu0 = benchkit.cpu_s(srv.pid())
+    stop: chan[bool] = task.channel(1)
+    sampler = task.spawn(fn() sample_rss(srv.pid(), stop))
+    rest = load.out_all()
+    load.wait()
+    cpu1 = benchkit.cpu_s(srv.pid())
+    stop.send(true)
+    peak = sampler.join()
+    srv.kill(15)
+    srv.wait()
+    r = Result(0.0, 0.0, 0.0, 0.0, peak, 0.0, {})
+    if ready.trim() != "ready":
+        os.eprint(im.name + ": the load generator failed")
+        return r
+    for line in rest.split("\n"):
+        ws = benchkit.words(line)
+        if len(ws) != 2:
+            continue
+        v = ws[1].to_float(0.0)
+        if ws[0] == "rps":
+            r.rps = v
+        elif ws[0] == "p50_ms":
+            r.p50 = v
+        elif ws[0] == "p99_ms":
+            r.p99 = v
+        elif ws[0] == "p999_ms":
+            r.p999 = v
+        elif ws[0].ends_with("_p99_ms"):
+            r.kinds[ws[0][..len(ws[0]) - 7]] = v
+    if r.rps > 0.0:
+        r.cpu_per_1k = (cpu1 - cpu0) / (r.rps * secs.to_float(1.0)) * 1000000.0
+    return r
+
+fn main():
+    root = benchkit.root()
+    bin = "/tmp/shopbench"
+    args = os.args()
+    secs = "20"
+    rounds = 2
+    if len(args) > 1:
+        secs = args[1]
+    if len(args) > 2:
+        rounds = args[2].to_int(2)
+    rate = os.env("SHOP_RATE", "")
+    if os.env("SHOP_NOBUILD", "") == "":
+        build(root, bin)
+    impls = [Impl("tern", ["TERN_ASYNC_THREADS=4", "TERN_BLOCKING_THREADS=4", "TERN_LOG_LEVEL=warn"], 3),
+             Impl("rust", ["SHOP_THREADS=4", "SHOP_BLOCKING_THREADS=4", "SHOP_LOG_LEVEL=warn"], 4),
+             Impl("go", ["GOMAXPROCS=8", "SHOP_LOG_LEVEL=warn"], 5)]
+    print(f"load average {fmt.fixed(benchkit.load(), 1)}")
+    results: {str: [Result]} = {}
+    port = 18100
+    for rnd in 0..rounds:
+        for im in impls:
+            port += 1
+            r = one(root, bin, im, port, secs, rate)
+            print(f"{rnd} {im.name}: {fmt.fixed(r.rps, 0)} req/s, p50 {r.p50} ms, p99 {r.p99} ms, RSS {fmt.fixed(r.rss_mb, 1)} MB, {fmt.fixed(r.cpu_per_1k, 1)} ms CPU / 1K req")
+            os.flush()
+            if not (im.name in results):
+                results[im.name] = []
+            results[im.name].push(r)
+    print(f"load average {fmt.fixed(benchkit.load(), 1)}\n")
+    print("| | " + " | ".join(impls.map(fn(i) i.name)) + " |")
+    print("|---|" + "---|" * len(impls))
+    rows = ["req/s (best)", "p50 ms", "p99 ms", "p99.9 ms", "peak RSS MB", "CPU ms / 1K req", "binary MB (stripped)"]
+    for row in rows:
+        cells: [str] = []
+        for im in impls:
+            rs = results[im.name]
+            if row == "req/s (best)":
+                cells.push(fmt.thousands(int(benchkit.most(rs.map(fn(r) r.rps)))))
+            elif row == "p50 ms":
+                cells.push(fmt.fixed(benchkit.best(rs.map(fn(r) r.p50)), 2))
+            elif row == "p99 ms":
+                cells.push(fmt.fixed(benchkit.best(rs.map(fn(r) r.p99)), 2))
+            elif row == "p99.9 ms":
+                cells.push(fmt.fixed(benchkit.best(rs.map(fn(r) r.p999)), 2))
+            elif row == "peak RSS MB":
+                cells.push(fmt.fixed(benchkit.best(rs.map(fn(r) r.rss_mb)), 1))
+            elif row == "CPU ms / 1K req":
+                cells.push(fmt.fixed(benchkit.best(rs.map(fn(r) r.cpu_per_1k)), 1))
+            else:
+                cells.push(fmt.fixed(benchkit.file_kb(bin + "/" + im.name + ".stripped") / 1024.0, 2))
+        print(f"| {row} | " + " | ".join(cells) + " |")
+    for kind in ["product", "page", "order", "orders", "login"]:
+        cells2: [str] = []
+        for im in impls:
+            cells2.push(fmt.fixed(benchkit.best(results[im.name].map(fn(r) r.kinds[kind] if kind in r.kinds else 0.0)), 2))
+        print(f"| {kind} p99 ms | " + " | ".join(cells2) + " |")

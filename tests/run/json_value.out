@@ -1,0 +1,10 @@
+Ada é😀 36 9007199254740993
+a 2 true true 1500.0
+default true 3 ["user", "tags", "ok"]
+"a"
+2
+true
+null
+1.5e3
+{"user":{"name":"Ada é😀","age":36,"big":9007199254740993},"tags":["a",2,true,null,1.5e3],"ok":false}
+true json: expected `:` after a key at byte 5 true true

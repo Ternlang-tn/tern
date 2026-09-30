@@ -1,0 +1,44 @@
+# __NAME__: URL slugs from titles ("Hello, World!" -> "hello-world").
+#
+#   import __NAME__
+#
+#   __NAME__.slug("Hello, World!")              "hello-world"
+#   __NAME__.slug_max("A very long title", 6)   "a-very"
+#
+# Functions:
+#   __NAME__.slug(s str) str              lowercase ASCII letters and digits, runs of anything
+#                                         else become one "-", none at either end
+#   __NAME__.slug_max(s str, n int) str   at most n characters, cut at a "-" when there is one
+#
+# (This comment is the package's documentation: people and LLMs read it to learn the API,
+# so keep one line per public function, with its signature.)
+
+fn slug(s: str) str:
+    out = ""
+    dash = false
+    for i in 0..len(s):
+        b = s.byte(i)
+        if b >= 65 and b <= 90:
+            b += 32
+        if (b >= 97 and b <= 122) or (b >= 48 and b <= 57):
+            if dash and out != "":
+                out += "-"
+            out += s[i..i + 1].lower()
+            dash = false
+        else:
+            dash = true
+    return out
+
+fn slug_max(s: str, n: int) str:
+    out = slug(s)
+    if len(out) <= n:
+        return out
+    cut = out[..n]
+    if out[n..n + 1] == "-":
+        return cut
+    k = n - 1
+    while k > 0 and cut[k..k + 1] != "-":
+        k -= 1
+    if k > 0:
+        return cut[..k]
+    return cut

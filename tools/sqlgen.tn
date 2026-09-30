@@ -1,0 +1,24 @@
+# `tern sqlgen`: typed Tern functions from SQL queries (library/sqlgen; docs/std/sqlgen.md).
+#
+#   tern sqlgen [--db URL] QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]
+#
+# The database: --db, else $DATABASE_URL (postgres://..., or sqlite:PATH). With --migrations,
+# it only picks the kind of database: the queries are checked against a scratch one.
+import os
+import sqlgen
+
+fn main() Result[int, str]:
+    args = os.args()[1..]
+    url = os.env("DATABASE_URL", "")
+    rest: [str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--db" and i + 1 < len(args):
+            url = args[i + 1]
+            i += 2
+            continue
+        rest.push(copy(args[i]))
+        i += 1
+    if url == "":
+        return Err("sqlgen: which database? --db postgres://user@host/db or --db sqlite:app.db (or set DATABASE_URL)")
+    return sqlgen.command(url, rest)

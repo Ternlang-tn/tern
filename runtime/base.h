@@ -63,9 +63,79 @@
 #else
 #define TERN_RELAX() ((void)0)
 #endif
+// Loops that read or write single bits of a [bool] (the compiler marks them): wasm SIMD would
+// vectorize them into slow vector bit extraction (the sieve's count ran 29% slower),
+// so on wasm they stay scalar. Other targets vectorize them well.
+#if defined(__wasm__)
+#define TERN_BITLOOP _Pragma("clang loop vectorize(disable)")
+#else
+#define TERN_BITLOOP
+#endif
 
 #define TERN_LIKELY(x) __builtin_expect(!!(x), 1)
 #define TERN_UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+// Substring search in linear time. Apple's memmem compares the needle at every position,
+// so a long needle that almost matches everywhere ("aaa...ab" in "aaaa...") takes
+// O(n*m): 5.7 s for a 64KB needle in 4MB. glibc, musl, and wasi-libc use Two-Way already.
+// Here needles of 256 bytes or more take Two-Way (Crochemore-Perrin: O(n + m) time, O(1)
+// space); shorter ones stay with the system's, which is fast for them.
+#if defined(__APPLE__)
+// the maximal suffix of x[0..m) under byte order (rev: the reversed order), and its period
+static int64_t tern_maxsuf(const uint8_t *x, int64_t m, int64_t *per, bool rev) {
+    int64_t ms = -1, j = 0, k = 1, p = 1;
+    while (j + k < m) {
+        uint8_t a = x[j + k], b = x[ms + k];
+        if (a == b) {
+            if (k != p) k++;
+            else { j += p; k = 1; }
+        } else if ((a < b) != rev) { j += k; k = 1; p = j - ms; }
+        else { ms = j; j = ms + 1; k = p = 1; }
+    }
+    *per = p;
+    return ms;
+}
+static void *tern_memmem(const void *hay, size_t hn, const void *needle, size_t mn) {
+    if (mn < 256 || hn < mn) return memmem(hay, hn, needle, mn);
+    const uint8_t *y = (const uint8_t *)hay, *x = (const uint8_t *)needle;
+    int64_t n = (int64_t)hn, m = (int64_t)mn, p, q;
+    int64_t i = tern_maxsuf(x, m, &p, false), j = tern_maxsuf(x, m, &q, true);
+    int64_t ell = i > j ? i : j, per = i > j ? p : q, pos = 0;
+    // pos jumps ahead to where x[ell + 1] lines up when that's the first byte compared
+    #define TERN_TW_SKIP() do { const uint8_t *f = memchr(y + pos + ell + 1, x[ell + 1], (size_t)(n - pos - ell - 1)); \
+        if (!f) return NULL; pos = f - y - ell - 1; } while (0)
+    if (memcmp(x, x + per, (size_t)(ell + 1)) == 0) {   // x is periodic: remember what matched
+        int64_t mem = -1;
+        while (pos <= n - m) {
+            if (mem < 0) { TERN_TW_SKIP(); if (pos > n - m) break; }
+            i = (ell > mem ? ell : mem) + 1;
+            while (i < m && x[i] == y[pos + i]) i++;
+            if (i < m) { pos += i - ell; mem = -1; continue; }
+            i = ell;
+            while (i > mem && x[i] == y[pos + i]) i--;
+            if (i <= mem) return (void *)(y + pos);
+            pos += per;
+            mem = m - per - 1;
+        }
+    } else {
+        per = (ell + 1 > m - ell - 1 ? ell + 1 : m - ell - 1) + 1;
+        while (pos <= n - m) {
+            TERN_TW_SKIP();
+            if (pos > n - m) break;
+            i = ell + 1;
+            while (i < m && x[i] == y[pos + i]) i++;
+            if (i < m) { pos += i - ell; continue; }
+            i = ell;
+            while (i >= 0 && x[i] == y[pos + i]) i--;
+            if (i < 0) return (void *)(y + pos);
+            pos += per;
+        }
+    }
+    #undef TERN_TW_SKIP
+    return NULL;
+}
+#define memmem(h, n, x, m) tern_memmem(h, n, x, m)
+#endif
 
 #ifdef TERN_NO_SJLJ
 typedef struct { int unused; } tern_jmp_buf;
@@ -74,8 +144,107 @@ typedef struct { int unused; } tern_jmp_buf;
 typedef jmp_buf tern_jmp_buf;
 #define tern_setjmp(jb) _setjmp(jb)
 #endif
-static __thread tern_jmp_buf *tern_catch;         // set while a web request (or an exported call) runs
-static __thread char tern_panic_msg[256];
+// Thread-locals. Native builds keep them in a block at the bottom of the thread's stack
+// slot (next to its heap), found by masking the frame address, not in thread-local
+// storage. That's cheaper (on macOS every TLS access is a call), and it's what lets a
+// waiting task move to another worker thread (see tern_migrate in async.h): the compiler
+// may keep a thread-local's address in a register across a call, and an address in the
+// slot gets rebased with the task's frames, while a TLS address would still name the old
+// thread's variable. Portable builds (and wasm) use ordinary TLS; their tasks never move.
+// TERN_TLS(decl) declares one (a no-op in native builds, where a macro below names it).
+#define TERN_STACK ((size_t)64 << 20)
+#if defined(TERN_PORTABLE) || defined(__wasm__)
+#define TERN_TLS(...) static __thread __VA_ARGS__
+#else
+#define TERN_SLOT_TLS 1
+#define TERN_TLS(...)
+struct tern_aw; struct tern_tl; struct tern_db_conn;
+struct tern_tb {
+    struct tern_aw *w;                  // tern_w (async.h)
+    tern_jmp_buf *catch_;               // tern_catch
+    int scope_depth;                    // tern_scope_depth (async.h)
+    int wid; uint32_t rng;              // tern_wid, tern_rng (sched.h)
+    bool in_request, db_want_rest;      // db.h
+    uint32_t sel_rot, uuid_seq;         // channel select's rotation (async.h); uuid7 (crypto.h)
+    uint64_t uuid_last_ms;
+    const char *db_rest;
+    struct tern_db_conn *db_local, *db_cur;
+    char *net_rbuf;                     // net.h
+    struct tern_tl *tl_thread;          // task-locals outside tasks (locals.h)
+    const char *panic_fn;               // panic.h
+    uint64_t rs[4];                     // random.h
+    char panic_msg[256], panic_trace[256], trace_for[256];
+    char time_err[200], os_err[300], net_err[160], redis_err[300], html_err[256], crypto_err[160];
+    char fs_err[300], pg_err[512], web_err[200];     // std.h, pg.h, web.h
+    uint64_t web_rng; int64_t web_date_sec; char web_date_buf[40];
+    int64_t db_script_changed;          // db.h
+    char re_err[200];                   // re.h: its error, match scratch, and caches (pointers)
+    _Alignas(8) unsigned char re_sc[128];
+    int64_t *re_slots; int re_nslots, re_ntl;
+    uint64_t *re_bt_seen; size_t re_bt_capseen;
+    int64_t *re_bt_jobs; size_t re_bt_capjobs;
+    void **re_tl;
+    int *re_dstack; int re_capdstack;
+    uint32_t *re_dseen; uint32_t re_dstamp; int re_capdseen;
+    int *re_dnext; int re_capdnext;
+};
+#define TERN_TB_AT ((size_t)8 << 10)     // (the heap is below it, the unwinding flag at 12KB)
+#define TERN_TB() ((struct tern_tb *)(((uintptr_t)__builtin_frame_address(0) & ~(uintptr_t)(TERN_STACK - 1)) + TERN_TB_AT))
+#define tern_tb_of(slot) ((struct tern_tb *)((char *)(slot) + TERN_TB_AT))
+_Static_assert(sizeof(struct tern_tb) <= ((size_t)4 << 10), "thread block must fit below the unwinding flag");
+#define tern_catch (TERN_TB()->catch_)
+#define tern_panic_msg (TERN_TB()->panic_msg)
+#define tern_w (TERN_TB()->w)
+#define tern_scope_depth (TERN_TB()->scope_depth)
+#define tern_wid (TERN_TB()->wid)
+#define tern_rng (TERN_TB()->rng)
+#define tern_sel_rot (TERN_TB()->sel_rot)
+#define tern_uuid_seq (TERN_TB()->uuid_seq)
+#define tern_uuid_last_ms (TERN_TB()->uuid_last_ms)
+#define tern_in_request (TERN_TB()->in_request)
+#define tern_db_want_rest (TERN_TB()->db_want_rest)
+#define tern_db_rest (TERN_TB()->db_rest)
+#define tern_db_local_ (TERN_TB()->db_local)
+#define tern_db_cur (TERN_TB()->db_cur)
+#define tern_net_rbuf (TERN_TB()->net_rbuf)
+#define tern_tl_thread (TERN_TB()->tl_thread)
+#define tern_panic_fn (TERN_TB()->panic_fn)
+#define tern_rs (TERN_TB()->rs)
+#define tern_panic_trace (TERN_TB()->panic_trace)
+#define tern_trace_for (TERN_TB()->trace_for)
+#define tern_time_err (TERN_TB()->time_err)
+#define tern_os_err (TERN_TB()->os_err)
+#define tern_net_err (TERN_TB()->net_err)
+#define tern_redis_err (TERN_TB()->redis_err)
+#define tern_html_err (TERN_TB()->html_err)
+#define tern_crypto_err (TERN_TB()->crypto_err)
+#define tern_fs_err (TERN_TB()->fs_err)
+#define tern_pg_err (TERN_TB()->pg_err)
+#define web_err (TERN_TB()->web_err)
+#define web_rng (TERN_TB()->web_rng)
+#define web_date_sec (*(time_t *)&TERN_TB()->web_date_sec)
+#define web_date_buf (TERN_TB()->web_date_buf)
+#define tern_db_script_changed (TERN_TB()->db_script_changed)
+#define tern_re_err (TERN_TB()->re_err)
+#define re_sc (*(re_scratch *)TERN_TB()->re_sc)
+#define tern_re_slots (TERN_TB()->re_slots)
+#define tern_re_nslots (TERN_TB()->re_nslots)
+#define re_bt_seen (TERN_TB()->re_bt_seen)
+#define re_bt_capseen (TERN_TB()->re_bt_capseen)
+#define re_bt_jobs (TERN_TB()->re_bt_jobs)
+#define re_bt_capjobs (TERN_TB()->re_bt_capjobs)
+#define re_tl (*(re_dfas ***)&TERN_TB()->re_tl)
+#define re_ntl (TERN_TB()->re_ntl)
+#define re_dstack (TERN_TB()->re_dstack)
+#define re_capdstack (TERN_TB()->re_capdstack)
+#define re_dseen (TERN_TB()->re_dseen)
+#define re_dstamp (TERN_TB()->re_dstamp)
+#define re_capdseen (TERN_TB()->re_capdseen)
+#define re_dnext (TERN_TB()->re_dnext)
+#define re_capdnext (TERN_TB()->re_capdnext)
+#endif
+TERN_TLS(tern_jmp_buf *tern_catch;)                // set while a web request (or an exported call) runs
+TERN_TLS(char tern_panic_msg[256];)
 static int tern_exit_status;                       // main returning ends the program with this (a task failed unseen: 2)
 __attribute__((noreturn, cold)) static void tern_fail(void);
 __attribute__((noreturn, cold)) static void tern_panic(int line, const char *msg);

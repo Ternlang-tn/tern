@@ -19,7 +19,7 @@ fn main():
     print(time.date(1969, 12, 31, 23, 59, 59), time.utc(-1.5))
     for s in [3723.5, 0.25, 0.000012, 0.0000000005, 0.0, -90.0, 86400.0]:
         print(time.duration(s))
-    for s in ["1h30m", "300ms", "1.5h", "-2m3s", "45us", "7"]:
+    for s in ["1h30m", "300ms", "1.5h", "-2m3s", "45us", "7", "7d", "2w1d12h"]:
         print(s, time.parse_duration(s), time.error())
     a = time.mono_ns()
     time.sleep(3)
@@ -35,3 +35,6 @@ fn main():
     log.warn("careful")
     log.set_level("off")
     log.error("silenced")
+    for r in log.recent(3):
+        print("recent:", r.level, r.msg, r.fields)
+    print(log.keep("info"), log.keep("loud"))

@@ -1,0 +1,22 @@
+# JSON: encode 300k structs (int, str, float, [str], bool) and decode them back, 3 times.
+import json
+
+struct Item:
+    id: int
+    name: str
+    price: float
+    tags: [str]
+    active: bool
+
+fn main():
+    items: [Item] = []
+    for i in 0..300_000:
+        items.push(Item(i, f"item number {i}", float(i % 1000) * 0.25, ["a", f"t{i % 7}"], i % 2 == 0))
+    total = 0
+    for round in 0..3:
+        text = json.encode(items)
+        back: [Item] = []
+        if not json.decode(text, &back):
+            print("bad")
+        total += len(back) + back[len(back) - 1].id + len(back[len(back) - 1].name)   # (not len(text): Go writes 1.0 as 1)
+    print(total)

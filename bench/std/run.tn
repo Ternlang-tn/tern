@@ -1,0 +1,124 @@
+# bench/std: standard-library benchmarks, Tern vs Go vs Rust (one thread unless noted).
+#
+#   bin/tern run bench/std/run.tn [-- crypto tlsclient pg pgrows redis ...]     env: RUNS (5)
+#
+# pg needs a PostgreSQL server with a `world` table (see pg_setup.sql): $TERN_PG_URL, default
+# postgres://postgres:tern@127.0.0.1:55432/postgres. redis needs a Redis server: $TERN_REDIS_URL,
+# default redis://127.0.0.1:56379.
+#
+# Builds tern/NAME.tn, go/NAME.go and rust/src/bin/NAME.rs, plus variants go/NAME_X.go and
+# rust/src/bin/NAME_X.rs (another client library: a column "go X" / "rust X"), runs each
+# program RUNS times (interleaved, so load from other processes hits all of them alike) and
+# keeps the best value of every metric. Each program prints lines "metric value [checksum]";
+# metrics ending in _MBps / _rps / _ops are higher-is-better, the rest (times) lower-is-better.
+import benchkit
+import fs
+import os
+import time
+
+struct Exe:
+    lang: str
+    path: str
+
+fn stem(file: str, ext: str) str:
+    return file[..len(file) - len(ext)]
+
+fn build(here: str, name: str) [Exe]:
+    out = here + "/bin"
+    fs.mkdir(out)
+    h = benchkit.q(here)
+    exes: [Exe] = []
+    benchkit.must(f"{benchkit.q(benchkit.tern(benchkit.root()))} build {h}/tern/{name}.tn -o {benchkit.q(out + "/" + name + "_tern")}", "tern build " + name)
+    exes.push(Exe("tern", out + "/" + name + "_tern"))
+    for f in fs.list(here + "/go").sort_by(fn(x) x):
+        if f == name + ".go" or (f.starts_with(name + "_") and f.ends_with(".go")):
+            s = stem(f, ".go")
+            benchkit.must(f"cd {h}/go && go build -o {benchkit.q(out + "/" + s + "_go")} {f}", "go build " + f)
+            exes.push(Exe("go" + s[len(name)..].replace("_", " "), out + "/" + s + "_go"))
+    for f in fs.list(here + "/rust/src/bin").sort_by(fn(x) x):
+        if f == name + ".rs" or (f.starts_with(name + "_") and f.ends_with(".rs")):
+            s = stem(f, ".rs")
+            benchkit.must(f"cd {h}/rust && RUSTFLAGS='-C target-cpu=native' cargo build --release -q --bin {s}", "cargo build " + s)
+            exes.push(Exe("rust" + s[len(name)..].replace("_", " "), here + "/rust/target/release/" + s))
+    return exes
+
+fn higher_better(metric: str) bool:
+    return metric.ends_with("_MBps") or metric.ends_with("_rps") or metric.ends_with("_ops")
+
+fn unit(metric: str) str:
+    for u in [("_MBps", "MB/s"), ("_rps", "req/s"), ("_ops", "ops/s"), ("_ns", "ns/op"), ("_us", "us/op"), ("_ms", "ms/op")]:
+        if metric.ends_with(u.0):
+            return u.1
+    return ""
+
+fn show(metric: str, v: int) str:
+    if metric.ends_with("_ms"):             # programs print tenths of a millisecond as *_ms (x10)
+        x = float(v) / 10.0
+        if x == float(int(x)):
+            return str(int(x))
+        return str(x)
+    return str(v)
+
+fn main():
+    here = benchkit.root() + "/bench/std"
+    runs = benchkit.env_int("RUNS", 5)
+    names: [str] = []
+    args = os.args()
+    for i in 1..len(args):
+        names.push(args[i])
+    if len(names) == 0:
+        names = ["crypto", "fileio"]
+    one_thread = ["TERN_ASYNC_THREADS=1", "GOMAXPROCS=1"]
+    for name in names:
+        exes = build(here, name)
+        cargs: [str] = []
+        env: [str] = []
+        server = os.Process(-1)
+        if name == "tlsclient":
+            benchkit.must(f"cd {benchkit.q(here + "/go")} && go build -o ../bin/tlsserver_go tlsserver.go", "go build tlsserver")
+            server = benchkit.start(here + "/go", [], here + "/bin/tlsserver_go", ["18443"])
+            time.sleep(1000)
+            cargs = ["18443"]
+            env = one_thread
+        elif name == "pg" or name == "pgrows":
+            cargs = [os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")]
+            env = one_thread
+        elif name == "redis":
+            cargs = [os.env("TERN_REDIS_URL", "redis://127.0.0.1:56379")]
+            env = one_thread
+        best: {str: int} = {}                # "metric|lang" -> best value
+        order: [str] = []                    # metrics in the order first seen
+        for r in 0..runs:
+            for e in exes:
+                run = benchkit.timed(here + "/go", env, e.path, cargs)
+                if run.status != 0:
+                    os.eprint(f"{e.path} failed:\n{run.out}{run.err}")
+                    os.exit(1)
+                for line in run.out.split("\n"):
+                    ws = benchkit.words(line)
+                    if len(ws) < 2 or str(ws[1].to_int(-1)) != ws[1].replace("+", ""):
+                        continue
+                    m = ws[0]
+                    v = ws[1].to_int(0)
+                    if not (m in order):
+                        order.push(copy(m))
+                    key = m + "|" + e.lang
+                    if not (key in best):
+                        best[key] = v
+                    elif higher_better(m) == (v > best[key]):
+                        best[key] = v
+        if server.ok():
+            benchkit.stop(server)
+        print(f"\n{name} (best of {runs})\n")
+        print("| metric | " + " | ".join(exes.map(fn(e) e.lang)) + " |")
+        print("|---|" + "---|" * len(exes))
+        for m in order:
+            cells: [str] = []
+            for e in exes:
+                key = m + "|" + e.lang
+                cells.push(f"{show(m, best[key])} {unit(m)}" if key in best else "-")
+            k = len(m) - 1
+            while k > 0 and m.byte(k) != 95:
+                k -= 1
+            print(f"| {m[..k] if k > 0 else m} | " + " | ".join(cells) + " |")
+        os.flush()

@@ -1,0 +1,125 @@
+# `tern new`: start a project from a template in ROOT/templates/.
+#
+#   tern new NAME [--template web | cli | lib] [--no-git]
+#   tern new --list
+#
+# NAME is the directory to create (a path is fine; its last part names the project).
+# Every file of the template is copied with __NAME__ replaced by the project's name, in
+# file names and contents. Then `git init`, unless --no-git or git isn't installed.
+import fs
+import os
+
+struct Template:
+    name: str
+    about: str
+
+fn templates() [Template]:
+    return [Template("cli", "a command-line tool: argument parsing, a module for the logic, tests"),
+            Template("web", "a web app: JSON API (accounts, JWT, notes) on SQLite with migrations, a static page, tests"),
+            Template("lib", "a package other projects import: one documented module and its tests")]
+
+fn usage() str:
+    lines = ["usage: tern new NAME [--template TEMPLATE] [--no-git]", "", "templates:"]
+    for t in templates():
+        lines.push(f"  {t.name}    {t.about}")
+    return "\n".join(lines)
+
+fn find_root() str:
+    return os.env("TERN_ROOT", ".")
+
+fn valid_name(n: str, lib: bool) bool:
+    if n == "" or n.byte(0) < 97 or n.byte(0) > 122:
+        return false
+    for i in 0..len(n):
+        b = n.byte(i)
+        ok = (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95 or (b == 45 and not lib)
+        if not ok:
+            return false
+    return true
+
+fn base_name(path: str) str:
+    p = path
+    while p.ends_with("/") and len(p) > 1:
+        p = p[..len(p) - 1]
+    parts = p.split("/")
+    return parts[len(parts) - 1]
+
+fn main() Result[int, str]:
+    args = os.args()[1..]
+    kind = "cli"
+    git = true
+    dest = ""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--list" or a == "-h" or a == "--help":
+            print(usage())
+            return Ok(0)
+        elif a == "--template" or a == "-t":
+            if i + 1 >= len(args):
+                return Err("--template needs a name\n" + usage())
+            kind = args[i + 1]
+            i += 1
+        elif a.starts_with("--template="):
+            kind = a[len("--template=")..]
+        elif a == "--no-git":
+            git = false
+        elif a.starts_with("-"):
+            return Err(f"unknown flag `{a}`\n" + usage())
+        elif dest == "":
+            dest = a
+        else:
+            return Err("one project at a time\n" + usage())
+        i += 1
+    if dest == "":
+        return Err(usage())
+    if kind == "api":                   # (a JSON API is the web template; its page is optional)
+        kind = "web"
+    known = false
+    for t in templates():
+        if t.name == kind:
+            known = true
+    if not known:
+        return Err(f"no template `{kind}`\n" + usage())
+    name = base_name(dest)
+    if not valid_name(name, kind == "lib"):
+        what = "lowercase letters, digits, and _ (it's the name programs import)" if kind == "lib" else "lowercase letters, digits, _ and -"
+        return Err(f"`{name}` can't be a project name: use {what}, starting with a letter")
+    if fs.exists(dest) and len(fs.list(dest)) > 0:
+        return Err(f"{dest} already exists and isn't empty")
+    src = find_root() + "/templates/" + kind
+    if not fs.stat(src).is_dir:
+        return Err(f"can't find the templates in {src} (set TERN_ROOT to the Tern checkout)")
+    module = name.replace("-", "_")
+    for f in fs.walk(src):
+        rel = f[len(src) + 1..].replace("__NAME__", module)
+        out = dest + "/" + rel
+        make_dirs(out)
+        if not fs.write(out, fs.read(f).replace("__NAME__", name)):
+            return Err(fs.error())
+    print(f"created {dest} from the {kind} template")
+    if git and os.run("sh", ["-c", "command -v git"]).status == 0:
+        if os.run("git", ["-C", dest, "init", "--quiet"]).status == 0:
+            print("initialized a git repository")
+    print("")
+    print(f"  cd {dest}")
+    if kind == "lib":
+        print("  tern test")
+    elif kind == "web":
+        print("  tern run main.tn        # http://localhost:8080")
+        print("  tern test")
+    else:
+        print("  tern run main.tn -- --help")
+        print("  tern test")
+    print("")
+    print("AGENTS.md (and CLAUDE.md) tell coding agents how to work on it.")
+    return Ok(0)
+
+# Creates the directories above file path p.
+fn make_dirs(p: str):
+    parts = p.split("/")
+    d = ""
+    for k in 0..len(parts) - 1:
+        d = parts[k] if k == 0 else d + "/" + parts[k]
+        if d != "" and not fs.exists(d):
+            fs.mkdir(d)

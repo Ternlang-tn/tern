@@ -1,0 +1,7 @@
+2: error: sum() needs an array of numbers ([int] or [float]), not [str]
+3: error: sum() needs an array of numbers ([int] or [float]), not [bool]
+4: error: `sorted[[int]]`: `T` must be Ord (int, float, or str), and [int] isn't
+4: hint: sort by a key instead: `xs.sort_by(fn(x) key)`, where the key is an int, float, or str
+5: error: max() needs two numbers, or an array of numbers ([int] or [float]), not [str]
+6: error: min() takes two numbers, or one array of numbers, not 3 arguments
+5 error(s); not compiled.

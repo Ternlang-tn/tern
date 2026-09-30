@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 int64_t qio_open_append(const char *path);
+int64_t qio_nofile(void);
 int64_t qio_write(int64_t fd, const char *data, int64_t n);
 void qio_close(int64_t fd);
 int64_t qio_sync(int64_t fd, int64_t full);

@@ -5,7 +5,7 @@
 # (copying one retains its array fields). Read-only parameters are passed
 # *borrowed* (no refcount traffic): exclusivity guarantees nobody can mutate or
 # free the value during the call, which is the job lifetimes do in Rust.
-from syntax import Field, Func, Param, Program, TypeDecl
+from syntax import Field, Func, Param, Program, Stmt, TypeDecl
 from checker import elem, fn_parts, handle_parts, is_arr, is_fn, is_handle, is_heap, is_map, map_kv, split_top
 
 struct VarC:                # a variable visible in the C function being generated
@@ -15,6 +15,7 @@ struct VarC:                # a variable visible in the C function being generat
     owned: bool             # released at the end of its scope
     len_expr: str           # C expression holding the length of a fixed-length array ("" if none)
     known_code: str         # the C function a function value is known to run ("" if unknown)
+    depth: int              # the statement block it was declared in (index into Gen.blocks; -1: a parameter)
 
 struct Cap:                 # a variable a parallel task reaches in its parent, by address
     field: str
@@ -29,6 +30,9 @@ struct FnCtx:               # variables visible in one C function (a Tern fn, a 
     cap_map: {str: int}
     unique: {int: bool}     # arrays proven uniquely owned here: writes skip the COW check
     loops: [int]            # scope depth at each enclosing loop body, for break/continue
+    hoisted: {str: str}     # "h.items" -> a C variable holding that array, made unique before the loop
+    by_name: {str: [int]}   # each name's declared variables, oldest first (some out of scope by now)
+    spot: {int: int}        # a declared variable's scope (<< 32) and index in it: in scope while it's still there
 
 struct VRef:                # a variable: which context on the stack, which variable in it
     lvl: int
@@ -37,6 +41,10 @@ struct VRef:                # a variable: which context on the stack, which vari
 struct StmtCtx:             # C statements to run before / after the statement being generated
     pre: [str]
     post: [str]
+
+struct IsSlot:              # an if/while condition's `x is V(a, b)`: the variable holding x, and a's and b's C names
+    var: str
+    binds: [str]            # "" for `_`
 
 struct CE:                  # a generated C expression, and whether the value is owned (+1)
     code: str
@@ -97,10 +105,26 @@ struct Gen:
     srcfiles: [str]         # the main file first, then modules as loaded
     closure_codes: [str]    # lifted closures (tn_lamN), in order
     closure_owners: [str]   # ... and the function each one is in
+    closure_lines: [str]    # ... and "file,first,last" of its lines (for runtime errors)
+    is_slots: [IsSlot]      # the if/while condition's binding `is` tests, in evaluation order
+    is_next: int            # ... the next one to generate
+    cur_ret: str            # the return type of the function being generated (for `?`)
+    eq_types: {str: bool}   # types compared with == (eq_<m> functions)
+    contains_used: {str: bool}  # array types searched with `in` whose elements need eq_
+    blocks: [[Stmt]]        # the statement lists being generated, outermost first (for last-use moves)
+    bpos: [int]             # ... the statement being generated in each
+    bloop: [bool]           # ... and whether it is a loop body
+    next_loop: bool         # the next block is a loop body
+    o_params: {str: [str]}  # function -> read-only parameters its `_o` variant takes owned (see consumed_params)
+    o_used: {str: bool}     # ... the functions whose `_o` variant is called
+    gen_o: bool             # generating an `_o` variant now
+    pg_rows: {str: bool}    # row types pg.fetch decodes (tern_pgd_<m> glue)
+    enum_names: {str: bool} # enums read from text (tern_ev_<m>: a variant by name)
+    map_slots: {str: str}   # "m|k" -> C pointer to m[k]'s value inside `if k in m:` (see map_hit_if)
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
     g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
-            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [])
+            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {})
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):
@@ -135,6 +159,8 @@ fn uniq(g: mut Gen, name: str) str:
 fn mangle(t: str) str:
     if t == "int" or t == "float" or t == "bool" or t == "str" or t == "ptr":
         return t[..1]
+    if t == "byte":                       # (b is bool)
+        return "y"
     if is_arr(t):
         return "A" + mangle(elem(t))
     if is_map(t):
@@ -165,7 +191,17 @@ fn mangle(t: str) str:
         if h.v != "void":
             inner = mangle(h.v)
         return "H" + h.k[..1] + inner + "_"
-    return "S" + t.replace(".", "__")
+    return "S" + generic_c_name(t)
+
+# a (maybe generic) Tern name as a C identifier: util.Pair[int,[str]] -> util__Pair__Gi_As_E
+fn generic_c_name(name: str) str:
+    b = name.find("[")
+    if b < 0:
+        return name.replace(".", "__")
+    out = name[..b].replace(".", "__") + "__G"
+    for a in split_top(name[b + 1..len(name) - 1]):
+        out += mangle(a) + "_"
+    return out + "E"
 
 fn c_reserved() {str: bool}:
     out: {str: bool} = {}
@@ -184,7 +220,7 @@ fn cf(name: str) str:
     return name
 
 fn cfn(name: str) str:                  # C name of a Tern function (module names use `.`)
-    return "tn_" + name.replace(".", "__")
+    return "tn_" + generic_c_name(name)
 
 fn octal(b: int) str:
     return chr(48 + b / 64) + chr(48 + b / 8 % 8) + chr(48 + b % 8)
@@ -212,6 +248,8 @@ fn ctype(t: str) str:
         return "double"
     if t == "bool":
         return "bool"
+    if t == "byte":
+        return "uint8_t"
     if t == "str":
         return "Str_t*"
     if t == "ptr":
@@ -220,11 +258,11 @@ fn ctype(t: str) str:
         return mangle(t) + "_t*"
     return mangle(t) + "_t"
 
-# how a value is stored inside a struct or array: heap references are compressed to
-# 32-bit offsets into the heap region (see tern_rt.h)
+# how a value is stored inside a struct or array: heap references are tern_ref offsets
+# into the heap region (64-bit; memory.h)
 fn stype(t: str) str:
     if is_heap(t):
-        return "uint32_t"
+        return "tern_ref"
     return ctype(t)
 
 fn dec(code: str, t: str) str:
@@ -289,7 +327,7 @@ fn bodies(g: Gen) [Func]:              # functions written in Tern (extern ones 
     return out
 
 fn prims_set() [str]:
-    return ["bool", "float", "int", "ptr", "str"]
+    return ["bool", "byte", "float", "int", "ptr", "str"]
 
 # `mut` array parameters of f's `_u` variant whose length can't change during the call:
 # the caller passes the length alongside (like a Rust slice), so after inlining LLVM

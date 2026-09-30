@@ -1,0 +1,5 @@
+struct Store:
+    name: str
+
+fn open(name: str) Store:
+    return Store("local " + name)

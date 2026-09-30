@@ -1,0 +1,13 @@
+found bob 25
+zed missing true
+Some(37) None Ok(3) Err("bad age x")
+at start
+at b
+at a
+error: bad age x
+true 0
+ada Some(9) Some("bad age q") true
+a x
+b nothing default
+[Ok(1), Ok(3)] 2
+None Err(4)

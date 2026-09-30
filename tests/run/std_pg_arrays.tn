@@ -1,0 +1,27 @@
+# PostgreSQL arrays: read into [int] [str] [float] [bool] fields (and a jsonb array), sent as
+# one parameter with pg.array_*; NULL elements and nested arrays are errors. pg.NULL.
+# $TERN_PG_URL, or the scratch cluster the stdlib tests use; skipped without a server.
+import os
+import pg
+struct R:
+    ids: [int]
+    names: [str]
+    xs: [float]
+    bs: [bool]
+    none: Option[[int]]
+    j: [int]
+    empty: [str]
+fn main():
+    p = pg.connect(os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres"))
+    if not p.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    print(p.fetch[R]("SELECT ARRAY[1,-2,3]::int8[] AS ids, ARRAY['a', 'b c', 'd\"e', 'f\\g', '', 'NULL']::text[] AS names, ARRAY[1.5, 2]::float8[] AS xs, ARRAY[true, false] AS bs, NULL::int[] AS none, '[4,5]'::jsonb AS j, '{}'::text[] AS empty", []))
+    print(p.fetch[R]("SELECT ARRAY[1, NULL]::int[] AS ids", []))
+    print(p.fetch[R]("SELECT ARRAY[[1,2],[3,4]]::int[] AS ids", []))
+    print(p.fetch[R]("SELECT ARRAY['x']::text[] AS ids", []))
+    ids = [3, 1, 2]
+    print(p.query("SELECT count(*) AS n, sum(x) AS s FROM unnest($1::int8[]) x WHERE x = ANY($1::int8[])", [pg.array_int(ids)]))
+    print(p.query("SELECT $1::text[] AS a, ($1::text[])[3] AS third", [pg.array_str(["a", "b\"c", "d\\e,f", "NULL"])]))
+    print(pg.array_bool([true, false]), pg.array_float([1.5]), pg.array_str([]))
+    print(p.query("SELECT $1::int IS NULL AS a", [pg.NULL]))

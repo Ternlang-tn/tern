@@ -1,0 +1,796 @@
+# `tern add`, `tern remove`, `tern search`: packages by name, from the package index.
+#
+#   tern search [WORD...]           the standard library, the first-party packages, and the
+#                                   index's packages whose name, description, or keywords
+#                                   contain every word (no words: all of them)
+#   tern add NAME[@VERSION] [URL]   look NAME up in the index (or use URL), pick VERSION or
+#                                   the newest vX.Y.Z tag (the default branch's commit if
+#                                   there's none), then `tern get NAME URL@VERSION`
+#   tern remove NAME                take NAME out of tern.mod and tern.lock, delete deps/NAME
+#
+# The index is a directory of packages/NAME.txt files:
+#
+#   url: https://github.com/someone/tern-csv
+#   description: CSV reading and writing, RFC 4180
+#   keywords: csv tsv parsing
+#
+# It is $TERN_INDEX when set (a directory, or a git URL cloned into ~/.cache/tern/index and
+# pulled at most every 10 minutes), else index/ in the Tern checkout.
+import crypto
+import fmt
+import fs
+import json
+import os
+import time
+
+struct Entry:
+    name: str
+    url: str                    # "" for the standard library and first-party packages
+    description: str
+    keywords: str
+    builtin: str                # "std", "first-party", or ""
+
+fn main() Result[int, str]:
+    args = os.args()[1..]
+    if len(args) == 0:
+        return Err("usage: tern add | remove | search ...")
+    cmd = args[0]
+    rest = args[1..]
+    if cmd == "search":
+        return search(rest)
+    if cmd == "add":
+        return add(rest)
+    if cmd == "remove":
+        return remove(rest)
+    if cmd == "get":
+        return get(rest)
+    if cmd == "audit":
+        return audit(rest)
+    return Err(f"unknown package command `{cmd}`")
+
+fn root() str:
+    return os.env("TERN_ROOT", ".")
+
+fn tern_exe() str:
+    return os.env("TERN", "tern")
+
+# ---------------------------------------------------------------- the index
+
+fn index_dir() Result[str, str]:
+    src = os.env("TERN_INDEX", "")
+    if src == "":
+        return Ok(root() + "/index")
+    if fs.stat(src).is_dir:
+        return Ok(src)
+    cache = os.env("HOME", "/tmp") + "/.cache/tern/index"
+    stamp = cache + "/.fetched"
+    if not fs.exists(cache + "/.git"):
+        fs.remove_all(cache)
+        os.run("mkdir", ["-p", cache])
+        r = os.run("git", ["clone", "--quiet", "--depth", "1", src, cache])
+        if r.status != 0:
+            return Err(f"can't fetch the package index {src}: {r.err.trim()}")
+        fs.write(stamp, str(time.now()))
+    elif time.now() - fs.read(stamp).trim().to_float(0.0) > 600.0:
+        r = os.run("git", ["-C", cache, "pull", "--quiet", "--ff-only"])
+        if r.status == 0:
+            fs.write(stamp, str(time.now()))
+        else:
+            os.eprint(f"tern: couldn't update the package index (using the copy from before): {r.err.trim()}")
+    return Ok(cache)
+
+fn field(text: str, key: str) str:
+    for line in text.split("\n"):
+        if line.starts_with(key + ":"):
+            return line[len(key) + 1..].trim()
+    return ""
+
+fn indexed() Result[[Entry], str]:
+    dir = index_dir()?
+    out: [Entry] = []
+    for f in fs.list(dir + "/packages").sort_by(fn(x) x):
+        if f.ends_with(".txt"):
+            text = fs.read(dir + "/packages/" + f)
+            out.push(Entry(f[..len(f) - 4], field(text, "url"), field(text, "description"), field(text, "keywords"), ""))
+    return Ok(out)
+
+# A module's summary: its header comment up to the first sentence's end.
+fn summary(path: str, name: str) str:
+    text = ""
+    for line in fs.read(path).split("\n"):
+        if not line.starts_with("#") or line.trim() == "#":
+            break
+        text += " " + line[1..].trim()
+    text = text.trim()
+    if text.starts_with(name + ":"):
+        text = text[len(name) + 1..].trim()
+    k = text.find(". ")
+    if k > 0:
+        text = text[..k + 1]
+    return text
+
+fn builtins() [Entry]:
+    out: [Entry] = []
+    std = root() + "/library/std"
+    for f in fs.list(std).sort_by(fn(x) x):
+        if f.ends_with(".tn") and f != "prelude.tn":
+            n = f[..len(f) - 3]
+            out.push(Entry(n, "", summary(std + "/" + f, n), "", "std"))
+    lib = root() + "/library"
+    for n in fs.list(lib).sort_by(fn(x) x):
+        if n != "std" and fs.exists(f"{lib}/{n}/{n}.tn"):
+            out.push(Entry(n, "", summary(f"{lib}/{n}/{n}.tn", n), "", "first-party"))
+    return out
+
+fn find(name: str) Result[Option[Entry], str]:
+    for e in builtins():
+        if e.name == name:
+            return Ok(Some(e))
+    for e in indexed()?:
+        if e.name == name:
+            return Ok(Some(e))
+    none: Option[Entry] = None
+    return Ok(none)
+
+# ---------------------------------------------------------------- search
+
+fn matches(e: Entry, words: [str]) bool:
+    hay = f"{e.name} {e.description} {e.keywords}".lower()
+    for w in words:
+        if not hay.contains(w.lower()):
+            return false
+    return true
+
+fn search(words: [str]) Result[int, str]:
+    all = builtins()
+    all.extend(indexed()?)
+    width = 0
+    hits: [Entry] = []
+    for e in all:
+        if matches(e, words):
+            hits.push(e)
+            width = max(width, len(e.name))
+    if len(hits) == 0:
+        print(f"nothing matches `{" ".join(words)}`; `tern search` lists every package")
+        return Ok(1)
+    for e in hits:
+        where = "built in: just `import " + e.name + "`" if e.builtin != "" else "tern add " + e.name
+        print(f"{fmt.pad_right(e.name, width, " ")}  {e.description}  ({where})")
+    return Ok(0)
+
+# ---------------------------------------------------------------- add
+
+struct Version:
+    parts: [int]
+    tag: str
+
+# vX.Y.Z or X.Y.Z (no pre-releases); parts empty if tag isn't one.
+fn version_of(tag: str) Version:
+    t = tag[1..] if tag.starts_with("v") else tag
+    nums: [int] = []
+    for p in t.split("."):
+        n = p.to_int(-1)
+        if n < 0 or p == "":
+            return Version([], tag)
+        nums.push(n)
+    if len(nums) == 0 or len(nums) > 3:
+        return Version([], tag)
+    while len(nums) < 3:
+        nums.push(0)
+    return Version(nums, tag)
+
+fn newer(a: Version, b: Version) bool:
+    for i in 0..3:
+        if a.parts[i] != b.parts[i]:
+            return a.parts[i] > b.parts[i]
+    return false
+
+# The newest release tag, else the default branch's commit.
+fn latest(url: str) Result[str, str]:
+    r = os.run("git", ["ls-remote", "--tags", "--refs", url])
+    if r.status != 0:
+        return Err(f"can't list the versions of {url}: {r.err.trim()}")
+    best = Version([], "")
+    for line in r.out.split("\n"):
+        k = line.find("refs/tags/")
+        if k < 0:
+            continue
+        v = version_of(line[k + len("refs/tags/")..].trim())
+        if len(v.parts) == 3 and (len(best.parts) == 0 or newer(v, best)):
+            best = v
+    if len(best.parts) == 3:
+        return Ok(best.tag)
+    h = os.run("git", ["ls-remote", url, "HEAD"])
+    if h.status != 0 or len(h.out) < 40:
+        return Err(f"{url} has no release tags and no default branch")
+    return Ok(h.out[..40])
+
+fn add(args: [str]) Result[int, str]:
+    if len(args) < 1 or len(args) > 2:
+        return Err("usage: tern add NAME[@VERSION] [GIT-URL]")
+    name = args[0]
+    version = ""
+    at = name.find("@")
+    if at > 0:
+        version = name[at + 1..]
+        name = name[..at]
+    url = ""
+    if len(args) == 2:
+        url = args[1]
+    elif name == "web" or name == "db":            # built-in packages that were renamed
+        now = "roost" if name == "web" else "sqlite"
+        print(f"`{name}` is now `{now}`, which is built in: just `import {now}`, nothing to add")
+        return Ok(0)
+    else:
+        match find(name)?:
+            Some(e):
+                if e.builtin != "":
+                    print(f"`{name}` is built in ({e.builtin}): just `import {name}`, nothing to add")
+                    return Ok(0)
+                url = e.url
+            None:
+                return Err(f"no package `{name}` in the index; `tern search WORD` looks for one, and `tern add {name} GIT-URL` adds any git repository")
+    if version == "":
+        version = latest(url)?
+    sync([name, url + "@" + version], [])?
+    print(f"added {name} {version}: `import {name}` (its API is in the comment at the top of deps/{name}/{name}.tn)")
+    return Ok(0)
+
+# ---------------------------------------------------------------- remove
+
+fn without(path: str, keep: fn(str) bool) bool:
+    if not fs.exists(path):
+        return false
+    lines: [str] = []
+    found = false
+    for line in fs.read(path).split("\n"):
+        if keep(line):
+            lines.push(line)
+        else:
+            found = true
+    fs.write(path, "\n".join(lines))
+    return found
+
+fn remove(args: [str]) Result[int, str]:
+    if len(args) != 1:
+        return Err("usage: tern remove NAME")
+    name = args[0]
+    in_mod = without("tern.mod", fn(line) not (line.contains("=") and line.split("=")[0].trim() == name))
+    without("tern.lock", fn(line) not line.starts_with(name + " "))
+    had = fs.exists("deps/" + name)
+    fs.remove_all("deps/" + name)
+    if not in_mod and not had:
+        return Err(f"`{name}` isn't in tern.mod")
+    print(f"removed {name}")
+    return Ok(0)
+
+# ---------------------------------------------------------------- get: fetching, verified
+#
+#   tern get                          fetch every package in tern.mod (and theirs) into deps/
+#   tern get NAME URL@VERSION         add or change NAME in tern.mod, then the same
+#   tern get --accept NAME[,NAME]     also accept new capabilities of those packages
+#
+# tern.lock pins each package: `name url version commit h1:HASH caps=LIST`. HASH covers every
+# file of the package (see h1); a fetch whose files don't hash to the locked value is an
+# error: the tag was moved, or the source or the mirror was tampered with. LIST is what the
+# package's code can reach (net, fs, os, db, c: see caps_of); an update that adds to it is
+# refused until accepted, since that's how a hijacked package usually shows itself. Fetching
+# never runs any code from a package.
+#
+# $TERN_PROXY (a mirror: see ~/tern/registry) is asked first when set, then git directly;
+# URLs matching $TERN_PRIVATE (comma-separated prefixes, e.g. github.com/mycorp/) and ssh /
+# file URLs always go straight to git, so they never reach the mirror.
+
+const MAX_BYTES = 20000000
+
+struct Dep:
+    name: str
+    url: str
+    version: str
+
+struct Locked:
+    url: str
+    version: str
+    commit: str
+    hash: str                   # "h1:..."; "" in a lock written before hashes
+    caps: str                   # "c,fs,net"
+    known: bool                 # the lock recorded caps
+
+struct Fetched:
+    dir: str                    # the package's files (a temporary directory)
+    commit: str
+    hash: str
+    caps: str
+    via: str                    # "mirror" or "git"
+
+fn valid_name(s: str) bool:
+    if s == "" or (s.byte(0) >= 48 and s.byte(0) <= 57):
+        return false
+    for i in 0..len(s):
+        b = s.byte(i)
+        if not ((b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95):
+            return false
+    return true
+
+fn last_at(s: str) int:
+    i = len(s) - 1
+    while i >= 0 and s.byte(i) != 64:
+        i -= 1
+    return i
+
+fn read_mod(path: str, deps: mut [Dep]) str:        # "" or the error
+    for n, raw in fs.read(path).split("\n"):
+        line = raw.trim()
+        if line == "" or line.starts_with("#"):
+            continue
+        k = line.find("=")
+        bad = f"{path}:{n + 1}: expected `name = url@version`"
+        if k < 0:
+            return bad
+        name = line[..k].trim()
+        spec = line[k + 1..].trim()
+        at = last_at(spec)
+        if at <= 0 or at == len(spec) - 1 or not valid_name(name):
+            return bad
+        if spec.starts_with("-") or spec[at + 1..].starts_with("-"):
+            return f"{path}:{n + 1}: a url or version can't start with `-`"
+        deps.push(Dep(name, spec[..at], spec[at + 1..]))
+    return ""
+
+fn read_lock(path: str) {str: Locked}:
+    lock: {str: Locked} = {}
+    if not fs.exists(path):
+        return lock
+    for line in fs.read(path).split("\n"):
+        p = line.split(" ")
+        if len(p) == 4:
+            lock[p[0]] = Locked(p[1], p[2], p[3], "", "", false)
+        elif len(p) == 6 and p[5].starts_with("caps="):
+            lock[p[0]] = Locked(p[1], p[2], p[3], p[4], p[5][5..], true)
+    return lock
+
+fn set_mod_line(name: str, spec: str):
+    lines: [str] = []
+    if fs.exists("tern.mod"):
+        lines = fs.read("tern.mod").split("\n")
+    line = f"{name} = {spec}"
+    done = false
+    for i in 0..len(lines):
+        if lines[i].contains("=") and lines[i].split("=")[0].trim() == name and not done:
+            lines[i] = line
+            done = true
+    if not done:
+        if len(lines) > 0 and lines[len(lines) - 1] == "":
+            lines.pop()
+        lines.push(line)
+    fs.write("tern.mod", "\n".join(lines) + "\n")
+
+# ---- a package's files, hash, and capabilities
+
+# Every regular file under dir (not .git/, not the top-level .commit marker), relative and
+# sorted; an error for a symlink or special file, or more than MAX_BYTES in all.
+fn package_files(dir: str, what: str) Result[[str], str]:
+    odd = os.run("find", [dir, "-mindepth", "1", "(", "-path", dir + "/.git", "-prune", ")", "-o",
+                          "(", "-not", "-type", "f", "-not", "-type", "d", "-print", ")"])
+    if odd.status != 0:
+        return Err(f"{what}: can't list its files: {odd.err.trim()}")
+    if odd.out.trim() != "":
+        return Err(f"{what}: has a symlink or special file ({odd.out.trim().split("\n")[0][len(dir) + 1..]}); packages may hold only regular files")
+    out: [str] = []
+    total = 0
+    for f in fs.walk(dir):
+        rel = f[len(dir) + 1..]
+        if rel.starts_with(".git/") or rel == ".commit":
+            continue
+        total += fs.stat(f).size
+        out.push(rel)
+    if total > MAX_BYTES:
+        return Err(f"{what}: is {total / 1000000} MB; packages are limited to {MAX_BYTES / 1000000} MB")
+    check_paths(out, what)?
+    return Ok(out.sorted())
+
+# h1: sha256 over the lines "<sha256 of the file> <two spaces> <path>\n", files sorted by path.
+fn h1(dir: str, files: [str]) str:
+    summary = ""
+    for p in files:
+        summary += crypto.hex(crypto.sha256(fs.read(dir + "/" + p))) + "  " + p + "\n"
+    return "h1:" + crypto.hex(crypto.sha256(summary))
+
+fn std_names() [str]:
+    out: [str] = []
+    for e in builtins():
+        out.push(e.name)
+    out.push("db")
+    out.push("web")
+    return out
+
+# What a package's code can reach, from its imports: net, fs, os, db, c (an extern block), and
+# dep:NAME for each other package it imports. Sorted, comma-joined.
+fn caps_of(dir: str, files: [str]) str:
+    known = std_names()
+    netmods = ["roost", "web", "http", "net", "tls", "grpc", "pg", "redis", "queue", "sentry"]
+    found: {str: bool} = {}
+    for p in files:
+        if not p.ends_with(".tn") or p.ends_with("_test.tn"):
+            continue
+        for raw in fs.read(dir + "/" + p).split("\n"):
+            m = ""
+            if raw.starts_with("import "):
+                m = raw[7..].trim().split(" ")[0]
+            elif raw.starts_with("from ") and raw.contains(" import "):
+                m = raw[5..].trim().split(" ")[0]
+            elif raw.starts_with("extern") and (len(raw) == 6 or " \t:\"".contains(raw[6..7])):
+                found["c"] = true
+            if m == "":
+                continue
+            if m in netmods:
+                found["net"] = true
+            elif m == "fs" or m == "os":
+                found[m] = true
+            elif m == "sqlite" or m == "db":
+                found["db"] = true
+            elif not (m in known):
+                found["dep:" + m] = true
+    keys: [str] = []
+    for k, v in found:
+        keys.push(k)
+    return ",".join(keys.sorted())
+
+fn added_caps(old: str, now: str) [str]:
+    had = old.split(",")
+    out: [str] = []
+    for c in now.split(","):
+        if c != "" and not (c in had):
+            out.push(c)
+    return out
+
+# ---- fetching
+
+fn is_private(url: str) bool:
+    if url.starts_with("file://") and os.env("TERN_MIRROR_FILE_URLS", "") == "1":     # (tests only)
+        return false
+    if url.starts_with("git@") or url.starts_with("ssh://") or url.starts_with("file://") or not url.contains("://"):
+        return true
+    bare = url[url.find("://") + 3..]
+    for p in os.env("TERN_PRIVATE", "").split(","):
+        if p.trim() != "" and bare.starts_with(p.trim()):
+            return true
+    return false
+
+fn proxy() str:
+    p = os.env("TERN_PROXY", "")
+    if p == "off" or p == "direct":
+        return ""
+    return p.strip_suffix("/")
+
+fn curl(url: str, out: str) str:           # "" or the error
+    r = os.run("curl", ["-fsSL", "--max-time", "120", "--proto", "=https,http", "-o", out, url])
+    if r.status != 0:
+        return f"{url}: {r.err.trim()}"
+    return ""
+
+struct Info:
+    version: str
+    commit: str
+    hash: str
+    caps: str
+
+# The files of url at rev (a tag or commit) from the mirror, unpacked into work.
+fn from_mirror(p: str, url: str, rev: str, work: str, what: str) Result[Fetched, str]:
+    base = f"{p}/mod/{url_escape(url)}/@v/{rev}"
+    e = curl(base + ".info", work + ".info")
+    if e != "":
+        return Err(e)
+    info = Info("", "", "", "")
+    if not json.decode(fs.read(work + ".info"), &info) or info.hash == "" or len(info.commit) != 40:
+        return Err(f"{what}: the mirror's answer isn't valid")
+    e = curl(base + ".tar", work + ".tar")
+    if e != "":
+        return Err(e)
+    listing = os.run("tar", ["-tvf", work + ".tar"])
+    names = os.run("tar", ["-tf", work + ".tar"])
+    if listing.status != 0 or names.status != 0:
+        return Err(f"{what}: the mirror sent a broken archive")
+    for line in listing.out.trim().split("\n"):
+        if line != "" and not (line.starts_with("-") or line.starts_with("d")):
+            return Err(f"{what}: the mirror's archive holds a link or special file; refusing it")
+    for n in names.out.trim().split("\n"):
+        if n.starts_with("/") or n.starts_with("-") or n == ".." or n.starts_with("../") or n.contains("/../") or n.ends_with("/.."):
+            return Err(f"{what}: the mirror's archive has an unsafe path ({n}); refusing it")
+    fs.mkdir(work)
+    x = os.run("tar", ["-xf", work + ".tar", "-C", work])
+    if x.status != 0:
+        return Err(f"{what}: can't unpack the mirror's archive: {x.err.trim()}")
+    files = package_files(work, what)?
+    hash = h1(work, files)
+    if hash != info.hash:
+        return Err(f"{what}: the mirror's files hash to {hash}, not the {info.hash} it claims; refusing them")
+    return Ok(Fetched(work, info.commit, hash, caps_of(work, files), "mirror"))
+
+fn git(args: [str], what: str) Result[str, str]:
+    os.setenv("GIT_TERMINAL_PROMPT", "0")      # (never wait for a password prompt)
+    r = os.run("git", args)
+    if r.status != 0:
+        return Err(f"{what}: git {args[0]} failed: {r.err.trim()}")
+    return Ok(r.out.trim())
+
+# The package at rev, read from git's objects (never a checkout, so no .gitattributes or
+# core.autocrlf rewrites the bytes: the hash is the mirror's), into work.
+fn from_git(url: str, rev: str, work: str, what: str) Result[Fetched, str]:
+    bare = work + ".git"
+    git(["-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--bare", "--", url, bare], what)?
+    commit = git(["-C", bare, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"], what)?
+    tree = os.run("git", ["-C", bare, "ls-tree", "-r", "-z", "--full-tree", commit])
+    if tree.status != 0:
+        return Err(f"{what}: can't read its files: {tree.err.trim()}")
+    paths: [str] = []
+    shas = ""
+    for ent in tree.out.split("\0"):
+        if ent == "":
+            continue
+        tab = ent.find("\t")
+        meta = ent[..tab].split(" ")                  # mode type sha
+        path = ent[tab + 1..]
+        if meta[0] == "120000":
+            return Err(f"{what}: has a symlink ({path}); packages may hold only regular files")
+        if meta[1] != "blob" or (meta[0] != "100644" and meta[0] != "100755"):
+            return Err(f"{what}: has a submodule or special entry ({path}); packages may hold only regular files")
+        paths.push(path)
+        shas += meta[2] + "\n"
+    check_paths(paths, what)?
+    blobs = os.run_input("git", ["-C", bare, "cat-file", "--batch"], shas)
+    if blobs.status != 0:
+        return Err(f"{what}: can't read its files: {blobs.err.trim()}")
+    out = blobs.out
+    at = 0
+    total = 0
+    for p in paths:
+        nl = out.find_from("\n", at)
+        size = out[at..nl].split(" ")[2].to_int(-1)   # "<sha> blob <size>"
+        if size < 0:
+            return Err(f"{what}: git gave an unexpected answer reading {p}")
+        total += size
+        if total > MAX_BYTES:
+            return Err(f"{what}: is over {MAX_BYTES / 1000000} MB; packages are limited to that")
+        make_parents(work + "/" + p)
+        if not fs.write(work + "/" + p, out[nl + 1..nl + 1 + size]):
+            return Err(f"{what}: can't write {p}: {fs.error()}")
+        at = nl + 1 + size + 1
+    fs.remove_all(bare)
+    files = package_files(work, what)?
+    return Ok(Fetched(work, commit, h1(work, files), caps_of(work, files), "git"))
+
+fn make_parents(path: str):
+    parts = path.split("/")
+    d = ""
+    for k in 0..len(parts) - 1:
+        d = parts[k] if k == 0 else d + "/" + parts[k]
+        if d != "" and not fs.exists(d):
+            fs.mkdir(d)
+
+# The registry's rules for a package's paths (so git and the mirror refuse the same ones):
+# printable ASCII without \ : * ? " < > |, no `..` or `.git` segment, no two paths that differ
+# only in case, at most 5000 files, and a .tn file at the top.
+fn check_paths(paths: [str], what: str) Result[int, str]:
+    if len(paths) > 5000:
+        return Err(f"{what}: has {len(paths)} files; packages are limited to 5000")
+    lower: {str: bool} = {}
+    top_tn = false
+    for p in paths:
+        for i in 0..len(p):
+            b = p.byte(i)
+            if b < 32 or b > 126 or b == 92 or b == 58 or b == 42 or b == 63 or b == 34 or b == 60 or b == 62 or b == 124:
+                return Err(f"{what}: has a file whose name can't be used everywhere ({p})")
+        for seg in p.split("/"):
+            if seg == ".." or seg == "." or seg == "" or seg.lower() == ".git":
+                return Err(f"{what}: has an unsafe path ({p})")
+        low = p.lower()
+        if low in lower:
+            return Err(f"{what}: has two files whose names differ only in case ({p})")
+        lower[low] = true
+        if p.ends_with(".tn") and not p.contains("/"):
+            top_tn = true
+    if not top_tn:
+        return Err(f"{what}: has no .tn file at its top level, so it isn't a Tern package")
+    return Ok(0)
+
+# What the mirror recorded for url@rev when it first saw it ("" if it's not asked or unknown).
+fn mirror_sum(url: str, rev: str, tmp: str) str:
+    p = proxy()
+    if p == "" or is_private(url):
+        return ""
+    f = tmp + "/sum"
+    if curl(f"{p}/sum/{url_escape(url)}/{rev}", f) != "":
+        return ""
+    parts = fs.read(f).trim().split(" ")
+    return parts[len(parts) - 1] if len(parts) == 3 and parts[2].starts_with("h1:") else ""
+
+fn url_escape(s: str) str:
+    out = ""
+    for i in 0..len(s):
+        b = s.byte(i)
+        if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 45 or b == 46 or b == 95 or b == 126:
+            out += s[i..i + 1]
+        else:
+            out += "%" + "0123456789ABCDEF"[b / 16..b / 16 + 1] + "0123456789ABCDEF"[b % 16..b % 16 + 1]
+    return out
+
+fn fetch(d: Dep, rev: str, tmp: str) Result[Fetched, str]:
+    what = f"{d.name} ({d.url}@{d.version})"
+    work = tmp + "/" + d.name
+    p = proxy()
+    if p != "" and not is_private(d.url):
+        r = from_mirror(p, d.url, rev, work, what)
+        match r:
+            Ok(f):
+                return Ok(f)
+            Err(e):
+                if e.contains("refusing"):
+                    return Err(e)                  # (a mirror that lies is an error, not a miss)
+                os.eprint(f"tern: {what}: not from the mirror ({e}); fetching it with git")
+                fs.remove_all(work)
+    f = from_git(d.url, rev, work, what)?
+    recorded = mirror_sum(d.url, rev, tmp)
+    if recorded != "" and recorded != f.hash:
+        return Err(f"{what}: git gives files hashing to {f.hash}, but the mirror first saw {recorded}: the tag was moved or the repository was tampered with")
+    return Ok(f)
+
+# ---- the whole sync
+
+struct GetState:
+    lock: {str: Locked}
+    accept: [str]
+    tmp: str
+    lines: [str]
+
+fn get(args: [str]) Result[int, str]:
+    accept: [str] = []
+    pos: [str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--accept" and i + 1 < len(args):
+            for n in args[i + 1].split(","):
+                accept.push(n.trim())
+            i += 2
+            continue
+        if args[i].starts_with("-"):
+            return Err("usage: tern get [--accept NAME] [NAME URL@VERSION]")
+        pos.push(copy(args[i]))
+        i += 1
+    if len(pos) != 0 and len(pos) != 2:
+        return Err("usage: tern get [--accept NAME] [NAME URL@VERSION]")
+    return sync(pos, accept)
+
+fn sync(pos: [str], accept: [str]) Result[int, str]:
+    if len(pos) == 2:
+        if not pos[1].contains("@") or not valid_name(pos[0]):
+            return Err("usage: tern get NAME URL@VERSION")
+        set_mod_line(pos[0], pos[1])
+    if not fs.exists("tern.mod"):
+        return Err("no tern.mod here; `tern get NAME URL@VERSION` creates one")
+    tmp = fs.temp_dir("ternget")
+    r = sync_in(tmp, accept)
+    fs.remove_all(tmp)
+    return r
+
+fn sync_in(tmp: str, accept: [str]) Result[int, str]:
+    lock = read_lock("tern.lock")
+    todo: [Dep] = []
+    e = read_mod("tern.mod", &todo)
+    if e != "":
+        return Err(e)
+    where: [str] = []
+    for d in todo:
+        where.push("tern.mod")
+    chosen: {str: Dep} = {}
+    chosen_in: {str: str} = {}
+    locked: [str] = []
+    i = 0
+    while i < len(todo):
+        d = todo[i]
+        w = where[i]
+        i += 1
+        if d.name in chosen:
+            p = chosen[d.name]
+            if (p.url != d.url or p.version != d.version) and chosen_in[d.name] != "tern.mod":
+                return Err(f"`{d.name}` is {d.url}@{d.version} in {w} but {p.url}@{p.version} in {chosen_in[d.name]}; choose one in tern.mod")
+            continue
+        chosen[d.name] = d
+        chosen_in[d.name] = w
+        line = one(d, lock, accept, tmp)?
+        locked.push(line)
+        sub = "deps/" + d.name + "/tern.mod"
+        if fs.exists(sub):
+            more: [Dep] = []
+            e2 = read_mod(sub, &more)
+            if e2 != "":
+                return Err(e2)
+            for m in more:
+                todo.push(m)
+                where.push(copy(sub))
+    text = ""
+    for line in locked.sorted():
+        text += line + "\n"
+    fs.write("tern.lock", text)
+    return Ok(0)
+
+# Fetches (or checks) one package; its tern.lock line.
+fn one(d: Dep, lock: {str: Locked}, accept: [str], tmp: str) Result[str, str]:
+    what = f"{d.name} ({d.url}@{d.version})"
+    dest = "deps/" + d.name
+    old = Locked("", "", "", "", "", false)
+    same = false
+    if d.name in lock:
+        old = lock[d.name]
+        same = old.url == d.url and old.version == d.version
+    rev = old.commit if same else d.version
+    if same and old.hash != "" and fs.read(dest + "/.commit").trim() == old.commit:
+        files = package_files(dest, what)?
+        if h1(dest, files) != old.hash:
+            return Err(f"{what}: deps/{d.name} was changed after it was fetched (its files don't hash to tern.lock's {old.hash}); delete deps/{d.name} and run `tern get` again")
+        print(f"{d.name} {d.version} {old.commit[..12]}")
+        return Ok(f"{d.name} {d.url} {d.version} {old.commit} {old.hash} caps={old.caps}")
+    f = fetch(d, rev, tmp)?
+    if same and old.hash != "" and f.hash != old.hash:
+        return Err(f"{what}: the fetched files hash to {f.hash}, not tern.lock's {old.hash}: the tag was moved, or the source was tampered with. If you trust the new code: `tern remove {d.name}`, then add it again")
+    if old.known and old.url == d.url:
+        grew = added_caps(old.caps, f.caps)
+        if len(grew) > 0 and not (d.name in accept):
+            return Err(f"{what}: this version can use {", ".join(grew)}, which the locked one couldn't. That's how a hijacked package usually shows itself: read its changes, then `tern get --accept {d.name}` if they're expected")
+    fs.write(f.dir + "/.commit", f.commit + "\n")
+    fs.remove_all(dest)
+    fs.mkdir("deps")
+    if not fs.rename(f.dir, dest):
+        return Err(f"can't move the package into {dest}: {fs.error()}")
+    uses = f" (uses: {f.caps.replace(",", ", ")})" if f.caps != "" and not same else ""
+    print(f"{d.name} {d.version} {f.commit[..12]}{uses}")
+    return Ok(f"{d.name} {d.url} {d.version} {f.commit} {f.hash} caps={f.caps}")
+
+# ---------------------------------------------------------------- audit
+
+# tern audit: the packages in tern.lock that an advisory in the index names (by the url the
+# index gives that package), with the fix. Exit status 1 if any.
+fn audit(args: [str]) Result[int, str]:
+    if len(args) != 0:
+        return Err("usage: tern audit")
+    lock = read_lock("tern.lock")
+    dir = index_dir()?
+    urls: {str: str} = {}
+    for e in indexed()?:
+        urls[e.name] = e.url
+    hits = 0
+    for f in fs.list(dir + "/advisories").sorted():
+        if not f.ends_with(".txt"):
+            continue
+        text = fs.read(dir + "/advisories/" + f)
+        pkg = field(text, "package")
+        if not (pkg in urls):
+            continue
+        for name, l in lock:
+            if l.url == urls[pkg] and affected(field(text, "versions"), l.version):
+                print(f"{name} {l.version}: {f[..len(f) - 4]}: {field(text, "summary")} (fixed in {field(text, "fixed")}: tern add {name}@{field(text, "fixed")})")
+                hits += 1
+    if proxy() != "":                       # the mirror's first-seen hashes, against the lock's
+        tmp = fs.temp_dir("ternaudit")
+        for name, l in lock:
+            seen = mirror_sum(l.url, l.version, tmp)
+            if seen != "" and l.hash != "" and seen != l.hash:
+                print(f"{name} {l.version}: tern.lock has {l.hash}, but the mirror first saw {seen}: the tag was moved, or one of them was tampered with")
+                hits += 1
+        fs.remove_all(tmp)
+    if hits == 0:
+        print(f"no known advisories for the {len(lock)} package(s) in tern.lock")
+        return Ok(0)
+    return Ok(1)
+
+# "v1.0.0, v1.0.1" or "< v1.2.3"
+fn affected(spec: str, version: str) bool:
+    s = spec.trim()
+    if s.starts_with("<"):
+        limit = version_of(s[1..].trim())
+        v = version_of(version)
+        return len(v.parts) == 3 and len(limit.parts) == 3 and newer(limit, v)
+    for x in s.split(","):
+        if x.trim() == version:
+            return true
+    return false

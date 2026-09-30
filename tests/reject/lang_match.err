@@ -1,0 +1,4 @@
+4: error: match on int doesn't handle every value; add a `_:` arm for the rest (it can be `_: pass`)
+8: error: match on str doesn't handle every value; add a `_:` arm for the rest (it can be `_: pass`)
+12: error: match on bool doesn't handle every value; add a `_:` arm for the rest (it can be `_: pass`)
+3 error(s); not compiled.

@@ -1,54 +1,175 @@
+# Compute benchmarks: Tern vs Go vs Rust
 
-## tasks  (median of 5 runs)
+`tern run bench/run.tn` builds each benchmark in all three languages, checks that they print the
+same answer, and runs them interleaved (Tern, Go, Rust, Tern, ...) so background load hits them
+alike. Each row shows the best and median of 7 runs and the peak RSS; "vs Tern" compares medians.
+Tern is built with `--native` and Rust with `-C target-cpu=native`.
 
-| implementation                 |      time |  vs Tern |  peak RAM |
-|--------------------------------|-----------:|---------:|----------:|
-| Tern  parallel for             |      26ms |    1.00x |      18MB |
-| Go    goroutine per item       |     433ms |   16.52x |      43MB |
-| Go    batched goroutines       |      36ms |    1.39x |      21MB |
-| Rust  rayon par_iter           |      26ms |    0.98x |      17MB |
-| Rust  std scoped threads       |      34ms |    1.28x |      17MB |
+Fairness notes:
+- **sieve**: Tern's `[bool]` is a bit vector (8 flags per byte). "Rust Vec<bool>" is the
+  idiomatic Rust (one byte per flag, 8x the memory). "Rust bit vector" is the like-for-like
+  layout, hand-rolled over `Vec<u64>`.
+- **trees**: Tern ships its own allocator, so the fair Rust row is **Rust + mimalloc**, a
+  drop-in allocator many Rust projects use. The system-malloc row is shown for reference.
+- An earlier version of this table had a "Rust (length hidden)" n-body row that hid the array
+  length from LLVM. It measured nothing a Rust programmer would write, so it's gone.
+
+Apple M4 Pro (14 cores), macOS, 2026-09-28 09:49. Load average 3.7 at the start and 12.1 at
+the end (another session's work rose during the trees rows). Compiler: `bin/tern` (tern
+0.1.0) installed 09:38, unchanged during the run (mtime checked before and after): HEAD
+2fa4b11 plus uncommitted working-tree changes (`git status --short` md5 e976ba2b), with
+the n-body fix (names-only call-stack table) and unwinding on. The instructions column is
+retired instructions from `/usr/bin/time -l`, which doesn't depend on machine load.
+
+An 08:21 run with the previous compiler had n-body at 1661 ms (24.3G instructions): its
+call-stack table took every function's address, which kept clang from unrolling `advance`.
+That's fixed here: 12.0G instructions against Rust's 10.5G, and Rust is 6% faster.
+
+The fib and nbody tables below are from a later run (16:5x, load 6.2): n-body with
+`-ffp-contract=fast` (8.86G instructions, now 9% ahead of Rust; see bench/float/README.md), and
+fib with the lock-free Chase-Lev scheduler (a tie with rayon).
+
+load average 3.7 on 14 cores; best and median of 7 interleaved runs
+
+## 64-bit references (2026-09-29)
+
+Stored references (inside arrays, structs, maps) went from 32-bit offsets in 8-byte units
+(a 32GB heap ceiling) to 64-bit offsets, and the heap now maps more address space as it
+fills, so it grows as far as the machine allows, as Go's and Rust's do. Same compiler and
+runtime, measured both ways (best of 3, interleaved; load average 45; peak memory footprint):
+
+| | instructions | cycles | memory, 32-bit -> 64-bit | Rust | Go |
+|---|---:|---:|---:|---:|---:|
+| trees | +3.5% | +4% | 70 -> **104 MB** | 100 MB mimalloc, 68 MB system malloc (2.7x slower) | 185 MB |
+| json | 0% | noise | 99 -> **119 MB** | 185 MB | 269 MB |
+| words, intmap, sort, lines, sieve, tasks, fib, nbody | within 1.4% | noise | unchanged | | |
+
+The cost is 4 bytes per stored reference: nothing for numbers, strings, or scalar arrays, and
+the most for many small linked objects. A tree node here is an 8-byte header plus two
+references, 24 bytes against Rust's 16 (`Box<[Tree; 2]>`, no header), so trees went from a
+memory win over Rust to 4% behind Rust + mimalloc (still 1.3x faster, and 1.8x less memory
+than Go). The tables below are from before the change. Reserving a terabyte-sized region up
+front instead of mapping more as needed cost every program ~0.13G instructions of kernel work
+at start and exit; the region stays 32GB.
+
+## 4-byte size classes (2026-09-29)
+
+Small blocks now come in classes 4 bytes apart (`TERN_GRAN`, runtime/memory.h), not 8. Strings,
+and arrays of elements aligned to 4 or less, round up to 4 bytes; everything else still rounds to
+8, so its contents stay aligned. A 12-byte string is a 20-byte block, not 24. On one thread,
+same source measured both ways:
+
+| | instructions | peak memory |
+|---|---:|---:|
+| 2M short strings | +0.9% | 65.6 -> **57.7 MB** (-12%) |
+| json | +1.1% | -1.9% |
+| the other guard programs | within 1.6% | unchanged |
+
+Wasm keeps 8-byte classes: its compact references count in 8-byte units, so a block has to
+start 8-aligned there.
+
+## tasks
+
+| implementation                 |      best |    median |  vs Tern |  peak RAM | instructions |
+|--------------------------------|----------:|----------:|---------:|----------:|-------------:|
+| Tern  parallel for             |      24ms |      25ms |    1.00x |      18MB |        2.01G |
+| Tern  --portable (TLS heap)    |      24ms |      24ms |    0.98x |      17MB |        2.01G |
+| Go    goroutine per item       |     418ms |     444ms |   17.91x |      41MB |        8.12G |
+| Go    batched goroutines       |      34ms |      35ms |    1.43x |      21MB |        2.01G |
+| Rust  rayon par_iter           |      24ms |      24ms |    0.99x |      18MB |        2.00G |
+| Rust  std scoped threads       |      28ms |      31ms |    1.25x |      17MB |        1.99G |
 
 answer: 277182223
 
-## fib  (median of 5 runs)
+## fib
 
-| implementation                 |      time |  vs Tern |  peak RAM |
-|--------------------------------|-----------:|---------:|----------:|
-| Tern  nested parallel:         |     116ms |    1.00x |       2MB |
-| Go    goroutine + WaitGroup    |     171ms |    1.47x |      46MB |
-| Rust  rayon::join              |     114ms |    0.98x |       2MB |
+| implementation                 |      best |    median |  vs Tern |  peak RAM | instructions |
+|--------------------------------|----------:|----------:|---------:|----------:|-------------:|
+| Tern  nested parallel:         |     116ms |     118ms |    1.00x |       3MB |       21.21G |
+| Tern  --portable (TLS heap)    |     113ms |     126ms |    1.07x |       2MB |       21.21G |
+| Go    goroutine + WaitGroup    |     192ms |     196ms |    1.66x |      46MB |       36.24G |
+| Rust  rayon::join              |     111ms |     116ms |    0.98x |       2MB |       20.49G |
 
 answer: 701408733
 
-## nbody  (median of 5 runs)
+## nbody
 
-| implementation                 |      time |  vs Tern |  peak RAM |
-|--------------------------------|-----------:|---------:|----------:|
-| Tern                           |    1083ms |    1.00x |       2MB |
-| Go                             |    2719ms |    2.51x |       4MB |
-| Rust                           |    1007ms |    0.93x |       1MB |
-| Rust  (length hidden)          |    1602ms |    1.48x |       1MB |
+| implementation                 |      best |    median |  vs Tern |  peak RAM | instructions |
+|--------------------------------|----------:|----------:|---------:|----------:|-------------:|
+| Tern                           |     986ms |    1003ms |    1.00x |       2MB |        8.86G |
+| Tern  --portable (TLS heap)    |     985ms |    1000ms |    1.00x |       2MB |        8.87G |
+| Go                             |    2898ms |    2956ms |    2.95x |       4MB |       28.18G |
+| Rust                           |    1078ms |    1094ms |    1.09x |       1MB |       10.47G |
 
-answer: -0.16905990680657604
+answer: -0.16905990680229785
 
-## sieve  (median of 5 runs)
+## sieve
 
-| implementation                 |      time |  vs Tern |  peak RAM |
-|--------------------------------|-----------:|---------:|----------:|
-| Tern                           |     645ms |    1.00x |      25MB |
-| Go                             |     729ms |    1.13x |     196MB |
-| Rust                           |     651ms |    1.01x |     192MB |
+| implementation                 |      best |    median |  vs Tern |  peak RAM | instructions |
+|--------------------------------|----------:|----------:|---------:|----------:|-------------:|
+| Tern                           |     638ms |     666ms |    1.00x |      25MB |        5.35G |
+| Tern  --portable (TLS heap)    |     653ms |     672ms |    1.01x |      25MB |        5.35G |
+| Go                             |     745ms |     767ms |    1.15x |     196MB |        4.81G |
+| Rust  Vec<bool>                |     673ms |     685ms |    1.03x |     192MB |        1.09G |
+| Rust  bit vector (Vec<u64>)    |     709ms |     745ms |    1.12x |      25MB |        7.37G |
 
 answer: 11078937
 
-## trees  (median of 5 runs)
+## trees
 
-| implementation                 |      time |  vs Tern |  peak RAM |
-|--------------------------------|-----------:|---------:|----------:|
-| Tern                           |     277ms |    1.00x |      66MB |
-| Go                             |    1575ms |    5.68x |     164MB |
-| Rust                           |     810ms |    2.92x |      75MB |
-| Rust  + mimalloc               |     371ms |    1.34x |      96MB |
+| implementation                 |      best |    median |  vs Tern |  peak RAM | instructions |
+|--------------------------------|----------:|----------:|---------:|----------:|-------------:|
+| Tern                           |     289ms |     297ms |    1.00x |      67MB |       35.91G |
+| Tern  --portable (TLS heap)    |     329ms |     351ms |    1.18x |      66MB |       46.91G |
+| Go                             |    1583ms |    1735ms |    5.83x |     178MB |      192.44G |
+| Rust  + mimalloc               |     354ms |     392ms |    1.32x |      96MB |       41.21G |
+| Rust  system malloc            |     777ms |     853ms |    2.87x |      75MB |      113.63G |
 
 answer: long lived tree of depth 21 check: 4194303
+
+load average at the end: 12.1
+
+## words and intmap (2026-09-29 06:38, load average 29.7 → 27.7; best and median of 9 interleaved runs)
+
+Measured after map lookups started checking 8 index slots with one vector compare
+(`tern_ix_first` in runtime/arrays.h, `_find`/`_link` in compiler/codegen/cgen_types.tn).
+Before that, intmap was about 20% behind Rust + foldhash: the probe loop's exit branch
+waited on the index load (a cache miss in a 2M-key map), and each mispredict threw away
+the lookups the core had started behind it. Instructions went up (0.72G → 0.91G) while
+time went down by 1.3-1.5x against the previous compiler in every interleaved run. At this
+load the absolute numbers move around by ±20%; the order held in every run.
+
+### words
+
+| implementation                 |      best |    median |  vs Tern |  peak RAM | instructions |
+|--------------------------------|----------:|----------:|---------:|----------:|-------------:|
+| Tern                           |     132ms |     133ms |    1.00x |      42MB |        1.60G |
+| Tern  --portable (TLS heap)    |     134ms |     136ms |    1.02x |      42MB |        1.61G |
+| Go                             |     215ms |     224ms |    1.68x |     199MB |        3.26G |
+| Rust  std HashMap              |     207ms |     208ms |    1.56x |      42MB |        2.16G |
+| Rust  + foldhash               |     176ms |     180ms |    1.35x |      42MB |        1.53G |
+
+answer: 19727 37492219
+
+### intmap
+
+| implementation                 |      best |    median |  vs Tern |  peak RAM | instructions |
+|--------------------------------|----------:|----------:|---------:|----------:|-------------:|
+| Tern                           |     103ms |     122ms |    1.00x |      69MB |        0.91G |
+| Tern  --portable (TLS heap)    |     108ms |     118ms |    0.96x |      69MB |        0.83G |
+| Go                             |     760ms |     773ms |    6.34x |     121MB |        3.04G |
+| Rust  std HashMap              |     265ms |     273ms |    2.24x |     142MB |        1.24G |
+| Rust  + foldhash               |     122ms |     126ms |    1.03x |     142MB |        0.63G |
+
+answer: 999998 6000000 498998294
+
+## lines, sort, json (2026-09-29 11:25, 64-bit references; load average 105 → 85, so wall times are noise; instructions retired and peak RAM are load-independent)
+
+| benchmark | Tern | Rust | Go |
+|---|---:|---:|---:|
+| lines | **3.37G instr, 55 MB** | 4.53G, 57 MB | 8.39G, 226 MB |
+| sort (stable sort_by) | **1.23G instr, 118 MB** | 3.59G, 191 MB | 37.61G, 167 MB |
+| json (encode + decode 300k structs, 3x) | **4.26G instr, 110 MB** | 5.39G, 196 MB (serde_json) | 20.98G, 280 MB |
+
+json's 110 MB includes decoded arrays built at their exact size (a 16-element stack buffer,
+then `_fit`): 119 MB before, where decoded `[str]` fields kept the slack of growing by doubling.

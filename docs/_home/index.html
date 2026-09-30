@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tern: a readable compiled language</title>
+<meta name="description" content="Tern is a compiled language as easy to write as Python and as fast as Rust: value semantics, no garbage collector, no lifetimes, and data races are compile errors.">
+<meta property="og:title" content="Tern: a readable compiled language">
+<meta property="og:description" content="As easy to write as Python, as fast as Rust. No garbage collector, no lifetimes; data races are compile errors.">
+<meta property="og:image" content="https://ternlang.dev/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="docs/style.css">
+<link rel="stylesheet" href="home.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script>try{var t=localStorage.getItem('tern-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body class="site">
+<header class="bar">
+  <a class="logo" href="./"><img src="tern.svg" alt="" width="44" height="32">Tern</a>
+  <nav>
+    <a href="docs/tour/01-getting-started.html">Tour</a>
+    <a href="docs/">Docs</a>
+    <a class="opt" href="docs/std/">Library</a>
+    <a href="ts/">ternTS</a>
+    <a class="opt" href="https://github.com/Ternlang-tn/tern">GitHub</a>
+  </nav>
+  <button class="theme" aria-label="Toggle dark mode">&#9680;</button>
+</header>
+
+<main class="home-main">
+<section class="hero wrap">
+  <div class="hero-text">
+    <p class="eyebrow">Experimental &middot; open source &middot; MIT or Apache-2.0</p>
+    <h1>Easy as Python.<br>Fast as Rust.</h1>
+    <p class="lead">Tern is a compiled language with value semantics. Every value is a copy, so nothing can dangle, nothing needs a garbage collector, and data races are compile errors, not bugs you find in production.</p>
+    <div class="cta">
+      <a class="btn primary" href="docs/tour/01-getting-started.html">Take the tour</a>
+      <a class="btn" href="#install">Install</a>
+    </div>
+  </div>
+  <figure class="hero-code">
+    <div class="hero-tabs" role="tablist" aria-label="Examples">
+      <button role="tab" aria-selected="true" aria-controls="ex-lang" id="t-lang">Language</button>
+      <button role="tab" aria-selected="false" aria-controls="ex-web" id="t-web" tabindex="-1">Web API</button>
+      <button role="tab" aria-selected="false" aria-controls="ex-par" id="t-par" tabindex="-1">Parallel</button>
+      <button role="tab" aria-selected="false" aria-controls="ex-sql" id="t-sql" tabindex="-1">Typed SQL</button>
+    </div>
+    <div class="exs">
+    <div class="ex" id="ex-lang" role="tabpanel" aria-labelledby="t-lang">
+      <div class="block code"><pre data-hl="tern">struct Order:
+    item: str
+    qty: int
+    price: float
+
+fn total(orders: [Order]) float:
+    t = 0.0
+    for o in orders:
+        t += float(o.qty) * o.price
+    return t
+
+fn main():
+    orders = [Order("tea", 2, 3.5), Order("scone", 3, 2.25)]
+    busiest = orders.sort_by(fn(o) -o.qty)[0]
+    print(f"total {total(orders)}, most ordered: {busiest.item}")</pre></div>
+      <div class="block out"><div class="label">Output</div><pre>total 13.75, most ordered: scone</pre></div>
+      <figcaption>Reads like Python, compiles to C. Types are checked, and every value is a copy, so nothing can change behind your back.</figcaption>
+    </div>
+    <div class="ex" id="ex-web" role="tabpanel" aria-labelledby="t-web" hidden>
+      <div class="block code"><pre data-hl="tern">import roost
+import json
+import sqlite
+from todos_db import list_todos         # typed, from queries.sql
+
+fn todos(req: roost.Request, d: sqlite.Db) roost.Response:
+    return roost.json(json.encode(list_todos(d)))
+
+fn main():
+    d = sqlite.open("todos.db")
+    r = roost.router()
+    r.get("/todos", fn(req) todos(req, d))
+    roost.serve(r, 8080)</pre></div>
+      <div class="block out"><div class="label">curl localhost:8080/todos</div><pre>[{"id":1,"title":"ship it","done":false}]</pre></div>
+      <figcaption><code>roost</code>, the built-in framework: routing, middleware, WebSockets and SSE, on green threads with no <code>async</code>. 171k requests/s on one thread: more than Rust&rsquo;s axum.</figcaption>
+    </div>
+    <div class="ex" id="ex-par" role="tabpanel" aria-labelledby="t-par" hidden>
+      <div class="block code"><pre data-hl="tern">fn is_prime(n: int) bool:
+    if n < 2:
+        return false
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return false
+        d += 1
+    return true
+
+fn main():
+    n = 2_000_000
+    found = [false] * n
+    parallel for i in 0..n:        # on every core
+        found[i] = is_prime(i)     # each i writes only found[i]
+    print(len(found.filter(fn(p) p)), "primes below", n)</pre></div>
+      <div class="block out"><div class="label">Output</div><pre>148933 primes below 2000000</pre></div>
+      <figcaption>One word makes a loop parallel. If two iterations could write the same thing, it&rsquo;s a compile error, not a heisenbug.</figcaption>
+    </div>
+    <div class="ex" id="ex-sql" role="tabpanel" aria-labelledby="t-sql" hidden>
+      <div class="block code"><div class="label">queries.sql</div><pre>-- name: find_todo :one
+SELECT id, title, done FROM todos WHERE id = @id;
+
+-- name: add_todo :one
+INSERT INTO todos (title) VALUES (@title)
+RETURNING id;</pre></div>
+      <div class="block code"><div class="label">main.tn</div><pre data-hl="tern">import sqlite
+import todos_db             # tern sqlgen queries.sql -o todos_db.tn
+
+fn main():
+    d = sqlite.open("todos.db")
+    id = todos_db.add_todo(d, "ship it").unwrap()
+    if todos_db.find_todo(d, id) is Some(t):      # Option[Todo]
+        print(t.title, t.done)</pre></div>
+      <figcaption>Like sqlc: <code>tern sqlgen</code> checks your SQL against the migrations and writes typed functions, for SQLite and PostgreSQL. A renamed column is a compile error.</figcaption>
+    </div>
+    </div>
+  </figure>
+</section>
+
+<section class="stats wrap" aria-label="Headline numbers">
+  <div class="stat"><b>171k</b><span>requests/s on one server thread</span><small>Rust axum 152k &middot; Go 123k</small></div>
+  <div class="stat"><b>3.5&ndash;5&nbsp;MB</b><span>RAM under load</span><small>Rust 8&ndash;9 MB &middot; Go 17&ndash;20 MB</small></div>
+  <div class="stat"><b>1.3&times;</b><span>faster than Rust + mimalloc on binary-trees</span><small>2.9&times; Rust&rsquo;s default allocator</small></div>
+  <div class="stat"><b>&lt;&nbsp;1&nbsp;s</b><span>clean build of a web app</span><small>Rust 12 s+ &middot; Go 13 s</small></div>
+</section>
+
+<section class="wrap split">
+  <div>
+    <p class="eyebrow">Safe without references</p>
+    <h2>The compiler catches the race.</h2>
+    <p>Tern has no pointers and no borrow checker to satisfy. Because values can&rsquo;t point at each other, three simple rules are enough to rule out dangling data, aliasing bugs and data races:</p>
+    <ol class="rules">
+      <li><b>Everything is a value.</b> Nothing dangles, nothing forms a cycle, and reference counting frees it all.</li>
+      <li><b>Exclusivity.</b> An argument passed as <code>&amp;x</code> can&rsquo;t overlap any other argument of the call.</li>
+      <li><b>Race freedom.</b> In <code>parallel</code> code, what one task writes no other task touches.</li>
+    </ol>
+    <p>Errors say what&rsquo;s wrong and what to write instead, including when the code looks like Python, Go, Rust or JavaScript.</p>
+  </div>
+  <div>
+    <div class="block bad"><div class="label">race.tn</div><pre data-hl="tern">fn main():
+    xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    total = 0
+    parallel for i in 0..len(xs):
+        total += xs[i]
+    print(total)</pre></div>
+    <div class="block err"><div class="label">tern check race.tn</div><pre>race.tn:5: error: iterations of `parallel for` run at the same time, so writing `total` from every iteration would race; store per-iteration results in an array indexed by `i`, or combine results after the loop</pre></div>
+  </div>
+</section>
+
+<section class="wrap">
+  <div class="table cmp">
+    <table>
+      <thead><tr><th>Bug</th><th>Go</th><th>Rust</th><th>Tern</th></tr></thead>
+      <tbody>
+        <tr><td>Two tasks write one variable</td><td>runtime race, if <code>-race</code> catches it</td><td>compile error</td><td><b>compile error</b></td></tr>
+        <tr><td>Parallel loop writes a shared total</td><td>runtime race</td><td>compile error</td><td><b>compile error with a suggested fix</b></td></tr>
+        <tr><td><code>transfer(&amp;a, &amp;a)</code> aliasing</td><td>allowed</td><td>compile error</td><td><b>compile error</b></td></tr>
+        <tr><td>Changing a list while looping over it</td><td>allowed</td><td>compile error</td><td><b>compile error</b></td></tr>
+        <tr><td>What you write to get this</td><td>&mdash;</td><td>lifetimes, <code>&amp;</code>/<code>&amp;mut</code>, <code>Arc&lt;Mutex&lt;&gt;&gt;</code></td><td><b><code>mut</code> and <code>&amp;</code></b></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="wrap" id="performance">
+  <p class="eyebrow">Performance</p>
+  <h2>Measured against Go and Rust, losses included.</h2>
+  <p class="sub">The same programs in all three languages, printing the same answers, run interleaved on an Apple M4 Pro. Shorter bars are better.</p>
+  <div class="charts">
+    <figure class="chart" style="--max:1735">
+      <figcaption><b>Binary-trees, parallel</b><span>allocation-heavy; time in ms</span></figcaption>
+      <div class="row tern"><span>Tern</span><i style="--v:297"></i><em>297</em></div>
+      <div class="row"><span>Rust + mimalloc</span><i style="--v:392"></i><em>392</em></div>
+      <div class="row"><span>Rust</span><i style="--v:853"></i><em>853</em></div>
+      <div class="row"><span>Go</span><i style="--v:1735"></i><em>1,735</em></div>
+    </figure>
+    <figure class="chart" style="--max:326">
+      <figcaption><b>Spawn 1M tasks, join all</b><span>time in ms</span></figcaption>
+      <div class="row tern"><span>Tern</span><i style="--v:93"></i><em>93</em></div>
+      <div class="row"><span>Rust tokio</span><i style="--v:249"></i><em>249</em></div>
+      <div class="row"><span>Go</span><i style="--v:326"></i><em>326</em></div>
+    </figure>
+    <figure class="chart" style="--max:2956">
+      <figcaption><b>N-body, one thread</b><span>floating point; time in ms</span></figcaption>
+      <div class="row tern"><span>Tern</span><i style="--v:1003"></i><em>1,003</em></div>
+      <div class="row"><span>Rust</span><i style="--v:1094"></i><em>1,094</em></div>
+      <div class="row"><span>Go</span><i style="--v:2956"></i><em>2,956</em></div>
+    </figure>
+    <figure class="chart" style="--max:276">
+      <figcaption><b>100k tasks all waiting</b><span>memory in MB</span></figcaption>
+      <div class="row tern"><span>Tern</span><i style="--v:27"></i><em>27</em></div>
+      <div class="row"><span>Rust tokio</span><i style="--v:29"></i><em>29</em></div>
+      <div class="row"><span>Go</span><i style="--v:276"></i><em>276</em></div>
+    </figure>
+  </div>
+  <p class="note"><b>Where Rust wins:</b> single-threaded WebAssembly binary-trees against mimalloc (2.84 s vs 3.75 s), tail latency near saturation on one server thread, and peak throughput in the full <code>shop</code> service (83k vs 76k req/s, though Tern has the lower p99 and a quarter of the memory). Go wins many-threaded mpsc on Linux. <a href="docs/guides/performance.html">Performance guide &rarr;</a></p>
+</section>
+
+<section class="wrap" id="features">
+  <p class="eyebrow">Batteries included</p>
+  <h2>Everything a server needs, in one small binary.</h2>
+  <div class="grid">
+    <a class="card" href="docs/tour/11-parallelism.html"><h3>Parallel by default</h3><p><code>parallel:</code> blocks and <code>parallel for</code> loops on a work-stealing scheduler, checked for races at compile time.</p></a>
+    <a class="card" href="docs/std/roost.html"><h3>roost, the web framework</h3><p>Axum-style routing, middleware, WebSockets and SSE on green-thread tasks. No <code>async</code>/<code>await</code> anywhere.</p></a>
+    <a class="card" href="docs/std/sqlgen.html"><h3>Typed SQL</h3><p>PostgreSQL and SQLite, with migrations and generated query functions: a renamed column is a compile error.</p></a>
+    <a class="card" href="docs/guides/wasm.html"><h3>Runs everywhere</h3><p>macOS, Linux (even a static binary in an empty container), WebAssembly with threads, iOS and Android.</p></a>
+    <a class="card" href="docs/guides/c-interop.html"><h3>Talks to C</h3><p>Call C with no binding generator, or build Tern as a library for C, Swift, Kotlin, Python and JavaScript.</p></a>
+    <a class="card" href="llms.txt"><h3>Built for AI agents</h3><p>A one-page reference, <code>llms.txt</code>, machine-readable errors from <code>tern check --json</code>, and hints for habits from other languages.</p></a>
+  </div>
+</section>
+
+<section class="wrap proof">
+  <div>
+    <p class="eyebrow">Written in Tern</p>
+    <h2>ternTS: TypeScript, transpiled exactly like tsc.</h2>
+    <p>A TypeScript-to-JavaScript transpiler that emits the same output as <code>tsc</code> on 37,000 files from NestJS, VS Code, Grafana, Excalidraw, Immich and Twenty, decorator metadata included. It runs 6&times; faster than swc and restarts a NestJS app in 108&nbsp;ms instead of 676&nbsp;ms.</p>
+    <a class="btn" href="ts/">Meet ternTS &rarr;</a>
+  </div>
+  <div class="proof-stats">
+    <div><b>32 ms</b><span>transpile all 1,959 NestJS files<br>swc 202 ms &middot; tsc 1.44 s</span></div>
+    <div><b>108 ms</b><span>NestJS save-to-restart<br><code>nest start --watch</code> 676 ms</span></div>
+  </div>
+</section>
+
+<section class="wrap" id="install">
+  <p class="eyebrow">Get started</p>
+  <h2>Install</h2>
+  <p class="sub">Tern compiles to C, so it needs clang: the Xcode command-line tools on macOS, or <code>apt install clang</code> on Linux. Windows isn&rsquo;t supported yet.</p>
+  <div class="block code"><pre data-hl="shell">git clone https://github.com/Ternlang-tn/tern
+cd tern &amp;&amp; ./install.sh          # builds the compiler and puts `tern` on your PATH
+tern new hello &amp;&amp; cd hello
+tern run main.tn</pre></div>
+  <div class="next">
+    <a href="docs/tour/01-getting-started.html"><b>Tour of Tern</b><span>13 short chapters, every example runnable</span></a>
+    <a href="docs/guides/coming-from.html"><b>Coming from Python, Go, Rust or JS</b><span>what maps to what</span></a>
+    <a href="docs/reference.html"><b>Language reference</b><span>the whole language on one page</span></a>
+  </div>
+</section>
+</main>
+
+<footer class="foot wrap">
+  <div><img src="tern.svg" alt="" width="33" height="24"> Tern is experimental: the language will change, and there&rsquo;s no Windows support yet. <a href="https://github.com/Ternlang-tn/tern#honest-limits">Honest limits</a>.</div>
+  <div class="links"><a href="docs/">Docs</a><a href="ts/">ternTS</a><a href="llms.txt">llms.txt</a><a href="https://github.com/Ternlang-tn/tern">GitHub</a></div>
+</footer>
+<script src="home.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+# floats print with the shortest digits that read back as the same value, subnormals too
+fn main():
+    x = 2.5
+    for i in 0..310:
+        x = x / 10.0
+    print(x)
+    print(str(x), x * 2.0)
+    print(0.1, 1.0 / 3.0, 100.0, -0.5)

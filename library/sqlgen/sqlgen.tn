@@ -1,0 +1,208 @@
+# sqlgen: typed Tern functions from SQL queries, checked against a PostgreSQL or SQLite
+# database (like Go's sqlc).
+#
+# You write the queries, in SQL, each under a `-- name:` line (queries.sql):
+#
+#   -- name: get_user :one
+#   SELECT id, name, email FROM users WHERE id = @id;
+#
+#   -- name: list_users :many
+#   -- Every user, newest first.
+#   SELECT id, name FROM users ORDER BY id DESC LIMIT @max;
+#
+#   -- name: rename_user :exec
+#   UPDATE users SET name = @name WHERE id = @id;
+#
+# sqlgen asks the database for each query's parameter and column types, and writes a
+# module (users_db.tn) with a struct per result and a function per query:
+#
+#   struct GetUserRow:
+#       id: int
+#       name: str
+#       email: Option[str]          # the column can be NULL
+#
+#   PostgreSQL (import pg):
+#   fn get_user(pool: pg.Pool, id: int) Result[Option[GetUserRow], str]
+#   fn list_users(pool: pg.Pool, max: int) Result[[ListUsersRow], str]
+#   fn rename_user(pool: pg.Pool, name: str, id: int) Result[int, str]       (rows changed)
+#   SQLite (import sqlite; its errors are runtime errors, so no Result):
+#   fn get_user(conn: sqlite.Db, id: int) Option[GetUserRow]
+#   fn list_users(conn: sqlite.Db, max: int) [ListUsersRow]
+#   fn rename_user(conn: sqlite.Db, name: str, id: int) int                     (rows changed)
+#
+# so a typo in a column, a missing parameter, or a nullable column read as if it weren't is
+# an error when you generate (or `tern check`), not when the query runs.
+#
+# Running it: a program of your own (gen.tn),
+#
+#   import os
+#   import sqlgen
+#
+#   fn main() Result[int, str]:
+#       return sqlgen.cli(os.env("DATABASE_URL", "postgres://postgres@localhost/app"))   # or sqlite:app.db
+#
+#   tern run gen.tn -- queries.sql -o users_db.tn                   against the database as it is
+#   tern run gen.tn -- queries.sql -o users_db.tn --migrations migrations
+#                          in a scratch database made from your migrations (see migrate) and
+#                          dropped afterwards: no schema needed anywhere, good for CI
+#   tern run gen.tn -- ... --check    fail if users_db.tn isn't what sqlgen would write
+#
+# Functions:
+#   sqlgen.cli(url str) Result[int, str]           the command above (arguments from os.args())
+#   sqlgen.command(url str, args [str]) Result[int, str]   ... with the arguments given
+#   sqlgen.postgres(p pg.Pool) Database            sqlgen.sqlite(d sqlite.Db) Database
+#   sqlgen.generate(dbase Database, files [str]) Result[str, str]     the module's text
+#   sqlgen.parse_queries(file str, text str) Result[[Query], str]
+#
+# Queries:
+#   -- name: NAME :one      the first row, or None
+#   -- name: NAME :many     every row
+#   -- name: NAME :exec     the number of rows changed
+#   Comment lines right under the name line become the function's comment. Parameters are
+#   @name (the same name twice is one parameter), or numbered ($1 in PostgreSQL, ?1 or ?
+#   in SQLite: named arg1, arg2, ...). A query returning one column gives that column's
+#   values, not a Row.
+#   A query returning every column of one table, in order (SELECT * FROM users), uses the
+#   table's struct (User), shared by all such queries.
+#
+# Types: PostgreSQL's int2/int4/int8/oid -> int, float4/float8/numeric -> float, bool -> bool,
+# timestamptz/timestamp -> float (seconds since 1970, UTC, like time.now()), arrays of those
+# (and of text, varchar, uuid) -> [int], [float], [bool], [str], the rest (text, date, uuid,
+# json, enums) -> str, as PostgreSQL writes them.
+# SQLite goes by the declared type (INT... -> int, REAL/FLOAT/DOUBLE/NUMERIC -> float,
+# BOOL... -> bool, else str); an expression is str unless its name says `"n: int"`. SQLite
+# parameters take the type of the column they're compared with or inserted into (LIMIT and
+# OFFSET: int), else str; `@id:int` says it outright.
+# Enums: a PostgreSQL enum type becomes a Tern enum (order_status -> OrderStatus, labels
+# in_progress -> InProgress) and a function order_status_label(v) str; columns and parameters
+# of the type use it.
+# Nulls: a column is an Option unless it is a table column declared NOT NULL (with a LEFT /
+# RIGHT / FULL join, every column is). Say otherwise in its name: `count(*) AS "total!"`
+# (never null), `u.name AS "name?"` (maybe null), `count(*) AS "n!: int"` (SQLite).
+# A parameter that may be NULL is written @x? (Option[T] in the function; None is NULL).
+
+import crypto
+import sqlite
+import fs
+import migrate
+import os
+import pg
+
+fn postgres(p: pg.Pool) Database:
+    return Database.Postgres(p)
+
+fn sqlite(d: sqlite.Db) Database:
+    return Database.Sqlite(d)
+
+fn generate(dbase: Database, files: [str]) Result[str, str]:
+    cols_of: {str: str} = {}
+    if dbase is Sqlite(d):
+        cols_of = column_types(d)
+    ds: [Described] = []
+    names: {str: str} = {}
+    for f in files:
+        text = fs.try_read(f).context("sqlgen")?
+        qs = parse_queries(f, text)?
+        for q in qs:
+            if q.name in names:
+                return Err(f"{q.file}:{q.line}: {q.name} is also in {names[q.name]}")
+            names[q.name] = q.file
+            ds.push(describe_query(dbase, q, cols_of)?)
+    use_models(dbase, &ds)
+    enums = find_enums(dbase, ds)?
+    return Ok(emit(dbase, ds, enums, ", ".join(files.map(fn(f) _base(f)))))
+
+fn _base(path: str) str:
+    parts = path.split("/")
+    return parts[len(parts) - 1]
+
+# QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]
+fn cli(url: str) Result[int, str]:
+    return command(url, os.args()[1..])
+
+# the same, with the arguments given (`tern sqlgen` calls it)
+fn command(url: str, args: [str]) Result[int, str]:
+    usage = "usage: QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]"
+    files: [str] = []
+    out = ""
+    migrations = ""
+    check = false
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-o" and i + 1 < len(args):
+            out = args[i + 1]
+            i += 1
+        elif a == "--migrations" and i + 1 < len(args):
+            migrations = args[i + 1]
+            i += 1
+        elif a == "--check":
+            check = true
+        elif a.ends_with(".sql"):
+            files.push(a)
+        else:
+            return Err(f"sqlgen: unexpected `{a}`; {usage}")
+        i += 1
+    if len(files) == 0 or out == "":
+        return Err("sqlgen: " + usage)
+    code = generate_at(url, files, migrations)?
+    if check:
+        if fs.read(out) != code:
+            return Err(f"sqlgen: {out} is out of date: run sqlgen again")
+        print(f"{out} is up to date")
+        return Ok(0)
+    fs.try_write(out, code).context("sqlgen")?
+    print(f"wrote {out}")
+    return Ok(0)
+
+# generate() against the database at url (postgres://..., sqlite:PATH), or with migrations
+# given, against a scratch database made from them
+fn generate_at(url: str, files: [str], migrations: str) Result[str, str]:
+    if not (url.starts_with("postgres://") or url.starts_with("postgresql://")):
+        path = url[7..] if url.starts_with("sqlite:") else url
+        if migrations == "":
+            if not fs.exists(path):
+                return Err(f"sqlgen: no database at {path}")
+            return generate(Database.Sqlite(sqlite.open(path)), files)
+        dir = fs.temp_dir("sqlgen")
+        d = sqlite.open(dir + "/scratch.db")
+        r = _generate_migrated(Database.Sqlite(d), migrate.sqlite(d), files, migrations)
+        fs.remove_all(dir)
+        return r
+    p = pg.pool(url, 2)
+    if not p.ok():
+        return Err("sqlgen: can't connect: " + pg.error())
+    if migrations == "":
+        r = generate(Database.Postgres(p), files)
+        p.close()
+        return r
+    name = "sqlgen_" + crypto.hex(crypto.random_bytes(6))
+    made = p.run_script(f"CREATE DATABASE {name}").context("sqlgen: making a scratch database")
+    if made is Err(e):
+        p.close()
+        return Err(e)
+    scratch = pg.pool(with_database(url, name), 2)
+    r: Result[str, str] = Err("sqlgen: can't connect to the scratch database: " + pg.error())
+    if scratch.ok():
+        r = _generate_migrated(Database.Postgres(scratch), migrate.postgres(scratch), files, migrations)
+    scratch.close()
+    p.run_script(f"DROP DATABASE {name} WITH (FORCE)")
+    p.close()
+    return r
+
+fn _generate_migrated(dbase: Database, t: migrate.Target, files: [str], migrations: str) Result[str, str]:
+    t.up(migrations)?
+    return generate(dbase, files)
+
+# the same server, another database: postgres://user:pass@host:port/NAME?options
+fn with_database(url: str, name: str) str:
+    at = url.find("//") + 2
+    slash = url[at..].find("/")
+    q = url[at..].find("?")
+    if slash < 0:
+        if q < 0:
+            return url + "/" + name
+        return url[..at + q] + "/" + name + url[at + q..]
+    rest = url[at + slash + 1..]
+    k = rest.find("?")
+    return url[..at + slash + 1] + name + ("" if k < 0 else rest[k..])

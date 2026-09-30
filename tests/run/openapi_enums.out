@@ -1,0 +1,4 @@
+export type User = { id: number; status: Status; shape: Shape; prev: Status | null };
+export type Status = "Active" | "Banned";
+export type Shape = { Circle: number } | { Rect: { w: number; h: number } } | "Empty";
+export type ClientOptions = { baseUrl?: string; token?: string; fetch?: typeof fetch; init?: RequestInit };

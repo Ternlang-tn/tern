@@ -2,14 +2,14 @@
 14: error: can't tell the type of parameter `x`; write `fn(x: int) ...`, or give the variable a type, e.g. `f: fn(int) int = ...`
 16: error: this function takes 2 parameter(s), but it should take 1 here (fn(int)int)
 17: error: this function should return int, not str
-18: error: `==` only compares int, float, bool, or str (not fn(int)int)
+18: error: `==` can't compare fn(int)int: functions, channels, tasks, and shared cells have no equality
 19: error: f-strings can show int, float, bool, or str values, not fn(int)int
 19: hint: pass it to print separately, `print("xs =", xs)`, or `import json` and use `{json.encode(xs)}`
 22: error: `words` was handed to a `take` parameter earlier and is gone (pass `copy(words)` to keep it)
 24: error: `app.on_event` would see the same value twice: `&app` can be changed, but `app.on_event` is the function being called
 26: error: `n` is an int, not a function
 29: error: data race on `total`: the task on line 28 writes it while the task on line 29 reads it at the same time. Give each task its own variable and combine them after the block
-30: error: map keys must be int or str, not fn(int)int
+30: error: map keys must be int, str, bool, or arrays, structs, enums, or tuples of those (no floats or functions), not fn(int)int
 33: error: `moved` was handed to a `take` parameter earlier and is gone (pass `copy(moved)` to keep it)
 36: error: data race on `total`: the task on line 35 writes it while the task on line 36 reads it at the same time. Give each task its own variable and combine them after the block
 13 error(s); not compiled.

@@ -8,15 +8,6 @@ import time
 import fs
 import net
 
-fn wipe(dir: str):
-    if not fs.exists(dir):
-        return
-    for q in fs.list(dir):
-        for f in fs.list(dir + "/" + q):
-            fs.remove(dir + "/" + q + "/" + f)
-        fs.remove(dir + "/" + q)
-    fs.remove(dir)
-
 fn config(dir: str) broker.Config:
     cfg = broker.defaults(dir)
     cfg.port = 0
@@ -31,6 +22,24 @@ fn stop_broker(port: int):
     time.sleep(200)
     c.close()
 
+# the follower has everything the primary logged once each queue's segments hold `last`
+# (without --replicas, publishes are acked before the follower has them: poll, up to 10s)
+fn wait_replicated(dir: str, queues: [str], last: [str]):
+    for i in 0..200:
+        n = 0
+        for k, q in queues:
+            text = ""
+            if fs.exists(dir + "/" + q):
+                for f in fs.list(dir + "/" + q):
+                    if f.ends_with(".log") and f != "acks.log":
+                        text += fs.read(dir + "/" + q + "/" + f)
+            if text.contains(last[k]):
+                n += 1
+        if n == len(queues):
+            return
+        time.sleep(50)
+    print("the follower never caught up")
+
 fn grab(c: queue.Client, s: queue.Sub, n: int, ack: bool) [str]:
     out: [str] = []
     m = queue.empty_msg()
@@ -44,10 +53,11 @@ fn grab(c: queue.Client, s: queue.Sub, n: int, ack: bool) [str]:
     return out
 
 fn main():
-    wipe("/tmp/tern_queue_primary")
-    wipe("/tmp/tern_queue_follower")
+    base = fs.temp_dir("tern_queue_replica")  # private: concurrent suite runs can't collide
+    pdir = base + "/primary"
+    fdir = base + "/follower"
     started: chan[int] = task.channel(0)
-    task.spawn(fn() broker.serve(config("/tmp/tern_queue_primary"), started))
+    task.spawn(fn() broker.serve(config(pdir), started))
     port = started.recv()
     c = queue.connect("127.0.0.1", port)
     for i in 0..10:                                # before the follower exists
@@ -55,12 +65,12 @@ fn main():
     s = c.subscribe("orders", "billing", 20)
     print(len(grab(c, s, 4, true)), "acked")        # early-0..3 are done
     fstarted: chan[int] = task.channel(0)
-    task.spawn(fn() broker.follow(config("/tmp/tern_queue_follower"), "127.0.0.1", port, fstarted))
-    time.sleep(300)
+    task.spawn(fn() broker.follow(config(fdir), "127.0.0.1", port, fstarted))
+    wait_replicated(fdir, ["orders"], ["early-9"])  # caught up with the log so far
     for i in 0..10:                                # streamed live
         c.publish("orders", f"late-{i}")
     c.publish("emails", "hello")
-    time.sleep(300)
+    wait_replicated(fdir, ["orders", "emails"], ["late-9", "hello"])
     c.close()
     stop_broker(port)                              # the primary goes away...
     fport = fstarted.recv()                        # ...and the follower takes over
@@ -72,5 +82,4 @@ fn main():
     print(grab(c2, e, 1, true))
     c2.close()
     stop_broker(fport)
-    wipe("/tmp/tern_queue_primary")
-    wipe("/tmp/tern_queue_follower")
+    fs.remove_all(base)

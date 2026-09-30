@@ -15,8 +15,25 @@
 #include <arm_acle.h>
 #endif
 
+// the fd, or -errno
 int64_t qio_open_append(const char *path) {
-    return open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    return fd >= 0 ? fd : -errno;
+}
+
+// raise the soft limit on open files to the hard one (as Go does at start-up); -> the limit
+int64_t qio_nofile(void) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return 256;
+    if (rl.rlim_cur < rl.rlim_max) {
+        rlim_t want = rl.rlim_cur;
+        rl.rlim_cur = rl.rlim_max;
+        if (setrlimit(RLIMIT_NOFILE, &rl) != 0) {
+            rl.rlim_cur = rl.rlim_max < 10240 ? rl.rlim_max : 10240;     // macOS: OPEN_MAX
+            if (setrlimit(RLIMIT_NOFILE, &rl) != 0) rl.rlim_cur = want;
+        }
+    }
+    return rl.rlim_cur == RLIM_INFINITY ? (int64_t)1 << 20 : (int64_t)rl.rlim_cur;
 }
 
 // write all n bytes: 0, or -1 on error

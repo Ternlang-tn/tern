@@ -39,7 +39,8 @@ fn parse(line: str) Event:
             return Event.Received(parts[1], n)
         "out":
             return Event.Shipped(parts[1], n)
-    return Event.Bad(line)
+        _:
+            return Event.Bad(line)
 
 fn apply(items: mut [Item], index: {str: int}, e: Event) str:
     match e:
@@ -133,7 +134,7 @@ handle the new variant. Then add a second report line with the most valuable ite
 **The standard library** is small and documented module by module, starting from the
 [overview](../std/index.md): [fmt](../std/fmt.md), [math](../std/math.md),
 [random](../std/random.md), [time](../std/time.md), [os](../std/os.md), [fs](../std/fs.md),
-[json](../std/json.md), [db](../std/db.md), and [http](../std/http.md).
+[json](../std/json.md), [sqlite](../std/sqlite.md), and [http](../std/http.md).
 
 **Reference pages** are for looking things up:
 
@@ -153,7 +154,7 @@ handle the new variant. Then add a second report line with the most valuable ite
   and take commands from `os.args()`.
 - A Mandelbrot or Game of Life renderer that prints ASCII art, then speed it up with
   `parallel for` over the rows.
-- A small JSON API with `http` and `db`, following the [web apps guide](../guides/web-apps.md).
+- A small JSON API with `http` and `sqlite`, following the [web apps guide](../guides/web-apps.md).
 
 Whatever you build, run `tern check` often. The compiler's messages, and their
 hints, are the fastest teacher Tern has.

@@ -11,7 +11,8 @@ no `None`, classes, exceptions, tuples, globals, or `range()` (use `for i in 0..
 `push`/`pop`/`len`; ints and floats never mix implicitly; and parameters are read-only unless
 declared `mut`.
 
-Workflow: write `prog.tn`, run `tern check --json prog.tn`, fix each error
+Start a project with `tern new NAME --template cli|web|lib`: a working, tested layout with an
+AGENTS.md for coding agents. Workflow: write `prog.tn`, run `tern check --json prog.tn`, fix each error
 (most come with a `hint` saying what to write instead), then `tern run prog.tn`.
 `tern guide <topic>` prints the matching sections of the reference. If `tern` isn't installed,
 `./install.sh` builds it; it only needs clang.
@@ -22,11 +23,13 @@ Workflow: write `prog.tn`, run `tern check --json prog.tn`, fix each error
 - [Grammar](docs/grammar.md): the exact syntax in EBNF
 - [Everything in one file](llms-full.txt): the reference, grammar, standard library source, and example programs
 - [Builtin functions](docs/builtins.md): every function available without an import, with signatures and edge cases
-- [Standard library](docs/std/index.md): one page per module (fmt, math, random, time, os, fs, json, db, http)
+- [Standard library](docs/std/index.md): one page per module (crypto, fmt, fs, html, http, json, log, math, net, os, random, re, task, testing, time, tls)
 - [Compiler errors](docs/errors.md): every error message, why it happens, and the fix (search it for the text you got)
 - [Coming from Python, Go, Rust, or JavaScript](docs/guides/coming-from.md): side-by-side translations and first mistakes
 - [Cookbook](docs/guides/cookbook.md): short tested recipes (files, CSV, JSON, sorting, grouping, graphs, formatting)
 - [Tour of Tern](docs/tour/01-getting-started.md): the tutorial, 13 chapters
+- [Packages](library/README.md): first-party packages, imported by name like std (auth, grpc, migrate, openapi, pg, queue, redis, roost, sentry, sqlgen, sqlite)
+- [Clients for other APIs](docs/guides/openapi-clients.md): a typed Tern package from any OpenAPI 3 spec (Stripe, GitHub, ...): `tern openapi-client`
 - [Command line](docs/cli.md): every command, flag, exit code, and environment variable
 - [AGENTS.md](AGENTS.md): how to build, test, and change the compiler itself
 

@@ -33,6 +33,7 @@ struct Access:              # one read or write, logged for the enclosing parall
     mode: str
     line: int
     idx: int                # the variable indexing the root (x[i]), or -1
+    cidx: str               # the int literal indexing the root (x[0]), or ""
 
 struct Err:
     file: str
@@ -73,6 +74,7 @@ struct Summary:             # what one parallel task touched from outside
     line: int
     vars: [int]
     writes: {int: bool}
+    cells: {int: str}       # an array only reached at literal indexes: ",0,2," (absent: reached whole)
 
 struct Checker:
     root: str
@@ -99,12 +101,18 @@ struct Checker:
     map_types: {str: bool}
     fn_types: {str: bool}
     lib: bool
-    pushed: {int: bool}     # variables moved by `push` (only changes how the "is gone" error reads)
     handle_types: {str: bool}   # chan[T], task[T], shared[T]
     const_clash: {str: bool}    # "line:name" of variables named like a constant
+    inst_note: {str: str}       # generic instance -> the note its errors get: " (in `f[int]`, used on line 9)"
+    inst_targs: {str: [str]}    # generic instance -> its type arguments
+    note: str                   # the note for the function being checked
+    opaque: {str: bool}         # types standing for type parameters in the instance being checked
+    err_keys: {str: bool}       # file, line, and message of each error in c.errors
+    vix: {str: {str: int}}      # enum -> variant name -> index
+    types_done: bool            # the declared types are checked and their recursive enums boxed
 
 fn new_checker(root: str, prog: Program) Checker:
-    c = Checker(root, prog.types, {}, prog.fns, {}, [], "?", [], [{}], [], {}, [], 0, 0, [], [], "", "void", [], {}, {}, {}, {}, false, {}, {}, {})
+    c = Checker(root, prog.types, {}, prog.fns, {}, [], "?", [], [{}], [], {}, [], 0, 0, [], [], "", "void", [], {}, {}, {}, {}, false, {}, {}, {}, {}, "", {}, {}, {}, false)
     for i in 0..len(prog.types):
         c.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):
@@ -112,10 +120,25 @@ fn new_checker(root: str, prog: Program) Checker:
     return c
 
 fn err(c: mut Checker, line: int, msg: str):
-    for e in c.errors:
-        if e.line == line and e.msg == msg and e.file == c.file:
-            return
-    c.errors.push(Err(c.file, line, msg))
+    shown = shown_msg(msg + c.note)
+    key = err_key(c.file, line, shown)
+    if key in c.err_keys:
+        return
+    c.err_keys[key] = true
+    c.errors.push(Err(c.file, line, shown))
+
+fn err_key(file: str, line: int, msg: str) str:
+    return file + chr(1) + str(line) + chr(1) + msg
+
+fn drop_errors_after(c: mut Checker, n: int):
+    while len(c.errors) > n:
+        e = c.errors.pop()
+        c.err_keys.remove(err_key(e.file, e.line, e.msg))
+
+# the prelude's names as a program sees them: Option[int], not prelude.Option[int];
+# unwrap_or, not prelude.option_unwrap_or
+fn shown_msg(msg: str) str:
+    return msg.replace("`main.", "`").replace("prelude.option_", "").replace("prelude.result_", "").replace("prelude.", "")
 
 fn is_enum(c: Checker, t: str) bool:
     return t in c.tix and c.types[c.tix[t]].kind == "enum"
@@ -139,8 +162,10 @@ fn note_type(c: mut Checker, t: str, line: int) bool:
         return false
     if is_map(t):
         kv = map_kv(t)
-        if kv.k != "int" and kv.k != "str":
-            err(&c, line, f"map keys must be int or str, not {kv.k}")
+        if not note_type(&c, kv.k, line):
+            return false
+        if not hash_ok(c, kv.k, []):
+            err(&c, line, f"map keys must be int, str, bool, or arrays, structs, enums, or tuples of those (no floats or functions), not {kv.k}")
             return false
         if note_type(&c, kv.k, line) and note_type(&c, kv.v, line):
             c.map_types[t] = true
@@ -153,7 +178,12 @@ fn note_type(c: mut Checker, t: str, line: int) bool:
             return true
         return false
     if t in c.tix:
+        if len(c.types[c.tix[t]].tparams) > 0:
+            err(&c, line, f"`{t}` needs type arguments: `{t}[{example_targs(c.types[c.tix[t]].tparams)}]`")
+            return false
         return true
+    if is_generic_app(t):
+        return instantiate_type(&c, t, line)
     if is_tuple(t):                 # (int, str): an anonymous struct with fields _0, _1, ...
         tfields: [Field] = []
         parts = tuple_elems(t)
@@ -165,7 +195,7 @@ fn note_type(c: mut Checker, t: str, line: int) bool:
                 return false
             tfields.push(Field(f"_{i}", parts[i]))
         c.tix[t] = len(c.types)
-        c.types.push(TypeDecl("struct", line, t, tfields, [], "", [], "", []))
+        c.types.push(TypeDecl("struct", line, t, tfields, [], "", [], "", [], []))
         return true
     err(&c, line, f"unknown type `{t}`")
     return false
@@ -173,6 +203,10 @@ fn note_type(c: mut Checker, t: str, line: int) bool:
 fn check(c: mut Checker) [Err]:
     types = c.types
     for st in types:
+        if len(st.tparams) > 0:             # a generic type: its instances are checked
+            check_tparams(&c, st.file, st.line, st.name, st.tparams)
+            continue
+        c.file = st.file
         for f in st.fields:
             note_type(&c, f.ty, st.line)
         if st.cstruct != "":
@@ -181,14 +215,29 @@ fn check(c: mut Checker) [Err]:
             for f in v.fields:
                 note_type(&c, f.ty, st.line)
     check_struct_cycles(&c)
+    if "main" in c.fix and not c.lib:
+        mf = c.fns[c.fix["main"]]
+        c.file = mf.file
+        if len(mf.params) > 0:
+            err(&c, mf.line, "`main` takes no parameters (read the command line with `os.args()`)")
+        if mf.ret != "void" and mf.ret != "prelude.Result[int,str]":
+            err(&c, mf.line, f"`main` returns nothing, or a Result[int, str] (Ok(code) exits with that status, Err(msg) prints it and exits 1), not {mf.ret}")
     if not ("main" in c.fix) and not c.lib:
-        err(&c, 1, "no `fn main()` found (building a library? use `ternc build --lib`)")
+        c.file = ""                    # (reported against the program's own file)
+        err(&c, 1, "no `fn main()` found (a test file? name it *_test.tn and run `tern test`; a library? `tern build --lib`)")
     fns = c.fns
     for f in fns:
+        if len(f.tparams) > 0:
+            check_tparams(&c, f.file, f.line, f.name, f.tparams)
+            for i in 0..len(f.bounds):
+                for b in f.bounds[i].split("+"):
+                    if b != "" and not known_bound(b):
+                        err(&c, f.line, f"`{b}` isn't a constraint; the constraints are Eq, Ord, and Hash")
+            continue
         base = f.name[last_dot(f.name) + 1..]
-        if is_builtin(f.name) or (f.name.find(".") >= 0 and is_builtin(base) and not in_library(c, f.file)):
-            c.file = f.file
-            err(&c, f.line, f"`{base}` is a builtin and can't be redefined")
+        c.file = f.file
+        if (f.is_extern or f.exported) and f.name == "main." + base and is_builtin(base):
+            err(&c, f.line, f"`{base}` is a builtin, so an extern or exported function can't have that name")
         for p in f.params:
             note_type(&c, p.ty, p.line)
         if f.ret != "void":
@@ -197,11 +246,49 @@ fn check(c: mut Checker) [Err]:
             check_extern(&c, f)
         if f.exported:
             check_export(&c, f)
-    for i in 0..len(fns):
-        if not fns[i].is_extern:
-            c.file = fns[i].file
-            c.fns[i].body = check_fn(&c, fns[i])
+    i = 0
+    while i < len(c.fns):                   # (checking may add instances of generic functions)
+        f = c.fns[i]
+        if not f.is_extern and len(f.tparams) == 0:
+            c.file = f.file
+            c.note = get(c.inst_note, f.name, "")
+            c.opaque = {}
+            if f.name in c.inst_targs:
+                targs = c.inst_targs[f.name]
+                for t in targs:
+                    c.opaque[t] = true
+            c.fns[i].body = check_fn(&c, f)
+            c.note = ""
+            c.opaque = {}
+        i += 1
+    drop_templates(&c)
     return sort_by(c.errors, fn(e) e.file + chr(1) + pad(e.line))
+
+fn check_tparams(c: mut Checker, file: str, line: int, owner: str, tparams: [str]):
+    c.file = file
+    prefix = owner[..last_dot(owner) + 1]             # the module the generic is defined in
+    for t in tparams:
+        if (prefix + t) in c.tix or t in prims():
+            err(&c, line, f"`{t}` is already a type; name the type parameter something else")
+
+# generic functions and types are only templates: the code generator gets their instances
+fn drop_templates(c: mut Checker):
+    keep: [Func] = []
+    for f in c.fns:
+        if len(f.tparams) == 0:
+            keep.push(f)
+    ts: [TypeDecl] = []
+    for t in c.types:
+        if len(t.tparams) == 0:
+            ts.push(t)
+    c.fns = keep
+    c.types = ts
+    c.fix = {}
+    for i in 0..len(keep):
+        c.fix[keep[i].name] = i
+    c.tix = {}
+    for i in 0..len(ts):
+        c.tix[ts[i].name] = i
 
 fn pad(n: int) str:
     s = str(n)
@@ -225,9 +312,9 @@ fn check_extern(c: mut Checker, f: Func):
         elif is_cstruct(c, p.ty):
             pass                                    # by value, or by pointer when `mut`
         elif not c_param_ok(p.ty, p.mode):
-            how = "use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values"
+            how = "use int, float, bool, str, ptr, [int], [float], [byte], or a function of int/float/bool/ptr values"
             if p.mode == "inout":
-                how = "a `mut` parameter can be int, float, bool, ptr, [int], or [float]"
+                how = "a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte]"
             err(&c, p.line, f"`{p.ty}` can't cross the C boundary ({how})")
     if not c_return_ok(f.ret) and not is_cstruct(c, f.ret):
         err(&c, f.line, f"`{f.name}` returns {f.ret}, which can't cross the C boundary (C functions return int, float, bool, str, ptr, or an extern struct)")
@@ -236,7 +323,7 @@ fn check_extern(c: mut Checker, f: Func):
 
 fn check_export(c: mut Checker, f: Func):
     c.file = f.file
-    if f.name.find(".") >= 0:
+    if f.name.find(".") >= 0 and not f.name.starts_with("main."):     # (main.NAME: named like a builtin, reported above)
         err(&c, f.line, f"only the main program can export functions (`{f.name}`)")
     for p in f.params:
         if p.mode != "let":
@@ -276,14 +363,15 @@ fn reaches(c: Checker, t: str, target: str, seen: [str]) bool:
             return true
     return false
 
-fn box_recursive_enums(c: mut Checker):
+# (only c.types[first..]: instantiate_type says why that is enough)
+fn box_recursive_enums(c: mut Checker, first: int):
     changed = true
     while changed:
         changed = false
-        for i in 0..len(c.types):
-            node = c.types[i]
-            if node.kind != "enum":
+        for i in first..len(c.types):
+            if c.types[i].kind != "enum":
                 continue
+            node = c.types[i]
             for v in node.variants:
                 for f in v.fields:
                     key = v.name + "." + f.name
@@ -306,7 +394,8 @@ fn visit(c: mut Checker, state: mut {str: int}, name: str, line: int):
     state[name] = 2
 
 fn check_struct_cycles(c: mut Checker):
-    box_recursive_enums(&c)
+    box_recursive_enums(&c, 0)
+    c.types_done = true
     state: {str: int} = {}
     types = c.types
     for st in types:
@@ -321,17 +410,23 @@ fn check_fn(c: mut Checker, f: Func) [Stmt]:
     c.pending = []
     c.inferred = {}
     n_err = len(c.errors)
+    n_vars = len(c.vars)
     body = check_fn_once(&c, f, f.body)
     while any_inferred(c):
-        while len(c.errors) > n_err:
-            c.errors.pop()
+        drop_errors_after(&c, n_err)
+        truncate_vars(&c, n_vars)
         c.pending = []
         body = check_fn_once(&c, f, body)
     pend = c.pending
     for p in pend:
         if not (p.key in c.inferred):
             err(&c, p.line, f"can't tell what `{p.name}` holds; add a type, e.g. `{p.name}: [int] = []`")
+    truncate_vars(&c, n_vars)
     return body
+
+fn truncate_vars(c: mut Checker, n: int):      # variables of a finished pass are dead
+    while len(c.vars) > n:
+        c.vars.pop()
 
 fn any_inferred(c: Checker) bool:
     for p in c.pending:
@@ -406,16 +501,26 @@ fn lookup(c: mut Checker, name: str, line: int) int:
     return -1
 
 fn access(c: mut Checker, v: int, mode: str, line: int, idx: int):
+    access_at(&c, v, mode, line, idx, "")
+
+fn access_at(c: mut Checker, v: int, mode: str, line: int, idx: int, cidx: str):
     for k in 0..len(c.logs):
-        c.logs[k].push(Access(v, mode, line, idx))
+        c.logs[k].push(Access(v, mode, line, idx, cidx))
+
+fn const_index(idx: [Expr]) str:     # "3" for x[3]; "" otherwise
+    if len(idx) == 1:
+        match idx[0]:
+            Lit(l, t, k, text):
+                if k == "int":
+                    return text
+            _:
+                pass
+    return ""
 
 fn read(c: mut Checker, v: int, line: int, idx: int):
     if v < 0:
         return
-    if v in c.moved and v in c.pushed:
-        name = c.vars[v].name
-        err(&c, line, f"`{name}` was pushed into an array earlier and is gone (push `copy({name})` to keep it)")
-    elif v in c.moved:
+    if v in c.moved:
         name = c.vars[v].name
         err(&c, line, f"`{name}` was handed to a `take` parameter earlier and is gone (pass `copy({name})` to keep it)")
     access(&c, v, "r", line, idx)
@@ -457,27 +562,27 @@ fn block(c: mut Checker, ss: [Stmt], new_scope: bool) [Stmt]:
 fn order_stmt(c: mut Checker, s: Stmt):
     match s:
         Unpack(l, ts, e, nw):
-            order_expr(&c, e)
+            order_top(&c, e)
         Decl(l, n, a, e, t):
-            order_expr(&c, e)
+            order_top(&c, e)
         Assign(l, target, e):
-            order_expr(&c, e)
+            order_top(&c, e)
         ExprStmt(l, e):
-            order_expr(&c, e)
+            order_top(&c, e)
         Return(l, es):
             for e in es:
-                order_expr(&c, e)
+                order_top(&c, e)
         If(l, cond, th, el):
-            order_expr(&c, cond)
+            order_top(&c, cond)
         While(l, cond, b):
-            order_expr(&c, cond)
+            order_top(&c, cond)
         For(l, v, lo, hi, b):
-            order_expr(&c, lo)
-            order_expr(&c, hi)
+            order_top(&c, lo)
+            order_top(&c, hi)
         Foreach(l, v, v2, it, b, tys):
-            order_expr(&c, it)
+            order_top(&c, it)
         Match(l, subj, arms, ex):
-            order_expr(&c, subj)
+            order_top(&c, subj)
         _:
             pass
 
@@ -503,24 +608,52 @@ fn order_expr(c: mut Checker, e: Expr):
                     ops.push(p.e[0])
         _:
             pass
+    ref_at: [int] = []                  # the operands naming variables with `&`, and those names
+    ref_names: [[str]] = []
+    for j in 1..len(ops):
+        direct = false                  # a direct `&x` argument: the exclusivity check's job
+        match ops[j]:
+            Ref(rl, rt, rp):
+                direct = true
+            _:
+                pass
+        if not direct and has_ref(ops[j]):
+            later: {str: bool} = {}
+            order_names(ops[j], "refs", &later)
+            if len(later) > 0:
+                ref_at.push(j)
+                ref_names.push(sort_by(keys(later), fn(x) x))
     for i in 0..len(ops):
+        if len(ref_at) == 0 or ref_at[len(ref_at) - 1] <= i:
+            break
         reads: {str: bool} = {}
         order_names(ops[i], "reads", &reads)
-        for j in i + 1..len(ops):
-            later: {str: bool} = {}
-            direct = false          # a direct `&x` argument: the exclusivity check's job
-            match ops[j]:
-                Ref(rl, rt, rp):
-                    direct = true
-                _:
-                    pass
-            if not direct:
-                order_names(ops[j], "refs", &later)
-            for name in sort_by(keys(later), fn(x) x):
+        for k in 0..len(ref_at):
+            if ref_at[k] <= i:
+                continue
+            for name in ref_names[k]:
                 if name in reads:
                     err(&c, expr_line(ops[i]), f"can't read `{name}` here: a call later in this expression changes it with `&{name}`, and that call runs first. Read `{name}` into a variable on the line before")
     for x in order_children(e):
-        order_expr(&c, x)
+        order_top(&c, x)
+
+fn order_top(c: mut Checker, e: Expr):
+    if has_ref(e):
+        order_expr(&c, e)
+
+# whether e has a `&` outside lambdas (without recursing: expressions can be long chains)
+fn has_ref(e: Expr) bool:
+    todo = [e]
+    while len(todo) > 0:
+        x = todo.pop()
+        match x:
+            Ref(l, t, place):
+                return true
+            _:
+                pass
+        for y in order_children(x):
+            todo.push(y)
+    return false
 
 # An expression's subexpressions, in evaluation order.
 fn order_children(e: Expr) [Expr]:
@@ -590,6 +723,13 @@ fn order_children(e: Expr) [Expr]:
             out.push(cnd)
             out.push(a)
             out.push(b)
+        Tuple(l, t, items):
+            for x in items:
+                out.push(x)
+        Is(l, t, x, p, b):
+            out.push(x)
+        Try(l, t, x):
+            out.push(x)
         _:
             pass                        # lit, name, lambda (its body is checked on its own)
     return out
@@ -667,11 +807,12 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
                 c.vars[v].pending = key
                 c.pending.push(Pending(key, l, name))
                 return Stmt.Decl(l, name, annot, e, et)
+            annot_ok = true
             if annot != "":
-                note_type(&c, annot, l)
+                annot_ok = note_type(&c, annot, l)
             x = expr(&c, e, annot)
             t = expr_ty(x)
-            if annot != "" and not compat(t, annot):
+            if annot != "" and annot_ok and not compat(t, annot):
                 err(&c, l, f"`{name}` is declared as {annot} but the value is {t}")
             ty = t
             if annot != "":
@@ -696,7 +837,12 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
             tt = pt.ty
             x = expr(&c, e, tt)
             t = expr_ty(x)
-            if not compat(t, tt):
+            if tt == "byte" and t == "int" and is_compound(e):
+                x = Expr.Call(l, "byte", "byte", [x], [], "byte", ["let"])   # b += x wraps, as byte(b + x) would
+                t = "byte"
+            if tt == "byte" and t == "int":
+                err(&c, l, f"can't assign int to `{show(target)}` of type byte: convert with byte(...), which keeps the low 8 bits")
+            elif not compat(t, tt):
                 err(&c, l, f"can't assign {t} to `{show(target)}` of type {tt}")
             match pt.e:
                 Index(il, it, obj, idx):
@@ -720,17 +866,21 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
             write_place(&c, target, l, true)
             return Stmt.Assign(l, pt.e, x)
         If(l, cnd, th, el):
-            nc = cond(&c, cnd)
+            c.scopes.push({})                          # names bound by `if x is Some(v):`
+            nc = bind_cond(&c, cnd)
             before = c.moved
             nt = block(&c, th, true)
+            c.scopes.pop()
             after_then = c.moved
             c.moved = before
             ne = block(&c, el, true)
             union_moved(&c, after_then)
             return Stmt.If(l, nc, nt, ne)
         While(l, cnd, b):
-            nc = cond(&c, cnd)
+            c.scopes.push({})                          # names bound by `while x is Some(v):`
+            nc = bind_cond(&c, cnd)
             nb = loop_body(&c, b, l)
+            c.scopes.pop()
             return Stmt.While(l, nc, nb)
         For(l, var, lo, hi, b):
             nlo = expr(&c, lo, "")
@@ -841,10 +991,7 @@ fn check_variant(c: mut Checker, e: Expr) Expr:
     match e:
         Variant(l, t0, ename, name, args, kw, vals0, ck):
             node = c.types[c.tix[ename]]
-            vi = -1
-            for i in 0..len(node.variants):
-                if node.variants[i].name == name:
-                    vi = i
+            vi = variant_index(&c, ename, name)
             if vi < 0:
                 vnames: [str] = []
                 for v in node.variants:
@@ -888,6 +1035,15 @@ fn check_variant(c: mut Checker, e: Expr) Expr:
         _:
             return e
 
+fn variant_index(c: mut Checker, t: str, name: str) int:      # -1: no such variant
+    if not (t in c.vix):
+        m: {str: int} = {}
+        vs = c.types[c.tix[t]].variants
+        for i in 0..len(vs):
+            m[vs[i].name] = i
+        c.vix[t] = m
+    return get(c.vix[t], name, -1)
+
 fn check_match(c: mut Checker, line: int, subj: Expr, arms: [Arm]) Stmt:
     ns = expr(&c, subj, "")
     t = expr_ty(ns)
@@ -903,7 +1059,9 @@ fn check_match(c: mut Checker, line: int, subj: Expr, arms: [Arm]) Stmt:
         root = find_var(&c, path.root)
     before = c.moved
     moved_after: {int: bool} = {}
-    seen: [str] = []
+    seen: {str: bool} = {}
+    seen_bools: {str: bool} = {}
+    bad_arm = false
     has_any = false
     out: [Arm] = []
     for arm in arms:
@@ -918,19 +1076,26 @@ fn check_match(c: mut Checker, line: int, subj: Expr, arms: [Arm]) Stmt:
                 x = expr(&c, pe, "")
                 lt = expr_ty(x)
                 pat = Pattern.PLit(pl, x)
+                match x:
+                    Lit(ll, lty, lk, ltext):
+                        if lk == "bool":
+                            seen_bools[ltext] = true
+                    _:
+                        pass
                 if enum_ok:
                     err(&c, pl, f"{t} is an enum: match its variants, not {lt} values")
                 elif not compat(lt, t):
                     err(&c, pl, f"this pattern is {lt}, but the value being matched is {t}")
+                    bad_arm = true
             PVariant(pl, vname, qual, binds):
                 vi = -1
-                for i in 0..len(variants):
-                    if variants[i].name == vname:
-                        vi = i
+                if enum_ok:
+                    vi = variant_index(&c, t, vname)
                 if not enum_ok:
                     if t != "?":
                         err(&c, pl, f"`{vname}` is a variant pattern, but the value being matched is {t}")
                     skip = true
+                    bad_arm = true
                 elif vi < 0:
                     vnames: [str] = []
                     for v in variants:
@@ -941,11 +1106,15 @@ fn check_match(c: mut Checker, line: int, subj: Expr, arms: [Arm]) Stmt:
                     fields = variants[vi].fields
                     if qual != "":
                         parts = qual.split(".")
-                        if not t.ends_with(parts[len(parts) - 1]):
+                        tb = t
+                        if is_generic_app(t):
+                            tb = generic_base(t)
+                        # `Value.Num`, `json.Value.Num`, or the module alone: `json.Num`
+                        if not tb.ends_with(parts[len(parts) - 1]) and not tb.starts_with(qual + "."):
                             err(&c, pl, f"`{qual}.{vname}` doesn't match a {t}")
                     if vname in seen:
                         err(&c, pl, f"`{vname}` is already handled above")
-                    seen.push(vname)
+                    seen[vname] = true
                     if len(binds) > 0 and len(binds) != len(fields):
                         fnames: [str] = []
                         for f in fields:
@@ -970,9 +1139,11 @@ fn check_match(c: mut Checker, line: int, subj: Expr, arms: [Arm]) Stmt:
     for v in variants:
         if not (v.name in seen):
             missing.push(v.name)
-    exhaustive = has_any or (enum_ok and len(missing) == 0)
+    exhaustive = has_any or (enum_ok and len(missing) == 0) or (t == "bool" and len(seen_bools) == 2)
     if enum_ok and len(missing) > 0 and not has_any:
         err(&c, line, f"match on {t} doesn't handle {", ".join(missing)} (add them, or a `_:` arm)")
+    elif not exhaustive and not bad_arm and (t == "int" or t == "str" or t == "bool"):
+        err(&c, line, f"match on {t} doesn't handle every value; add a `_:` arm for the rest (it can be `_: pass`)")
     return Stmt.Match(line, ns, out, exhaustive)
 
 fn empty_literal(e: Expr) bool:
@@ -1019,6 +1190,116 @@ fn if_expr(c: mut Checker, line: int, cnd: Expr, a: Expr, b: Expr, expected: str
     if at == "?":
         t = bt
     return Expr.IfExpr(line, t, nc, na, nb)
+
+# An if/while condition: its `x is Some(v)` tests (alone, or joined with `and`) may bind
+# names, visible to the right of the `and` and in the block
+fn bind_cond(c: mut Checker, e: Expr) Expr:
+    if not binds_in_chain(e):
+        return cond(&c, e)
+    match e:
+        Bin(l, t, op, a, b):
+            if op == "and":
+                na = bind_cond(&c, a)
+                nb = bind_cond(&c, b)
+                return Expr.Bin(l, "bool", op, na, nb)
+        Is(l, t, x, pat, bind):
+            nx = expr(&c, x, "")
+            return check_is(&c, l, nx, pat, true)
+        _:
+            pass
+    return cond(&c, e)
+
+fn binds_in_chain(e: Expr) bool:      # an `is` test in the condition's `and` chain
+    match e:
+        Bin(l, t, op, a, b):
+            if op == "and":
+                return binds_in_chain(a) or binds_in_chain(b)
+        Is(l, t, x, p, b):
+            return true
+        _:
+            pass
+    return false
+
+# `x is Pattern`: true when x (an enum) is that variant; binds its values when allowed
+fn check_is(c: mut Checker, line: int, x: Expr, pat: Pattern, allow: bool) Expr:
+    t = expr_ty(x)
+    match pat:
+        PAny(pl):
+            return Expr.Is(line, "bool", x, pat, allow)
+        PLit(pl, pe):
+            err(&c, pl, "`is` tests which variant an enum value is; compare values with `==`")
+            return Expr.Is(line, "bool", x, pat, false)
+        PVariant(pl, vname, qual, binds):
+            if t == "?":
+                return Expr.Is(line, "bool", x, pat, false)
+            if not is_enum(c, t):
+                err(&c, pl, f"`is` needs an enum value (an Option, a Result, or your own enum), not {t}")
+                return Expr.Is(line, "bool", x, pat, false)
+            variants = c.types[c.tix[t]].variants
+            fields: [Field] = []
+            found = false
+            vnames: [str] = []
+            for v in variants:
+                vnames.push(v.name)
+                if v.name == vname:
+                    fields = v.fields
+                    found = true
+            if not found:
+                err(&c, pl, f"{t} has no variant `{vname}` (it has {", ".join(vnames)})")
+                return Expr.Is(line, "bool", x, pat, false)
+            if len(binds) > 0 and len(binds) != len(fields):
+                fnames: [str] = []
+                for f in fields:
+                    fnames.push(f.name)
+                err(&c, pl, f"{t}.{vname} has {len(fields)} value(s): write `{vname}({", ".join(fnames)})`")
+                return Expr.Is(line, "bool", x, pat, false)
+            named = false
+            for b in binds:
+                if b != "_":
+                    named = true
+            if named and not allow:
+                err(&c, pl, f"`is {vname}(...)` binds names, so it can only be the condition of an `if` or `while` (or its left side of `and`)")
+                return Expr.Is(line, "bool", x, pat, false)
+            for i in 0..len(binds):
+                if binds[i] != "_":
+                    declare(&c, binds[i], fields[i].ty, false, "loop", pl)
+            return Expr.Is(line, "bool", x, pat, allow)
+
+# `x?`: the value inside Some / Ok; on None / Err the function returns that at once, so it
+# must itself return an Option / a Result with the same error type
+fn check_try(c: mut Checker, line: int, e: Expr, expected: str) Expr:
+    want = ""                          # users: [User] = fetch(...)? : the call should give a Result[[User], E]
+    if expected != "" and expected != "?" and is_generic_app(c.fn_ret):
+        rb = generic_base(c.fn_ret)
+        if rb == "prelude.Option":
+            want = "prelude.Option[" + expected + "]"
+        elif rb == "prelude.Result":
+            want = "prelude.Result[" + expected + "," + generic_args(c.fn_ret)[1] + "]"
+    x = expr(&c, e, want)
+    t = expr_ty(x)
+    if t == "?":
+        return Expr.Try(line, "?", x)
+    base = ""
+    if is_generic_app(t):
+        base = generic_base(t)
+    if base != "prelude.Option" and base != "prelude.Result":
+        err(&c, line, f"`?` works on an Option or a Result, not {t}")
+        return Expr.Try(line, "?", x)
+    if c.in_spawn > 0:
+        err(&c, line, "`?` returns early, which isn't allowed inside `parallel`; use `match` or `unwrap_or`")
+    args = generic_args(t)
+    ret = c.fn_ret
+    rbase = ""
+    if is_generic_app(ret):
+        rbase = generic_base(ret)
+    if base == "prelude.Option" and rbase != "prelude.Option":
+        err(&c, line, f"`?` returns None early, so `{c.fn_name}` must return an Option (it returns {ret})")
+    if base == "prelude.Result":
+        if rbase != "prelude.Result":
+            err(&c, line, f"`?` returns the Err early, so `{c.fn_name}` must return a Result (it returns {ret})")
+        elif generic_args(ret)[1] != args[1]:
+            err(&c, line, f"`?` would return Err({args[1]}), but `{c.fn_name}` returns {ret}")
+    return Expr.Try(line, args[0], x)
 
 fn cond(c: mut Checker, e: Expr) Expr:
     x = expr(&c, e, "")
@@ -1125,11 +1406,18 @@ fn scope(c: mut Checker, line: int, tasks: [Task]) Stmt:
                     if not is_arr(vty):
                         err(&c, t.line, f"`{vname}` is not an array")
                     nt.unique_names.push(vname)
-        sm = Summary(t.line, order, {})
+        sm = Summary(t.line, order, {}, {})
         for v in order:
+            cells = ","
             for a in accs[v]:
                 if a.mode == "w":
                     sm.writes[v] = true
+                if a.cidx == "":
+                    cells = ""
+                elif cells != "" and not cells.contains("," + a.cidx + ","):
+                    cells += a.cidx + ","
+            if cells != "" and is_arr(c.vars[v].ty) and iv < 0:
+                sm.cells[v] = cells
         summaries.push(sm)
         out.push(nt)
     c.loop_depth = saved_loop
@@ -1141,6 +1429,7 @@ fn scope(c: mut Checker, line: int, tasks: [Task]) Stmt:
             c.vars[v].ty = "int"
         hs.push(Capture(c.vars[v].name, c.vars[v].ty))
     c.moved = moved_after
+    arrays_split: {int: bool} = {}
     for a in 0..len(summaries):
         for b in a + 1..len(summaries):
             sa = summaries[a]
@@ -1152,6 +1441,9 @@ fn scope(c: mut Checker, line: int, tasks: [Task]) Stmt:
             for v in sort_by(both, fn(x) x):
                 wa = v in sa.writes
                 wb = v in sb.writes
+                if (wa or wb) and v in sa.cells and v in sb.cells and cells_apart(sa.cells[v], sb.cells[v]):
+                    arrays_split[v] = true         # xs[0] in one task, xs[1] in another
+                    continue
                 if wa or wb:
                     da = "reads"
                     if wa:
@@ -1160,7 +1452,19 @@ fn scope(c: mut Checker, line: int, tasks: [Task]) Stmt:
                     if wb:
                         db = "writes"
                     err(&c, sb.line, f"data race on `{c.vars[v].name}`: the task on line {sa.line} {da} it while the task on line {sb.line} {db} it at the same time. Give each task its own variable and combine them after the block")
+    # arrays the tasks write at separate literal indexes are made unique before they start
+    # (codegen), so no task copies one while another writes it
+    for i in 0..len(out):
+        for v in keys(arrays_split):
+            if v in summaries[i].writes and not (c.vars[v].name in out[i].unique_names):
+                out[i].unique_names.push(c.vars[v].name)
     return Stmt.Parallel(line, out, hs)
+
+fn cells_apart(a: str, b: str) bool:    # no literal index in both
+    for x in a.split(","):
+        if x != "" and b.contains("," + x + ","):
+            return false
+    return true
 
 # ---------------------------------------------------------------- places
 
@@ -1210,11 +1514,9 @@ fn write_place(c: mut Checker, e: Expr, line: int, is_assign: bool):
     if is_assign and len(path.segs) == 0:
         if v in c.moved:
             c.moved.remove(v)
-    elif v in c.moved and v in c.pushed:
-        err(&c, line, f"`{var.name}` was pushed into an array earlier and is gone")
     elif v in c.moved:
         err(&c, line, f"`{var.name}` was handed to a `take` parameter earlier and is gone")
-    access(&c, v, "w", line, idx_var(c, root_index(e)))
+    access_at(&c, v, "w", line, idx_var(c, root_index(e)), const_index(root_index(e)))
 
 fn check_key(c: mut Checker, t: str, idx: Expr, line: int) Expr:
     if is_map(t):
@@ -1368,12 +1670,23 @@ fn elem_type(c: mut Checker, t: str, line: int) str:
 fn expr(c: mut Checker, e: Expr, expected: str) Expr:
     match e:
         Lit(l, t0, kind, text):
+            if kind == "int" and expected == "byte":          # 0-255 where a byte is expected
+                v = text.to_int(-1)
+                if v < 0 or v > 255:
+                    err(&c, l, f"{text} doesn't fit in a byte (0 to 255); byte({text}) keeps its low 8 bits")
+                return Expr.Lit(l, "byte", kind, text)
             return Expr.Lit(l, kind, kind, text)
         Name(l, t0, n, fq):
             v = find_var(&c, n)
             if v < 0 and fq.starts_with("="):          # a constant: its value ("=kind:text")
                 i = fq.find(":")
                 return Expr.Lit(l, fq[1..i], fq[1..i], fq[i + 1..])
+            if v < 0 and fq != "" and is_template_fn(c, fq):
+                err(&c, l, f"`{n}` is generic: to use it as a value, write its type arguments, e.g. `{n}[{example_targs(c.fns[c.fix[fq]].tparams)}]`")
+                return Expr.Name(l, "?", n, "")
+            if v < 0 and fq != "" and not (fq in c.fix) and is_generic_app(fq):
+                if instantiate_fn(&c, generic_base(fq), generic_args(fq), l) == "":
+                    return Expr.Name(l, "?", n, "")
             if v < 0 and fq != "":                      # a function used as a value
                 f = c.fns[c.fix[fq]]
                 modes: [str] = []
@@ -1396,13 +1709,32 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             return Expr.Field(l, field_type(&c, expr_ty(o), fname, l), o, fname)
         Tuple(l, t0, items):
             return check_tuple(&c, l, items, expected)
+        Is(l, t0, x, pat, bind):
+            nx = expr(&c, x, "")
+            return check_is(&c, l, nx, pat, false)
+        Try(l, t0, x):
+            return check_try(&c, l, x, expected)
         Index(l, t0, obj, idx):
             o = obj
             t = "?"
+            is_const = false                                  # CODES[i]: a constant, not a variable
             match obj:
                 Name(ol, ot, on, oq):
+                    is_const = oq.starts_with("=") and find_var(&c, on) < 0
+                _:
+                    pass
+            match obj:
+                Name(ol, ot, on, oq):
+                    if is_const:
+                        o = expr(&c, obj, "")
+                        t = expr_ty(o)
+                        ni = check_key(&c, t, idx, l)
+                        return Expr.Index(l, elem_type(&c, t, l), o, ni)
                     v = lookup(&c, on, l)
                     read(&c, v, l, idx_var(c, [idx]))
+                    if v >= 0 and const_index([idx]) != "":      # (x[0]: the access just logged)
+                        for k in 0..len(c.logs):
+                            c.logs[k][len(c.logs[k]) - 1].cidx = const_index([idx])
                     t = var_ty(c, v)
                     o = Expr.Name(ol, t, on, "")
                 _:
@@ -1415,6 +1747,8 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
         Neg(l, t0, x):
             nx = expr(&c, x, "")
             t = expr_ty(nx)
+            if t == "byte":
+                t = "int"                                  # (-b is an int, like b in arithmetic)
             if t != "int" and t != "float" and t != "?":
                 err(&c, l, f"can't negate {t}")
             return Expr.Neg(l, t, nx)
@@ -1463,7 +1797,7 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
                 else:
                     x = expr(&c, p.e[0], "")
                     t = expr_ty(x)
-                    if t != "int" and t != "float" and t != "bool" and t != "str" and t != "?":
+                    if t != "int" and t != "float" and t != "bool" and t != "str" and t != "byte" and t != "?":
                         err(&c, l, f"f-strings can show int, float, bool, or str values, not {t}")
                     ps.push(FPart(false, "", [x]))
             return Expr.FStr(l, "str", ps)
@@ -1523,9 +1857,14 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             at = "[" + expr_ty(nv) + "]"
             note_type(&c, at, l)
             return Expr.Fill(l, at, nv, nn)
-        Method(l, t0, obj, name, args, kw):
+        Method(l, t0, obj, name0, args, kw):
             # x.f(a, b) means f(x, a, b), or f(&x, a, b) when f's first parameter is `mut`.
-            # f is looked up normally, then in the module that defines x's type (d.exec -> db.exec).
+            # f is looked up normally, then in the module that defines x's type (d.exec -> sqlite.exec).
+            name = name0
+            targs = ""                                        # p.fetch[User](sql): explicit type arguments
+            if name.find("[") > 0:
+                targs = name[name.find("[")..]
+                name = name[..name.find("[")]
             rv = recv_type(&c, obj)
             o = rv.e
             nm = name
@@ -1546,10 +1885,10 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             if alias == "" and rt != "" and rt != "?":
                 if is_handle(rt) and is_task_fn("task." + last):
                     nm = "task." + last                                # ch.send(v), h.join(), s.update(f)
-                elif builtin_recv(rt) and is_builtin(last):
+                elif builtin_recv(rt) and is_builtin(last) and not first_fits(c, name, rt, len(args) + 1):
                     nm = last                                          # a builtin type's methods are the builtins
-                elif rt in c.tix and rt.find(".") >= 0 and not last.starts_with("_"):
-                    cand = rt[..last_dot(rt)] + "." + last             # l.stop() on a net.Listener: net.stop
+                elif rt in c.tix and method_home(rt, last) != "" and not last.starts_with("_"):
+                    cand = method_home(rt, last)                       # l.stop() on a net.Listener: net.stop
                     if cand in c.fix or is_builtin(cand):
                         nm = cand
             if nm in c.fix and len(c.fns[c.fix[nm]].params) > 0 and nm.find(".") >= 0:
@@ -1565,8 +1904,10 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
                     base = nm[last_dot(nm) + 1..]
                     if is_handle(rt) and is_task_fn("task." + base):
                         nm = "task." + base
-                    elif rt in c.tix and rt.find(".") >= 0:
-                        cand = rt[..last_dot(rt)] + "." + base
+                    elif builtin_recv(rt) and is_builtin(base) and not first_fits(c, nm, rt, len(args) + 1):
+                        nm = base
+                    elif rt in c.tix and method_home(rt, base) != "":
+                        cand = method_home(rt, base)
                         if cand in c.fix or is_builtin(cand):
                             nm = cand
             if not (nm in c.fix) and is_task_fn("task." + nm):
@@ -1582,11 +1923,8 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
                         if f.name == nm and is_fn(f.ty):
                             # s.on_click(x): calling a function stored in a field
                             return call_value(&c, Expr.CallV(l, t0, Expr.Field(l, "", o, nm), args, ["?"], ""), expected, "")
-                if ot in c.tix and ot.find(".") >= 0:
-                    k = len(ot) - 1
-                    while ot.byte(k) != 46:
-                        k -= 1
-                    cand = ot[..k] + "." + nm
+                if ot in c.tix and method_home(ot, nm) != "":
+                    cand = method_home(ot, nm)
                     if (cand in c.fix or is_builtin(cand)) and not nm.starts_with("_"):
                         nm = cand
             modes: [str] = ["let"]
@@ -1606,14 +1944,30 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
             all: [Expr] = [recv]
             for a in args:
                 all.push(a)
-            return call(&c, Expr.Call(l, t0, nm, all, kw, nm, ["?"]), expected)
+            return call(&c, Expr.Call(l, t0, nm + targs, all, kw, nm + targs, ["?"]), expected)
         Lambda(l, t0, params, body, caps, ret):
             return check_lambda(&c, e, expected)
         CallV(l, t0, callee, args, md, ft):
             return call_value(&c, e, expected, "")
         Variant(l, t0, en, n, args, kw, vals, ck):
+            if is_generic_app(en) and not (en in c.tix):
+                if not note_type(&c, en, l):
+                    return Expr.Variant(l, "?", en, n, args, kw, vals, ck)
+            if is_template_type(c, en):
+                inst = infer_variant(&c, l, en, n, args, kw, expected)
+                if inst == "":
+                    return Expr.Variant(l, "?", en, n, args, kw, vals, ck)
+                return check_variant(&c, Expr.Variant(l, t0, inst, n, args, kw, vals, ck))
             return check_variant(&c, e)
-        New(l, t0, sname, pos, kw):
+        New(l, t0, sname0, pos, kw):
+            sname = sname0
+            if is_generic_app(sname) and not (sname in c.tix):
+                if not note_type(&c, sname, l):
+                    return Expr.New(l, "?", sname, pos, kw)
+            if is_template_type(c, sname):
+                sname = infer_new(&c, l, sname, pos, kw, expected)
+                if sname == "":
+                    return Expr.New(l, "?", sname0, pos, kw)
             node = c.types[c.tix[sname]]
             if node.kind == "enum":
                 err(&c, l, f"{sname} is an enum: build one of its variants, e.g. `{sname}.{node.variants[0].name}(...)`")
@@ -1675,40 +2029,58 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
         Call(l, t0, f, args, kw, lc, md):
             return call(&c, e, expected)
 
+# A left-deep chain (a + b + c + ...) is checked bottom-up in a loop: recursing down its
+# left side would overflow the stack on long ones.
 fn binop(c: mut Checker, line: int, op: str, l: Expr, r: Expr) Expr:
+    if op == "in":
+        return in_op(&c, line, l, r)
+    spine: [Expr] = []                  # the Bin nodes down the left side, top first
+    left = l
+    going = true
+    while going:
+        going = false
+        nxt = left
+        match left:
+            Bin(bl, bt, bop, ba, bb):
+                if bop != "in":
+                    spine.push(left)
+                    nxt = ba
+                    going = true
+            _:
+                pass
+        left = nxt
+    a = expr(&c, left, "")
+    k = len(spine) - 1
+    while k >= 0:
+        match spine[k]:
+            Bin(bl, bt, bop, ba, bb):
+                a = binop_on(&c, bl, bop, a, bb)
+            _:
+                pass
+        k -= 1
+    return binop_on(&c, line, op, a, r)
+
+# op applied to a (already checked) and r
+fn binop_on(c: mut Checker, line: int, op: str, a: Expr, r: Expr) Expr:
     if op == "and" or op == "or":
-        a = expr(&c, l, "")
         if not compat(expr_ty(a), "bool"):
             err(&c, line, f"`{op}` needs bools")
         b = expr(&c, r, "")
         if not compat(expr_ty(b), "bool"):
             err(&c, line, f"`{op}` needs bools")
         return Expr.Bin(line, "bool", op, a, b)
-    if op == "in":
-        a = expr(&c, l, "")
-        b = expr(&c, r, "")
-        at = expr_ty(a)
-        bt = expr_ty(b)
-        if bt == "str":
-            if not compat(at, "str"):
-                err(&c, line, f"`in` a str looks for a substring, not {at}")
-        elif is_arr(bt):
-            et = elem(bt)
-            if not compat(at, et) or not (et == "int" or et == "float" or et == "bool" or et == "str"):
-                err(&c, line, f"`in` needs an element of {bt}")
-        elif is_map(bt):
-            if not compat(at, map_kv(bt).k):
-                err(&c, line, f"`in` needs a key of {bt}")
-        elif bt != "?":
-            err(&c, line, f"`in` works on str, arrays, and maps, not {bt}")
-        return Expr.Bin(line, "bool", op, a, b)
-    a = expr(&c, l, "")
     at = expr_ty(a)
     want = ""
-    if at != "?":
+    if at != "?" and at != "byte":             # (b == 300 compares as ints: no byte expected)
         want = at
     b = expr(&c, r, want)
     bt = expr_ty(b)
+    # a byte in arithmetic or a comparison counts as an int, and so does the result: `px[i] * 77`
+    # can't overflow. (Storing the result back into a byte takes byte(x), except `b += x`.)
+    if at == "byte":
+        at = "int"
+    if bt == "byte":
+        bt = "int"
     if is_bitop(op):
         bitop(&c, line, op, at, bt, b)
         return Expr.Bin(line, "int", op, a, b)
@@ -1719,16 +2091,9 @@ fn binop(c: mut Checker, line: int, op: str, l: Expr, r: Expr) Expr:
     t = at
     if at == "?":
         t = bt
-    if (op == "==" or op == "!=") and is_enum(c, t):
-        variants = c.types[c.tix[t]].variants
-        for v in variants:
-            if len(v.fields) > 0:
-                err(&c, line, f"`{op}` compares enums whose variants carry no values; use `match` for {t}")
-                break
-        return Expr.Bin(line, "bool", op, a, b)
     if op == "==" or op == "!=":
-        if not (t == "int" or t == "float" or t == "bool" or t == "str" or t == "ptr" or t == "?"):
-            err(&c, line, f"`{op}` only compares int, float, bool, or str (not {t})")
+        if t != "?" and not eq_ok(c, t, []):
+            err(&c, line, f"`{op}` can't compare {t}: functions, channels, tasks, and shared cells have no equality")
         return Expr.Bin(line, "bool", op, a, b)
     if op == "<" or op == "<=" or op == ">" or op == ">=":
         if not (t == "int" or t == "float" or t == "str" or t == "?"):
@@ -1743,6 +2108,35 @@ fn binop(c: mut Checker, line: int, op: str, l: Expr, r: Expr) Expr:
     elif op != "%" and t != "int" and t != "float" and t != "?":
         err(&c, line, f"`{op}` needs numbers, not {t}")
     return Expr.Bin(line, t, op, a, b)
+
+fn in_op(c: mut Checker, line: int, l: Expr, r: Expr) Expr:
+    a = expr(&c, l, "")
+    b = expr(&c, r, "")
+    at = expr_ty(a)
+    bt = expr_ty(b)
+    if bt == "str":
+        if not compat(at, "str"):
+            err(&c, line, f"`in` a str looks for a substring, not {at}")
+    elif is_arr(bt):
+        et = elem(bt)
+        if et == "byte" and at == "int":           # `3 in buf`: a literal 0-255 is a byte there
+            a = expr(&c, l, "byte")
+            at = expr_ty(a)
+        if not compat(at, et) or not eq_ok(c, et, []):
+            err(&c, line, f"`in` needs an element of {bt}")
+    elif is_map(bt):
+        if not compat(at, map_kv(bt).k):
+            err(&c, line, f"`in` needs a key of {bt}")
+    elif bt != "?":
+        err(&c, line, f"`in` works on str, arrays, and maps, not {bt}")
+    return Expr.Bin(line, "bool", "in", a, b)
+
+fn is_compound(e: Expr) bool:           # the right side of `x op= y` (the parser marks it)
+    match e:
+        Bin(l, t, op, a, b):
+            return t == "op="
+        _:
+            return false
 
 fn is_bitop(op: str) bool:
     return op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>" or op == ">>>"
@@ -1847,13 +2241,40 @@ fn is_ref(e: Expr) bool:
 
 fn call(c: mut Checker, e: Expr, expected: str) Expr:
     match e:
-        Call(l, t0, fname, args, kw, lc, md):
+        Call(l, t0, fname, args0, kw, lc, md):
+            args = args0                     # (builtin_instead may check the first argument)
             if fname == "http.serve":
                 return check_serve(&c, e)
+            if fname.starts_with("json.schema[") and fname.ends_with("]"):
+                # json.schema[T](): T's JSON Schema, computed while compiling (like json.encode's encoder)
+                targs = generic_args(fname)
+                if len(targs) != 1 or len(args) != 0:
+                    err(&c, l, "json.schema[T]() takes one type argument and no arguments: `json.schema[User]()`")
+                elif note_type(&c, targs[0], l) and not json_ok(c, targs[0], []):
+                    err(&c, l, f"json.schema can't describe {targs[0]}: only types json.encode can write (numbers, bools, strings, arrays, maps with str or int keys, Options, and structs of those)")
+                return Expr.Call(l, "str", fname, [], kw, lc, md)
+            bi = builtin_instead(&c, fname, &args)
+            if bi != "":
+                return call(&c, Expr.Call(l, t0, bi, args, kw, bi, md), expected)
             local = find_var(&c, lc)
             if local >= 0 and (is_fn(c.vars[local].ty) or (not (fname in c.fix) and not is_builtin(fname))):
                 # f(x) where f is a variable holding a function
                 return call_value(&c, Expr.CallV(l, t0, Expr.Name(l, "", c.vars[local].name, ""), args, md, ""), expected, fname)
+            if is_template_fn(c, fname) or (not (fname in c.fix) and is_generic_app(fname) and is_template_fn(c, generic_base(fname))):
+                inst = ""
+                if is_template_fn(c, fname):
+                    inst = infer_call(&c, l, fname, args, expected)
+                else:
+                    inst = instantiate_fn(&c, generic_base(fname), generic_args(fname), l)
+                if inst == "":
+                    na: [Expr] = []
+                    for a in args:
+                        if is_ref(a):
+                            na.push(a)
+                        else:
+                            na.push(expr(&c, a, ""))
+                    return Expr.Call(l, "?", fname, na, kw, lc, md)
+                return call(&c, Expr.Call(l, t0, inst, args, kw, inst, md), expected)
             modes: [str] = []
             ptys: [str] = []
             ret = ""
@@ -1873,8 +2294,8 @@ fn call(c: mut Checker, e: Expr, expected: str) Expr:
                 specs = std_spec(fname)
                 if len(specs) == 0:
                     specs = str_spec(fname)
-                if len(specs) == 0 and fname == "db.query_into":
-                    specs = [Spec(["db.Db", "str", "[str]", "?"], "int")]
+                if len(specs) == 0 and fname == "sqlite.query_into":
+                    specs = [Spec(["sqlite.Db", "str", "[str]", "?"], "int")]
                 if len(specs) > 0 and len(specs[0].params) == len(args):
                     ptys = specs[0].params         # expected types flow into `[]`
                 has_ret = false
@@ -2117,7 +2538,7 @@ fn check_args(c: mut Checker, line: int, fname: str, fn_attr: str, args: [Expr],
         atypes.push(t)
     # exclusivity: a mutable (or moved) argument must not overlap any other argument
     for pa in paths:
-        if not pa.excl:
+        if not pa.excl or fname == "push":      # (push's value is taken before the array changes)
             continue
         for pb in paths:
             if pb.i != pa.i and overlaps(pa.p, pb.p) and (not pb.excl or pb.i > pa.i):
@@ -2131,22 +2552,34 @@ fn check_args(c: mut Checker, line: int, fname: str, fn_attr: str, args: [Expr],
     for k in 0..len(moves):
         access(&c, moves[k], "w", move_lines[k], -1)
         c.moved[moves[k]] = true
-        if fname == "push":
-            c.pushed[moves[k]] = true
     if has_ret:
         return Checked(na, ret, modes)
     return Checked(na, builtin_type(&c, line, fn_attr, na, atypes, expected), modes)
 
 fn json_ok(c: Checker, t: str, seen: [str]) bool:
-    if t == "int" or t == "float" or t == "bool" or t == "str" or t == "?":
+    if t == "int" or t == "float" or t == "bool" or t == "str" or t == "byte" or t == "?":
         return true
     if is_arr(t):
         return json_ok(c, elem(t), seen)
     if is_map(t):
-        return json_ok(c, map_kv(t).v, seen)
+        return (map_kv(t).k == "str" or map_kv(t).k == "int") and json_ok(c, map_kv(t).v, seen)
     if t in c.tix:
         node = c.types[c.tix[t]]
-        if node.kind == "enum" or is_tuple(t):
+        if t.starts_with("prelude.Option[") and not ("Some.value" in node.boxed):
+            return json_ok(c, t[15..len(t) - 1], seen)     # null or the value
+        if node.kind == "enum":                     # "Name", or {"Name": payload} (not recursive ones)
+            if len(node.boxed) > 0:
+                return false
+            if t in seen:
+                return true
+            s3 = seen
+            s3.push(t)
+            for v in node.variants:
+                for f in v.fields:
+                    if not json_ok(c, f.ty, s3):
+                        return false
+            return true
+        if is_tuple(t):
             return false
         if t in seen:
             return true
@@ -2160,8 +2593,8 @@ fn json_ok(c: Checker, t: str, seen: [str]) bool:
 
 # only values holding heap data can be handed over; numbers and plain structs just copy
 fn owns_heap(c: Checker, t: str) bool:
-    if t == "?" or is_heap(t):
-        return true
+    if t == "?" or is_heap(t) or t in c.opaque:     # (a type parameter counts as owning heap data,
+        return true                                   # so a generic body is valid for every type)
     if not (t in c.tix):
         return false
     for f in fields_of(c, t):
@@ -2208,22 +2641,30 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if not json_ok(c, at[0], []):
             err(&c, line, f"json.encode can't handle {at[0]}")
         return "str"
-    if f == "db.query_into":
+    if f == "sqlite.query_into":
         t = at[3]
         row = t
         if is_arr(t):
             row = elem(t)
-        if not compat(at[0], "db.Db") or not compat(at[1], "str") or not compat(at[2], "[str]"):
+        if not compat(at[0], "sqlite.Db") or not compat(at[1], "str") or not compat(at[2], "[str]"):
             err(&c, line, "d.query_into(sql, params, &out): sql is a str, params a [str]")
         if row != "?":
             bad = not (row in c.tix)
             if not bad:
                 for fl in c.types[c.tix[row]].fields:
-                    if not (fl.ty == "int" or fl.ty == "float" or fl.ty == "bool" or fl.ty == "str"):
+                    ft = fl.ty
+                    if ft.starts_with("prelude.Option["):         # NULL is None
+                        ft = ft[15..len(ft) - 1]
+                    if not (ft == "int" or ft == "float" or ft == "bool" or ft == "str" or label_enum(c, ft)):
                         bad = true
             if bad:
-                err(&c, line, f"query_into fills a struct (or array of structs) whose fields are int, float, bool, or str; not {t}")
+                err(&c, line, f"query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not {t}")
         return "int"
+    if f == "pg._decode_rows":                # (pg.fetch's rows, straight into structs)
+        row = elem(at[1]) if is_arr(at[1]) else at[1]
+        if at[1] != "?" and row != "?" and not (is_arr(at[1]) and row in c.tix and c.types[c.tix[row]].kind != "enum" and json_ok(c, row, [])):
+            err(&c, line, f"pg rows go into an array of structs whose fields json.decode can fill; not {at[1]}")
+        return "bool"
     if f == "json.decode":
         if not compat(at[0], "str"):
             err(&c, line, "json.decode(text, &value): text must be a str")
@@ -2231,14 +2672,23 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
             err(&c, line, f"json.decode can't fill a {at[1]}")
         return "bool"
     if f == "str":
-        if not (at[0] == "int" or at[0] == "float" or at[0] == "bool" or at[0] == "str" or at[0] == "?"):
+        if not (at[0] == "int" or at[0] == "float" or at[0] == "bool" or at[0] == "str" or at[0] == "byte" or at[0] == "?"):
             err(&c, line, f"str() converts int, float, bool, or str, not {at[0]}")
         return "str"
+    if f == "byte":
+        if len(at) == 1:
+            if not (compat(at[0], "int") or at[0] == "byte"):
+                err(&c, line, f"byte() converts an int to a byte (its low 8 bits), not {at[0]}")
+            return "byte"
+        if len(at) != 2:                       # (two arguments were checked as s.byte(i))
+            err(&c, line, "byte(n) makes a byte from an int; s.byte(i) is byte i of a string")
+            return "?"
+        return "int"
     sspecs = str_spec(f)
     if len(sspecs) > 0:                 # argument types were checked with the call (check_args)
         sp = sspecs[0]
-        if sp.ret == "[str]":
-            note_type(&c, "[str]", line)
+        if sp.ret == "[str]" or sp.ret == "[byte]":
+            note_type(&c, sp.ret, line)
         return sp.ret
     if f == "pop":
         if at[0] != "?" and not is_arr(at[0]):
@@ -2275,10 +2725,22 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if not compat(at[0], "ptr"):
             err(&c, line, f"is_null() needs a ptr, not {at[0]}")
         return "bool"
+    if f == "string_at":
+        if not compat(at[0], "ptr") or not compat(at[1], "int"):
+            err(&c, line, f"string_at(p, n) takes a ptr and an int (the byte count), not {at[0]} and {at[1]}")
+        return "str"
     if f == "chr":
         if not compat(at[0], "int"):
             err(&c, line, "chr() needs an int (a byte value 0-255)")
         return "str"
+    if f == "panic":
+        if not compat(at[0], "str"):
+            err(&c, line, f"panic() takes a message, a str, not {at[0]}")
+        return "void"
+    if f == "assert":
+        if not compat(at[0], "bool") or not compat(at[1], "str"):
+            err(&c, line, f"assert(cond, msg) takes a bool and a str, not {at[0]} and {at[1]}")
+        return "void"
     if f == "push" and at[0] == "[?]":
         match args[0]:
             Ref(rl, rt, place):
@@ -2300,6 +2762,26 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if at[0] != "int" and at[0] != "float" and at[0] != "?":
             err(&c, line, "abs() needs a number")
         return at[0]
+    if f == "sum":
+        if at[0] == "?":
+            return "?"
+        if at[0] != "[int]" and at[0] != "[float]":
+            err(&c, line, f"sum() needs an array of numbers ([int] or [float]), not {at[0]}")
+            return "?"
+        return elem(at[0])
+    if f == "reversed":
+        if at[0] != "?" and not is_arr(at[0]):
+            err(&c, line, f"reversed() needs an array, not {at[0]}")
+            return "?"
+        return at[0]
+    if (f == "min" or f == "max") and len(at) == 1:
+        if at[0] != "?" and at[0] != "[int]" and at[0] != "[float]":
+            err(&c, line, f"{f}() needs two numbers, or an array of numbers ([int] or [float]), not {at[0]}")
+            return "?"
+        return elem(at[0]) if at[0] != "?" else "?"
+    if (f == "min" or f == "max") and len(at) != 2:
+        err(&c, line, f"{f}() takes two numbers, or one array of numbers, not {len(at)} arguments")
+        return "?"
     if f == "min" or f == "max":
         if not compat(at[0], at[1]) or not (at[0] == "int" or at[0] == "float" or at[0] == "?"):
             err(&c, line, f"{f}() needs two numbers of the same type")
@@ -2312,14 +2794,14 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         want = "float"
         if f == "float":
             want = "int"
-        if not compat(at[0], want):
+        if not compat(at[0], want) and not (f == "float" and at[0] == "byte"):
             article = "a"
             if want == "int":
                 article = "an"
             err(&c, line, f"{f}() needs {article} {want}")
         return "float"
     if f == "int":
-        if not compat(at[0], "float"):
+        if not compat(at[0], "float") and at[0] != "byte":
             err(&c, line, "int() needs a float")
         return "int"
     return "?"
@@ -2458,6 +2940,104 @@ fn recv_type(c: mut Checker, e: Expr) Placed:
     x = expr(&c, e, "")
     return Placed(x, expr_ty(x))
 
+# where x.name() looks for a type's methods: its module (net.Listener -> net.name); the
+# prelude's Option and Result have theirs as option_name / result_name. "" if none.
+# `fn get(s: Store, id: int)` beside the builtin `get`: a call uses the function when its
+# first parameter fits the first argument and the argument count matches, else the builtin
+# (when the first argument is of a builtin type, like str or an array, that it could take).
+# Returns the builtin's name, or "" to keep fname.
+fn builtin_instead(c: mut Checker, fname: str, args: mut [Expr]) str:
+    base = fname[last_dot(fname) + 1..]
+    if base == fname or not (fname in c.fix) or not is_builtin(base) or len(args) == 0:
+        return ""
+    t = "?"
+    match args[0]:
+        Ref(l, rt, p):
+            t = recv_type(&c, p).ty
+        _:
+            pass
+    if t == "?" and not is_ref(args[0]):
+        rv = recv_type(&c, args[0])
+        args[0] = rv.e
+        t = rv.ty
+    if first_fits(c, fname, t, len(args)):
+        return ""
+    bm = builtin_modes(base)
+    if not builtin_recv(t) and not is_handle(t) and (len(bm) == 0 or bm[0] != "*"):
+        return ""                        # the builtin can't take it either: report the function's error
+    return base
+
+fn first_fits(c: Checker, fname: str, t: str, nargs: int) bool:
+    if not (fname in c.fix):
+        return false
+    f = c.fns[c.fix[fname]]
+    if len(f.params) != nargs:
+        return false
+    p0 = f.params[0].ty
+    if nargs == 0 or t == "?" or t == "" or p0 in f.tparams:
+        return true
+    if len(f.tparams) > 0:               # the shape fits; the instance checks the rest
+        if is_arr(p0) or is_map(p0):
+            return is_arr(p0) == is_arr(t) and is_map(p0) == is_map(t)
+        return not builtin_recv(t)
+    return compat(p0, t)
+
+fn method_home(t: str, name: str) str:
+    b = t
+    if is_generic_app(t):
+        b = generic_base(t)
+    if b == "prelude.Option":
+        return "prelude.option_" + name
+    if b == "prelude.Result":
+        return "prelude.result_" + name
+    k = last_dot(b)
+    if k < 0:
+        return ""
+    return b[..k] + "." + name
+
+# can values of type t be compared with ==? (not functions or handles, anywhere inside)
+fn eq_ok(c: Checker, t: str, seen: [str]) bool:
+    if is_fn(t) or is_handle(t) or t == "void":
+        return false
+    if is_arr(t):
+        return eq_ok(c, elem(t), seen)
+    if is_map(t):
+        return eq_ok(c, map_kv(t).k, seen) and eq_ok(c, map_kv(t).v, seen)
+    if t in c.tix and not (t in seen):
+        s2 = seen
+        s2.push(t)
+        for f in fields_of(c, t):
+            ft = f.ty
+            if is_arr(ft) and f.name.find(".") >= 0:
+                ft = elem(ft)                # (a boxed recursive enum field)
+            if not eq_ok(c, ft, s2):
+                return false
+    return true
+
+# can t be a map key? int, str, bool, and enums, structs, and tuples made of those
+fn hash_ok(c: Checker, t: str, seen: [str]) bool:
+    if t == "int" or t == "str" or t == "bool" or t == "byte" or t == "?":
+        return true
+    if is_arr(t):
+        return hash_ok(c, elem(t), seen)
+    if not (t in c.tix) or len(c.types[c.tix[t]].tparams) > 0 or c.types[c.tix[t]].cstruct != "":
+        return false
+    if t in seen:
+        return true
+    s2 = seen
+    s2.push(t)
+    node = c.types[c.tix[t]]
+    if node.kind == "enum":
+        for v in node.variants:
+            for f in v.fields:
+                if not hash_ok(c, f.ty, s2):
+                    return false
+        return true
+    for f in node.fields:
+        if not hash_ok(c, f.ty, s2):
+            return false
+    return true
+
 # str, numbers, arrays, maps: types whose methods are the builtins (`s.split(",")`, `xs.map(f)`)
 fn builtin_recv(t: str) bool:
     return t == "str" or t == "int" or t == "float" or t == "bool" or t == "ptr" or is_arr(t) or is_map(t)
@@ -2470,3 +3050,12 @@ fn last_dot(s: str) int:
     while k >= 0 and s.byte(k) != 46:
         k -= 1
     return k
+
+# an enum whose variants carry nothing: stored as its name (a database label, a JSON string)
+fn label_enum(c: Checker, t: str) bool:
+    if not is_enum(c, t):
+        return false
+    for v in c.types[c.tix[t]].variants:
+        if len(v.fields) > 0:
+            return false
+    return true

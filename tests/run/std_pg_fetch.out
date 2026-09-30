@@ -1,0 +1,10 @@
+true
+3
+Item{id: 1, name: "tea", price: 3.5, tags: "hot"}
+Item{id: 2, name: "cake", price: 4.25, tags: ""}
+cake
+Err: no item 42
+Err: pg: query failed: ERROR 42P01: relation "tern_nope" does not exist
+Err: pg: query failed: the value "x" doesn't fit id: int
+Err: pg: statement failed: ERROR 23505: duplicate key value violates unique constraint "tern_items_pkey" (Key (id)=(1) already exists.)
+2

@@ -1,0 +1,17 @@
+# Migrates app.db, then uses the functions sqlgen wrote in users_db.tn.
+import sqlite
+import migrate
+import users_db
+
+fn main() Result[int, str]:
+    d = sqlite.open("app.db")
+    for m in migrate.sqlite(d).up("migrations")?:
+        print("applied", migrate.label(m))
+    if len(users_db.list_users(d)) == 0:
+        no_email: Option[str] = None
+        id = users_db.add_user(d, "Ada", no_email).unwrap()
+        users_db.set_email(d, Some("ada@example.com"), id)
+        users_db.add_user(d, "Grace", no_email)
+    for u in users_db.list_users(d):
+        print(u.id, u.name, u.email.unwrap_or("(no email)"))
+    return Ok(0)

@@ -1,0 +1,53 @@
+# Part of the roost package (see roost.tn for the overview): responses.
+
+fn text(body: str) Response:
+    return Response(200, "text/plain; charset=utf-8", body, "", 0)
+
+fn html(body: str) Response:
+    return Response(200, "text/html; charset=utf-8", body, "", 0)
+
+fn json(body: str) Response:
+    return Response(200, "application/json", body, "", 0)
+
+fn status(code: int, body: str) Response:
+    return Response(code, "text/plain; charset=utf-8", body, "", 0)
+
+fn not_found() Response:
+    return Response(404, "text/plain; charset=utf-8", "not found", "", 0)
+
+fn no_content() Response:
+    return Response(204, "", "", "", 0)
+
+fn redirect(to: str) Response:
+    return Response(302, "", "", "Location: " + to + "\r\n", 0)
+
+fn redirect_permanent(to: str) Response:
+    return Response(308, "", "", "Location: " + to + "\r\n", 0)
+
+fn with_status(res: Response, code: int) Response:
+    out = res
+    out.status = code
+    return out
+
+fn set_header(res: mut Response, name: str, value: str):
+    if name.lower() == "content-type":
+        res.content_type = value
+        return
+    res.headers += name + ": " + value + "\r\n"
+
+fn set_cookie(res: mut Response, name: str, value: str):
+    res.headers += "Set-Cookie: " + name + "=" + value + "; Path=/; HttpOnly; SameSite=Lax\r\n"
+
+fn set_cookie_with(res: mut Response, name: str, value: str, attrs: str):
+    res.headers += "Set-Cookie: " + name + "=" + value + "; " + attrs + "\r\n"
+
+fn get_header(res: Response, name: str) str:
+    if name.lower() == "content-type":
+        return res.content_type
+    return _header(res.headers, name)
+
+fn header_line(name: str, value: str) str:
+    return name + ": " + value + "\r\n"
+
+fn failed(res: Response) bool:
+    return res.status == 0

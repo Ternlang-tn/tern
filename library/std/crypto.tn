@@ -13,6 +13,9 @@
 # Hashes and MACs return raw bytes in a str (crypto.hex / crypto.base64 make them printable):
 #   crypto.sha256(data str) str          (32 bytes)     crypto.sha512(data str) str   (64 bytes)
 #   crypto.hmac_sha256(key str, msg str) str            crypto.hmac_sha512(key str, msg str) str
+#   crypto.sha1(data str) str (20 bytes)                crypto.hmac_sha1(key str, msg str) str
+#                                        (SHA-1 is broken for signatures and collisions; it's here
+#                                        for TOTP codes and old protocols that require it)
 # Keys from passwords:
 #   crypto.hash_password(pw str) str     Argon2id, a random salt, OWASP's cost (19 MiB, t=2, p=1),
 #                                        as a PHC string (the format other argon2 libraries read)
@@ -24,6 +27,15 @@
 # Randomness, from the operating system (arc4random / getrandom / WASI random_get):
 #   crypto.random_bytes(n int) str      crypto.random_int(lo int, hi int) int  (lo..hi inclusive)
 #   crypto.uuid4() str                  crypto.uuid7() str   ("0192f7e4-8c1a-7b3e-9f2d-...")
+# Encryption (ChaCha20-Poly1305, RFC 8439: authenticated, so a changed byte is caught):
+#   sealed = crypto.seal(key, plaintext) str     key: 32 random bytes (crypto.random_bytes(32));
+#                                        a fresh random nonce each time, kept in the output
+#                                        (12 bytes + the ciphertext + a 16-byte tag)
+#   crypto.unseal(key, sealed) str       the plaintext; "" and crypto.error() if the data was
+#                                        changed or the key is wrong (try_unseal: a Result)
+#   crypto.chacha20_poly1305(key, nonce, aad, plaintext) str        the raw AEAD: you choose the
+#   crypto.chacha20_poly1305_open(key, nonce, aad, sealed) str      12-byte nonce (never reuse one
+#                                        with the same key) and extra authenticated data
 # Comparing secrets:
 #   crypto.equal(a str, b str) bool     takes the same time wherever a and b differ
 # Encodings:
@@ -32,3 +44,47 @@
 #   crypto.base64url(data str) str      crypto.base64url_decode(s str) str    (- and _, no padding)
 #   Decoders return "" for bad input and crypto.error() says why ("" after a success).
 #   crypto.error() str
+
+# with Result: bytes = crypto.try_base64_decode(s)?   (Err: "crypto: base64_decode: not base64")
+fn _err() str:
+    e = error()
+    if e.starts_with("crypto."):
+        return "crypto: " + e[7..]
+    return "crypto: " + e
+
+fn try_unhex(s: str) Result[str, str]:
+    out = unhex(s)
+    if error() != "":
+        return Err(_err())
+    return Ok(out)
+
+fn try_base64_decode(s: str) Result[str, str]:
+    out = base64_decode(s)
+    if error() != "":
+        return Err(_err())
+    return Ok(out)
+
+fn try_base64url_decode(s: str) Result[str, str]:
+    out = base64url_decode(s)
+    if error() != "":
+        return Err(_err())
+    return Ok(out)
+
+fn seal(key: str, plaintext: str) str:
+    nonce = random_bytes(12)
+    out = chacha20_poly1305(key, nonce, "", plaintext)
+    if error() != "":
+        return ""
+    return nonce + out
+
+fn unseal(key: str, sealed: str) str:
+    if len(sealed) < 28:                       # (the C side says why: too short)
+        return chacha20_poly1305_open(key, "\x00" * 12, "", "")
+    return chacha20_poly1305_open(key, sealed[..12], "", sealed[12..])
+
+# with Result: secret = crypto.try_unseal(key, sealed)?   (Err: "crypto: open: the data was changed, or the key is wrong")
+fn try_unseal(key: str, sealed: str) Result[str, str]:
+    out = unseal(key, sealed)
+    if error() != "":
+        return Err(_err())
+    return Ok(out)

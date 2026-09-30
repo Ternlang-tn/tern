@@ -37,7 +37,13 @@ fn sha256(data: str) str                     32 bytes
 fn sha512(data: str) str                     64 bytes
 fn hmac_sha256(key: str, msg: str) str       32 bytes
 fn hmac_sha512(key: str, msg: str) str       64 bytes
+fn sha1(data: str) str                       20 bytes
+fn hmac_sha1(key: str, msg: str) str         20 bytes
 ```
+
+SHA-1 is broken for collision resistance: don't use it for signatures or content
+addressing. HMAC-SHA1 is still sound, and it's what TOTP codes (RFC 6238, every
+authenticator app) and some older protocols require.
 
 SHA-256 uses the CPU's SHA instructions where it has them (Apple silicon and other ARMv8
 chips). To check a signature someone sent you, compute the expected MAC and compare with
@@ -187,6 +193,44 @@ fn main():
 4
 ```
 
+## Encryption
+
+`seal` encrypts with ChaCha20-Poly1305 (RFC 8439), which is authenticated: `unseal` fails if
+a single byte of the sealed data was changed, or if the key is wrong, instead of returning
+garbage. The key is 32 random bytes; keep it outside the data it protects (an environment
+variable, a secrets manager, a file readable only by the service).
+
+```tern
+import crypto
+
+fn main():
+    key = crypto.random_bytes(32)
+    sealed = crypto.seal(key, "sk-ant-api03-secret")
+    print(len(sealed), crypto.unseal(key, sealed))
+    tampered = sealed[..20] + "!" + sealed[21..]
+    print(crypto.unseal(key, tampered) == "", crypto.error())
+    print(crypto.try_unseal(crypto.random_bytes(32), sealed).is_err())
+```
+
+```output
+47 sk-ant-api03-secret
+true crypto: open: the data was changed, or the key is wrong
+true
+```
+
+```text
+fn seal(key: str, plaintext: str) str          a random 12-byte nonce + ciphertext + 16-byte tag
+fn unseal(key: str, sealed: str) str           "" and crypto.error() if it doesn't check out
+fn try_unseal(key: str, sealed: str) Result[str, str]
+fn chacha20_poly1305(key: str, nonce: str, aad: str, plaintext: str) str      ciphertext + tag
+fn chacha20_poly1305_open(key: str, nonce: str, aad: str, sealed: str) str
+```
+
+The raw forms take your own 12-byte nonce, which must never repeat under the same key (a
+counter works; `seal`'s random nonces are safe for billions of messages per key), and
+additional data that is authenticated but not encrypted (a record id, so a sealed value
+can't be moved to another record).
+
 ## Comparing secrets
 
 ```text
@@ -229,6 +273,12 @@ hello?
 true crypto.unhex: odd number of hex digits
 ```
 
+## With Result
+
+`try_unhex(s)`, `try_base64_decode(s)` and `try_base64url_decode(s)` return
+`Result[str, str]`: `key = crypto.try_base64_decode(env_key)?`, with errors like
+`"crypto: base64_decode: not base64"`.
+
 ## Performance
 
 Single core, Apple M-series, against Rust (`sha2`, `hmac`, `argon2` crates) and Go (`crypto/sha256`,
@@ -240,3 +290,4 @@ Single core, Apple M-series, against Rust (`sha2`, `hmac`, `argon2` crates) and 
 | HMAC-SHA256 of 64 bytes | 140 ns | 416 ns | 140 ns |
 | Argon2id, m=19 MiB t=2 p=1 (`hash_password`) | 20.7 ms | 40.5 ms | 21.6 ms |
 | PBKDF2-SHA256, 600,000 iterations | 38.1 ms | 68.2 ms | 47.2 ms |
+| ChaCha20-Poly1305, 1 MiB messages | 678 MB/s | 1238 MB/s (assembly) | 713 MB/s (`chacha20poly1305`) |

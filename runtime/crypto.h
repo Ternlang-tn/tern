@@ -14,7 +14,7 @@
 #define TERN_SHA2_ARM 1
 #endif
 
-static __thread char tern_crypto_err[160];
+TERN_TLS(char tern_crypto_err[160];)
 static void tern_crypto_fail(const char *msg) { snprintf(tern_crypto_err, sizeof tern_crypto_err, "%s", msg); }
 static Str_t *tern_crypto_error(void) { return str_from(tern_crypto_err, (int64_t)strlen(tern_crypto_err)); }
 
@@ -476,13 +476,37 @@ static size_t tc_b64_enc(char *out, const uint8_t *p, size_t n, bool url, bool p
     }
     return o;
 }
+// each character's 6-bit value, or -1 (not base64: whitespace, '=', anything else)
+static int8_t tc_b64_rev[2][256];
+static const int8_t *tc_b64_table(bool url) {
+    static int ready;
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {     // (racing threads write the same values)
+        for (int u = 0; u < 2; u++) {
+            memset(tc_b64_rev[u], -1, 256);
+            const char *a = u ? tc_b64u : tc_b64;
+            for (int i = 0; i < 64; i++) tc_b64_rev[u][(unsigned char)a[i]] = (int8_t)i;
+        }
+        __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+    }
+    return tc_b64_rev[url];
+}
 // -> bytes written, or -1 (bad input). Whitespace is skipped; padding is optional.
 static int64_t tc_b64_dec(uint8_t *out, const char *s, size_t n, bool url) {
     uint32_t acc = 0;
     int bits = 0;
     int64_t o = 0;
     bool padded = false;
-    for (size_t i = 0; i < n; i++) {
+    // four plain characters at a time (3 bytes); padding, whitespace, and errors fall to the loop
+    const int8_t *t = tc_b64_table(url);
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        int32_t a = t[(unsigned char)s[i]], b = t[(unsigned char)s[i + 1]], c = t[(unsigned char)s[i + 2]], d = t[(unsigned char)s[i + 3]];
+        if ((a | b | c | d) < 0) break;
+        uint32_t v = (uint32_t)a << 18 | (uint32_t)b << 12 | (uint32_t)c << 6 | (uint32_t)d;
+        out[o] = (uint8_t)(v >> 16); out[o + 1] = (uint8_t)(v >> 8); out[o + 2] = (uint8_t)v;
+        o += 3;
+    }
+    for (; i < n; i++) {
         int c = (unsigned char)s[i], v;
         if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
         if (c == '=') { padded = true; continue; }
@@ -501,6 +525,282 @@ static int64_t tc_b64_dec(uint8_t *out, const char *s, size_t n, bool url) {
     return o;
 }
 
+// ---- SHA-1 (RFC 3174): broken for collision resistance, still what HMAC-SHA1 in TOTP
+// (RFC 6238, every authenticator app) and some older protocols need
+static void tc_sha1_block(uint32_t h[5], const uint8_t *p) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 80; i++) { uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = x << 1 | x >> 31; }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+        uint32_t t = (a << 5 | a >> 27) + f + e + k + w[i];
+        e = d; d = c; c = b << 30 | b >> 2; b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+static void tc_sha1(const uint8_t *data, size_t n, uint8_t out[20]) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    size_t i = 0;
+    for (; i + 64 <= n; i += 64) tc_sha1_block(h, data + i);
+    uint8_t tail[128] = {0};
+    size_t r = n - i;
+    memcpy(tail, data + i, r);
+    tail[r] = 0x80;
+    size_t tl = r + 9 <= 64 ? 64 : 128;
+    uint64_t bits = (uint64_t)n * 8;
+    for (int j = 0; j < 8; j++) tail[tl - 1 - j] = (uint8_t)(bits >> (8 * j));
+    tc_sha1_block(h, tail);
+    if (tl == 128) tc_sha1_block(h, tail + 64);
+    for (int j = 0; j < 5; j++) { out[4 * j] = (uint8_t)(h[j] >> 24); out[4 * j + 1] = (uint8_t)(h[j] >> 16); out[4 * j + 2] = (uint8_t)(h[j] >> 8); out[4 * j + 3] = (uint8_t)h[j]; }
+}
+static void tc_hmac1(const uint8_t *k, size_t kn, const uint8_t *m, size_t mn, uint8_t out[20]) {
+    uint8_t key[64] = {0}, ipad[64], opad[64], inner[20];
+    if (kn > 64) tc_sha1(k, kn, key); else memcpy(key, k, kn);
+    for (int i = 0; i < 64; i++) { ipad[i] = key[i] ^ 0x36; opad[i] = key[i] ^ 0x5c; }
+    uint8_t *buf = malloc(64 + mn + 1);
+    memcpy(buf, ipad, 64); memcpy(buf + 64, m, mn);
+    tc_sha1(buf, 64 + mn, inner);
+    free(buf);
+    uint8_t ob[84];
+    memcpy(ob, opad, 64); memcpy(ob + 64, inner, 20);
+    tc_sha1(ob, 84, out);
+}
+
+// ---- ChaCha20-Poly1305 (RFC 8439): authenticated encryption
+static inline uint32_t tc_rotl(uint32_t v, int c) { return (v << c) | (v >> (32 - c)); }
+static inline uint32_t tc_le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static inline void tc_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+#define TC_QR(a, b, c, d) a += b; d ^= a; d = TC_ROT(d, 16); c += d; b ^= c; b = TC_ROT(b, 12); a += b; d ^= a; d = TC_ROT(d, 8); c += d; b ^= c; b = TC_ROT(b, 7);
+#define TC_ROUNDS(x) for (int i_ = 0; i_ < 10; i_++) { \
+        TC_QR(x[0], x[4], x[8], x[12]) TC_QR(x[1], x[5], x[9], x[13]) TC_QR(x[2], x[6], x[10], x[14]) TC_QR(x[3], x[7], x[11], x[15]) \
+        TC_QR(x[0], x[5], x[10], x[15]) TC_QR(x[1], x[6], x[11], x[12]) TC_QR(x[2], x[7], x[8], x[13]) TC_QR(x[3], x[4], x[9], x[14]) }
+#define TC_ROT(v, c) tc_rotl(v, c)
+static void tc_chacha_block(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], uint8_t out[64]) {
+    uint32_t s[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574 }, x[16];
+    for (int i = 0; i < 8; i++) s[4 + i] = tc_le32(key + 4 * i);
+    s[12] = counter;
+    for (int i = 0; i < 3; i++) s[13 + i] = tc_le32(nonce + 4 * i);
+    memcpy(x, s, sizeof x);
+    TC_ROUNDS(x)
+    for (int i = 0; i < 16; i++) tc_put32(out + 4 * i, x[i] + s[i]);
+}
+#undef TC_ROT
+// Four blocks at once, one per vector lane (NEON, SSE2 or wasm SIMD; plain C lanes elsewhere):
+// the scalar loop above was a quarter of the speed of the same rounds done 4 wide.
+typedef uint32_t tc_u32x4 __attribute__((vector_size(16)));
+typedef uint32_t tc_u32x8 __attribute__((vector_size(32)));
+#define TC_ROT(v, c) (((v) << (c)) | ((v) >> (32 - (c))))
+static void tc_chacha_xor(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], const uint8_t *in, uint8_t *out, size_t n) {
+    uint32_t s[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574 };
+    for (int i = 0; i < 8; i++) s[4 + i] = tc_le32(key + 4 * i);
+    for (int i = 0; i < 3; i++) s[13 + i] = tc_le32(nonce + 4 * i);
+    size_t off = 0;
+    while (n - off >= 512) {
+        tc_u32x8 x[16], y[16];
+        for (int i = 0; i < 16; i++) x[i] = (tc_u32x8){ s[i], s[i], s[i], s[i], s[i], s[i], s[i], s[i] };
+        x[12] = (tc_u32x8){ counter, counter + 1, counter + 2, counter + 3, counter + 4, counter + 5, counter + 6, counter + 7 };
+        memcpy(y, x, sizeof y);
+        TC_ROUNDS(x)
+        for (int i = 0; i < 16; i++) x[i] += y[i];
+        for (int h = 0; h < 2; h++)
+        for (int i = 0; i < 16; i += 4) {
+            tc_u32x4 a0 = h ? __builtin_shufflevector(x[i], x[i], 4, 5, 6, 7) : __builtin_shufflevector(x[i], x[i], 0, 1, 2, 3);
+            tc_u32x4 a1 = h ? __builtin_shufflevector(x[i + 1], x[i + 1], 4, 5, 6, 7) : __builtin_shufflevector(x[i + 1], x[i + 1], 0, 1, 2, 3);
+            tc_u32x4 a2 = h ? __builtin_shufflevector(x[i + 2], x[i + 2], 4, 5, 6, 7) : __builtin_shufflevector(x[i + 2], x[i + 2], 0, 1, 2, 3);
+            tc_u32x4 a3 = h ? __builtin_shufflevector(x[i + 3], x[i + 3], 4, 5, 6, 7) : __builtin_shufflevector(x[i + 3], x[i + 3], 0, 1, 2, 3);
+            tc_u32x4 t0 = __builtin_shufflevector(a0, a1, 0, 4, 1, 5), t1 = __builtin_shufflevector(a0, a1, 2, 6, 3, 7);
+            tc_u32x4 t2 = __builtin_shufflevector(a2, a3, 0, 4, 1, 5), t3 = __builtin_shufflevector(a2, a3, 2, 6, 3, 7);
+            tc_u32x4 r[4] = { __builtin_shufflevector(t0, t2, 0, 1, 4, 5), __builtin_shufflevector(t0, t2, 2, 3, 6, 7),
+                              __builtin_shufflevector(t1, t3, 0, 1, 4, 5), __builtin_shufflevector(t1, t3, 2, 3, 6, 7) };
+            for (int j = 0; j < 4; j++) {
+                tc_u32x4 v;
+                memcpy(&v, in + off + 256 * h + 64 * j + 4 * i, 16);
+                v ^= r[j];
+                memcpy(out + off + 256 * h + 64 * j + 4 * i, &v, 16);
+            }
+        }
+        off += 512; counter += 8;
+    }
+    while (n - off >= 256) {
+        tc_u32x4 x[16], y[16];
+        for (int i = 0; i < 16; i++) x[i] = (tc_u32x4){ s[i], s[i], s[i], s[i] };
+        x[12] = (tc_u32x4){ counter, counter + 1, counter + 2, counter + 3 };
+        memcpy(y, x, sizeof y);
+        TC_ROUNDS(x)
+        for (int i = 0; i < 16; i++) x[i] += y[i];
+#if defined(__clang__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        for (int i = 0; i < 16; i += 4) {        // words i..i+3 of all 4 blocks, transposed to one vector per block
+            tc_u32x4 t0 = __builtin_shufflevector(x[i], x[i + 1], 0, 4, 1, 5), t1 = __builtin_shufflevector(x[i], x[i + 1], 2, 6, 3, 7);
+            tc_u32x4 t2 = __builtin_shufflevector(x[i + 2], x[i + 3], 0, 4, 1, 5), t3 = __builtin_shufflevector(x[i + 2], x[i + 3], 2, 6, 3, 7);
+            tc_u32x4 r[4] = { __builtin_shufflevector(t0, t2, 0, 1, 4, 5), __builtin_shufflevector(t0, t2, 2, 3, 6, 7),
+                              __builtin_shufflevector(t1, t3, 0, 1, 4, 5), __builtin_shufflevector(t1, t3, 2, 3, 6, 7) };
+            for (int j = 0; j < 4; j++) {
+                tc_u32x4 v;
+                memcpy(&v, in + off + 64 * j + 4 * i, 16);
+                v ^= r[j];
+                memcpy(out + off + 64 * j + 4 * i, &v, 16);
+            }
+        }
+#else
+        for (int j = 0; j < 4; j++)              // block j is lane j of every word
+            for (int i = 0; i < 16; i++) tc_put32(out + off + 64 * j + 4 * i, tc_le32(in + off + 64 * j + 4 * i) ^ x[i][j]);
+#endif
+        off += 256; counter += 4;
+    }
+    uint8_t ks[64];
+    for (; off < n; off += 64, counter++) {
+        tc_chacha_block(key, counter, nonce, ks);
+        size_t m = n - off < 64 ? n - off : 64;
+        for (size_t i = 0; i < m; i++) out[off + i] = in[off + i] ^ ks[i];
+    }
+}
+#undef TC_ROT
+#undef TC_ROUNDS
+#undef TC_QR
+#if defined(__SIZEOF_INT128__) && !defined(__wasm__)
+// Poly1305 with 44-bit limbs and 128-bit products (poly1305-donna-64): a third of the
+// multiplies of the 26-bit form below (kept for wasm32, where 128-bit products are calls)
+typedef struct { uint64_t r[3], h[3], pad[2]; } tc_poly;
+static void tc_poly_init(tc_poly *p, const uint8_t key[32]) {
+    uint64_t t0 = tc_le64(key), t1 = tc_le64(key + 8);
+    p->r[0] = t0 & 0xffc0fffffffull;
+    p->r[1] = ((t0 >> 44) | (t1 << 20)) & 0xfffffc0ffffull;
+    p->r[2] = (t1 >> 24) & 0x00ffffffc0full;
+    p->h[0] = p->h[1] = p->h[2] = 0;
+    p->pad[0] = tc_le64(key + 16); p->pad[1] = tc_le64(key + 24);
+}
+// full 16-byte blocks (each with its 2^128 bit, as the AEAD pads every block)
+static void tc_poly_blocks(tc_poly *p, const uint8_t *m, size_t n) {
+    const uint64_t M44 = 0xfffffffffffull, M42 = 0x3ffffffffffull;
+    uint64_t r0 = p->r[0], r1 = p->r[1], r2 = p->r[2], s1 = r1 * 20, s2 = r2 * 20;
+    uint64_t h0 = p->h[0], h1 = p->h[1], h2 = p->h[2];
+    for (; n >= 16; m += 16, n -= 16) {
+        uint64_t t0 = tc_le64(m), t1 = tc_le64(m + 8);
+        h0 += t0 & M44;
+        h1 += ((t0 >> 44) | (t1 << 20)) & M44;
+        h2 += ((t1 >> 24) & M42) | ((uint64_t)1 << 40);
+        unsigned __int128 d0 = (unsigned __int128)h0 * r0 + (unsigned __int128)h1 * s2 + (unsigned __int128)h2 * s1;
+        unsigned __int128 d1 = (unsigned __int128)h0 * r1 + (unsigned __int128)h1 * r0 + (unsigned __int128)h2 * s2;
+        unsigned __int128 d2 = (unsigned __int128)h0 * r2 + (unsigned __int128)h1 * r1 + (unsigned __int128)h2 * r0;
+        uint64_t c = (uint64_t)(d0 >> 44); h0 = (uint64_t)d0 & M44;
+        d1 += c; c = (uint64_t)(d1 >> 44); h1 = (uint64_t)d1 & M44;
+        d2 += c; c = (uint64_t)(d2 >> 42); h2 = (uint64_t)d2 & M42;
+        h0 += c * 5; c = h0 >> 44; h0 &= M44;
+        h1 += c;
+    }
+    p->h[0] = h0; p->h[1] = h1; p->h[2] = h2;
+}
+static void tc_poly_finish(tc_poly *p, uint8_t tag[16]) {
+    const uint64_t M44 = 0xfffffffffffull, M42 = 0x3ffffffffffull;
+    uint64_t h0 = p->h[0], h1 = p->h[1], h2 = p->h[2], c;
+    c = h1 >> 44; h1 &= M44; h2 += c; c = h2 >> 42; h2 &= M42;
+    h0 += c * 5; c = h0 >> 44; h0 &= M44; h1 += c; c = h1 >> 44; h1 &= M44;
+    h2 += c; c = h2 >> 42; h2 &= M42; h0 += c * 5; c = h0 >> 44; h0 &= M44; h1 += c;
+    uint64_t g0 = h0 + 5; c = g0 >> 44; g0 &= M44;
+    uint64_t g1 = h1 + c; c = g1 >> 44; g1 &= M44;
+    uint64_t g2 = h2 + c - ((uint64_t)1 << 42);
+    c = (g2 >> 63) - 1;                              // all ones if h >= p: take g
+    g0 &= c; g1 &= c; g2 &= c; c = ~c;
+    h0 = (h0 & c) | g0; h1 = (h1 & c) | g1; h2 = (h2 & c) | g2;
+    uint64_t t0 = p->pad[0], t1 = p->pad[1];
+    h0 += t0 & M44; c = h0 >> 44; h0 &= M44;
+    h1 += (((t0 >> 44) | (t1 << 20)) & M44) + c; c = h1 >> 44; h1 &= M44;
+    h2 += ((t1 >> 24) & M42) + c; h2 &= M42;
+    uint64_t lo = h0 | (h1 << 44), hi = (h1 >> 20) | (h2 << 24);
+    tc_put32(tag, (uint32_t)lo); tc_put32(tag + 4, (uint32_t)(lo >> 32));
+    tc_put32(tag + 8, (uint32_t)hi); tc_put32(tag + 12, (uint32_t)(hi >> 32));
+}
+#else
+// Poly1305 with 26-bit limbs (poly1305-donna)
+typedef struct { uint32_t r[5], h[5], pad[4]; } tc_poly;
+static void tc_poly_init(tc_poly *p, const uint8_t key[32]) {
+    p->r[0] = tc_le32(key) & 0x3ffffff;
+    p->r[1] = (tc_le32(key + 3) >> 2) & 0x3ffff03;
+    p->r[2] = (tc_le32(key + 6) >> 4) & 0x3ffc0ff;
+    p->r[3] = (tc_le32(key + 9) >> 6) & 0x3f03fff;
+    p->r[4] = (tc_le32(key + 12) >> 8) & 0x00fffff;
+    memset(p->h, 0, sizeof p->h);
+    for (int i = 0; i < 4; i++) p->pad[i] = tc_le32(key + 16 + 4 * i);
+}
+// one 16-byte block (final: a short last block, already padded with its 0x01)
+static void tc_poly_block(tc_poly *p, const uint8_t m[16], uint32_t hibit) {
+    uint32_t r0 = p->r[0], r1 = p->r[1], r2 = p->r[2], r3 = p->r[3], r4 = p->r[4];
+    uint32_t s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5;
+    uint32_t h0 = p->h[0], h1 = p->h[1], h2 = p->h[2], h3 = p->h[3], h4 = p->h[4];
+    h0 += tc_le32(m) & 0x3ffffff;
+    h1 += (tc_le32(m + 3) >> 2) & 0x3ffffff;
+    h2 += (tc_le32(m + 6) >> 4) & 0x3ffffff;
+    h3 += (tc_le32(m + 9) >> 6) & 0x3ffffff;
+    h4 += (tc_le32(m + 12) >> 8) | hibit;
+    uint64_t d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * s4 + (uint64_t)h2 * s3 + (uint64_t)h3 * s2 + (uint64_t)h4 * s1;
+    uint64_t d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 + (uint64_t)h2 * s4 + (uint64_t)h3 * s3 + (uint64_t)h4 * s2;
+    uint64_t d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 + (uint64_t)h2 * r0 + (uint64_t)h3 * s4 + (uint64_t)h4 * s3;
+    uint64_t d3 = (uint64_t)h0 * r3 + (uint64_t)h1 * r2 + (uint64_t)h2 * r1 + (uint64_t)h3 * r0 + (uint64_t)h4 * s4;
+    uint64_t d4 = (uint64_t)h0 * r4 + (uint64_t)h1 * r3 + (uint64_t)h2 * r2 + (uint64_t)h3 * r1 + (uint64_t)h4 * r0;
+    uint32_t c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffff;
+    d1 += c; c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffff;
+    d2 += c; c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffff;
+    d3 += c; c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffff;
+    d4 += c; c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffff;
+    h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff; h1 += c;
+    p->h[0] = h0; p->h[1] = h1; p->h[2] = h2; p->h[3] = h3; p->h[4] = h4;
+}
+static void tc_poly_blocks(tc_poly *p, const uint8_t *m, size_t n) {   // full 16-byte blocks
+    uint8_t blk[16];
+    for (size_t off = 0; off < n; off += 16) {
+        size_t k = n - off < 16 ? n - off : 16;
+        memset(blk, 0, 16);
+        memcpy(blk, m + off, k);
+        tc_poly_block(p, blk, 1u << 24);
+    }
+}
+static void tc_poly_finish(tc_poly *p, uint8_t tag[16]) {
+    uint32_t h0 = p->h[0], h1 = p->h[1], h2 = p->h[2], h3 = p->h[3], h4 = p->h[4], c;
+    c = h1 >> 26; h1 &= 0x3ffffff; h2 += c; c = h2 >> 26; h2 &= 0x3ffffff;
+    h3 += c; c = h3 >> 26; h3 &= 0x3ffffff; h4 += c; c = h4 >> 26; h4 &= 0x3ffffff;
+    h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff; h1 += c;
+    uint32_t g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffff;
+    uint32_t g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffff;
+    uint32_t g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffff;
+    uint32_t g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffff;
+    uint32_t g4 = h4 + c - (1u << 26);
+    uint32_t mask = (g4 >> 31) - 1;                  // all ones if h >= p: take g
+    g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask; mask = ~mask;
+    h0 = (h0 & mask) | g0; h1 = (h1 & mask) | g1; h2 = (h2 & mask) | g2; h3 = (h3 & mask) | g3; h4 = (h4 & mask) | g4;
+    h0 = (h0 | (h1 << 26)); h1 = ((h1 >> 6) | (h2 << 20)); h2 = ((h2 >> 12) | (h3 << 14)); h3 = ((h3 >> 18) | (h4 << 8));
+    uint64_t f = (uint64_t)h0 + p->pad[0]; h0 = (uint32_t)f;
+    f = (uint64_t)h1 + p->pad[1] + (f >> 32); h1 = (uint32_t)f;
+    f = (uint64_t)h2 + p->pad[2] + (f >> 32); h2 = (uint32_t)f;
+    f = (uint64_t)h3 + p->pad[3] + (f >> 32); h3 = (uint32_t)f;
+    tc_put32(tag, h0); tc_put32(tag + 4, h1); tc_put32(tag + 8, h2); tc_put32(tag + 12, h3);
+}
+#endif
+static void tc_poly_update(tc_poly *p, const uint8_t *m, size_t n) {   // (zero-padded to 16 bytes, as the AEAD wants)
+    size_t full = n & ~(size_t)15;
+    tc_poly_blocks(p, m, full);
+    if (n > full) {
+        uint8_t blk[16] = { 0 };
+        memcpy(blk, m + full, n - full);
+        tc_poly_blocks(p, blk, 16);
+    }
+}
+static void tc_aead_tag(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t an, const uint8_t *ct, size_t cn, uint8_t tag[16]) {
+    uint8_t otk[64], lens[16];
+    tc_chacha_block(key, 0, nonce, otk);
+    tc_poly p;
+    tc_poly_init(&p, otk);
+    tc_poly_update(&p, aad, an);
+    tc_poly_update(&p, ct, cn);
+    for (int i = 0; i < 8; i++) { lens[i] = (uint8_t)((uint64_t)an >> (8 * i)); lens[8 + i] = (uint8_t)((uint64_t)cn >> (8 * i)); }
+    tc_poly_blocks(&p, lens, 16);
+    tc_poly_finish(&p, tag);
+}
+
 // ---- the functions Tern calls (std/crypto.tn)
 static Str_t *tc_str_n(int64_t n) { Str_t *s = str_new(n); if (n > 0) s->len = (uint32_t)n; return s; }
 static Str_t *tern_sha256_s(const Str_t *x) {
@@ -513,6 +813,16 @@ static Str_t *tern_sha512_s(const Str_t *x) {
     tc_sha512_init(&c); tc_sha512_update(&c, x->data, x->len); tc_sha512_final(&c, d);
     return str_from((char *)d, 64);
 }
+static Str_t *tern_sha1_s(const Str_t *x) {
+    uint8_t d[20];
+    tc_sha1((const uint8_t *)x->data, x->len, d);
+    return str_from((char *)d, 20);
+}
+static Str_t *tern_hmac_sha1_s(const Str_t *k, const Str_t *m) {
+    uint8_t d[20];
+    tc_hmac1((const uint8_t *)k->data, k->len, (const uint8_t *)m->data, m->len, d);
+    return str_from((char *)d, 20);
+}
 static Str_t *tern_hmac_sha256_s(const Str_t *k, const Str_t *m) {
     uint8_t d[32];
     tc_hmac256((const uint8_t *)k->data, k->len, (const uint8_t *)m->data, m->len, d);
@@ -522,6 +832,29 @@ static Str_t *tern_hmac_sha512_s(const Str_t *k, const Str_t *m) {
     uint8_t d[64];
     tc_hmac512((const uint8_t *)k->data, k->len, (const uint8_t *)m->data, m->len, d);
     return str_from((char *)d, 64);
+}
+
+// ChaCha20-Poly1305: plaintext -> ciphertext + 16-byte tag; "" and crypto.error() on bad sizes
+static Str_t *tern_aead_seal_s(const Str_t *key, const Str_t *nonce, const Str_t *aad, const Str_t *pt) {
+    tern_crypto_err[0] = 0;
+    if (key->len != 32 || nonce->len != 12) { tern_crypto_fail("crypto: chacha20_poly1305: the key is 32 bytes and the nonce 12"); return TERN_EMPTY_STR; }
+    Str_t *o = tc_str_n(pt->len + 16);
+    tc_chacha_xor((const uint8_t *)key->data, 1, (const uint8_t *)nonce->data, (const uint8_t *)pt->data, (uint8_t *)o->data, pt->len);
+    tc_aead_tag((const uint8_t *)key->data, (const uint8_t *)nonce->data, (const uint8_t *)aad->data, aad->len, (const uint8_t *)o->data, pt->len, (uint8_t *)o->data + pt->len);
+    return o;
+}
+static Str_t *tern_aead_open_s(const Str_t *key, const Str_t *nonce, const Str_t *aad, const Str_t *ct) {
+    tern_crypto_err[0] = 0;
+    if (key->len != 32 || nonce->len != 12) { tern_crypto_fail("crypto: chacha20_poly1305_open: the key is 32 bytes and the nonce 12"); return TERN_EMPTY_STR; }
+    if (ct->len < 16) { tern_crypto_fail("crypto: open: too short to be sealed data"); return TERN_EMPTY_STR; }
+    size_t n = (size_t)ct->len - 16;
+    uint8_t tag[16], diff = 0;
+    tc_aead_tag((const uint8_t *)key->data, (const uint8_t *)nonce->data, (const uint8_t *)aad->data, aad->len, (const uint8_t *)ct->data, n, tag);
+    for (int i = 0; i < 16; i++) diff |= tag[i] ^ (uint8_t)ct->data[n + i];
+    if (diff) { tern_crypto_fail("crypto: open: the data was changed, or the key is wrong"); return TERN_EMPTY_STR; }
+    Str_t *o = tc_str_n((int64_t)n);
+    tc_chacha_xor((const uint8_t *)key->data, 1, (const uint8_t *)nonce->data, (const uint8_t *)ct->data, (uint8_t *)o->data, n);
+    return o;
 }
 // Slow work (password hashing, KDFs with many iterations) runs on the blocking-thread pool
 // when called from a task (task.blocking), so the other tasks on this core keep running.
@@ -669,11 +1002,11 @@ static Str_t *tern_b64_encode(const Str_t *x, bool url) {
 }
 static Str_t *tern_b64_decode(const Str_t *x, bool url) {
     tern_crypto_err[0] = 0;
-    uint8_t *buf = malloc((size_t)x->len / 4 * 3 + 3);
-    int64_t n = tc_b64_dec(buf, x->data, x->len, url);
-    if (n < 0) { free(buf); tern_crypto_fail(url ? "crypto.base64url_decode: not base64url" : "crypto.base64_decode: not base64"); return TERN_EMPTY_STR; }
-    Str_t *s = str_from((char *)buf, n);
-    free(buf);
+    Str_t *s = tc_str_n((int64_t)x->len / 4 * 3 + 3);     // decoded in place: no copy
+    int64_t n = tc_b64_dec((uint8_t *)s->data, x->data, x->len, url);
+    if (n < 0) { rl_s(s); tern_crypto_fail(url ? "crypto.base64url_decode: not base64url" : "crypto.base64_decode: not base64"); return TERN_EMPTY_STR; }
+    if (n <= 1) { Str_t *r = str_from(s->data, n); rl_s(s); return r; }
+    s->len = (uint32_t)n;
     return s;
 }
 static Str_t *tc_uuid_str(uint8_t u[16]) {
@@ -694,19 +1027,19 @@ static Str_t *tern_uuid4(void) {
 }
 // Version 7 (RFC 9562): 48-bit Unix milliseconds, then random bits. Within one millisecond
 // a thread's UUIDs count up in the 12-bit rand_a field, so they sort in creation order.
+TERN_TLS(uint64_t tern_uuid_last_ms;)
+TERN_TLS(uint32_t tern_uuid_seq;)
 static Str_t *tern_uuid7(void) {
-    static __thread uint64_t last_ms;
-    static __thread uint32_t seq;
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     uint64_t ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
     uint8_t u[16];
     tc_random(u, 16);
-    if (ms <= last_ms && seq < 0xfff) { ms = last_ms; seq++; }
-    else { last_ms = ms; seq = ((uint32_t)u[6] << 8 | u[7]) & 0x7ff; }   // room to count up
+    if (ms <= tern_uuid_last_ms && tern_uuid_seq < 0xfff) { ms = tern_uuid_last_ms; tern_uuid_seq++; }
+    else { tern_uuid_last_ms = ms; tern_uuid_seq = ((uint32_t)u[6] << 8 | u[7]) & 0x7ff; }   // room to count up
     for (int i = 0; i < 6; i++) u[i] = (uint8_t)(ms >> (40 - 8 * i));
-    u[6] = 0x70 | (uint8_t)(seq >> 8);
-    u[7] = (uint8_t)seq;
+    u[6] = 0x70 | (uint8_t)(tern_uuid_seq >> 8);
+    u[7] = (uint8_t)tern_uuid_seq;
     u[8] = (u[8] & 0x3f) | 0x80;
     return tc_uuid_str(u);
 }

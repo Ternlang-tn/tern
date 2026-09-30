@@ -1,0 +1,8 @@
+# assert fails: a runtime error with the message
+fn half(n: int) int:
+    assert(n % 2 == 0, f"{n} is odd")
+    return n / 2
+
+fn main():
+    print(half(4))
+    print(half(3))

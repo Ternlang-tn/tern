@@ -1,0 +1,13 @@
+# values that can't be compared or used as map keys
+struct Handler:
+    name: str
+    run: fn(int) int
+
+fn main():
+    a = Handler("a", fn(x) x)
+    b = Handler("b", fn(x) x)
+    print(a == b)
+    m: {float: int} = {}
+    k: {Handler: int} = {}
+    fs = [fn(x: int) x]
+    print(fs[0] in fs)

@@ -32,7 +32,8 @@
 # (get and set are builtin names in Tern, hence get_str / set_str.) Errors: a failed call
 # returns "" / false / 0 / -1 and redis.error() says why (set at the end of the call, so it
 # is the calling task's own message); c.cmd returns them as a Reply with kind "error".
-# URL: redis://[:password@]host[:port][/db]. No TLS (rediss://) yet. Not available on wasm.
+# URL: redis://[:password@]host[:port][/db], or rediss://... for TLS (needs `import tls`; the
+# certificate is verified: tls.trust(ca_file) for a private CA). Not available on wasm.
 
 import net
 import random
@@ -55,6 +56,7 @@ struct Client:
     db: int
     muxes: [int]                # the pool's connections (shared, pipelined: runtime/net.h)
     first_ok: bool
+    tls: bool                   # rediss://
 
 struct Subscription:
     conn: net.Conn
@@ -64,6 +66,9 @@ fn _parse_url(url: str, c: mut Client) bool:
     rest = url
     if rest.starts_with("redis://"):
         rest = rest[8..]
+    elif rest.starts_with("rediss://"):
+        rest = rest[9..]
+        c.tls = true
     else:
         return false
     at = rest.find("@")
@@ -128,6 +133,11 @@ fn _dial(c: Client) int:
     if not conn.ok():
         _set_error("redis: " + net.error())
         return -1
+    if c.tls and not _tls(conn.fd, c.host):
+        why = net.error()
+        conn.close()
+        _set_error("redis: " + why)
+        return -1
     if c.password != "":
         conn.write(_encode(["AUTH", c.password]))
         r = _read_reply(conn)
@@ -149,9 +159,9 @@ fn _dial(c: Client) int:
 # handed back to the tasks that asked, in order (runtime/net.h). A connection that breaks is
 # redialed for the next call. Blocking commands (BLPOP ...) get a connection of their own.
 fn pool(url: str, size: int) Client:
-    c = Client("127.0.0.1", 6379, "", 0, [], false)
+    c = Client("127.0.0.1", 6379, "", 0, [], false, false)
     if not _parse_url(url, &c):
-        _set_error("redis: not a redis:// url")
+        _set_error("redis: not a redis:// or rediss:// url")
         return c
     first = _dial(c)
     c.first_ok = first >= 0
@@ -212,6 +222,19 @@ fn _parse(s: str, pos: mut int) Reply:
         return Reply("array", "", 0, items)
     return Reply("error", "redis: protocol error", 0, [])
 
+# A task uses the pool's connection for the worker thread it runs on, so a connection's
+# callers, the one of them reading its replies, and the tasks those replies wake all share
+# one thread: no hand-offs between threads, and tasks woken by one batch of replies send
+# their next commands together, in one write. (Connections beyond the number of workers
+# stay idle; with more workers than connections, some workers share one.) Outside tasks,
+# any connection.
+fn _mux_for(c: Client) int:
+    w = _worker()
+    n = len(c.muxes)
+    if w < 0:
+        return c.muxes[random.int(0, n - 1)]
+    return c.muxes[w % n]
+
 # redial a connection that broke (another task may beat us to it)
 fn _heal(c: Client, m: int):
     if _mux_broken(m):
@@ -261,7 +284,7 @@ fn pipeline(c: Client, cmds: [[str]]) [Reply]:
         out = ""
         for args in cmds:
             out += _encode(args)
-        m = c.muxes[random.int(0, len(c.muxes) - 1)]
+        m = _mux_for(c)
         if _mux_broken(m):
             _heal(c, m)
         if len(cmds) == 1:
@@ -376,3 +399,22 @@ fn next(s: Subscription, m: mut Message) bool:
 
 fn unsubscribe(s: Subscription):
     s.conn.close()
+
+# ---------------------------------------------------------------- with Result
+#   v = c.try_get(key)?          Option[str]: None when the key doesn't exist
+#   r = c.try_cmd(["HGET", "user:7", "name"])?
+# (Err: "redis: command failed: WRONGTYPE ...", or "redis: connection lost")
+fn try_cmd(c: Client, args: [str]) Result[Reply, str]:
+    r = cmd(c, args)
+    if r.kind == "error":
+        if r.text.starts_with("redis: "):
+            return Err(r.text)
+        return Err("redis: command failed: " + r.text)
+    return Ok(r)
+
+fn try_get(c: Client, key: str) Result[Option[str], str]:
+    r = try_cmd(c, ["GET", key])?
+    none: Option[str] = None
+    if r.kind == "nil":
+        return Ok(none)
+    return Ok(Some(r.text))

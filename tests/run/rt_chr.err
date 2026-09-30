@@ -1,1 +1,1 @@
-runtime error (line 5): chr(300): the byte value must be 0 to 255
+runtime error in main (rt_chr.tn:5): chr(300): the byte value must be 0 to 255

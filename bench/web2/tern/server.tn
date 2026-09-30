@@ -1,5 +1,5 @@
 # Benchmark server for bench/web2: the same app in Tern (web), Rust (axum), and Go (net/http).
-import web
+import roost
 import json
 import os
 import task
@@ -18,9 +18,9 @@ fn main():
     for i in 0..1000:
         users[i] = User(i, f"user {i}", f"user{i}@example.com", ["member", f"group{i % 10}"])
     port = os.env("PORT", "8093").to_int(8093)
-    r = web.router()
-    r.get("/plaintext", fn(req) web.text("Hello, World!"))
-    r.get("/json", fn(req) web.json(json.encode(Message("Hello, World!"))))
+    r = roost.router()
+    r.get("/plaintext", fn(req) roost.text("Hello, World!"))
+    r.get("/json", fn(req) roost.json(json.encode(Message("Hello, World!"))))
     r.get("/users/{id}", fn(req) user(req, users))
     r.post("/echo", echo)
     r.ws("/ws", ws_echo)
@@ -29,27 +29,27 @@ fn main():
     ids = task.shared(0)
     r.sse("/sse", fn(req, out) subscribe(out, hub, ids))
     r.post("/publish", fn(req) publish(hub, req.query("n").to_int(0)))
-    mw = web.router()
-    mw.get("/mw/plaintext", fn(req) web.text("Hello, World!"))
-    mw.layer(web.logger())
-    mw.layer(web.cors("*"))
-    mw.layer(web.request_id())
+    mw = roost.router()
+    mw.get("/mw/plaintext", fn(req) roost.text("Hello, World!"))
+    mw.layer(roost.logger())
+    mw.layer(roost.cors("*"))
+    mw.layer(roost.request_id())
     r.nest("/", mw)
-    web.serve(r, port)
+    roost.serve(r, port)
 
-fn user(req: web.Request, users: {int: User}) web.Response:
+fn user(req: roost.Request, users: {int: User}) roost.Response:
     id = req.param("id").to_int(-1)
     if id in users:
-        return web.json(json.encode(users[id]))
-    return web.not_found()
+        return roost.json(json.encode(users[id]))
+    return roost.not_found()
 
-fn echo(req: web.Request) web.Response:
+fn echo(req: roost.Request) roost.Response:
     u = User(0, "", "", [])
     if not req.json(&u):
-        return web.status(400, "bad json")
-    return web.json(json.encode(u))
+        return roost.status(400, "bad json")
+    return roost.json(json.encode(u))
 
-fn ws_echo(req: web.Request, ws: web.Socket):
+fn ws_echo(req: roost.Request, ws: roost.Socket):
     msg = ""
     while ws.next(&msg):
         if ws.is_binary():
@@ -61,7 +61,7 @@ fn next_id(n: mut int) int:
     n += 1
     return n
 
-fn subscribe(out: web.Stream, hub: shared[{int: chan[str]}], ids: shared[int]):
+fn subscribe(out: roost.Stream, hub: shared[{int: chan[str]}], ids: shared[int]):
     ch: chan[str] = task.channel(0)             # unbounded, like the Go app's buffered channels
     id = ids.update(next_id)
     hub.update(fn(m: mut {int: chan[str]}) add_sub(&m, id, ch))
@@ -71,10 +71,10 @@ fn subscribe(out: web.Stream, hub: shared[{int: chan[str]}], ids: shared[int]):
 fn add_sub(m: mut {int: chan[str]}, id: int, ch: chan[str]):
     m[id] = ch
 
-fn publish(hub: shared[{int: chan[str]}], n: int) web.Response:
+fn publish(hub: shared[{int: chan[str]}], n: int) roost.Response:
     subs = hub.get()
     for i in 0..n:
         msg = f"message {i}"
         for id, ch in subs:
             ch.send(msg)
-    return web.text(str(len(subs)))
+    return roost.text(str(len(subs)))

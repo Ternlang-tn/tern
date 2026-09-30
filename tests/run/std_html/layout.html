@@ -1,0 +1,5 @@
+<html><title>{{title}}</title><body>
+{{> nav.html}}
+<ul>{{#each users}}<li class="{{#if admin}}admin{{else}}user{{/if}}">{{@index}}: {{name}}</li>{{/each}}</ul>
+<script>const data = {{json users}};</script>
+</body></html>

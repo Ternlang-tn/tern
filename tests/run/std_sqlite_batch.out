@@ -1,0 +1,5 @@
+updates: 10000 -> 10000
+explicit transactions: {"n": "100", "d": "100"}
+inserts: 50 ok, 50 failed, rows: 50
+changes() and last_insert_rowid() right in 100 of 100 tasks
+children left after cascading deletes: 0

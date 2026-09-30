@@ -1,0 +1,24 @@
+# library/redis over TLS (rediss://), against a Redis with TLS on $TERN_REDISS_URL, default
+# rediss://localhost:56381 (the stdlib tests' scratch server, started with the certificate in
+# tests/run/std_tls). Skipped when there's no such server. Paths are relative to tests/.
+import os
+import redis
+import tls
+
+fn main():
+    url = os.env("TERN_REDISS_URL", "rediss://localhost:56381")
+    tls.trust("run/std_tls/ca.pem")
+    c = redis.connect(url)
+    if not c.ok():
+        os.eprint("error: redis: a Redis server with TLS is not available on this machine (" + redis.error() + ")")
+        os.exit(1)
+    print(c.set_str("tern:tls", "secret over TLS"), c.get_str("tern:tls"))
+    r = c.pipeline([["INCR", "tern:tls:n"], ["INCR", "tern:tls:n"], ["DEL", "tern:tls:n", "tern:tls"]])
+    print(r[1].num, r[2].num)
+    c.close()
+    plain = redis.connect(url.replace("rediss://", "redis://"))       # plain RESP to the TLS port
+    print(plain.cmd(["PING"]).kind)
+    plain.close()
+    wrong = redis.connect(url.replace("localhost", "127.0.0.1.invalid"))
+    print(wrong.ok())
+    wrong.close()

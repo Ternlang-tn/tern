@@ -222,25 +222,24 @@ change. [Chapter 9](09-values-and-mut.md) explains `mut` fully.
 
 ## Reporting failure
 
-There are no exceptions and no `None`. A function that can fail returns a `bool` that says
-whether it worked, and passes its result back another way, or returns a sentinel value
-that can't be a real answer:
+There are no exceptions. A function that can fail returns a `Result`: either `Ok(value)`
+or `Err(why)`. The caller checks which it got, here with `is`, which also names the value
+inside:
 
 ```tern
-fn parse_percent(text: str, out: mut int) bool:
+fn parse_percent(text: str) Result[int, str]:
     n = text.to_int(-1)
     if n < 0 or n > 100:
-        return false
-    out = n
-    return true
+        return Err(f"{text} is not a percentage")
+    return Ok(n)
 
 fn main():
-    value = 0
     for input in ["42", "150", "abc"]:
-        if parse_percent(input, &value):
+        r = parse_percent(input)
+        if r is Ok(value):
             print(input, "->", value)
-        else:
-            print(input, "is not a percentage")
+        elif r is Err(why):
+            print(why)
 ```
 
 ```output
@@ -249,30 +248,35 @@ fn main():
 abc is not a percentage
 ```
 
+A value that may simply be missing is an `Option`: `Some(value)` or `None`. [Chapter 8](08-enums-and-match.md)
+has more on both, including `?`, which passes a failure up to the caller in one character.
+
 `text.to_int(-1)` parses a string as an int, giving `-1` if it isn't a number. The
 [strings chapter](07-strings.md) covers it and similar functions.
 
-## Names you can't use
+## Sharing a name with a builtin
 
-Built-in functions such as `get`, `find`, `map`, `filter`, `keys`, `min`, `max`, and `len`
-are reserved: a function of your own can't have one of those names, because `xs.get(...)`
-would then be ambiguous. The error suggests another name:
+Built-in functions such as `get`, `find`, `len`, and `min` need no import. Your own
+functions can have the same names. A call goes to yours when its first argument fits your
+first parameter, and to the builtin otherwise:
 
-```tern error
-fn get(xs: [int], i: int) int:
-    return xs[i]
+```tern
+struct Inventory:
+    counts: {str: int}
+
+fn get(inv: Inventory, item: str) int:
+    return inv.counts.get(item, 0)         # the builtin: counts is a map
 
 fn main():
-    print(get([1, 2], 0))
+    inv = Inventory({"apple": 3})
+    print(inv.get("apple"), inv.get("pear"), get(inv, "apple"))
 ```
 
-```error
-1: error: `get` is a builtin and can't be redefined
-1: hint: `get` is a built-in function; rename yours (e.g. `get_item`, `my_get`)
+```output
+3 0 3
 ```
 
-They are fine as variable and field names. The full list is in
-[§20 of the reference](../reference.md#20-reserved-names).
+The full list of builtins is in [§20 of the reference](../reference.md#20-builtin-names).
 
 ## Try it
 

@@ -1,0 +1,1460 @@
+# openapi_client: a typed Tern client package from an OpenAPI 3.x JSON document.
+#
+#   tern run tools/openapi_client.tn -- SPEC.json -o OUTDIR --name NAME [--tag TAG ...]
+#
+# Writes OUTDIR/NAME.tn (one module: `import NAME` from a program next to it, or put it in
+# deps/NAME/) and OUTDIR/README.md. --tag (repeatable, or comma-separated) keeps only the
+# operations with one of those tags; only the schemas those operations use are generated.
+#
+# What the generated module holds (docs/guides/openapi-clients.md has the details):
+#   - a header comment listing every public function, one line each
+#   - Client (base URL, auth header, extra headers, timeout) and NAME.client(base_url, token),
+#     which uses the spec's security scheme (bearer, API key in a header or the query, basic)
+#   - one function per operation, named from operationId in snake_case (else method + path):
+#     path and required parameters first, then optional ones as Option[T], then `body`;
+#     returns Result[T, NAME.Error] (T: the decoded 2xx JSON response; int: the status when
+#     the response has no body; str: a non-JSON body)
+#   - a struct per object schema the operations use (component schemas keep their names);
+#     optional or nullable fields are Option[T]; oneOf / anyOf / free-form objects are str
+#     holding the raw JSON; string enums are str with the values in a comment
+#   - decoders and encoders over json.Value (so JSON keys that aren't Tern names, like "+1"
+#     or "in", still map to fields), and form encoding for x-www-form-urlencoded bodies
+#     (Stripe style: a[b][0]=c)
+# Multipart request bodies aren't supported: those operations are skipped (and listed).
+import fs
+import json
+import os
+
+enum Ty:
+    Str
+    Int
+    Float
+    Bool
+    Raw
+    Arr(elem: Ty)
+    Map(val: Ty)
+    Opt(inner: Ty)
+    Named(name: str)
+
+struct Field:
+    name: str
+    key: str
+    ty: Ty
+    note: str
+
+struct Def:
+    name: str
+    note: str
+    fields: [Field]
+    component: bool
+
+struct Param:
+    name: str
+    key: str
+    loc: str
+    ty: Ty
+    required: bool
+    deep: bool
+    note: str
+
+struct Op:
+    fname: str
+    method: str
+    path: str
+    summary: str
+    tags: [str]
+    params: [Param]
+    body_kind: str          # "", "json", "form", "raw"
+    body_ctype: str
+    body_ty: Ty
+    resp_kind: str          # "json", "none", "text"
+    resp_ty: Ty
+
+struct Gen:
+    doc: json.Value
+    schemas: {str: json.Value}
+    ref_cache: {str: json.Value}
+    ref_ty: {str: Ty}
+    defs: [Def]
+    def_index: {str: int}
+    type_names: {str: bool}
+    dec_need: {str: Ty}
+    dec_queue: [str]
+    enc_need: {str: Ty}
+    enc_queue: [str]
+    raw_fields: int
+    renamed_fields: int
+    broken_cycles: int
+
+const KEYWORDS = " and break const continue do elif else enum export extern false fn for from if import in mut not null or parallel pass return struct take true while match is "
+# names an operation parameter can't take: modules, types and builtins the generated code uses
+const PARAM_RESERVED = " c body json web roost tls os str int float bool len print copy chr abs min max sum range Some None Ok Err Option Result Error Client "
+
+# ---------------------------------------------------------------- names
+
+fn _is_upper(b: int) bool:
+    return b >= 65 and b <= 90
+
+fn _is_lower(b: int) bool:
+    return b >= 97 and b <= 122
+
+fn _is_digit(b: int) bool:
+    return b >= 48 and b <= 57
+
+# "getPetById" -> "get_pet_by_id", "repos/list-for-user" -> "repos_list_for_user", "HTTPCode" -> "http_code"
+fn snake(s: str) str:
+    out = ""
+    n = len(s)
+    for i in 0..n:
+        b = s.byte(i)
+        if _is_upper(b):
+            if out != "" and not out.ends_with("_"):
+                p = s.byte(i - 1)
+                nx = s.byte(i + 1) if i + 1 < n else 0
+                if _is_lower(p) or _is_digit(p) or (_is_upper(p) and _is_lower(nx)):
+                    out += "_"
+            out += chr(b + 32)
+        elif _is_lower(b) or _is_digit(b):
+            out += chr(b)
+        elif out != "" and not out.ends_with("_"):
+            out += "_"
+    while out.ends_with("_"):
+        out = out[..len(out) - 1]
+    return out
+
+fn pascal(s: str) str:
+    out = ""
+    for part in snake(s).split("_"):
+        if part != "":
+            out += part[0].upper() + part[1..]
+    if out == "" or _is_digit(out.byte(0)):
+        out = "T" + out
+    return out
+
+fn is_keyword(s: str) bool:
+    return KEYWORDS.contains(" " + s + " ")
+
+# a Tern name (lowercase) for a JSON key or parameter name
+fn ident(s: str) str:
+    t = s
+    if t.starts_with("+"):
+        t = "plus_" + t[1..]
+    elif t.starts_with("-"):
+        t = "minus_" + t[1..]
+    out = snake(t)
+    if out == "":
+        out = "field"
+    if _is_digit(out.byte(0)):
+        out = "n_" + out
+    if is_keyword(out):
+        out += "_"
+    return out
+
+fn unique(base: str, used: mut {str: bool}) str:
+    name = base
+    i = 2
+    while name in used:
+        name = base + "_" + str(i)
+        i += 1
+    used[name] = true
+    return name
+
+fn unique_type(g: mut Gen, base: str) str:
+    name = base
+    i = 2
+    while name in g.type_names:
+        name = base + str(i)
+        i += 1
+    g.type_names[name] = true
+    return name
+
+# a Tern string literal
+fn lit(s: str) str:
+    out = "\""
+    for i in 0..len(s):
+        b = s.byte(i)
+        if b == 34:
+            out += "\\\""
+        elif b == 92:
+            out += "\\\\"
+        elif b == 10:
+            out += "\\n"
+        elif b < 32:
+            out += " "
+        else:
+            out += s[i]
+    return out + "\""
+
+# one line of comment text, at most max bytes (not cutting a UTF-8 character)
+fn oneline(s: str, max: int) str:
+    t = s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    while t.contains("  "):
+        t = t.replace("  ", " ")
+    t = t.trim()
+    if len(t) <= max:
+        return t
+    cut = max
+    while cut > 0 and t.byte(cut) >= 128 and t.byte(cut) < 192:
+        cut -= 1
+    return t[..cut].trim() + "..."
+
+# ---------------------------------------------------------------- the spec
+
+fn unescape_pointer(s: str) str:
+    return s.replace("~1", "/").replace("~0", "~")
+
+fn resolve(g: mut Gen, ref: str) json.Value:
+    if ref in g.ref_cache:
+        return g.ref_cache[ref]
+    v = json.Value.Null
+    prefix = "#/components/schemas/"
+    if ref.starts_with(prefix):
+        name = unescape_pointer(ref[len(prefix)..])
+        v = g.schemas.get(name, json.Value.Null)
+    elif ref.starts_with("#/"):
+        v = g.doc
+        for part in ref[2..].split("/"):
+            v = v.field(unescape_pointer(part))
+    g.ref_cache[ref] = v
+    return v
+
+# follow $refs (for parameters, responses, request bodies)
+fn deref(g: mut Gen, v0: json.Value) json.Value:
+    v = v0
+    for i in 0..32:
+        r = v.field("$ref").str_or("")
+        if r == "":
+            return v
+        v = resolve(&g, r)
+    return v
+
+fn last_segment(ref: str) str:
+    parts = ref.split("/")
+    return unescape_pointer(parts[len(parts) - 1])
+
+fn type_name(v: json.Value) str:
+    t = v.field("type")
+    match t:
+        Str(s):
+            return s
+        Arr(items):
+            for x in items:
+                s = x.str_or("")
+                if s != "null":
+                    return s
+        _:
+            pass
+    return ""
+
+fn is_nullable(v: json.Value) bool:
+    if v.field("nullable").bool_or(false):
+        return true
+    for x in v.field("type").elems():
+        if x.str_or("") == "null":
+            return true
+    return v.field("type").str_or("") == "null"
+
+fn opt(t: Ty) Ty:
+    if t is Opt(_):
+        return t
+    return Ty.Opt(t)
+
+fn strip_opt(t: Ty) Ty:
+    if t is Opt(inner):
+        return inner
+    return t
+
+fn has_raw(t: Ty) bool:
+    match t:
+        Raw:
+            return true
+        Arr(e):
+            return has_raw(e)
+        Map(e):
+            return has_raw(e)
+        Opt(e):
+            return has_raw(e)
+        _:
+            return false
+
+# does the schema describe an object with properties (directly or through allOf)?
+fn is_structy(g: mut Gen, s0: json.Value, depth: int) bool:
+    if depth > 16:
+        return false
+    s = s0
+    r = s.field("$ref").str_or("")
+    if r != "":
+        s = resolve(&g, r)
+    if s.field("properties").size() > 0:
+        return true
+    parts = s.field("allOf").elems()
+    if len(parts) == 0:
+        return false
+    any = false
+    for p in parts:
+        if is_structy(&g, p, depth + 1):
+            any = true
+        elif not (p.field("oneOf").size() == 0 and p.field("anyOf").size() == 0 and type_name(p) in ["", "object"]):
+            return false
+    return any
+
+# the properties of an object schema, following allOf; false if some part can't be merged
+fn collect_props(g: mut Gen, s0: json.Value, keys: mut [str], schemas: mut {str: json.Value}, req: mut {str: bool}, depth: int) bool:
+    if depth > 16:
+        return false
+    s = s0
+    r = s.field("$ref").str_or("")
+    if r != "":
+        s = resolve(&g, r)
+    if s.field("oneOf").size() > 0 or s.field("anyOf").size() > 0:
+        return false
+    props = s.field("properties")
+    match props:
+        Obj(ks, vs):
+            for i, k in ks:
+                if not (k in schemas):
+                    keys.push(k)
+                schemas[k] = vs[i]
+        _:
+            pass
+    for x in s.field("required").elems():
+        req[x.str_or("")] = true
+    for p in s.field("allOf").elems():
+        if not collect_props(&g, p, &keys, &schemas, &req, depth + 1):
+            return false
+    return true
+
+# an object schema with at least one property that make_struct can merge
+fn mergeable(g: mut Gen, s: json.Value) bool:
+    if not is_structy(&g, s, 0):
+        return false
+    keys: [str] = []
+    schemas: {str: json.Value} = {}
+    req: {str: bool} = {}
+    return collect_props(&g, s, &keys, &schemas, &req, 0) and len(keys) > 0
+
+fn field_note(g: mut Gen, s0: json.Value, t: Ty) str:
+    s = deref(&g, s0)
+    notes: [str] = []
+    if has_raw(t):
+        if s.field("oneOf").size() > 0:
+            notes.push("raw JSON: one of several shapes")
+        elif s.field("anyOf").size() > 0:
+            notes.push("raw JSON: any of several shapes")
+        else:
+            notes.push("raw JSON")
+    vals: [str] = []
+    for e in s.field("enum").elems():
+        match e:
+            Str(x):
+                vals.push(lit(x))
+            _:
+                pass
+    if len(vals) > 0:
+        notes.push("one of " + ", ".join(vals))
+    d = s0.field("description").str_or(s.field("description").str_or(""))
+    if d != "":
+        notes.push(d)
+    return oneline("; ".join(notes), 160)
+
+fn make_struct(g: mut Gen, s: json.Value, name: str, component: bool) Ty:
+    idx = len(g.defs)
+    g.defs.push(Def(name, oneline(s.field("description").str_or(s.field("title").str_or("")), 200), [], component))
+    g.def_index[name] = idx
+    keys: [str] = []
+    schemas: {str: json.Value} = {}
+    req: {str: bool} = {}
+    collect_props(&g, s, &keys, &schemas, &req, 0)
+    used: {str: bool} = {}
+    fields: [Field] = []
+    for k in keys:
+        ps = schemas[k]
+        fname = unique(ident(k), &used)
+        if fname != k:
+            g.renamed_fields += 1
+        t = ty_of(&g, ps, name + pascal(k))
+        if not (k in req):
+            t = opt(t)
+        if has_raw(t):
+            g.raw_fields += 1
+        fields.push(Field(fname, k, t, field_note(&g, ps, t)))
+    g.defs[idx].fields = fields
+    return Ty.Named(name)
+
+fn ref_ty(g: mut Gen, ref: str) Ty:
+    if ref in g.ref_ty:
+        return g.ref_ty[ref]
+    s = resolve(&g, ref)
+    base = pascal(last_segment(ref))
+    if mergeable(&g, s):
+        name = unique_type(&g, base)
+        t = Ty.Named(name)
+        g.ref_ty[ref] = t
+        make_struct(&g, s, name, true)
+        return t
+    g.ref_ty[ref] = Ty.Raw                 # a guard against alias cycles
+    t = strip_opt(ty_of(&g, s, base))
+    g.ref_ty[ref] = t
+    return t
+
+# the Tern type for a schema; hint names an inline struct if one is needed
+fn only_empty_string(s: json.Value) bool:
+    e = s.field("enum")
+    return e.size() == 1 and e.at(0).str_or("x") == ""
+
+# alternatives that are all the same scalar type (no $ref, no properties)
+fn same_scalar(alts: [json.Value]) bool:
+    first = type_name(alts[0])
+    if not (first in ["string", "integer", "number", "boolean"]):
+        return false
+    for a in alts:
+        if type_name(a) != first or a.field("$ref").str_or("") != "" or a.field("oneOf").size() > 0 or a.field("anyOf").size() > 0:
+            return false
+    return true
+
+fn ty_of(g: mut Gen, s: json.Value, hint: str) Ty:
+    r = s.field("$ref").str_or("")
+    if r != "":
+        t = ref_ty(&g, r)
+        if is_nullable(resolve(&g, r)) or is_nullable(s):
+            return opt(t)
+        return t
+    nullable = is_nullable(s)
+    alts = s.field("oneOf").elems()
+    if len(alts) == 0:
+        alts = s.field("anyOf").elems()
+    if len(alts) > 0:
+        real: [json.Value] = []
+        for a in alts:
+            if a.field("type").str_or("") == "null":
+                nullable = true
+            elif not only_empty_string(a):          # Stripe's "anything, or \"\" to clear it"
+                real.push(a)
+        t = Ty.Raw
+        if len(real) == 0:
+            t = Ty.Str
+        elif len(real) == 1:
+            t = ty_of(&g, real[0], hint)
+        elif same_scalar(real):
+            t = ty_of(&g, real[0], hint)
+        return opt(t) if nullable else t
+    all = s.field("allOf").elems()
+    if len(all) == 1 and s.field("properties").size() == 0:
+        t = ty_of(&g, all[0], hint)
+        return opt(t) if nullable else t
+    t = Ty.Raw
+    kind = type_name(s)
+    if len(all) > 1:
+        if mergeable(&g, s):
+            t = make_struct(&g, s, unique_type(&g, hint), false)
+    elif kind == "string":
+        t = Ty.Str
+    elif kind == "integer":
+        t = Ty.Int
+    elif kind == "number":
+        t = Ty.Float
+    elif kind == "boolean":
+        t = Ty.Bool
+    elif kind == "array":
+        items = s.field("items")
+        t = Ty.Arr(Ty.Raw) if items is Null else Ty.Arr(ty_of(&g, items, hint + "Item"))
+    elif s.field("properties").size() > 0 and mergeable(&g, s):
+        t = make_struct(&g, s, unique_type(&g, hint), false)
+    elif kind == "object" or kind == "":
+        addl = s.field("additionalProperties")
+        if addl is Obj(ks, _) and len(ks) > 0:
+            t = Ty.Map(ty_of(&g, addl, hint + "Value"))
+        elif kind == "" and s.field("enum").size() > 0:
+            t = Ty.Str
+    return opt(t) if nullable else t
+
+# ---------------------------------------------------------------- Tern text for types
+
+fn ty_text(t: Ty) str:
+    match t:
+        Str:
+            return "str"
+        Int:
+            return "int"
+        Float:
+            return "float"
+        Bool:
+            return "bool"
+        Raw:
+            return "str"
+        Arr(e):
+            return "[" + ty_text(e) + "]"
+        Map(e):
+            return "{str: " + ty_text(e) + "}"
+        Opt(e):
+            return "Option[" + ty_text(e) + "]"
+        Named(n):
+            return n
+
+fn mangle(t: Ty) str:
+    match t:
+        Str:
+            return "str"
+        Int:
+            return "int"
+        Float:
+            return "float"
+        Bool:
+            return "bool"
+        Raw:
+            return "raw"
+        Arr(e):
+            return "arr_" + mangle(e)
+        Map(e):
+            return "map_" + mangle(e)
+        Opt(e):
+            return "opt_" + mangle(e)
+        Named(n):
+            return n
+
+# the expression decoding json.Value expression x into t
+fn dec(g: mut Gen, t: Ty, x: str) str:
+    match t:
+        Str:
+            return "_str(" + x + ")"
+        Int:
+            return "_int(" + x + ")"
+        Float:
+            return "_float(" + x + ")"
+        Bool:
+            return "_bool(" + x + ")"
+        Raw:
+            return "json.dump(" + x + ")"
+        _:
+            m = mangle(t)
+            if not (m in g.dec_need):
+                g.dec_need[m] = t
+                g.dec_queue.push(m)
+            return "_d_" + m + "(" + x + ")"
+
+# the expression giving the JSON text of expression x of type t
+fn enc(g: mut Gen, t: Ty, x: str) str:
+    match t:
+        Str:
+            return "json.encode(" + x + ")"
+        Int:
+            return "str(" + x + ")"
+        Float:
+            return "json.encode(" + x + ")"
+        Bool:
+            return "str(" + x + ")"
+        Raw:
+            return "_raw_out(" + x + ")"
+        _:
+            m = mangle(t)
+            if not (m in g.enc_need):
+                g.enc_need[m] = t
+                g.enc_queue.push(m)
+            return "_e_" + m + "(" + x + ")"
+
+fn dec_fn(g: mut Gen, t: Ty, out: mut [str]):
+    m = mangle(t)
+    tt = ty_text(t)
+    out.push("")
+    out.push(f"fn _d_{m}(v: json.Value) {tt}:")
+    match t:
+        Arr(e):
+            out.push(f"    out: {tt} = []")
+            out.push("    for x in v.elems():")
+            out.push("        out.push(" + dec(&g, e, "x") + ")")
+            out.push("    return out")
+        Map(e):
+            out.push(f"    out: {tt} = {{}}")
+            out.push("    if v is Obj(keys, vals):")
+            out.push("        for i, k in keys:")
+            out.push("            out[k] = " + dec(&g, e, "vals[i]"))
+            out.push("    return out")
+        Opt(e):
+            out.push("    if v is Null:")
+            out.push("        return None")
+            out.push("    return Some(" + dec(&g, e, "v") + ")")
+        Named(n):
+            d = g.defs[g.def_index[n]]
+            if len(d.fields) == 0:
+                out.push(f"    return {n}()")
+            else:
+                out.push(f"    return {n}(")
+                for i, f in d.fields:
+                    comma = "," if i + 1 < len(d.fields) else ")"
+                    out.push("        " + dec(&g, f.ty, "v.field(" + lit(f.key) + ")") + comma)
+        _:
+            pass
+
+fn enc_fn(g: mut Gen, t: Ty, out: mut [str]):
+    m = mangle(t)
+    tt = ty_text(t)
+    out.push("")
+    out.push(f"fn _e_{m}(x: {tt}) str:")
+    match t:
+        Arr(e):
+            out.push("    parts: [str] = []")
+            out.push("    for e in x:")
+            out.push("        parts.push(" + enc(&g, e, "e") + ")")
+            out.push("    return \"[\" + \",\".join(parts) + \"]\"")
+        Map(e):
+            out.push("    parts: [str] = []")
+            out.push("    for k, e in x:")
+            out.push("        parts.push(json.encode(k) + \":\" + " + enc(&g, e, "e") + ")")
+            out.push("    return \"{\" + \",\".join(parts) + \"}\"")
+        Opt(e):
+            out.push("    if x is Some(e):")
+            out.push("        return " + enc(&g, e, "e"))
+            out.push("    return \"null\"")
+        Named(n):
+            d = g.defs[g.def_index[n]]
+            out.push("    s = \"\"")
+            for f in d.fields:
+                key = lit("," + json.encode(f.key) + ":")
+                if f.ty is Opt(inner):
+                    out.push(f"    if x.{f.name} is Some(e):")
+                    out.push(f"        s += {key} + " + enc(&g, inner, "e"))
+                else:
+                    out.push(f"    s += {key} + " + enc(&g, f.ty, "x." + f.name))
+            out.push("    if s == \"\":")
+            out.push("        return \"{}\"")
+            out.push("    return \"{\" + s[1..] + \"}\"")
+        _:
+            pass
+
+# break struct cycles that aren't through an array, map or Option (a struct can't contain itself)
+fn break_cycles(g: mut Gen):
+    color: {str: int} = {}
+    for i in 0..len(g.defs):
+        n = g.defs[i].name
+        visit(&g, n, &color)
+
+fn visit(g: mut Gen, name: str, color: mut {str: int}):
+    if color.get(name, 0) != 0:
+        return
+    color[name] = 1
+    idx = g.def_index[name]
+    for i in 0..len(g.defs[idx].fields):
+        t = g.defs[idx].fields[i].ty
+        if t is Named(n):
+            c = color.get(n, 0)
+            if c == 1:
+                g.defs[idx].fields[i].ty = Ty.Opt(t)
+                g.broken_cycles += 1
+            elif c == 0:
+                visit(&g, n, &color)
+    color[name] = 2
+
+# ---------------------------------------------------------------- operations
+
+fn param_value(t: Ty, x: str) str:
+    match t:
+        Str | Raw:
+            return x
+        _:
+            return "str(" + x + ")"
+
+fn is_scalar(t: Ty) bool:
+    match t:
+        Str | Int | Float | Bool:
+            return true
+        _:
+            return false
+
+fn json_media(content: json.Value) json.Value:
+    match content:
+        Obj(keys, vals):
+            for i, k in keys:
+                if k.starts_with("application/json") or k.contains("+json") or k == "*/*":
+                    return vals[i]
+            for i, k in keys:
+                if k.contains("json"):
+                    return vals[i]
+        _:
+            pass
+    return json.Value.Null
+
+# an object schema that allows no properties at all (Stripe gives GET requests one)
+fn empty_object(g: mut Gen, s0: json.Value) bool:
+    s = deref(&g, s0)
+    if s.field("properties") is Null or s.field("properties").size() > 0 or s.field("allOf").size() > 0:
+        return false
+    a = s.field("additionalProperties")
+    if a is Null:
+        return true
+    if a is Bool(b):
+        return not b
+    return false
+
+fn build_op(g: mut Gen, method: str, path: str, item: json.Value, o: json.Value, fnames: mut {str: bool}, skipped: mut [str]) Option[Op]:
+    oid = o.field("operationId").str_or("")
+    base = snake(oid)
+    if base == "":
+        base = snake(method + "_" + path.replace("{", "by_").replace("}", ""))
+    if is_keyword(base) or base == "client" or base.starts_with("with_") or base == "default_base_url":
+        base += "_op"
+    where = method.upper() + " " + path
+    body_kind = ""
+    body_ctype = ""
+    body_ty = Ty.Raw
+    rb = deref(&g, o.field("requestBody"))
+    content = rb.field("content")
+    hint = pascal(base)
+    if content.size() > 0:
+        media = json_media(content)
+        ks = content.fields()
+        if not (media is Null):
+            body_kind = "json"
+            body_ctype = "application/json"
+            body_ty = strip_opt(ty_of(&g, media.field("schema"), hint + "Body"))
+            if empty_object(&g, media.field("schema")):
+                body_kind = ""
+                body_ctype = ""
+        elif content.field("application/x-www-form-urlencoded").size() > 0 or "application/x-www-form-urlencoded" in ks:
+            body_kind = "form"
+            body_ctype = "application/x-www-form-urlencoded"
+            body_ty = strip_opt(ty_of(&g, content.field(body_ctype).field("schema"), hint + "Body"))
+            if empty_object(&g, content.field(body_ctype).field("schema")):
+                body_kind = ""
+                body_ctype = ""
+        elif "multipart/form-data" in ks:
+            skipped.push(where + ": multipart/form-data request body")
+            return None
+        else:
+            body_kind = "raw"
+            body_ctype = ks[0]
+            body_ty = Ty.Str
+    name = unique(base, &fnames)
+    # parameters: the path item's, overridden by the operation's (same name and place)
+    raw_params: [json.Value] = []
+    seen: {str: int} = {}
+    for p0 in item.field("parameters").elems():
+        p = deref(&g, p0)
+        seen[p.field("in").str_or("") + ":" + p.field("name").str_or("")] = len(raw_params)
+        raw_params.push(p)
+    for p0 in o.field("parameters").elems():
+        p = deref(&g, p0)
+        k = p.field("in").str_or("") + ":" + p.field("name").str_or("")
+        if k in seen:
+            raw_params[seen[k]] = p
+        else:
+            seen[k] = len(raw_params)
+            raw_params.push(p)
+    used: {str: bool} = {}
+    for w in PARAM_RESERVED.trim().split(" "):
+        used[w] = true
+    params: [Param] = []
+    for p in raw_params:
+        loc = p.field("in").str_or("")
+        key = p.field("name").str_or("")
+        if loc == "cookie" or (loc == "header" and key.lower() == "authorization"):
+            continue
+        s = p.field("schema")
+        if s is Null:
+            s = json_media(p.field("content")).field("schema")
+        t = strip_opt(ty_of(&g, s, hint + pascal(key)))
+        req = loc == "path" or p.field("required").bool_or(false)
+        deep = p.field("style").str_or("") == "deepObject"
+        params.push(Param(unique(ident(key), &used), key, loc, t, req, deep, field_note(&g, s, t)))
+    # placeholders in the path with no parameter declared
+    rest = path
+    while rest.contains("{"):
+        a = rest.find("{")
+        b = rest.find_from("}", a)
+        if b < 0:
+            break
+        key = rest[a + 1..b]
+        found = false
+        for p in params:
+            if p.loc == "path" and p.key == key:
+                found = true
+        if not found:
+            params.push(Param(unique(ident(key), &used), key, "path", Ty.Str, true, false, ""))
+        rest = rest[b + 1..]
+    # the success response
+    resp_kind = "none"
+    resp_ty = Ty.Raw
+    responses = o.field("responses")
+    codes = responses.fields()
+    pick = ""
+    for code in codes:
+        if pick == "" and code.starts_with("2"):
+            pick = code
+    if pick != "":
+        rs = deref(&g, responses.field(pick))
+        rc = rs.field("content")
+        if rc.size() > 0:
+            media = json_media(rc)
+            if media is Null:
+                resp_kind = "text"
+            else:
+                resp_kind = "json"
+                resp_ty = ty_of(&g, media.field("schema"), hint + "Response")
+    tags: [str] = []
+    for t in o.field("tags").elems():
+        tags.push(t.str_or(""))
+    summary = o.field("summary").str_or(o.field("description").str_or(""))
+    if o.field("deprecated").bool_or(false):
+        summary = "(deprecated) " + summary
+    return Some(Op(name, method.upper(), path, oneline(summary, 140), tags, params, body_kind, body_ctype, body_ty, resp_kind, resp_ty))
+
+fn ordered_params(op: Op) [Param]:
+    out: [Param] = []
+    for p in op.params:
+        if p.loc == "path":
+            out.push(p)
+    for p in op.params:
+        if p.loc != "path" and p.required:
+            out.push(p)
+    for p in op.params:
+        if p.loc != "path" and not p.required:
+            out.push(p)
+    return out
+
+fn result_ty(op: Op) str:
+    if op.resp_kind == "json":
+        return ty_text(op.resp_ty)
+    if op.resp_kind == "text":
+        return "str"
+    return "int"
+
+fn signature(op: Op, typed: bool) str:
+    sep = ": " if typed else " "
+    args: [str] = ["c" + sep + "Client"]
+    for p in ordered_params(op):
+        t = ty_text(p.ty) if p.required else "Option[" + ty_text(p.ty) + "]"
+        args.push(p.name + sep + t)
+    if op.body_kind != "":
+        args.push("body" + sep + ty_text(op.body_ty))
+    return op.fname + "(" + ", ".join(args) + ") Result[" + result_ty(op) + ", Error]"
+
+fn add_query(g: mut Gen, p: Param, x: str, ind: str, out: mut [str]):
+    k = lit(p.key)
+    match p.ty:
+        Arr(e):
+            if is_scalar(e) and not p.deep:
+                out.push(ind + "for e in " + x + ":")
+                out.push(ind + "    _q = _qp(_q, " + k + ", " + param_value(e, "e") + ")")
+                return
+        _:
+            pass
+    if is_scalar(p.ty):
+        out.push(ind + "_q = _qp(_q, " + k + ", " + param_value(p.ty, x) + ")")
+    elif p.ty is Raw:
+        out.push(ind + "_q = _qraw(_q, " + k + ", " + x + ")")
+    else:
+        out.push(ind + "_q = _qraw(_q, " + k + ", " + enc(&g, p.ty, x) + ")")
+
+fn emit_op(g: mut Gen, op: Op, out: mut [str]):
+    out.push("")
+    out.push("# " + op.method + " " + op.path + (": " + op.summary if op.summary != "" else ""))
+    for p in ordered_params(op):
+        if p.note != "":
+            out.push("#   " + p.name + ": " + p.note)
+    out.push("fn " + signature(op, true) + ":")
+    # the path
+    pieces: [str] = []
+    rest = op.path
+    while rest.contains("{"):
+        a = rest.find("{")
+        b = rest.find_from("}", a)
+        if b < 0:
+            break
+        if a > 0:
+            pieces.push(lit(rest[..a]))
+        key = rest[a + 1..b]
+        for p in op.params:
+            if p.loc == "path" and p.key == key:
+                v = param_value(p.ty, p.name) if is_scalar(p.ty) or p.ty is Raw else enc(&g, p.ty, p.name)
+                pieces.push("_seg(" + v + ")")
+        rest = rest[b + 1..]
+    if rest != "" or len(pieces) == 0:
+        pieces.push(lit(rest))
+    out.push("    _path = " + " + ".join(pieces))
+    out.push("    _q = \"\"")
+    out.push("    _h = \"\"")
+    for p in ordered_params(op):
+        if p.loc == "query":
+            if p.required:
+                add_query(&g, p, p.name, "    ", &out)
+            else:
+                out.push("    if " + p.name + " is Some(v):")
+                add_query(&g, p, "v", "        ", &out)
+        elif p.loc == "header":
+            if p.required:
+                out.push("    _h += roost.header_line(" + lit(p.key) + ", " + param_value(p.ty, p.name) + ")")
+            else:
+                out.push("    if " + p.name + " is Some(v):")
+                out.push("        _h += roost.header_line(" + lit(p.key) + ", " + param_value(p.ty, "v") + ")")
+    body = "\"\""
+    if op.body_kind == "json":
+        body = enc(&g, op.body_ty, "body")
+    elif op.body_kind == "form":
+        body = "_form(" + enc(&g, op.body_ty, "body") + ")"
+    elif op.body_kind == "raw":
+        body = "body"
+    out.push("    _r = _send(c, " + lit(op.method) + ", _path, _q, _h, " + body + ", " + lit(op.body_ctype) + ")?")
+    if op.resp_kind == "json":
+        if op.resp_ty is Raw:
+            out.push("    return Ok(_r.body)")
+        else:
+            out.push("    return Ok(" + dec(&g, op.resp_ty, "_json(_r)?") + ")")
+    elif op.resp_kind == "text":
+        out.push("    return Ok(_r.body)")
+    else:
+        out.push("    return Ok(_r.status)")
+
+# ---------------------------------------------------------------- the fixed part of every client
+
+fn runtime_text() str:
+    return """
+        # ---------------------------------------------------------------- internals
+
+        fn _send(c: Client, method: str, path: str, query: str, headers: str, body: str, content_type: str) Result[roost.Response, Error]:
+            url = c.base_url + path
+            q = query
+            if c.auth_query != "":
+                q = c.auth_query if q == "" else q + "&" + c.auth_query
+            if q != "":
+                url += "?" + q
+            h = "Accept: application/json\\r\\n" + c.headers + headers
+            if c.auth_value != "":
+                h += roost.header_line(c.auth_header, c.auth_value)
+            if content_type != "":
+                h += roost.header_line("Content-Type", content_type)
+            res = roost.fetch(roost.ClientRequest(method, url, h, body, c.timeout_ms, 5))
+            if roost.failed(res):
+                return Err(Error(0, res.body, "request failed: " + res.body))
+            if res.status < 200 or res.status > 299:
+                return Err(Error(res.status, res.body, _message(res.status, res.body)))
+            return Ok(res)
+
+        fn _message(status: int, body: str) str:
+            p = json.parse(body)
+            if p is Ok(v):
+                for k in ["message", "error_description", "detail", "title", "error"]:
+                    m = v.field(k)
+                    if m is Str(s):
+                        return s
+                    if m is Obj(_, _):
+                        s = m.field("message").str_or("")
+                        if s != "":
+                            return s
+            return "HTTP " + str(status)
+
+        fn _json(r: roost.Response) Result[json.Value, Error]:
+            if r.body.trim() == "":
+                return Ok(json.Value.Null)
+            p = json.parse(r.body)
+            if p is Ok(v):
+                return Ok(v)
+            return Err(Error(r.status, r.body, "the response is not JSON"))
+
+        fn _seg(s: str) str:
+            return roost.url_encode(s)
+
+        fn _qp(q: str, key: str, value: str) str:
+            kv = roost.url_encode(key) + "=" + roost.url_encode(value)
+            return kv if q == "" else q + "&" + kv
+
+        # a JSON object or array as key[a][0]=... (deepObject / Stripe style); anything else as it is
+        fn _qraw(q: str, key: str, text: str) str:
+            p = json.parse(text)
+            if p is Ok(v):
+                if v is Obj(_, _) or v is Arr(_):
+                    parts: [str] = []
+                    _flat(&parts, key, v)
+                    if len(parts) == 0:
+                        return q
+                    kv = "&".join(parts)
+                    return kv if q == "" else q + "&" + kv
+            return _qp(q, key, text)
+
+        fn _form(text: str) str:
+            parts: [str] = []
+            p = json.parse(text)
+            if p is Ok(v):
+                _flat(&parts, "", v)
+            return "&".join(parts)
+
+        fn _flat(out: mut [str], prefix: str, v: json.Value):
+            match v:
+                Obj(keys, vals):
+                    for i, k in keys:
+                        _flat(&out, k if prefix == "" else prefix + "[" + k + "]", vals[i])
+                Arr(items):
+                    for i, x in items:
+                        _flat(&out, prefix + "[" + str(i) + "]", x)
+                Str(s):
+                    out.push(roost.url_encode(prefix) + "=" + roost.url_encode(s))
+                Num(_, t):
+                    out.push(roost.url_encode(prefix) + "=" + t)
+                Bool(b):
+                    out.push(roost.url_encode(prefix) + "=" + str(b))
+                Null:
+                    pass
+
+        fn _str(v: json.Value) str:
+            match v:
+                Str(s):
+                    return s
+                Num(_, t):
+                    return t
+                Bool(b):
+                    return str(b)
+                _:
+                    return ""
+
+        fn _int(v: json.Value) int:
+            if v is Str(s):
+                return s.to_int(0)
+            return v.int_or(0)
+
+        fn _float(v: json.Value) float:
+            if v is Str(s):
+                return s.to_float(0.0)
+            return v.float_or(0.0)
+
+        fn _bool(v: json.Value) bool:
+            if v is Str(s):
+                return s == "true"
+            return v.bool_or(false)
+
+        fn _raw_out(s: str) str:
+            return "null" if s == "" else s
+
+        fn _b64(s: str) str:
+            t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            out = ""
+            n = len(s)
+            i = 0
+            while i < n:
+                b0 = s.byte(i)
+                b1 = s.byte(i + 1) if i + 1 < n else 0
+                b2 = s.byte(i + 2) if i + 2 < n else 0
+                out += t[b0 >> 2]
+                out += t[((b0 & 3) << 4) | (b1 >> 4)]
+                out += t[((b1 & 15) << 2) | (b2 >> 6)] if i + 1 < n else "="
+                out += t[b2 & 63] if i + 2 < n else "="
+                i += 3
+            return out
+        """
+
+fn client_text(scheme: str, scheme_arg: str, default_url: str, ua: str) str:
+    auth = ""
+    if scheme == "header":
+        auth = "c.auth_header = " + lit(scheme_arg) + "\n        c.auth_value = token"
+    elif scheme == "query":
+        auth = "c.auth_query = roost.url_encode(" + lit(scheme_arg) + ") + \"=\" + roost.url_encode(token)"
+    elif scheme == "basic":
+        auth = "c.auth_value = \"Basic \" + _b64(token)"
+    else:
+        auth = "c.auth_value = \"Bearer \" + token"
+    return f"""
+        struct Error:
+            status: int                 # the HTTP status; 0 when no response came (message says why)
+            body: str                   # the response body as it came
+            message: str                # the API's error message if the body has one, else "HTTP <status>"
+
+        struct Client:
+            base_url: str               # no trailing slash
+            auth_header: str            # the header auth_value goes in ("Authorization")
+            auth_value: str             # "" sends no auth header
+            auth_query: str             # "name=value" added to every query ("" for none)
+            headers: str                # extra "Name: value\\r\\n" lines sent with every request (a User-Agent to start)
+            timeout_ms: int
+
+        # the base URL the spec names first ("" if it names none, or only a relative one)
+        fn default_base_url() str:
+            return {lit(default_url)}
+
+        # a client for base_url ("" for default_base_url()); token as the spec's security scheme
+        # wants it ("" for no auth)
+        fn client(base_url: str, token: str) Client:
+            url = base_url if base_url != "" else default_base_url()
+            c = Client(url.strip_suffix("/"), "Authorization", "", "", "User-Agent: {ua}\\r\\n", 30000)
+            if token != "":
+                {auth}
+            return c
+
+        fn with_bearer(c: Client, token: str) Client:
+            out = c
+            out.auth_header = "Authorization"
+            out.auth_value = "Bearer " + token
+            return out
+
+        fn with_api_key(c: Client, header: str, key: str) Client:
+            out = c
+            out.auth_header = header
+            out.auth_value = key
+            return out
+
+        fn with_query_key(c: Client, name: str, key: str) Client:
+            out = c
+            out.auth_query = roost.url_encode(name) + "=" + roost.url_encode(key)
+            return out
+
+        fn with_basic(c: Client, user: str, password: str) Client:
+            out = c
+            out.auth_header = "Authorization"
+            out.auth_value = "Basic " + _b64(user + ":" + password)
+            return out
+
+        fn with_header(c: Client, name: str, value: str) Client:
+            out = c
+            out.headers += roost.header_line(name, value)
+            return out
+
+        fn with_timeout(c: Client, ms: int) Client:
+            out = c
+            out.timeout_ms = ms
+            return out
+        """
+
+# which auth `client(base_url, token)` sets up: ("bearer" | "header" | "query" | "basic", header or param name)
+fn pick_scheme(doc: json.Value) (str, str):
+    schemes = doc.field("components").field("securitySchemes")
+    names: [str] = []
+    for req in doc.field("security").elems():
+        for n in req.fields():
+            names.push(n)
+    for n in schemes.fields():
+        names.push(n)
+    found: [(str, str)] = []
+    for n in names:
+        s = schemes.field(n)
+        kind = s.field("type").str_or("")
+        sch = s.field("scheme").str_or("").lower()
+        if kind == "http" and sch == "bearer":
+            found.push(("bearer", ""))
+        elif kind == "oauth2" or kind == "openIdConnect":
+            found.push(("bearer", ""))
+        elif kind == "apiKey" and s.field("in").str_or("") == "header":
+            found.push(("header", s.field("name").str_or("")))
+        elif kind == "apiKey" and s.field("in").str_or("") == "query":
+            found.push(("query", s.field("name").str_or("")))
+        elif kind == "http" and sch == "basic":
+            found.push(("basic", ""))
+    for f in found:
+        if f.0 == "bearer":
+            return f
+    if len(found) > 0:
+        return found[0]
+    return ("bearer", "")
+
+fn default_url(doc: json.Value) str:
+    s = doc.field("servers").at(0)
+    url = s.field("url").str_or("")
+    for k in s.field("variables").fields():
+        url = url.replace("{" + k + "}", s.field("variables").field(k).field("default").str_or(""))
+    if not (url.starts_with("http://") or url.starts_with("https://")):
+        return ""
+    return url.strip_suffix("/")
+
+# ---------------------------------------------------------------- main
+
+struct Options:
+    spec: str
+    out: str
+    name: str
+    tags: [str]
+
+fn parse_args(args: [str]) Result[Options, str]:
+    o = Options("", "", "", [])
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if (a == "-o" or a == "--name" or a == "--tag") and i + 1 >= len(args):
+            return Err(a + " needs a value")
+        if a == "-o":
+            o.out = args[i + 1]
+            i += 2
+        elif a == "--name":
+            o.name = args[i + 1]
+            i += 2
+        elif a == "--tag":
+            for t in args[i + 1].split(","):
+                if t.trim() != "":
+                    o.tags.push(t.trim())
+            i += 2
+        elif a.starts_with("-"):
+            return Err("unknown flag " + a)
+        else:
+            o.spec = a
+            i += 1
+    if o.spec == "" or o.out == "" or o.name == "":
+        return Err("usage: tern openapi-client SPEC.json -o OUTDIR --name NAME [--tag TAG ...]")
+    if ident(o.name) != o.name or o.name.contains("__"):
+        return Err(f"--name {o.name}: the package name must be a lowercase Tern name, like {ident(o.name)}")
+    return Ok(o)
+
+fn example_op(ops: [Op]) Op:
+    best = ops[0]
+    score = 1000000
+    for op in ops:
+        s = len(op.params) + (0 if op.method == "GET" and op.resp_kind == "json" else 100)
+        if s < score:
+            best = op
+            score = s
+    return best
+
+fn example_call(op: Op) str:
+    args: [str] = ["c"]
+    for p in ordered_params(op):
+        args.push(p.name if p.required else "None")
+    if op.body_kind != "":
+        args.push("body")
+    return op.fname + "(" + ", ".join(args) + ")"
+
+fn mkdir_all(dir: str):
+    d = ""
+    for i, part in dir.split("/"):
+        d = part if i == 0 else d + "/" + part
+        if d != "" and not fs.exists(d):
+            fs.mkdir(d)
+
+fn tag_match(tags: [str], want: [str]) bool:
+    if len(want) == 0:
+        return true
+    for t in tags:
+        for w in want:
+            if t.lower() == w.lower():
+                return true
+    return false
+
+fn main() Result[int, str]:
+    o = parse_args(os.args()[1..])?
+    text = fs.read(o.spec)
+    if text == "":
+        return Err("can't read " + o.spec + ": " + fs.error())
+    doc = json.parse(text).map_err(fn(e) o.spec + ": " + e)?
+    version = doc.field("openapi").str_or("")
+    if not version.starts_with("3."):
+        return Err(o.spec + ": not an OpenAPI 3.x document (openapi: \"" + version + "\"); convert Swagger 2.0 first")
+    g = Gen(doc, doc.field("components").field("schemas").to_map(), {}, {}, [], {}, {}, {}, [], {}, [], 0, 0, 0)
+    for n in ["Client", "Error", "Option", "Result", "Some", "None", "Ok", "Err", "Value", "Response"]:
+        g.type_names[n] = true
+    fnames: {str: bool} = {}
+    ops: [Op] = []
+    skipped: [str] = []
+    filtered = 0
+    paths = doc.field("paths")
+    for path in paths.fields():
+        item = deref(&g, paths.field(path))
+        for method in ["get", "put", "post", "delete", "options", "head", "patch", "trace"]:
+            op = item.field(method)
+            if op is Null:
+                continue
+            tags: [str] = []
+            for t in op.field("tags").elems():
+                tags.push(t.str_or(""))
+            if not tag_match(tags, o.tags):
+                filtered += 1
+                continue
+            built = build_op(&g, method, path, item, op, &fnames, &skipped)
+            if built is Some(x):
+                ops.push(x)
+    if len(ops) == 0:
+        return Err("no operations to generate" + (" with tags " + ", ".join(o.tags) if len(o.tags) > 0 else ""))
+    break_cycles(&g)
+    op_lines: [str] = []
+    for op in ops:
+        emit_op(&g, op, &op_lines)
+    dec_lines: [str] = []
+    enc_lines: [str] = []
+    di = 0
+    ei = 0
+    while di < len(g.dec_queue) or ei < len(g.enc_queue):
+        if di < len(g.dec_queue):
+            t = g.dec_need[g.dec_queue[di]]
+            dec_fn(&g, t, &dec_lines)
+            di += 1
+        else:
+            t = g.enc_need[g.enc_queue[ei]]
+            enc_fn(&g, t, &enc_lines)
+            ei += 1
+    # structs, with a constructor for the ones requests send
+    struct_lines: [str] = []
+    ctor_sigs: [str] = []
+    for d in g.defs:
+        struct_lines.push("")
+        if d.note != "":
+            struct_lines.push("# " + d.note)
+        struct_lines.push("struct " + d.name + ":")
+        if len(d.fields) == 0:
+            struct_lines.push("    pass")
+        for f in d.fields:
+            line = "    " + f.name + ": " + ty_text(f.ty)
+            note = f.note
+            if f.name != f.key:
+                note = "JSON " + lit(f.key) + ("; " + note if note != "" else "")
+            if note != "":
+                line += "    # " + note
+            struct_lines.push(line)
+        if d.name in g.enc_need:
+            cname = unique("new_" + snake(d.name), &fnames)
+            args: [str] = []
+            sig: [str] = []
+            vals: [str] = []
+            for f in d.fields:
+                if f.ty is Opt(_):
+                    vals.push("None")
+                else:
+                    args.push(f.name + ": " + ty_text(f.ty))
+                    sig.push(f.name + " " + ty_text(f.ty))
+                    vals.push(f.name)
+            ctor_sigs.push(cname + "(" + ", ".join(sig) + ") " + d.name)
+            struct_lines.push("")
+            struct_lines.push("fn " + cname + "(" + ", ".join(args) + ") " + d.name + ":")
+            struct_lines.push("    return " + d.name + "(" + ", ".join(vals) + ")")
+    # the header
+    name = o.name
+    info = doc.field("info")
+    title = oneline(info.field("title").str_or(name), 100)
+    scheme = pick_scheme(doc)
+    base = default_url(doc)
+    h: [str] = []
+    ver = oneline(info.field("version").str_or(""), 40)
+    h.push(f"# {name}: a typed client for {title} {ver}, generated from its OpenAPI")
+    h.push("# document by tools/openapi_client.tn. Don't edit it by hand: regenerate it.")
+    h.push("#")
+    h.push(f"#   import {name}")
+    h.push("#")
+    ex = example_op(ops)
+    h.push(f"#   c = {name}.client(\"{base}\", os.env(\"TOKEN\", \"\"))" if base != "" else f"#   c = {name}.client(\"https://...\", os.env(\"TOKEN\", \"\"))")
+    h.push(f"#   r = {name}." + example_call(ex))
+    h.push("#   if r is Ok(v): ...                   # else r.err(): status, body, message")
+    h.push("#")
+    auth_desc = "token is sent as \"Authorization: Bearer <token>\""
+    if scheme.0 == "header":
+        auth_desc = "token is sent in the " + lit(scheme.1) + " header"
+    elif scheme.0 == "query":
+        auth_desc = "token is sent as the " + lit(scheme.1) + " query parameter"
+    elif scheme.0 == "basic":
+        auth_desc = "token is \"user:password\", sent as basic auth"
+    h.push("# Client (every operation takes one first, so c.op(...) works too):")
+    h.push(f"#   {name}.client(base_url str, token str) Client     base_url \"\": default_base_url(); {auth_desc}")
+    h.push(f"#   {name}.default_base_url() str                    " + (lit(base) if base != "" else "\"\" (the spec names no absolute URL)"))
+    h.push(f"#   {name}.with_bearer(c Client, token str) Client   {name}.with_api_key(c Client, header str, key str) Client")
+    h.push(f"#   {name}.with_query_key(c Client, name str, key str) Client   {name}.with_basic(c Client, user str, password str) Client")
+    h.push(f"#   {name}.with_header(c Client, name str, value str) Client    {name}.with_timeout(c Client, ms int) Client")
+    h.push("# Every operation returns Result[T, Error]. Error fields: status (0: no response), body, message.")
+    h.push("# T is the 2xx response decoded (missing or mistyped fields get zero values / None), or int (the")
+    h.push("# status) when there is no body, or str when the body isn't JSON. Optional parameters are Option[T];")
+    h.push("# `body` is JSON (or form-encoded, a[b][0]=c, when the operation takes a form). str fields and")
+    h.push("# parameters marked \"raw JSON\" hold JSON text (a JSON object passed as a query parameter is sent")
+    h.push("# as key[a][b]=v).")
+    h.push("#")
+    h.push("# Operations:")
+    for op in ops:
+        h.push(f"#   {name}." + signature(op, false) + "    " + op.method + " " + op.path)
+    if len(ctor_sigs) > 0:
+        h.push("#")
+        h.push("# Constructors for request structs (the required fields; optional ones start as None):")
+        for s in ctor_sigs:
+            h.push(f"#   {name}." + s)
+    if len(skipped) > 0:
+        h.push("#")
+        h.push("# Not generated:")
+        for s in skipped:
+            h.push("#   " + s)
+    src: [str] = []
+    for l in h:
+        src.push(l)
+    src.push("")
+    src.push("import json")
+    src.push("import tls")
+    src.push("import roost")
+    src.push("")
+    src.push(client_text(scheme.0, scheme.1, base, name + "-tern-client").trim())
+    src.push("")
+    src.push("# ---------------------------------------------------------------- operations")
+    for l in op_lines:
+        src.push(l)
+    src.push("")
+    src.push("# ---------------------------------------------------------------- types")
+    for l in struct_lines:
+        src.push(l)
+    src.push("")
+    src.push("# ---------------------------------------------------------------- JSON")
+    for l in dec_lines:
+        src.push(l)
+    for l in enc_lines:
+        src.push(l)
+    src.push("")
+    src.push(runtime_text().trim())
+    out_text = "\n".join(src) + "\n"
+    mkdir_all(o.out)
+    path = o.out.strip_suffix("/") + "/" + name + ".tn"
+    if not fs.write(path, out_text):
+        return Err(fs.error())
+    comp = 0
+    for d in g.defs:
+        if d.component:
+            comp += 1
+    readme = readme_text(o, doc, ops, len(g.defs), comp, skipped, filtered, base, auth_desc)
+    rpath = o.out.strip_suffix("/") + "/README.md"
+    if not fs.write(rpath, readme):
+        return Err(fs.error())
+    all_comp = g.schemas.len()
+    os.eprint(f"{path}: {len(ops)} operations, {len(g.defs)} structs ({comp} of {all_comp} component schemas, {len(g.defs) - comp} inline), {g.raw_fields} raw-JSON fields, {g.renamed_fields} renamed fields, {g.broken_cycles} cycles made Option, {len(out_text)} bytes, {len(src)} lines")
+    if filtered > 0:
+        os.eprint(f"  {filtered} operations left out by --tag")
+    if len(skipped) > 0:
+        os.eprint(f"  {len(skipped)} operations skipped:")
+        for s in skipped:
+            os.eprint("    " + s)
+    return Ok(0)
+
+fn readme_text(o: Options, doc: json.Value, ops: [Op], structs: int, comp: int, skipped: [str], filtered: int, base: str, auth_desc: str) str:
+    name = o.name
+    info = doc.field("info")
+    r: [str] = []
+    r.push("# " + name)
+    r.push("")
+    r.push("A typed Tern client for **" + oneline(info.field("title").str_or(name), 100) + "** (API version " + oneline(info.field("version").str_or("?"), 40) + "), generated from its OpenAPI document by `tools/openapi_client.tn`. Don't edit `" + name + ".tn` by hand; regenerate it:")
+    r.push("")
+    r.push("```sh")
+    cmd = "tern run tools/openapi_client.tn -- " + o.spec + " -o " + o.out + " --name " + name
+    for t in o.tags:
+        cmd += " --tag " + t
+    r.push(cmd)
+    r.push("```")
+    d = oneline(info.field("description").str_or(""), 400)
+    if d != "":
+        r.push("")
+        r.push(d)
+    r.push("")
+    r.push("## Use")
+    r.push("")
+    r.push("Put `" + name + ".tn` next to your program (or in `deps/" + name + "/`) and `import " + name + "`. The comment at the top of `" + name + ".tn` lists every function with its signature.")
+    r.push("")
+    r.push("```tern")
+    r.push("import " + name)
+    r.push("import os")
+    r.push("")
+    r.push("fn main():")
+    r.push("    c = " + name + ".client(" + lit(base) + ", os.env(\"TOKEN\", \"\"))")
+    r.push("    r = " + name + "." + example_call(example_op(ops)))
+    r.push("    if r is Err(e):")
+    r.push("        print(e.status, e.message)")
+    r.push("```")
+    r.push("")
+    r.push("- Auth: " + auth_desc + "; `with_bearer`, `with_api_key`, `with_query_key` and `with_basic` pick another way.")
+    r.push("- Every operation returns `Result[T, " + name + ".Error]`; `Error` has `status` (0 when no response came), `body`, and `message`.")
+    r.push("- Optional parameters and fields are `Option[T]`. Fields whose schema is `oneOf`/`anyOf` or a free-form object are `str` holding the raw JSON.")
+    r.push("- Decoding is lenient: a missing or mistyped field gets its zero value (or `None`) rather than failing the call.")
+    r.push("")
+    r.push("## Contents")
+    r.push("")
+    r.push(f"- {len(ops)} operations" + (f" ({filtered} more left out by --tag)" if filtered > 0 else ""))
+    r.push(f"- {structs} structs ({comp} from component schemas, {structs - comp} for inline objects)")
+    if len(skipped) > 0:
+        r.push(f"- {len(skipped)} operations not generated:")
+        for s in skipped:
+            r.push("  - " + s)
+    r.push("")
+    r.push("| Function | Request |")
+    r.push("|---|---|")
+    for op in ops:
+        r.push("| `" + op.fname + "` | `" + op.method + " " + op.path + "` " + op.summary.replace("|", "\\|") + " |")
+    return "\n".join(r) + "\n"

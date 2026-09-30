@@ -150,8 +150,8 @@ Shape.Rect(w: 2.0, h: 3.0)
 - The names in the pattern are yours to choose: `Circle(r)` binds the radius to `r`.
 
 The data inside a variant can only be read with `match`, never with a dot. That is the point:
-a `Shape` might not be a circle, so `s.radius` would be a bug waiting to happen. Variants
-with data also can't be compared with `==`:
+a `Shape` might not be a circle, so `s.radius` would be a bug waiting to happen. `==`
+compares the variant and then its values:
 
 ```tern error
 enum Shape:
@@ -161,18 +161,30 @@ enum Shape:
 fn main():
     s = Shape.Circle(1.0)
     print(s.radius)
-    print(s == Shape.Circle(1.0))
 ```
 
 ```error
 7: error: Shape is an enum: use `match` to get at its values
-8: error: `==` compares enums whose variants carry no values; use `match` for Shape
+```
+
+```tern
+enum Shape:
+    Circle(radius: float)
+    Square(side: float)
+
+fn main():
+    s = Shape.Circle(1.0)
+    print(s == Shape.Circle(1.0), s == Shape.Square(1.0))
+```
+
+```output
+true false
 ```
 
 ## "Maybe" values without null
 
-Tern has no `None` or `null` for ordinary values. When a result may be missing, say so with
-an enum. The caller then *has* to handle the missing case, because `match` must be complete:
+Tern has no `null`. When a result may be missing, say so with an enum. The caller then
+*has* to handle the missing case, because `match` must be complete:
 
 ```tern
 struct User:
@@ -204,8 +216,38 @@ found grace
 no user 7
 ```
 
-The same shape works for operations that can fail with a reason: `Ok(value: int)` and
-`Err(message: str)`.
+This shape is so common that two generic enums are built in. `Option[T]` is `Some(value)` or
+`None`; `Result[T, E]` is `Ok(value)` or `Err(error)`, for operations that can fail with a
+reason. `x is Pattern` tests one variant and, in an `if` or `while` condition, names its
+values; `x?` gives the value inside `Some`/`Ok`, or returns the `None`/`Err` from the
+function right away:
+
+```tern
+struct User:
+    id: int
+    name: str
+
+fn find_user(users: [User], id: int) Option[User]:
+    for u in users:
+        if u.id == id:
+            return Some(u)
+    return None
+
+fn name_of(users: [User], id: int) Option[str]:
+    u = find_user(users, id)?             # None: name_of returns None here
+    return Some(u.name.upper())
+
+fn main():
+    users = [User(1, "ada"), User(2, "grace")]
+    if find_user(users, 1) is Some(u):
+        print("found", u.name)
+    print(name_of(users, 2), name_of(users, 7), name_of(users, 7).unwrap_or("?"))
+```
+
+```output
+found ada
+Some("GRACE") None ?
+```
 
 ## Recursive enums
 
@@ -246,9 +288,9 @@ fn main():
 
 ## match on numbers, strings, and bools
 
-`match` also works on `int`, `str`, and `bool` values, with literal patterns. Unlike a match
-on an enum, it does not have to be complete: if no arm matches, nothing runs. Add a `_:` arm
-for "anything else":
+`match` also works on `int`, `str`, and `bool` values, with literal patterns. Like a match on
+an enum, it must handle every value, so it needs a `_:` arm for "anything else" (a bool
+match can list `true` and `false` instead). Write `_: pass` when the rest needs nothing:
 
 ```tern
 fn status_text(code: int) str:
@@ -271,6 +313,8 @@ fn main():
                 print("you walk north")
             "look":
                 print("you see a door")
+            _:
+                pass
 ```
 
 ```output

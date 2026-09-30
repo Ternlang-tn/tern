@@ -1,0 +1,104 @@
+# the migrate package on SQLite: files, up / down / status, failures, locking between tasks
+import sqlite
+import fs
+import migrate
+import task
+
+fn put(dir: str, name: str, text: str):
+    fs.write(dir + "/" + name, text)
+
+fn names(ms: [migrate.Migration]) [str]:
+    return ms.map(fn(m) migrate.label(m))
+
+fn show(t: migrate.Target, dir: str):
+    for s in t.status(dir).unwrap():
+        print(" ", s.state, s.version, s.name, s.applied_at != "")
+
+fn tables(d: sqlite.Db) [str]:
+    rows = d.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' ORDER BY name", [])
+    return rows.map(fn(r) r["name"])
+
+fn main():
+    dir = fs.temp_dir("tern_migrate")
+    put(dir, "0001_create_users.sql", "-- migrate:up\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nINSERT INTO users (name) VALUES ('it''s; me');\n-- migrate:down\nDROP TABLE users;\n")
+    put(dir, "0002_add_email.up.sql", "ALTER TABLE users ADD COLUMN email TEXT;")
+    put(dir, "0002_add_email.down.sql", "ALTER TABLE users DROP COLUMN email;")
+    put(dir, "README.md", "not a migration")
+    d = sqlite.open(dir + "/app.db")
+    t = migrate.sqlite(d)
+
+    print("up", names(t.up(dir).unwrap()))
+    print("again", names(t.up(dir).unwrap()))
+    show(t, dir)
+    print(tables(d), d.query("SELECT name, email FROM users", []))
+
+    # a failing migration leaves nothing behind
+    put(dir, "0003_broken.sql", "CREATE TABLE posts (id INTEGER);\nINSERT INTO nope VALUES (1);\n")
+    print(t.up(dir))
+    print(tables(d))
+    fs.remove(dir + "/0003_broken.sql")
+
+    # no-transaction, and a migration made in code
+    put(dir, "0003_vacuum.sql", "-- migrate:no-transaction\nVACUUM;\n")
+    extra = migrate.parse(4, "posts", "CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER);\n-- migrate:down\nDROP TABLE posts;").unwrap()
+    all = migrate.load(dir).unwrap()
+    all.push(extra)
+    print("apply", names(t.apply(all).unwrap()))
+    print(tables(d))
+
+    # an applied migration that changed
+    put(dir, "0001_create_users.sql", "CREATE TABLE users (id INTEGER PRIMARY KEY);\n")
+    print(t.up(dir))
+    show(t, dir)
+    put(dir, "0001_create_users.sql", "-- migrate:up\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nINSERT INTO users (name) VALUES ('it''s; me');\n-- migrate:down\nDROP TABLE users;\n")
+
+    # down: 4 isn't in the directory, 3 has no down section
+    print(t.down(dir, 1))
+    print("rollback", names(t.rollback(all, 1).unwrap()))
+    print(t.down(dir, 1))
+    fs.remove(dir + "/0003_vacuum.sql")
+    d.run_script("DELETE FROM tern_migrations WHERE version = 3").unwrap()
+    print("down", names(t.down(dir, 5).unwrap()))
+    print(tables(d))
+
+    # several tasks at once: each migration is applied once
+    hs: [task[int]] = []
+    for i in 0..4:
+        hs.push(task.spawn(fn() len(t.up(dir).unwrap())))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print("tasks applied", total)
+    show(t, dir)
+
+    # bad directories
+    bad = fs.temp_dir("tern_migrate_bad")
+    put(bad, "0001_a.sql", "SELECT 1;")
+    put(bad, "0001_b.sql", "SELECT 1;")
+    print(migrate.load(bad))
+    fs.remove(bad + "/0001_b.sql")
+    put(bad, "create_x.sql", "SELECT 1;")
+    print(migrate.load(bad))
+    fs.remove(bad + "/create_x.sql")
+    put(bad, "0002_x.sql", "-- only a comment\n")
+    print(migrate.load(bad))
+    put(bad, "0002_x.sql", "-- migrate:sideways\nSELECT 1;")
+    print(migrate.load(bad))
+    fs.remove(bad + "/0002_x.sql")
+    put(bad, "0005_y.down.sql", "SELECT 1;")
+    print(migrate.load(bad))
+    fs.remove(bad + "/0005_y.down.sql")
+    put(bad, "0006_z.up.sql", "SELECT 1;")
+    put(bad, "0006_w.down.sql", "SELECT 1;")
+    print(migrate.load(bad))
+    fs.remove(bad + "/0006_w.down.sql")
+    fs.remove(bad + "/0006_z.up.sql")
+    print(migrate.load(bad + "/nope").is_err())
+
+    # new files
+    fresh = bad + "/new"
+    p1 = migrate.create(fresh, "first").unwrap()
+    print(p1.ends_with("/new/0001_first.sql"), fs.read(p1))
+    print(migrate.create(fresh, "second").unwrap().ends_with("0002_second.sql"), migrate.create(fresh, "bad name"))
+    fs.remove_all(dir)
+    fs.remove_all(bad)

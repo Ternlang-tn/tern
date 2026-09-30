@@ -27,7 +27,7 @@ tern build hello.tn -o hello && ./hello
 
 There is no HTTP client in the module; it is for serving only. The whole app compiles to
 one small binary with no dependencies beyond the C library (and SQLite, if you
-`import db`).
+`import sqlite`).
 
 ## Request
 
@@ -67,7 +67,7 @@ import http
 
 fn main():
     csv = http.Response(200, "text/csv", "id,name\n1,ada\n", {"Cache-Control": "no-store"})
-    created = http.Response(201, "application/json", "{\"id\":7}", {"Location": "/items/7"})
+    created = http.Response(201, "application/json", `{"id":7}`, {"Location": "/items/7"})
     empty = http.Response(204, "", "", {})
     print(csv.status, created.headers["Location"], empty.content_type == "")
 ```
@@ -104,7 +104,7 @@ The third argument chooses how handlers see your app's data:
 | `serve(port, handle, &app)` | `app: mut App`, which it may change | one at a time |
 
 The read-only form is for data loaded once at start-up (configuration, lookup tables, a
-`db.Db`). The `mut` form lets handlers change shared state safely: the server runs such
+`sqlite.Db`). The `mut` form lets handlers change shared state safely: the server runs such
 requests one at a time, so two requests can never race on `app`. Keep those handlers
 short; for heavy traffic, keep changing data in the database instead.
 
@@ -150,7 +150,8 @@ number of threads. A handler may itself use `parallel` blocks.
 Malformed requests get `400 Bad Request`. The environment variables are read when `serve`
 starts, e.g. `TERN_HTTP_MAX_BODY_MB=64 ./app`.
 
-Not supported: TLS (put a proxy such as Caddy or nginx in front for HTTPS), HTTP/2,
+Not supported: TLS (put a proxy such as Caddy or nginx in front, or use [roost](roost.md) with
+[tls](tls.md)), HTTP/2,
 request bodies sent with chunked transfer encoding (the body must have a
 `Content-Length`), and streaming responses (the whole body is built, then sent).
 
@@ -161,7 +162,7 @@ zero, a failed SQL statement) doesn't stop the server. That request is answered 
 `500 internal server error`, a line is logged to standard error, and the server carries on:
 
 ```text
-tern: GET /crash failed: runtime error (line 6): index 5 out of bounds (length 1)
+tern: GET /crash failed: runtime error in handle (hello.tn:6): index 5 out of bounds (length 1)
 ```
 
 With `serve(port, handle, &app)`, changes a failing handler made to `app` before the error
@@ -346,11 +347,11 @@ struct Book:
     entries: [Entry]
 
 fn escape(s: str) str:
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace(`"`, "&quot;")
 
 fn page(b: Book) http.Response:
-    out = "<h1>Guestbook</h1><form method=\"post\" action=\"/sign\">"
-    out += "<input name=\"name\"> <input name=\"message\"> <button>Sign</button></form><ul>"
+    out = `<h1>Guestbook</h1><form method="post" action="/sign">`
+    out += `<input name="name"> <input name="message"> <button>Sign</button></form><ul>`
     for e in b.entries:
         out += "<li><b>" + escape(e.name) + "</b>: " + escape(e.message) + "</li>"
     return http.html(out + "</ul>")
@@ -390,4 +391,4 @@ curl localhost:8080/api/entries          # [{"name":"tern","message":"first!"},{
 curl localhost:8080/api/entries/5        # 404: no entry 5
 ```
 
-For a database-backed server, see the example at the end of [db](db.md#a-complete-example).
+For a database-backed server, see the example at the end of [sqlite](sqlite.md#a-complete-example).

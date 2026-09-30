@@ -171,7 +171,7 @@ Notice how the "methods" work across modules. `s.add_item(...)` in `main.tn` fin
 `add_item` even though it lives in `inventory`: `x.f(...)` looks for `f` in the module where
 the type of `x` is defined. Likewise `it.price.show()` finds `money.show`, because `Price` is
 defined in `money`. This is what lets you call `d.exec(...)` on a database handle from the
-`db` module without writing `db.exec(d, ...)`.
+`sqlite` module without writing `sqlite.exec(d, ...)`.
 
 A package's files are read in alphabetical order, but the order doesn't matter, since
 functions and types can be used before they are defined. Two files of one package can't
@@ -182,7 +182,7 @@ define the same name.
 For `import name`, the compiler looks in this order and takes the first match:
 
 1. `library/std/name.tn`, a standard library module;
-2. `library/name/`, a first-party package such as `web`, `queue`, or `pg`;
+2. `library/name/`, a first-party package such as `roost`, `queue`, or `pg`;
 3. `name.tn` in the directory of the main file (the file you passed to `run`, `check`, or
    `build`);
 4. `name/`, a directory of `.tn` files next to the main file;

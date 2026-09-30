@@ -1,0 +1,14 @@
+fn main():
+    n = 4000000
+    a = [0.0] * n
+    b = [0.0] * n
+    for i in 0..n:
+        a[i] = float(i % 101) * 0.01
+        b[i] = float(i % 37) * 0.1
+    t = 0.0
+    for rep in 0..50:
+        s = 0.0
+        for i in 0..n:
+            s += a[i] * b[i]
+        t += s
+    print(t)

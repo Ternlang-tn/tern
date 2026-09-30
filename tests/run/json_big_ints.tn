@@ -1,0 +1,17 @@
+# json.decode reads integers exactly, however many digits (nanosecond timestamps, ids):
+# not through a double, which keeps only 53 bits
+import json
+
+struct Span:
+    start_ns: int
+    end_ns: int
+    id: int
+
+fn main():
+    s = Span(1790638482165000123, 1790638483065000123, 9223372036854775807)
+    back = Span(0, 0, 0)
+    print(json.decode(json.encode(s), &back), back.start_ns, back.end_ns - back.start_ns, back.id)
+    lo = Span(0, 0, 0)
+    print(json.decode("{\"start_ns\": -9223372036854775808, \"end_ns\": 1e3, \"id\": -12}", &lo), lo.start_ns, lo.end_ns, lo.id)
+    big = Span(0, 0, 7)
+    print(json.decode("{\"start_ns\": 0, \"end_ns\": 0, \"id\": 9223372036854775808}", &big))

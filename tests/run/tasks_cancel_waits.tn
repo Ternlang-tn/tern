@@ -1,0 +1,108 @@
+# Cancelling a task that waits (on a channel, in a select, for a shared value's lock, for
+# another task, or for a blocking job) takes its wait record out of whatever it waits in.
+# A record left behind swallowed a later value and woke whichever task got its state next.
+import task
+import time
+
+fn recv_one(ch: chan[str]):
+    ch.recv()
+
+fn send_one(ch: chan[str], v: str):
+    ch.send(v)
+
+fn select_one(a: chan[str], b: chan[str]):
+    s = ""
+    task.select([a, b], &s, -1)
+
+fn sleeper() int:
+    t0 = time.now_ms()
+    task.sleep(200)
+    return time.now_ms() - t0
+
+fn slow_add(n: mut int):
+    task.sleep(50)
+    n += 1
+
+fn bump(n: mut int):
+    n += 1
+
+fn cancel_all(hs: [task[void]]):
+    task.sleep(20)                    # (let them start waiting)
+    for h in hs:
+        h.cancel()
+    task.sleep(20)
+
+fn slow_job() int:
+    time.sleep(60)
+    return 7
+
+fn main():
+    ch: chan[str] = task.channel(0)
+    hs: [task[void]] = []
+    for i in 0..100:
+        hs.push(task.spawn(fn() recv_one(ch)))
+    cancel_all(hs)
+    # new tasks reuse the cancelled ones' state; values sent now must not go to the old waits
+    ss: [task[int]] = []
+    for i in 0..100:
+        ss.push(task.spawn(fn() sleeper()))
+    task.sleep(20)
+    got = 0
+    for i in 0..100:
+        ch.send(f"v{i}")
+        s = ""
+        if ch.try_recv(&s):
+            got += 1
+    early = 0
+    for s in ss:
+        if s.join() < 150:
+            early += 1
+    print("recv:", got, "values back,", early, "early wakes")
+
+    # senders waiting on a full channel: their values are dropped, not delivered
+    full: chan[str] = task.channel(1)
+    full.send("first")
+    hs = []
+    for i in 0..50:
+        hs.push(task.spawn(fn() send_one(full, f"late {i}")))
+    cancel_all(hs)
+    s = ""
+    print("send:", full.recv(), full.try_recv(&s), len(full))
+
+    a: chan[str] = task.channel(0)
+    b: chan[str] = task.channel(0)
+    hs = []
+    for i in 0..50:
+        hs.push(task.spawn(fn() select_one(a, b)))
+    cancel_all(hs)
+    a.send("to a")
+    b.send("to b")
+    print("select:", a.recv(), b.recv())
+
+    # waiting for a shared value's lock: a cancelled waiter isn't handed the lock
+    n = task.shared(0)
+    holder = task.spawn(fn() n.update(slow_add))
+    task.sleep(10)
+    hs = []
+    for i in 0..20:
+        hs.push(task.spawn(fn() n.update(bump)))
+    cancel_all(hs)
+    holder.join()
+    n.update(bump)
+    print("shared:", n.get())
+
+    slow = task.spawn(fn() task.sleep(60))
+    hs = []
+    for i in 0..20:
+        hs.push(task.spawn(fn() slow.join()))
+    cancel_all(hs)
+    slow.join()
+    print("join: done")
+
+    # a blocking job can't be stopped: its cancelled task ends once the job does
+    j = task.spawn(fn() task.blocking(slow_job))
+    task.sleep(20)
+    j.cancel()
+    print("blocking:", j.done())
+    task.sleep(100)
+    print("blocking:", j.done())

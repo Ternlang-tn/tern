@@ -24,7 +24,8 @@ import fmt
 import os
 
 extern "qio.h" source "qio.c":
-    fn qio_open_append(path: str) int
+    fn qio_open_append(path: str) int         # the fd, or -errno
+    fn qio_nofile() int
     fn qio_write(fd: int, data: str, n: int) int
     fn qio_close(fd: int)
     fn qio_sync(fd: int, full: int) int
@@ -68,6 +69,7 @@ struct Recovered:       # (bufs, spans, and late as in a Store; see actor.tn)
     segs: [int]
     last_size: int       # size of the last segment
     records: int         # records read
+    err: str             # why the files couldn't be read ("": they could)
 
 fn seg_name(base: int) str:
     return fmt.zero_pad(base, 20) + ".log"
@@ -79,7 +81,8 @@ fn record_header(seq: int, at: int, n: int, crc: int) str:
     return f"{seq} {at} {n} {crc}\n"
 
 # ---------------------------------------------------------------- writing
-fn open_log(dir: str, segs: [int], end: int, last_size: int) Log:
+# the queue's files, opened for appending; err gets why not (and then nothing is left open)
+fn open_log(dir: str, segs: [int], end: int, last_size: int, err: mut str) Log:
     fs.mkdir(dir)
     lg = Log(dir, -1, 0, 0, segs, -1, 0)
     if len(segs) == 0:
@@ -89,12 +92,31 @@ fn open_log(dir: str, segs: [int], end: int, last_size: int) Log:
     else:
         lg.seg_base = segs[len(segs) - 1]
         lg.seg_size = last_size
-    lg.seg_fd = qio_open_append(seg_path(dir, lg.seg_base))
-    if lg.seg_fd < 0:
-        fail("can't open " + seg_path(dir, lg.seg_base))
-    lg.ack_fd = qio_open_append(dir + "/acks.log")
+    fd = qio_open_append(seg_path(dir, lg.seg_base))
+    if fd < 0:
+        err = "can't open " + seg_path(dir, lg.seg_base) + ": " + errno_text(fd)
+        return lg
+    afd = qio_open_append(dir + "/acks.log")
+    if afd < 0:
+        qio_close(fd)
+        err = "can't open " + dir + "/acks.log: " + errno_text(afd)
+        return lg
+    lg.seg_fd = fd
+    lg.ack_fd = afd
     qio_fsync_dir(dir)
     return lg
+
+# a negated errno from qio_open_append, in words
+fn errno_text(e: int) str:
+    if e == -24 or e == -23:
+        return "too many open files"
+    if e == -28:
+        return "no space left on the disk"
+    if e == -13 or e == -1:
+        return "permission denied"
+    if e == -2 or e == -20:
+        return "no such directory"
+    return f"error {0 - e}"
 
 fn fail(msg: str):
     say("ternq: fatal: " + msg)
@@ -106,14 +128,17 @@ fn say(line: str):
     qio_flush()
 
 # start a new segment whose first record will be `base`
+# (the new file is opened before the old one is closed: if it can't be, say at the open
+# files limit, the current segment just grows, and the next batch tries again)
 fn roll_segment(lg: mut Log, base: int):
+    fd = qio_open_append(seg_path(lg.dir, base))
+    if fd < 0:
+        return
     qio_close(lg.seg_fd)
+    lg.seg_fd = fd
     lg.seg_base = base
     lg.seg_size = 0
     lg.segs.push(base)
-    lg.seg_fd = qio_open_append(seg_path(lg.dir, base))
-    if lg.seg_fd < 0:
-        fail("can't create " + seg_path(lg.dir, base))
     qio_fsync_dir(lg.dir)
 
 # delete segments whose records are all below `low` (acked by every group)
@@ -130,19 +155,25 @@ fn write_all(fd: int, data: str):
     if len(data) > 0 and qio_write(fd, data, len(data)) != 0:
         fail("write to the log failed (disk full?)")
 
-# the groups' positions, written atomically (then acks.log starts over)
-fn checkpoint(lg: mut Log, text: str, full: int):
+# the groups' positions, written atomically (then acks.log starts over). false if it
+# couldn't be written: then the old checkpoint and acks.log stay as they were.
+fn checkpoint(lg: mut Log, text: str, full: int) bool:
     tmp = lg.dir + "/groups.ckpt.tmp"
-    fs.write(tmp, text)
-    fd = qio_open_append(tmp)
-    qio_sync(fd, full)
-    qio_close(fd)
-    qio_rename(tmp, lg.dir + "/groups.ckpt")
-    qio_close(lg.ack_fd)
-    qio_truncate(lg.dir + "/acks.log", 0)
-    lg.ack_fd = qio_open_append(lg.dir + "/acks.log")
+    ok = fs.write(tmp, text)
+    fd = -1
+    if ok:
+        fd = qio_open_append(tmp)
+        ok = fd >= 0
+    if fd >= 0:
+        qio_sync(fd, full)
+        qio_close(fd)
+    if not ok or qio_rename(tmp, lg.dir + "/groups.ckpt") != 0:
+        fs.remove(tmp)
+        return false
+    qio_truncate(lg.dir + "/acks.log", 0)      # (ack_fd appends, so it writes at the new end)
     lg.ack_size = 0
     qio_fsync_dir(lg.dir)
+    return true
 
 # <data>/epoch: which primary this data belongs to (see server.tn), written atomically
 fn read_epoch(dir: str) int:
@@ -175,13 +206,24 @@ fn find_group(gs: [RGroup], name: str) int:
             return i
     return -1
 
+# a file's text ("" if it doesn't exist); err gets why it couldn't be read
+fn read_file(path: str, err: mut str) str:
+    if not fs.exists(path):
+        return ""
+    match fs.try_read(path):
+        Ok(s):
+            return s
+        Err(e):
+            err = e
+            return ""
+
 fn recover(dir: str) Recovered:
-    r = Recovered(0, 0, [], [], {}, [], [], 0, 0)
+    r = Recovered(0, 0, [], [], {}, [], [], 0, 0, "")
     if not fs.exists(dir):
         return r
     # 1. groups: the checkpoint, then the acks since
     acked: [{int: bool}] = []
-    ck = fs.read(dir + "/groups.ckpt")
+    ck = read_file(dir + "/groups.ckpt", &r.err)
     for line in ck.split("\n"):
         if not line.starts_with("G "):
             continue
@@ -202,7 +244,9 @@ fn recover(dir: str) Recovered:
                 g.atts[s] = read_int(line, &pos)
         r.groups.push(g)
         acked.push({})
-    al = fs.read(dir + "/acks.log")
+    al = read_file(dir + "/acks.log", &r.err)
+    if r.err != "":
+        return r
     lstart = 0
     while lstart < len(al):
         pos = lstart
@@ -239,7 +283,13 @@ fn recover(dir: str) Recovered:
     if low < 0:
         low = 0
     # 2. the records
-    names = fs.list(dir).filter(fn(n) n.ends_with(".log") and n != "acks.log").sort_by(fn(n) n)
+    names: [str] = []
+    match fs.try_list(dir):
+        Ok(ns):
+            names = ns.filter(fn(n) n.ends_with(".log") and n != "acks.log").sort_by(fn(n) n)
+        Err(e):
+            r.err = e
+            return r
     expect = -1
     stop = false
     for si, name in names:
@@ -253,7 +303,9 @@ fn recover(dir: str) Recovered:
         if stop:
             fs.remove(path)                # after a corrupt record: nothing later can be trusted
             continue
-        data = fs.read(path)
+        data = read_file(path, &r.err)
+        if r.err != "":
+            return r
         n = len(data)
         pos = 0
         if expect < 0:

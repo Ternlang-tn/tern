@@ -1,0 +1,36 @@
+up ["0001_create_users", "0002_add_email"]
+again []
+  applied 1 create_users true
+  applied 2 add_email true
+["tern_migrations", "users"] [{"name": "it's; me", "email": ""}]
+Err("migrate: 0003_broken failed: no such table: nope")
+["tern_migrations", "users"]
+apply ["0003_vacuum", "0004_posts"]
+["posts", "tern_migrations", "users"]
+Err("migrate: 0001_create_users was changed after it was applied; undo the edit and put the change in a new migration")
+  changed 1 create_users true
+  applied 2 add_email true
+  applied 3 vacuum true
+  missing 4 posts true
+Err("migrate: can't roll back 0004_posts: its file is gone")
+rollback ["0004_posts"]
+Err("migrate: can't roll back 0003_vacuum: it has no `-- migrate:down` section")
+down ["0002_add_email", "0001_create_users"]
+["tern_migrations"]
+tasks applied 2
+  applied 1 create_users true
+  applied 2 add_email true
+Err("migrate: 0001_a.sql and 0001_b.sql have the same version, 1; renumber one of them")
+Err("migrate: create_x.sql: name migration files VERSION_NAME.sql, like 0001_create_users.sql")
+Err("migrate: 0002_x: no SQL to apply (the up part is empty or only comments)")
+Err("migrate: 0002_x: unknown marker `-- migrate:sideways` (use -- migrate:up, -- migrate:down, or -- migrate:no-transaction)")
+Err("migrate: 0005_y.down.sql has no 0005_y.up.sql")
+Err("migrate: 0006_w.down.sql and 0006_z.up.sql have the same version, 6; renumber one of them")
+true
+true -- migrate:up
+
+
+-- migrate:down
+
+
+true Err("migrate: name a migration with letters, digits and _ (like add_email), not `bad name`")

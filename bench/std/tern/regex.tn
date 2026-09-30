@@ -1,0 +1,43 @@
+# regex throughput: the same work as bench/std/go/regex.go and bench/std/rust/src/bin/regex.rs
+# (MB/s of text scanned, and a count or checksum to show they did the same work)
+import re
+import time
+
+fn text() str:
+    words = ["the", "quick", "brown", "fox", "error:", "Warning", "request", "id=42", "data", "2026-09-28", "user", "ada@acme.com", "bob.smith+tag@mail.example.org", "FATAL", "12345", "timeout", "retrying", "Sherlock", "latency", "ok"]
+    x = 42
+    out = ""
+    for i in 0..1_000_000:
+        x = (x * 1103515245 + 12345) % 2147483648
+        out += words[(x / 65536) % len(words)]
+        out += "\n" if i % 12 == 11 else " "
+    return out
+
+fn mbps(n: int, bytes: int, dt: float) int:
+    return int(float(n * bytes) / dt / 1e6)
+
+fn main():
+    t = text()
+    runs = 5
+    cases = [("literal", "Sherlock"), ("email", "[\\w.+-]+@[\\w-]+\\.[\\w.]+"), ("words_ci", "(?i)error|warning|fatal"), ("digits", "\\b\\d+\\b")]
+    for c in cases:
+        r = re.must(c.1)
+        n = 0
+        s = time.now()
+        for i in 0..runs:
+            n = r.count(t)
+        print(f"{c.0}_MBps {mbps(runs, len(t), time.now() - s)} {n}")
+    dates = re.must("(\\d{4})-(\\d{2})-(\\d{2})")
+    sum = 0
+    s = time.now()
+    for i in 0..runs:
+        sum = 0
+        for m in dates.find_all(t):
+            sum += m.groups[2].to_int(0)
+    print(f"captures_MBps {mbps(runs, len(t), time.now() - s)} {sum}")
+    ws = re.must("\\s+")
+    out = ""
+    s = time.now()
+    for i in 0..runs:
+        out = ws.replace_all(t, "_")
+    print(f"replace_MBps {mbps(runs, len(t), time.now() - s)} {len(out)}")

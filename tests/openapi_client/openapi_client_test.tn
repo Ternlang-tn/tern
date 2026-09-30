@@ -1,0 +1,197 @@
+# tools/openapi_client.tn: generate a client from fixture.json and use it against a local server.
+#
+#   tern test tests/openapi_client
+#
+# petsvc.tn is the generator's output for fixture.json, kept here so the round trip below can
+# import it; test_generated_client_is_current fails when the generator's output changes (set
+# UPDATE=1 to rewrite it, then review the diff).
+import fs
+import json
+import os
+import petsvc
+import testing
+import roost
+
+const TOKEN = "secret-token"
+
+# the repository root: `tern test` may run from the root or from this directory
+fn root() str:
+    for r in ["", "../", "../../", "../../../"]:
+        if fs.exists(r + "tools/openapi_client.tn"):
+            return r
+    testing.fail("can't find tools/openapi_client.tn above " + os.cwd())
+    return ""
+
+fn test_generated_client_is_current():
+    r = root()
+    dir = fs.temp_dir("openapi_client")
+    out = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "petsvc"])
+    testing.eq_int(out.status, 0)
+    testing.includes(out.err, "6 operations, 7 structs")
+    got = fs.read(dir + "/petsvc.tn")
+    testing.includes(fs.read(dir + "/README.md"), "| `list_owner_pets` | `GET /owners/{ownerId}/pets`")
+    fs.remove_all(dir)
+    golden = r + "tests/openapi_client/petsvc.tn"
+    if os.env("UPDATE", "") != "":
+        fs.write(golden, got)
+    testing.is_true(got == fs.read(golden), "tests/openapi_client/petsvc.tn is what the generator writes (UPDATE=1 rewrites it)")
+
+fn test_bad_arguments():
+    r = root()
+    out = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", "/tmp/x"])
+    testing.eq_int(out.status, 1)
+    testing.includes(out.err, "usage:")
+    dir = fs.temp_dir("openapi_client")
+    out2 = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "petsvc", "--tag", "nope"])
+    testing.eq_int(out2.status, 1)
+    testing.includes(out2.err, "no operations to generate with tags nope")
+    out3 = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "labels_only", "--tag", "labels"])
+    testing.eq_int(out3.status, 0)
+    testing.includes(out3.err, "1 operations, 2 structs (0 of 4 component schemas, 2 inline)")
+    testing.includes(out3.err, "5 operations left out by --tag")
+    fs.remove_all(dir)
+
+fn denied() roost.Response:
+    return roost.with_status(roost.json(`{"message": "bad token"}`), 401)
+
+fn authed(req: roost.Request) bool:
+    return req.header("authorization") == "Bearer " + TOKEN
+
+const PET7 = `{"id": 7, "name": "rex", "tag": "good", "status": "available", "weight": 12.5, "vaccinated": true,
+  "photoUrls": ["a.png", "b.png"], "owner": {"id": 1, "name": "ada", "best_friend": {"id": 2, "name": "bob"}},
+  "attributes": {"color": "brown"}, "extra": {"any": [1, 2]}, "address": {"city": "Rome"},
+  "children": [{"id": 8, "name": "pup", "photoUrls": []}], "+1": 3, "in": "house",
+  "_links": {"self": "/pets/7"}, "nickname": null, "not_in_the_spec": 1}`
+
+fn list_pets(req: roost.Request) roost.Response:
+    if not authed(req):
+        return denied()
+    id = req.param_int("ownerId", -1)
+    return roost.json(`[{"id": ` + str(id) + `, "name": "trace:` + req.header("x-trace-id") + `", "tag": ` + json.encode(req.raw_query) + `, "photoUrls": []}]`)
+
+fn get_pet(req: roost.Request) roost.Response:
+    if not authed(req):
+        return denied()
+    if req.param_int("petId", -1) != 7:
+        return roost.with_status(roost.json(`{"code": 404, "message": "no pet ` + req.param("petId") + `"}`), 404)
+    return roost.json(PET7)
+
+fn create_pet(req: roost.Request) roost.Response:
+    if not authed(req):
+        return denied()
+    if req.header("content-type") != "application/json":
+        return roost.status(415, "want JSON")
+    p = json.parse(req.body)
+    if p is Err(e):
+        return roost.status(400, e)
+    name = p.unwrap().field("name").str_or("?")
+    # the request body comes back in "extra", which the client keeps as raw JSON
+    return roost.with_status(roost.json(`{"id": 100, "name": ` + json.encode(name) + `, "photoUrls": [], "extra": ` + req.body + `}`), 201)
+
+fn delete_pet(req: roost.Request) roost.Response:
+    if not authed(req):
+        return denied()
+    return roost.no_content()
+
+fn set_labels(req: roost.Request) roost.Response:
+    if not authed(req):
+        return denied()
+    got = req.body + "|" + req.form("labels[1]") + "|" + req.form("meta[k]") + "|" + req.header("content-type")
+    return roost.json(`{"received": ` + json.encode(got) + `}`)
+
+fn search(req: roost.Request) roost.Response:
+    return roost.text(req.raw_query)
+
+fn test_round_trip():
+    r = roost.router()
+    r.get("/owners/{ownerId}/pets", list_pets)
+    r.post("/pets", create_pet)
+    r.get("/pets/{petId}", get_pet)
+    r.delete("/pets/{petId}", delete_pet)
+    r.post("/pets/{petId}/labels", set_labels)
+    r.get("/search", search)
+    srv = roost.start(r, 0)
+    base = f"http://127.0.0.1:{srv.port}/"
+    c = petsvc.client(base, TOKEN)
+    testing.eq_str(c.base_url, f"http://127.0.0.1:{srv.port}")
+    testing.eq_str(petsvc.default_base_url(), "https://eu.pets.example.com/v1")
+
+    # GET with path, query (scalar, optional, array) and header parameters
+    pets = c.list_owner_pets(42, "sold", Some(5), Some(["a b", "c"]), Some("t-1")).unwrap()
+    testing.eq_int(len(pets), 1)
+    testing.eq_int(pets[0].id, 42)
+    testing.eq_str(pets[0].name, "trace:t-1")
+    testing.eq_str(pets[0].tag.unwrap(), "status=sold&limit=5&tags=a%20b&tags=c")
+    testing.is_true(pets[0].owner is None, "absent owner is None")
+    testing.is_true(pets[0].children is None, "absent children is None")
+    none_opts = c.list_owner_pets(1, "available", None, None, None).unwrap()
+    testing.eq_str(none_opts[0].tag.unwrap(), "status=available")
+    testing.eq_str(none_opts[0].name, "trace:")
+
+    # GET a full object: nested, recursive, renamed, raw and map fields
+    p = c.get_pet(7).unwrap()
+    testing.eq_str(p.name, "rex")
+    testing.eq_str(p.status.unwrap(), "available")
+    testing.eq_float(p.weight.unwrap(), 12.5)
+    testing.eq_bool(p.vaccinated.unwrap(), true)
+    testing.eq_strs(p.photo_urls, ["a.png", "b.png"])
+    o = p.owner.unwrap()
+    testing.eq_str(o.name, "ada")
+    testing.eq_str(o.best_friend.unwrap().name, "bob")
+    testing.is_true(o.best_friend.unwrap().best_friend is None, "recursion ends in None")
+    testing.eq_str(p.attributes.unwrap()["color"], "brown")
+    testing.eq_str(p.extra.unwrap(), `{"any":[1,2]}`)
+    testing.eq_str(p.address.unwrap().city, "Rome")
+    testing.is_true(p.address.unwrap().street is None, "missing optional field is None")
+    testing.eq_int(len(p.children.unwrap()), 1)
+    testing.eq_str(p.children.unwrap()[0].name, "pup")
+    testing.eq_int(p.plus_1.unwrap(), 3)
+    testing.eq_str(p.in_.unwrap(), "house")
+    testing.eq_str(p.links.unwrap().self.unwrap(), "/pets/7")
+    testing.is_true(p.nickname is None, "null is None")
+
+    # the 404 error case: status, body, and the message from the body
+    r404 = c.get_pet(404)
+    testing.is_true(r404.is_err(), "404 is an error")
+    e = r404.err().unwrap()
+    testing.eq_int(e.status, 404)
+    testing.eq_str(e.message, "no pet 404")
+    testing.includes(e.body, `"code": 404`)
+
+    # bearer auth: a wrong token gets 401 with the server's message
+    bad = petsvc.client(base, "wrong").get_pet(7).err().unwrap()
+    testing.eq_int(bad.status, 401)
+    testing.eq_str(bad.message, "bad token")
+    swapped = petsvc.with_bearer(petsvc.client(base, ""), TOKEN)
+    testing.eq_str(swapped.get_pet(7).unwrap().name, "rex")
+
+    # POST a JSON body: None fields are left out, raw JSON goes as it is
+    np = petsvc.new_new_pet("fido")
+    np.attributes = Some({"size": "small"})
+    np.extra = Some(`{"x":[1,{"y":null}]}`)
+    created = c.create_pet(np).unwrap()
+    testing.eq_int(created.id, 100)
+    testing.eq_str(created.name, "fido")
+    testing.eq_str(created.extra.unwrap(), `{"name":"fido","attributes":{"size":"small"},"extra":{"x":[1,{"y":null}]}}`)
+
+    # DELETE with no response body: the status
+    testing.eq_int(c.delete_pet(7).unwrap(), 204)
+
+    # a form-encoded body, Stripe style
+    lb = petsvc.new_set_labels_body()
+    lb.labels = Some(["a", "b c"])
+    lb.meta = Some({"k": "v&w"})
+    lb.note = Some("hi")
+    got = c.set_labels(7, lb).unwrap().received.unwrap()
+    testing.eq_str(got, "labels%5B0%5D=a&labels%5B1%5D=b%20c&meta%5Bk%5D=v%26w&note=hi|b c|v&w|application/x-www-form-urlencoded")
+
+    # a deepObject query parameter from raw JSON, and a text response
+    testing.eq_str(c.get_search("dogs", Some(`{"gt": 3}`)).unwrap(), "q=dogs&filter%5Bgt%5D=3")
+    testing.eq_str(c.get_search("dogs", Some("12")).unwrap(), "q=dogs&filter=12")
+
+    # extra headers and a request that can't connect
+    testing.eq_str(petsvc.with_header(c, "X-A", "1").headers, "User-Agent: petsvc-tern-client\r\nX-A: 1\r\n")
+    srv.stop()
+    down = c.get_pet(7).err().unwrap()
+    testing.eq_int(down.status, 0)
+    testing.includes(down.message, "request failed")

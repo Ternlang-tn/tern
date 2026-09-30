@@ -1,0 +1,7 @@
+# Writes users_db.tn from queries.sql: `tern run gen.tn -- queries.sql -o users_db.tn --migrations migrations`
+# (add --check in CI). DATABASE_URL picks the database kind; the default is SQLite.
+import os
+import sqlgen
+
+fn main() Result[int, str]:
+    return sqlgen.cli(os.env("DATABASE_URL", "sqlite:app.db"))

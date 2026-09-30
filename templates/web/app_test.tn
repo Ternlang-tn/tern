@@ -1,0 +1,83 @@
+# tern test: the validation rules, then the whole API through a real server on a free
+# port, against a fresh SQLite database.
+import app
+import fs
+import json
+import testing
+import roost
+
+fn test_signup_validation():
+    testing.is_true(app.check_signup(app.SignupReq("ada@example.com", "Ada", "correct horse")).valid(), "a good signup")
+    bad = app.check_signup(app.SignupReq("ada.example.com", "", "short"))
+    testing.eq_str(bad.errors["email"], "must be an email address")
+    testing.eq_str(bad.errors["name"], "is required")
+    testing.eq_str(bad.errors["password"], "must be at least 8 characters")
+
+struct Running:
+    srv: roost.Server
+    base: str                   # "http://127.0.0.1:PORT"
+    dir: str                    # holds the database
+
+# The app on a free port, with a fresh database in a temporary directory.
+fn start() Running:
+    dir = fs.temp_dir("apptest")
+    c = app.config()
+    c.db_path = dir + "/test.db"
+    srv = roost.start(app.routes(app.open(c).unwrap()), 0)
+    return Running(srv, f"http://127.0.0.1:{srv.port}", dir)
+
+fn stop(r: Running):
+    r.srv.stop()
+    fs.remove_all(r.dir)
+
+fn send(method: str, url: str, body: str, token: str) roost.Response:
+    cr = roost.request(method, url)
+    cr.headers = roost.header_line("Content-Type", "application/json")
+    if token != "":
+        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+    cr.body = body
+    return roost.fetch(cr)
+
+fn login_as(base: str, email: str) str:
+    creds = "{\"email\":" + email.json_quote() + ",\"name\":\"Ada\",\"password\":\"correct horse\"}"
+    testing.eq_int(send("POST", base + "/api/signup", creds, "").status, 201)
+    res = send("POST", base + "/api/login", creds, "")
+    testing.eq_int(res.status, 200)
+    tok = app.TokenRes("")
+    testing.is_true(json.decode(res.body, &tok), "a token")
+    return tok.token
+
+fn test_accounts():
+    r = start()
+    base = r.base
+    testing.includes(roost.get(base + "/").body, "<title>")        # public/index.html
+    creds = "{\"email\":\"ada@example.com\",\"name\":\"Ada\",\"password\":\"correct horse\"}"
+    testing.eq_int(send("POST", base + "/api/signup", creds, "").status, 201)
+    testing.eq_int(send("POST", base + "/api/signup", creds, "").status, 409)
+    testing.eq_int(send("POST", base + "/api/signup", "{\"email\":\"x\"}", "").status, 422)
+    testing.eq_int(send("POST", base + "/api/login", "{\"email\":\"ada@example.com\",\"password\":\"wrong one\"}", "").status, 401)
+    testing.eq_int(send("POST", base + "/api/login", creds, "").status, 200)
+    stop(r)
+
+fn test_notes():
+    r = start()
+    base = r.base
+    ada = login_as(base, "ada@example.com")
+    bob = login_as(base, "bob@example.com")
+    testing.eq_int(send("GET", base + "/api/notes", "", "").status, 401)
+    res = send("POST", base + "/api/notes", "{\"title\":\"hello\",\"body\":\"first note\"}", ada)
+    testing.eq_int(res.status, 201)
+    n = app.Note(0, "", "", "")
+    testing.is_true(json.decode(res.body, &n), "the new note")
+    testing.eq_str(n.title, "hello")
+    url = f"{base}/api/notes/{n.id}"
+    testing.eq_int(send("GET", url, "", bob).status, 404)            # not bob's note
+    testing.eq_int(send("PUT", url, "{\"title\":\"hi\",\"body\":\"edited\"}", ada).status, 200)
+    mine: [app.Note] = []
+    json.decode(send("GET", base + "/api/notes", "", ada).body, &mine)
+    testing.eq_int(len(mine), 1)
+    testing.eq_str(mine[0].body, "edited")
+    testing.eq_int(send("POST", base + "/api/notes", "{\"title\":\"\"}", ada).status, 422)
+    testing.eq_int(send("DELETE", url, "", ada).status, 204)
+    testing.eq_int(send("GET", url, "", ada).status, 404)
+    stop(r)

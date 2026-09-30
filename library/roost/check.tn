@@ -1,0 +1,63 @@
+# Part of the roost package (see roost.tn for the overview): input validation.
+
+# Validating input: collect every problem, then answer 422 with all of them at once.
+#   v = roost.check()
+#   v.required("name", u.name)
+#   v.max_len("name", u.name, 100)
+#   v.email("email", u.email)
+#   v.between("age", u.age, 0, 150)
+#   if not v.valid():
+#       return v.problems()        # 422 {"errors": {"name": "is required", ...}}
+# Each field keeps its first problem.
+struct Check:
+    errors: {str: str}
+
+fn check() Check:
+    return Check({})
+
+fn valid(v: Check) bool:
+    return len(v.errors) == 0
+
+fn fail(v: mut Check, field: str, message: str):
+    if not (field in v.errors):
+        v.errors[field] = message
+
+fn required(v: mut Check, field: str, value: str):
+    if value.trim() == "":
+        fail(&v, field, "is required")
+
+fn min_len(v: mut Check, field: str, value: str, n: int):
+    if len(value) < n:
+        fail(&v, field, f"must be at least {n} characters")
+
+fn max_len(v: mut Check, field: str, value: str, n: int):
+    if len(value) > n:
+        fail(&v, field, f"must be at most {n} characters")
+
+fn between(v: mut Check, field: str, value: int, lo: int, hi: int):
+    if value < lo or value > hi:
+        fail(&v, field, f"must be between {lo} and {hi}")
+
+fn one_of(v: mut Check, field: str, value: str, options: [str]):
+    if not (value in options):
+        fail(&v, field, "must be one of " + ", ".join(options))
+
+# a plausible address: one @, something before it, a dot in the domain, no spaces
+fn email(v: mut Check, field: str, value: str):
+    at = value.find("@")
+    domain = ""
+    if at > 0:
+        domain = value[at + 1..]
+    if at <= 0 or domain.find("@") >= 0 or domain.find(".") <= 0 or domain.ends_with(".") or value.contains(" "):
+        fail(&v, field, "must be an email address")
+
+# 422 Unprocessable Content with {"errors": {field: message, ...}}
+fn problems(v: Check) Response:
+    body = "{\"errors\":{"
+    first = true
+    for k, m in v.errors:
+        if not first:
+            body += ","
+        first = false
+        body += k.json_quote() + ":" + m.json_quote()
+    return Response(422, "application/json", body + "}}", "", 0)

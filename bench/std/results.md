@@ -1,6 +1,6 @@
 # Standard-library benchmarks
 
-`python3 bench/std/run.py [crypto tlsclient pg]`: Tern vs Go vs Rust, Apple M-series (14 cores),
+`tern run bench/std/run.tn -- [crypto fileio regex tlsclient pg pgrows redis]`: Tern vs Go vs Rust, Apple M-series (14 cores),
 macOS, 2026-09-28. Machine load average 10-14 from other builds during every run, so
 numbers are the best of interleaved runs; relative order was stable across runs.
 
@@ -12,16 +12,175 @@ numbers are the best of interleaved runs; relative order was stable across runs.
 | HMAC-SHA256 of 64 bytes | 140 ns | 416 ns | 140 ns |
 | Argon2id m=19 MiB t=2 p=1 | 20.7 ms | 40.5 ms | 21.6 ms |
 | PBKDF2-SHA256, 600k iterations | 38.1 ms | 68.2 ms | 47.2 ms |
+| ChaCha20-Poly1305, 1 MiB messages | 678 MB/s | 1238 MB/s | 713 MB/s (`chacha20poly1305`) |
 
-Go wins SHA-256 bulk throughput by ~5% (its arm64 assembly); the rest is a tie with Rust or a Tern win.
+Go wins SHA-256 bulk throughput by ~5% and ChaCha20-Poly1305 by ~1.8x (its arm64 assembly;
+Tern's is portable C, 5% behind Rust's); the rest is a tie with Rust or a Tern win.
+
+**Update 2026-09-29: ChaCha20-Poly1305 is now the fastest of the three.** ChaCha20 runs 8 blocks
+at a time in portable vector C (`vector_size` types: NEON, SSE2 or wasm SIMD, with a scalar
+path left for the tail), and Poly1305 uses 44-bit limbs with 128-bit products on 64-bit
+targets (26-bit limbs stay on wasm32, where 128-bit multiplies are calls). Best of 5
+interleaved runs, load ~25: **Tern 1236-1340 MB/s**, Go 1233 MB/s (arm64 assembly), Rust
+641 MB/s; Tern before: 638 MB/s. Same checksum in all. Checked against the previous code on
+RFC 8439's vector and 20,001 random key/nonce/AAD/length cases (0-1 MiB, and the block
+counter wrapping) on arm64, x86_64 and wasm with and without SIMD: identical output.
+x86_64 (Rosetta) sealing went 359 -> 989 MB/s; wasm with SIMD 493 -> 769 MB/s.
+
+## fileio (one thread)
+
+`fs.File` a piece at a time on a 73 MB file of 2M lines (in the page cache): `put` per line,
+`read_line` to the end, `read_some` in 64 KB and 100-byte pieces; Go uses `bufio`, Rust
+`BufReader`/`BufWriter`. Best of 7 interleaved runs, 2026-09-29, load average 25-49 (absolute
+numbers are low; the order held in every run).
+
+| | Tern | Go | Rust | Tern before |
+|---|---|---|---|---|
+| put | **788 MB/s** | 257 MB/s | 545 MB/s | 453 MB/s |
+| read_line | **2779 MB/s** | 1303 MB/s | 1929 MB/s | 739 MB/s |
+| read_some 64 KB | 15161 MB/s | 15102 MB/s | 15401 MB/s | 16670 MB/s |
+| read_some 100 B | 7693 MB/s | 4821 MB/s | 7688 MB/s | 2417 MB/s |
+
+"Before" is stdio (measured at load ~5, so it flatters the old code): `fread` per call, and a
+`fgets` loop per line. Files now have their own 64 KB buffer over read(2)/write(2) with a
+spinlock per file (stdio's lock took ~40% of a `put`); `read_line` is a `memchr` in the buffer
+and one allocation. 64 KB reads are one read(2) straight into the string: the same cycles as
+a C read loop (the syscall copy is all of it). A 100-byte `read_some` allocates its string,
+which Rust's reused buffer doesn't, and still ties it.
+
+## regex (one thread)
+
+`re` against Go's `regexp` and Rust's `regex` crate 1.x (`(?-u)` for ASCII `\w \d \b`, like
+Go and Tern), on the same 8.3 MB of generated log-like text (a million words, some emails,
+dates and numbers); MB/s of text scanned, best of 5 interleaved runs, load average ~7. Each
+program prints a count or checksum after every number, and the three agree.
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| literal `Sherlock` (count) | **10745 MB/s** | 890 MB/s | 8946 MB/s |
+| `\b\d+\b` (count) | **1787 MB/s** | 65 MB/s | 1062 MB/s |
+| `\s+` replace_all | 203 MB/s | 52 MB/s | **221 MB/s** |
+| `(?i)error\|warning\|fatal` (count) | 637 MB/s | 26 MB/s | **894 MB/s** |
+| email `[\w.+-]+@[\w-]+\.[\w.]+` (count) | 606 MB/s | 45 MB/s | **1257 MB/s** |
+| `(\d{4})-(\d{2})-(\d{2})` with groups | 904 MB/s | 59 MB/s | **1824 MB/s** |
+| peak RSS (whole program) | 60 MB | 54 MB | 29 MB |
+
+Tern is 12-40x faster than Go (a Pike VM only) everywhere, and beats Rust on a plain literal
+(memchr on the rarest byte) and on `\b\d+\b` (a 16-byte vector prefilter for the first
+byte, then the DFA). Rust is 1.1-2x faster on the rest: its case-insensitive alternation
+uses Teddy (SIMD multi-literal search), and its group extraction uses a one-pass DFA where
+Tern runs a forward DFA, a reverse DFA and a bounded backtracker per match. Those are the
+next things to add. The Tern engine is checked against Go's `regexp` (RE2 semantics) on
+~40,000 random patterns and texts, valid and broken UTF-8: every match, group span, full
+match, find_all, count and replacement agrees.
+
+### Update 2026-09-29: Teddy prefilter and one-pass captures
+
+`runtime/re.h` gained a Teddy-style prefilter (up to 16 literal alternatives, including
+`(?i)` ones through a per-byte 0x20 mask, found 16 bytes at a time with nibble-table
+shuffles: NEON, SSSE3, wasm SIMD, or a scalar table) and one-pass / fixed-offset capture
+extraction. Best of 6 interleaved runs of `tern/regex.tn`, load average ~30 (MB/s; every
+program printed the same counts):
+
+| | Tern before | Tern now | Rust |
+|---|---|---|---|
+| literal `Sherlock` | 9249 | 8701 | 7406 |
+| email | 1610 | 1635 | 985 |
+| `(?i)error\|warning\|fatal` | 502 | **1697** | 663 |
+| `\b\d+\b` | 1220 | 1376 | 691 |
+| `(\d{4})-(\d{2})-(\d{2})` with groups | 1017 | **1515** | 1244 |
+| `\s+` replace_all | 102 | 126 | 110 |
+
+Tern now leads every row. The literal row's dip is load noise: a literal-only build runs
+3.8% fewer instructions than before at the same cycle count. Checked against the previous
+engine on ~328,000 random pattern/text cases (arm64, x86_64, wasm with and without SIMD):
+0 differences.
+
+## TLS server on Linux (Docker, 4 CPUs; aws-lc bundled)
+
+Method: `bench/std/linux_tls.sh` in one container (`--cpuset-cpus=0-3`, Debian bookworm, arm64
+Linux VM on the M-series host). The server gets 1 thread pinned to CPU 0, and the Go load
+generator (bench/std/go/tlsload.go) runs on CPUs 1-3. The servers:
+
+- Tern + aws-lc: the default, aws-lc 1.61.4 built by `tern`, linked statically.
+- Tern + OpenSSL 3.0: `TERN_TLS=system`, Debian's libssl3, dynamic.
+- Rust: axum 0.8 + rustls 0.23 on aws-lc-rs, tokio current_thread.
+- Go: `net/http`, GOMAXPROCS=1.
+
+Same ECDSA P-256 certificate, TLS 1.3, X25519MLKEM768. Closed loop: 50 keep-alive connections,
+or 50 workers opening a new connection per request (full handshakes), 10 s each, 3
+interleaved rounds (medians). Open loop at equal load: 100,000 keep-alive req/s or 4,000
+handshakes/s, latency counted from when each request was due. These are medians of 4-5 runs
+from two orderings, leaving out the first server started in each container, which ran slow
+whichever server it was. Server CPU is the server's user+sys time per request. Host load
+average 5.8-7.3 during the runs (other sessions' containers were up), 2026-09-28 11:21-11:36.
+
+| | Tern + aws-lc | Tern + OpenSSL 3.0 | Rust (axum + rustls) | Go |
+|---|---|---|---|---|
+| keep-alive req/s (closed loop) | **272,576** | 243,566 | 239,753 | 158,784 |
+| server CPU per keep-alive request | **3.2 us** | 3.7 us | 3.7 us | 5.8 us |
+| full handshakes/s (closed loop) | **8,115** | 6,773 | 7,232 | 5,968 |
+| server CPU per handshake | **80 us** | 146 us | 89 us | 165 us |
+| p99 at 100,000 keep-alive req/s | **3.3 ms** | 6.1 ms | 5.7 ms | 21.0 ms |
+| p99 at 4,000 handshakes/s | **3.9 ms** | 18.7 ms | 4.9 ms | 13.1 ms |
+| CPU per request at 100,000 req/s | **4.3 us** | 4.8 us | 4.8 us | 6.7 us |
+| CPU per handshake at 4,000/s | **83 us** | 169 us | 94 us | 180 us |
+| binary | 2.6 MB | 0.22 MB + libssl | 4.1 MB | 8.0 MB |
+| dynamic libraries | libc, libm, libgcc_s | + libssl3, libcrypto3, libsqlite3 | libc, libgcc_s | none (static) |
+
+Tern with aws-lc leads every row. aws-lc brings the assembly X25519, ML-KEM, and P-256 that
+OpenSSL 3.0 lacks on arm64, which halves the handshake cost. The keep-alive lead needed one
+fix: aws-lc ignores OpenSSL's read-ahead, reading each record's 5-byte header and then its
+body. `perf` showed three read(2) calls per request (header, body, EAGAIN) against rustls'
+one. Tern's socket BIO now reads whatever has arrived, up to 32 KB, in one call into a
+per-thread buffer, and keeps only the leftover per connection (runtime/tls.h). That brings
+it to one read and one write per request. Variance is real: single 10-s rounds ranged
+±15% (Tern keep-alive 272K-318K, Rust 237K-263K). The order held in every round that
+wasn't the container's first.
+
+The macOS table below predates the bundled aws-lc: it's Tern with OpenSSL 3.6. A quick macOS
+run with aws-lc gave 7,891 handshakes/s at 84 us per handshake (Rust 6,853 at 92 us).
+
+## TLS server on macOS with OpenSSL 3.6 (one server thread; load from a Go client on the other cores)
+
+Method: servers answer "hello" on `/` with the same ECDSA P-256 certificate over TLS 1.3, one
+thread each: Tern `roost.serve_tls` (TERN_ASYNC_THREADS=1, OpenSSL 3.6 linked statically), Go
+`net/http` ListenAndServeTLS (GOMAXPROCS=1), Rust axum 0.8 + axum-server with rustls 0.23
+(aws-lc-rs provider, tokio current_thread). All three negotiate X25519MLKEM768 (hybrid
+post-quantum key exchange). Load: bench/std/go/tlsload.go, keep-alive with 64 connections, and
+full handshakes (a new connection per request, no resumption) with 32 workers, 5 s each, 3
+interleaved rounds; load average 11.6-13.7 during the runs. Server CPU is the server process's
+user+sys time per request.
+
+| | Tern | Go | Rust (axum + rustls) |
+|---|---|---|---|
+| keep-alive req/s (best / median) | 138,930 / 136,455 | 101,660 / 101,592 | 131,030 / 130,704 |
+| keep-alive p99 | 1.29 ms | 1.53 ms | 1.31 ms |
+| keep-alive server CPU per request | 6.9 us | 9.6 us | 7.3 us |
+| full handshakes/s (best / median) | 5,708 / 5,691 | 6,117 / 6,060 | 7,476 / 7,408 |
+| handshake p99 | 9.53 ms | 9.07 ms | 9.79 ms |
+| server CPU per handshake | 171 us | 159 us | 92 us |
+
+Rust wins handshakes clearly: aws-lc has assembly X25519 and ML-KEM on arm64, while the
+profile of Tern's server shows OpenSSL's C code in those two steps (`fe51_mul` for X25519,
+`scalar_ntt` / `matrix_expand` for ML-KEM). OpenSSL 3.6.4 (the version linked) has arm64
+assembly for Keccak but not for ML-KEM's arithmetic or X25519. The rustls server also isn't saturated (68% CPU): the load generator is its
+limit there. Closing the gap would take a TLS library with assembly for both on arm64
+(aws-lc or BoringSSL, which OpenSSL-compatible code can mostly link against), or restricting
+the groups to X25519 alone (giving up post-quantum protection, not done). On keep-alive
+traffic Tern leads, after routing its sockets through a small custom OpenSSL BIO with
+read-ahead that knows when the socket is drained (one read(2) per request instead of about
+three).
 
 ## TLS client (one client thread; a Go HTTPS server on the same machine, TLS 1.3, ECDSA P-256)
 
-| | Tern (OpenSSL 3) | Go net/http | Rust reqwest + rustls |
+3 rounds, load 11-12:
+
+| req/s (best of 3) | Tern (OpenSSL 3) | Go net/http | Rust reqwest + rustls |
 |---|---|---|---|
-| new connection per request | 2456 req/s | 1322 req/s | 2192 req/s |
-| keep-alive, sequential | 38427 req/s | 26957 req/s | 20171 req/s |
-| 50 concurrent keep-alive clients | 109300 req/s | 69976 req/s | 63180 req/s |
+| new connection per request | 2,585 | 1,570 | 2,574 |
+| keep-alive, sequential | 40,376 | 29,818 | 22,192 |
+| 50 concurrent keep-alive clients | 120,391 | 81,740 | 77,998 |
 
 Tern and rustls resume sessions on new connections; Go's client doesn't by default.
 Executable size of a minimal https GET: Tern 4.78 MB (4.20 stripped; 240 KB with
@@ -47,6 +206,58 @@ PostgreSQL itself is close to the limit in the 20-query rows (~160K statements/s
 rate as single queries), so there the client comparison is mostly the CPU-per-statement row;
 sqlx is bound by its one client thread.
 
+### The client in Tern (2026-09-28)
+
+The client above was C in the runtime (runtime/pg.h). It is now Tern: library/pg/wire.tn
+speaks the protocol over `net`, and the pool (pg.tn) does its bookkeeping in Tern with
+`shared` state. To make that fast, the language got `net.refill` (a read buffer that drops
+what was consumed and reads onto its end, with no copy), `task.id()`, a single-allocation
+`a + b + c + ...` string concat, and appends that may alias their source. Same benchmark,
+one run each, load average 12.6 (so throughput is noisy; instructions are not):
+
+| | Tern pg (Tern) | Tern pg (C, before) | Rust tokio-postgres | Go pgx | Rust sqlx |
+|---|---|---|---|---|---|
+| single / 20 queries / 20+20 req/s | 139,823 / 7,181 / 3,444 | | 132,598 / 7,810 / 3,121 | 114,614 / 5,736 / 2,776 | 51,515 / 2,589 / 1,238 |
+| instructions retired (whole run) | 8.05 G | 7.2-7.4 G | 8.55 G | 11.36 G | 23.57 G |
+| peak memory | 5.8 MB | | 3.7 MB | 13.6 MB | 3.9 MB |
+| rows100: instructions | 1.25 G | 1.31 G | 2.88 G | 6.60 G | |
+| rows100: peak memory | 5.8 MB | 4.8 MB | 3.4 MB | 15.3 MB | |
+
+Loss: single statements take about 10% more instructions than the C client did (still
+fewer than tokio-postgres). Most of the difference is task switching (a parked task's stack
+is copied aside) and the pool's locked counters on the path where a task waits for a
+connection (2%). Rows got cheaper, because DataRow messages now reach the decoder as whole
+blocks. Peak memory is 1 MB higher: each connection keeps a 64 KB read buffer.
+
+## PostgreSQL rows into structs (pages of 100 rows; 16 connections, 256 tasks, one client thread)
+
+Method: bench/std/{tern,go}/pgrows.* and rust/src/bin/pgrows{,_sqlx}.rs against the `people`
+table (pg_setup.sql: bigint, text, nullable text, nullable float8, bool). Each request reads
+100 rows into structs whose nullable columns are Option / pointer fields and sums them. The
+Tern side calls a function sqlgen generated (tern/people_db.tn from tern/people.sql), which
+uses `pg.fetch`: the compiler writes a decoder for the row struct, so the server's text
+fields go straight into the fields. Go: pgx `rows.Scan` into pointer fields (what sqlc
+emits). Rust: tokio-postgres + deadpool (`row.get`, binary format), and sqlx `query_as` with
+`FromRow`. Best of 5 interleaved rounds; load average 7.7 at the start.
+Instructions and peak memory are for the whole client process (one round, 11,264 requests).
+
+| | Tern pg + sqlgen | Rust tokio-postgres | Go pgx | Rust sqlx |
+|---|---|---|---|---|
+| requests/s (100 rows each) | 101,180 | 61,697 | 29,839 | 20,892 |
+| instructions retired | 1.33 G | 2.87 G | 6.56 G | 6.46 G |
+| peak memory | 4.8 MB | 8.5 MB | 25.1 MB | 8.8 MB |
+
+Before the generated decoder, `pg.fetch` went through JSON (the server's rows written as
+JSON text, then parsed into the structs): 37,839 requests/s and 5.66 G instructions, behind
+tokio-postgres. With the decoder but text results: 89,868 requests/s and 1.50 G
+instructions; the table's row asks for numbers and booleans in binary once a statement is
+prepared, so the server doesn't format them and the client doesn't parse them (+13%).
+Measuring memory here also found an allocator bug: an array that grew past
+512 bytes by extending in place never gave its smaller block back, so a program building
+such arrays over and over (a server's per-request results) took new memory every time
+(peak 85 MB for this run, 305 MB for one four times longer). runtime/arrays.h now reuses a
+freed block of the size it grows into; peak memory no longer depends on how long it runs.
+
 ## Redis client (one client thread, 256 tasks; Redis 8 on the same machine)
 
 Method: bench/std/tern/redis.tn, rust/src/bin/redis.rs (redis-rs 0.27, 16 MultiplexedConnections,
@@ -61,6 +272,18 @@ is user+sys per operation over the whole run (best round).
 | SET + GET | 900,433 / 890,600 | 1,031,844 / 955,780 | 533,633 / 493,913 | 89,866 / 89,131 |
 | batches of 10 INCRs | 3,207,679 / 3,170,162 | 2,990,796 / 2,979,265 | 2,638,594 / 2,527,540 | 715,291 / 673,699 |
 | client CPU per operation | 473 ns | 384 ns | 831 ns | 3,234 ns |
+
+**Update (2026-09-28 16:20, after a change to the pool):** a task now keeps to one of the pool's
+connections (picked by its task id) instead of a random one per call, as the redis-rs
+benchmark does (`conns[i % 16]`). The tasks that one batch of replies wakes then send their
+next commands on the same connection, in one write. Before, they scattered over all 16
+connections, and each write carried about 4 calls. System calls for the whole run went from
+64.8k writes + 24.7k reads to 18k + 17k (redis-rs: 16.7k writev + 17.6k recv). Interleaved
+runs, load about 7, client CPU for the run's 727k operations: Tern 0.26-0.28 s (360-385 ns
+per operation), redis-rs 0.27-0.28 s (370-385 ns): a tie, from 20% behind. Best of 5 in a
+run at load 34 (another job was running): SET + GET 1,080,254 (redis-rs 1,113,992; the Redis
+server's one thread is the limit near 1.1M), batches of 10 INCRs 3,517,034 (redis-rs
+3,118,708, rueidis 3,146,783).
 
 Tern's connections pipeline automatically with no helper tasks (runtime/net.h): each call
 parks once and is woken once, and the flusher yields once per batch. The single Redis

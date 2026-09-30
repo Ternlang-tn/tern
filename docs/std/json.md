@@ -42,31 +42,85 @@ type you use with `json`, so both are fast and type-checked at compile time.
 | `{str: T}` | an object |
 | `{int: T}` | an object whose keys are the numbers as strings: `{"1": ...}` |
 | a struct | an object with one key per field, in declaration order |
+| `Option[T]` | `null` for `None`, the value for `Some(v)`. Decoding, `null` or a missing key gives `None` |
+| an enum | `"Name"` for a variant without fields; `{"Name": value}` or `{"Name": {fields}}` for one with |
 
-Enums, functions, and `ptr` values can't be converted; using one (or a struct or array
-containing one) with `json` is a compile error:
+An enum is its variant's name when the variant has no fields, and an object holding the
+fields under the name when it has some: one field is the value itself, several are an
+object (the "externally tagged" form Rust's serde uses). Decoding also accepts the name in
+another case or spelling: `"banned"`, `"BANNED"`, and `"in_progress"` all name `InProgress`.
 
-```tern error
+```tern
 import json
 
 enum Status:
     Active
+    InProgress
     Banned
+
+enum Shape:
+    Circle(radius: float)
+    Rect(w: float, h: float)
+    Empty
 
 struct Account:
     name: str
     status: Status
+    shapes: [Shape]
 
 fn main():
-    a = Account("ada", Status.Active)
+    a = Account("ada", Status.InProgress, [Shape.Circle(1.5), Shape.Rect(2.0, 3.0), Shape.Empty])
     print(json.encode(a))
+    s = Status.Active
+    ok = json.decode(`"banned"`, &s)
+    print(ok, s)
+```
+
+```output
+{"name":"ada","status":"InProgress","shapes":[{"Circle":1.5},{"Rect":{"w":2.0,"h":3.0}},"Empty"]}
+true Status.Banned
+```
+
+Functions, tuples, `ptr` values, and recursive enums can't be converted; using one (or a
+struct or array containing one) with `json` is a compile error:
+
+```tern error
+import json
+
+struct Button:
+    label: str
+    on_click: fn(int) str
+
+fn main():
+    b = Button("go", fn(n) "clicked")
+    print(json.encode(b))
 ```
 
 ```error
-13: error: json.encode can't handle Account
+9: error: json.encode can't handle Button
 ```
 
-To send an enum, convert it to a string or int field first (a `match` in a small function).
+A field that may be absent or `null` is an `Option`:
+
+```tern
+import json
+
+struct Profile:
+    name: str
+    email: Option[str]
+    age: Option[int]
+
+fn main():
+    ps: [Profile] = []
+    ok = json.decode(`[{"name": "ada", "email": "ada@example.com"}, {"name": "bob", "email": null, "age": 41}]`, &ps)
+    print(ok, ps)
+    print(json.encode(ps[0]))
+```
+
+```output
+true [Profile{name: "ada", email: Some("ada@example.com"), age: None}, Profile{name: "bob", email: None, age: Some(41)}]
+{"name":"ada","email":"ada@example.com","age":null}
+```
 
 ## encode
 
@@ -136,7 +190,7 @@ struct Profile:
 
 fn main():
     p = Profile("ada", 36, Address("London", "N1"), ["a", "b"])
-    patch = "{\"age\": 37, \"home\": {\"city\": \"Rome\"}, \"tags\": [\"c\"], \"extra\": [1, {\"x\": null}], \"name\": null}"
+    patch = `{"age": 37, "home": {"city": "Rome"}, "tags": ["c"], "extra": [1, {"x": null}], "name": null}`
     print(json.decode(patch, &p))
     print(p)
 ```
@@ -170,16 +224,16 @@ struct Item:
 
 fn main():
     it = Item("pen", 1)
-    print(json.decode("{\"qty\": 4.0}", &it), it.qty)
-    print(json.decode("{\"qty\": 4.5}", &it), it.qty)
-    print(json.decode("{\"qty\": \"5\"}", &it), it.qty)
-    print(json.decode("{\"name\": \"cup\", \"qty\": 2} extra", &it), it.name)
-    print(json.decode("{\"name\": \"cup\",}", &it), json.decode("{'name': 'cup'}", &it))
+    print(json.decode(`{"qty": 4.0}`, &it), it.qty)
+    print(json.decode(`{"qty": 4.5}`, &it), it.qty)
+    print(json.decode(`{"qty": "5"}`, &it), it.qty)
+    print(json.decode(`{"name": "cup", "qty": 2} extra`, &it), it.name)
+    print(json.decode(`{"name": "cup",}`, &it), json.decode("{'name': 'cup'}", &it))
     xs = [9]
     print(json.decode("[1, null]", &xs), xs)
     print(json.decode("[1, 2.0, -3]", &xs), xs)
     ids: {int: str} = {}
-    print(json.decode("{\"1\": \"a\", \"22\": \"b\"}", &ids), ids)
+    print(json.decode(`{"1": "a", "22": "b"}`, &ids), ids)
 ```
 
 ```output
@@ -206,7 +260,7 @@ import json
 
 fn main():
     scores: {str: [int]} = {}
-    ok = json.decode("{\"ada\": [90, 85], \"bob\": []}", &scores)
+    ok = json.decode(`{"ada": [90, 85], "bob": []}`, &scores)
     print(ok, scores["ada"], len(scores["bob"]))
     n = 0
     s = ""
@@ -218,12 +272,94 @@ true [90, 85] 0
 true 42 true café
 ```
 
+## schema
+
+`json.schema[T]()` is the [JSON Schema](https://json-schema.org) (2020-12) of what
+`json.encode` writes for a type `T`, as a string. Like the encoder, it is generated while
+compiling, so it costs nothing at run time. Structs go under `$defs` and are referred to with
+`$ref` (so a struct can contain arrays of itself), and every field is `required`, because
+`json.encode` always writes all of them. The `openapi` package builds API descriptions
+from it.
+
+```tern
+import json
+
+struct Item:
+    sku: str
+    qty: int
+
+struct Order:
+    id: int
+    items: [Item]
+    notes: {str: str}
+
+fn main():
+    print(json.schema[Item]())
+    print(json.schema[[int]]())
+    print(json.schema[Order]().contains(`"items":{"type":"array","items":{"$ref":"#/$defs/Item"}}`))
+```
+
+```output
+{"$ref":"#/$defs/Item","$defs":{"Item":{"type":"object","properties":{"sku":{"type":"string"},"qty":{"type":"integer","format":"int64"}},"required":["sku","qty"]}}}
+{"type":"array","items":{"type":"integer","format":"int64"}}
+true
+```
+
+Enums and tuples have no JSON form, so `json.schema` refuses them, as `json.encode` does.
+A struct from another module is named with its module (`models.User`), and a generic one
+with its type arguments (`Pair_int_str`).
+
 ## Working with JSON of unknown shape
 
-`decode` needs a type to fill, so JSON whose shape varies (a field that is sometimes a
-number and sometimes a string) can't be decoded directly. Decode the parts you know into a
-struct and let the rest be ignored, or declare the varying field as the most general type
-that fits. There is no dynamic "JSON value" type.
+`decode` needs a type to fill. For JSON whose shape varies or isn't known ahead of time (a
+field that is sometimes a number and sometimes a string, a webhook with dozens of optional
+fields, a config you only read a few keys of), `json.parse(text)` gives a `json.Value`: an
+enum of `Null`, `Bool(b)`, `Num(x, text)`, `Str(s)`, `Arr(items)` and `Obj(keys, vals)`.
+
+Lookups never fail: `v.field(key)` and `v.at(i)` give `Null` when the key or element isn't
+there (or `v` isn't an object or array), so they chain, and `str_or`, `int_or`, `float_or`,
+`bool_or` end the chain with a default. `match` on the Value when you need to know its
+kind.
+
+```tern
+import json
+
+fn main() Result[int, str]:
+    v = json.parse(`{"event": "order.paid", "data": {"id": 9007199254740993, "items": [{"sku": "A1", "qty": 2}, {"sku": "B7"}]}}`)?
+    print(v.field("event").str_or(""), v.field("data").field("id").int_or(0))
+    for it in v.field("data").field("items").elems():
+        print(it.field("sku").str_or("?"), it.field("qty").int_or(1))
+    print(v.field("data").field("missing").at(3).str_or("default"), v.field("data").fields())
+    match v.field("event"):
+        Str(s):
+            print("a string of", len(s), "bytes")
+        _:
+            print("not a string")
+    print(json.dump(v.field("data").field("items").at(1)))
+    print(json.parse(`{"a" 1}`).is_err())
+    return Ok(0)
+```
+
+```output
+order.paid 9007199254740993
+A1 2
+B7 1
+default ["id", "items"]
+a string of 10 bytes
+{"sku":"B7"}
+true
+```
+
+- `json.parse(text) Result[json.Value, str]`: the error says what and at which byte
+  (`json: expected `:` after a key at byte 5`).
+- `v.fields() [str]` (an object's keys, in order), `v.elems() [json.Value]`, `v.size() int`.
+- `v.field(key)` scans the object's keys, which is fastest for the small objects most JSON
+  has. For many lookups in an object with thousands of keys, index it once:
+  `m = v.to_map()` gives a `{str: json.Value}` (a repeated key keeps its last value).
+- `json.dump(v) str` writes a Value back as compact JSON. Numbers keep the text they were
+  written with, so `int_or` reads integers past 2^53 exactly and `dump` doesn't reformat them.
+- Decoding into a struct with `json.decode` is faster and checks the shape for you; use a
+  Value for the parts that really vary.
 
 ## A complete example
 
@@ -258,14 +394,14 @@ fn load(path: str, cfg: mut Config) str:
 
 fn main():
     path = "/tmp/tern_json_config.json"
-    fs.write(path, "{\"name\": \"shop\", \"workers\": 0, \"servers\": [{\"host\": \"10.0.0.2\", \"port\": 9000}], \"comment\": \"ignored\"}")
+    fs.write(path, `{"name": "shop", "workers": 0, "servers": [{"host": "10.0.0.2", "port": 9000}], "comment": "ignored"}`)
     cfg = defaults()
     print(load(path, &cfg))
     print(cfg.name, cfg.workers, cfg.debug, cfg.servers[0].host, cfg.limits)
     cfg.debug = true
     fs.write(path, json.encode(cfg))
     print(fs.read(path))
-    fs.write(path, "{\"workers\": \"many\"}")
+    fs.write(path, `{"workers": "many"}`)
     bad = defaults()
     print(load(path, &bad), bad.workers)
     fs.remove(path)

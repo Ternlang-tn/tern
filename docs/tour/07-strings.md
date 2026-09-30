@@ -194,6 +194,41 @@ fn main():
 dwwdfn dw gdzq -> attack at dawn
 ```
 
+To write a byte or a character by its number, use an escape: `\xNN` is one byte, and
+`\u00e9` or `\u{1F600}` is a Unicode character (stored as its UTF-8 bytes, so it can take
+up to four):
+
+```tern
+fn main():
+    sep = "\x01"                      # a byte that won't appear in normal text
+    key = "2026-09-28" + sep + "checkout"
+    parts = key.split(sep)
+    print(len(sep), parts[1], "caf\u00e9" == "café", len("\u{1F600}"), "\u{1F600}")
+```
+
+```output
+1 checkout true 4 😀
+```
+
+For binary data (an image's pixels, a file's bytes, a network buffer), use `[byte]`: one
+byte per element, numbers from 0 to 255. `s.to_bytes()` turns a string into one and
+`bs.to_str()` turns it back, without copying. Arithmetic on bytes gives an `int`, and
+`byte(n)` stores one back (keeping its low 8 bits):
+
+```tern
+fn main():
+    bs = "Tern".to_bytes()
+    for i in 0..len(bs):
+        bs[i] = byte(bs[i] ^ 32)              # flip ASCII case
+    print(bs, bs.to_str(), bs[0] + bs[1])
+```
+
+```output
+[116, 69, 82, 78] tERN 185
+```
+
+The [reference](../reference.md#bytes) has the details.
+
 ## f-strings and formatting
 
 An f-string evaluates each `{expression}` and inserts the result. The value must be an `int`,

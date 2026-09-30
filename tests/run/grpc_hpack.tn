@@ -1,0 +1,291 @@
+# grpc: HPACK against RFC 7541 appendix C (with and without Huffman, table sizes 4096 and
+# 256), Huffman's error cases, and HTTP/2 frames fed to a connection's reader (valid calls,
+# every error path, and seeded mutations that must never crash it).
+import grpc
+import net
+import task
+
+fn unhex(s: str) str:
+    out = ""
+    i = 0
+    while i + 1 < len(s):
+        a = s.byte(i)
+        b = s.byte(i + 1)
+        out += chr((a - 48 if a <= 57 else a - 87) * 16 + (b - 48 if b <= 57 else b - 87))
+        i += 2
+    return out
+
+fn show(d: mut grpc.Hpack, hex: str):
+    hs: [str] = []
+    size = 0
+    if not grpc.hpack_decode(&d, unhex(hex), &hs, &size):
+        print("  error:", d.err)
+        return
+    line = ""
+    i = 0
+    while i < len(hs):
+        line += hs[i] + ": " + hs[i + 1] + " | "
+        i += 2
+    print(" ", line, "table", d.count, d.size)
+
+fn hpack_vectors(t: grpc.Tables):
+    print("C.2")
+    for v in ["400a637573746f6d2d6b65790d637573746f6d2d686561646572", "040c2f73616d706c652f70617468", "100870617373776f726406736563726574", "82"]:
+        d = grpc.hpack_decoder(t, 4096)
+        show(&d, v)
+    print("C.3 (no Huffman)")
+    d = grpc.hpack_decoder(t, 4096)
+    for v in ["828684410f7777772e6578616d706c652e636f6d", "828684be58086e6f2d6361636865", "828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565"]:
+        show(&d, v)
+    print("C.4 (Huffman)")
+    d = grpc.hpack_decoder(t, 4096)
+    for v in ["828684418cf1e3c2e5f23a6ba0ab90f4ff", "828684be5886a8eb10649cbf", "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf"]:
+        show(&d, v)
+    print("C.5 (table 256)")
+    d = grpc.hpack_decoder(t, 256)
+    for v in ["4803333032580770726976617465611d4d6f6e2c203231204f637420323031332032303a31333a323120474d546e1768747470733a2f2f7777772e6578616d706c652e636f6d", "4803333037c1c0bf", "88c1611d4d6f6e2c203231204f637420323031332032303a31333a323220474d54c05a04677a69707738666f6f3d4153444a4b48514b425a584f5157454f50495541585157454f49553b206d61782d6167653d333630303b2076657273696f6e3d31"]:
+        show(&d, v)
+    print("C.6 (Huffman, table 256)")
+    d = grpc.hpack_decoder(t, 256)
+    for v in ["488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3", "4883640effc1c0bf", "88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007"]:
+        show(&d, v)
+    print("errors")
+    for v in ["", "80", "be", "7e", "0081ff", "008aff", "0083fffffc", "3fe11f", "823f00", "0f", "0fff", "00ffffffffff0f", "3fe11f3fe11f82"]:
+        d = grpc.hpack_decoder(t, 4096)
+        show(&d, v)
+
+fn huffman(t: grpc.Tables):
+    # "www.example.com" and friends (RFC 7541 C.4.1), then padding and EOS rules
+    cases = ["f1e3c2e5f23a6ba0ab90f4ff", "a8eb10649cbf", "25a849e95ba97d7f", "", "ff", "1f", "fe", "ffffffff", "fffffffc"]
+    for c in cases:
+        out = ""
+        ok = grpc.huffman_decode(t, unhex(c), 0, len(c) / 2, &out)
+        print(" ", c, ok, json_quote(out) if ok else "")
+    # every byte on its own, through the RFC's code table: a string of all 256 decodes back
+    print("  round trip of all bytes:", roundtrip_all(t))
+
+# Huffman-encodes s with the code table in hpack.tn (a test-side encoder)
+fn encode(s: str) str:
+    codes = grpc.HUFFMAN.split(" ")
+    acc = 0
+    bits = 0
+    out = ""
+    for ch in s:
+        e = codes[ch.byte(0)]
+        dot = e.find(".")
+        code = 0
+        for c in e[..dot]:
+            b = c.byte(0)
+            code = code * 16 + (b - 48 if b <= 57 else b - 87)
+        n = e[dot + 1..].to_int(0)
+        acc = (acc << n) | code
+        bits += n
+        while bits >= 8:
+            out += chr((acc >> (bits - 8)) & 255)
+            bits -= 8
+            acc &= (1 << bits) - 1
+    if bits > 0:
+        out += chr(((acc << (8 - bits)) | ((1 << (8 - bits)) - 1)) & 255)
+    return out
+
+fn roundtrip_all(t: grpc.Tables) bool:
+    s = ""
+    for i in 0..256:
+        s += chr(i)
+    s += "hello, world " + s
+    e = encode(s)
+    out = ""
+    return grpc.huffman_decode(t, e, 0, len(e), &out) and out == s
+
+# ---------------------------------------------------------------- frames into a reader
+
+fn echo(c: grpc.Call) grpc.Reply:
+    if c.method == "/t.S/Fail":
+        return grpc.fail(grpc.INVALID_ARGUMENT, "bad: " + c.metadata.get("x", ""))
+    return grpc.ok(c.message)
+
+fn u32(n: int) str:
+    return chr((n >> 24) & 255) + chr((n >> 16) & 255) + chr((n >> 8) & 255) + chr(n & 255)
+
+fn settings() str:
+    return grpc.frame(4, 0, 0, "")
+
+fn head(path: str) str:
+    return "\x83\x86" + grpc.hpack_literal_idx(4, path) + grpc.hpack_literal_idx(31, "application/grpc") + grpc.hpack_literal("x", "hi")
+
+fn msg(m: str) str:
+    return "\x00" + u32(len(m)) + m
+
+fn call_frames(sid: int, path: str, m: str) str:
+    return grpc.frame(1, 4, sid, head(path)) + grpc.frame(0, 1, sid, msg(m))
+
+# what the reader asked the writer for, summarized
+fn outs(ch: chan[grpc.Out], answers: int) str:
+    got = 0
+    parts: [str] = []
+    it = grpc.Out.Raw("")
+    while true:
+        ok = ch.try_recv(&it)
+        if not ok:
+            if got >= answers:
+                break
+            ok = ch.recv_timeout(&it, 5000)
+            if not ok:
+                parts.push("(timeout)")
+                break
+        match it:
+            Raw(b):
+                i = 0
+                while i + 9 <= len(b):
+                    n = (b.byte(i) << 16) | (b.byte(i + 1) << 8) | b.byte(i + 2)
+                    typ = b.byte(i + 3)
+                    names = ["DATA", "HEADERS", "PRIORITY", "RST", "SETTINGS", "PUSH", "PING", "GOAWAY", "WINDOW", "CONT"]
+                    p = b[i + 9..i + 9 + n]
+                    extra = ""
+                    if typ == 3:
+                        extra = "(" + str((p.byte(2) << 8) | p.byte(3)) + ")"
+                    elif typ == 7:
+                        extra = "(" + str(p.byte(7)) + " " + p[8..] + ")"
+                    parts.push(names[typ] + extra if typ < 10 else "?")
+                    i += 9 + n
+            Answer(sid, h, body, trailers):
+                got += 1
+                parts.push(f"answer {sid} body={len(body)} " + status_of(trailers))
+            Window(sid, inc):
+                parts.push(f"window {sid} +{inc}")
+            Settings(w, f):
+                parts.push(f"settings {w} {f}")
+            Reset(sid):
+                parts.push(f"reset {sid}")
+            Close(n):
+                parts.push(f"close {n}")
+    return " ".join(parts.sorted())
+
+fn status_of(trailers: str) str:
+    d = grpc.hpack_decoder(grpc.hpack_tables(), 4096)
+    hs: [str] = []
+    size = 0
+    grpc.hpack_decode(&d, trailers, &hs, &size)
+    i = 0
+    out = ""
+    while i < len(hs):
+        if hs[i] == "grpc-status" or hs[i] == ":status" or hs[i] == "grpc-message":
+            out += hs[i] + "=" + hs[i + 1] + " "
+        i += 2
+    return out.trim()
+
+fn feed(t: grpc.Tables, o: grpc.Options, name: str, data: str, answers: int):
+    ch: chan[grpc.Out] = task.channel(0)
+    s = grpc.new_session(net.Conn(-1), ch, o, t, echo, task.shared(0))
+    s.buf = data
+    more = grpc.process(&s)
+    ctl = s.ctl
+    print(name + ":", "open" if more else "closed", "|", outs(ch, answers), "| ctl", len(ctl) > 0)
+
+fn frames(t: grpc.Tables):
+    o = grpc.options()
+    o.max_message = 1000
+    o.max_frame = 16384
+    feed(t, o, "one call", settings() + call_frames(1, "/t.S/Echo", "hello"), 1)
+    feed(t, o, "failing call", settings() + call_frames(1, "/t.S/Fail", ""), 1)
+    feed(t, o, "three streams", settings() + call_frames(1, "/a", "x") + call_frames(3, "/b", "yy") + call_frames(5, "/c", ""), 3)
+    # the message split over DATA frames, one padded, and headers over CONTINUATION
+    hb = head("/t.S/Echo")
+    split = grpc.frame(1, 0, 1, hb[..3]) + grpc.frame(9, 4, 1, hb[3..]) + grpc.frame(0, 0, 1, msg("abcdef")[..4]) + grpc.frame(0, 8 | 1, 1, chr(3) + msg("abcdef")[4..] + "pad")
+    feed(t, o, "split", settings() + split, 1)
+    feed(t, o, "too big", settings() + grpc.frame(1, 4, 1, hb) + grpc.frame(0, 0, 1, msg("x" * 2000)), 1)
+    feed(t, o, "no settings first", call_frames(1, "/a", "x"), 0)
+    feed(t, o, "stream id 2", settings() + call_frames(2, "/a", "x"), 0)
+    feed(t, o, "ids backwards", settings() + call_frames(5, "/a", "x") + call_frames(3, "/a", "x"), 1)
+    feed(t, o, "bad hpack", settings() + grpc.frame(1, 4, 1, "\xbe"), 0)
+    feed(t, o, "huge frame", settings() + grpc.frame(0, 0, 1, "x" * 20000), 0)
+    feed(t, o, "ping", settings() + grpc.frame(6, 0, 0, "12345678"), 0)
+    feed(t, o, "window + rst", settings() + grpc.frame(1, 4, 1, hb) + grpc.frame(8, 0, 0, u32(1000)) + grpc.frame(3, 0, 1, u32(8)), 0)
+    feed(t, o, "client settings", grpc.frame(4, 0, 0, "\x00\x04" + u32(1 << 20) + "\x00\x05" + u32(32768)), 0)
+    feed(t, o, "bad frame size setting", grpc.frame(4, 0, 0, "\x00\x05" + u32(100)), 0)
+    feed(t, o, "GET", settings() + grpc.frame(1, 5, 1, "\x82\x86\x84"), 1)
+    feed(t, o, "json", settings() + grpc.frame(1, 5, 1, "\x83\x86" + grpc.hpack_literal_idx(4, "/a") + grpc.hpack_literal_idx(31, "application/json")), 1)
+    feed(t, o, "uppercase name", settings() + grpc.frame(1, 5, 1, head("/a") + grpc.hpack_literal("X-Up", "1")), 0)
+    feed(t, o, "gzip, not accepted", settings() + grpc.frame(1, 4, 1, head("/a") + grpc.hpack_literal("grpc-encoding", "gzip")) + grpc.frame(0, 1, 1, "\x01" + u32(3) + "abc"), 1)
+    o2 = o
+    o2.encodings = ["gzip"]
+    feed(t, o2, "gzip, accepted", settings() + grpc.frame(1, 4, 1, head("/a") + grpc.hpack_literal("grpc-encoding", "gzip")) + grpc.frame(0, 1, 1, "\x01" + u32(3) + "abc"), 1)
+    feed(t, o, "two messages", settings() + grpc.frame(1, 4, 1, hb) + grpc.frame(0, 1, 1, msg("a") + msg("b")), 1)
+    feed(t, o, "cut short", settings() + grpc.frame(1, 4, 1, hb) + grpc.frame(0, 1, 1, msg("abc")[..6]), 1)
+    feed(t, o, "no message", settings() + grpc.frame(1, 5, 1, hb), 1)
+    feed(t, o, "DATA on idle", settings() + grpc.frame(0, 1, 7, msg("x")), 0)
+    feed(t, o, "push", settings() + grpc.frame(5, 0, 1, u32(2)), 0)
+    feed(t, o, "unknown type", settings() + grpc.frame(42, 0, 0, "zz") + call_frames(1, "/a", "q"), 1)
+    o3 = o
+    o3.max_streams = 1
+    feed(t, o3, "past max streams", settings() + grpc.frame(1, 4, 1, hb) + grpc.frame(1, 4, 3, hb), 0)
+
+# a seeded xorshift: lo..hi inclusive
+fn rnd(state: mut int, lo: int, hi: int) int:
+    state ^= state << 13
+    state ^= state >>> 7
+    state ^= state << 17
+    return lo + (state >>> 1) % (hi - lo + 1)
+
+fn mutate(r: mut int, body: str) str:
+    out = body
+    for k in 0..rnd(&r, 1, 4):
+        if len(out) == 0:
+            break
+        match rnd(&r, 0, 4):
+            0:
+                out = out[..rnd(&r, 0, len(out))]
+            1:
+                i = rnd(&r, 0, len(out) - 1)
+                out = out[..i] + chr(rnd(&r, 0, 255)) + out[i + 1..]
+            2:
+                i = rnd(&r, 0, len(out) - 1)
+                out = out[..i] + chr(255) + chr(255) + chr(255) + out[i..]
+            3:
+                i = rnd(&r, 0, len(out) - 1)
+                j = rnd(&r, i, len(out))
+                out = out[..i] + out[j..] + out[i..j]
+            _:
+                i = rnd(&r, 0, len(out) - 1)
+                out = out[..i] + grpc.frame(rnd(&r, 0, 10), rnd(&r, 0, 255), rnd(&r, 0, 9), "\x00" * rnd(&r, 0, 12)) + out[i..]
+    return out
+
+fn fuzz(t: grpc.Tables):
+    o = grpc.options()
+    o.max_message = 4096
+    o.max_frame = 16384
+    hb = head("/t.S/Echo")
+    seeds = [
+        settings() + call_frames(1, "/t.S/Echo", "hello") + call_frames(3, "/t.S/Fail", ""),
+        settings() + grpc.frame(1, 0, 1, hb[..5]) + grpc.frame(9, 4, 1, hb[5..]) + grpc.frame(0, 8, 1, chr(2) + msg("abc") + "zz") + grpc.frame(0, 1, 1, ""),
+        settings() + grpc.frame(6, 0, 0, "abcdefgh") + grpc.frame(8, 0, 0, u32(5)) + grpc.frame(1, 4 | 32, 1, "\x00\x00\x00\x00\x10" + hb) + grpc.frame(3, 0, 1, u32(8)),
+    ]
+    r = 0x2545f491
+    closed = 0
+    answered = 0
+    n = 20000
+    for k in 0..n:
+        data = mutate(&r, seeds[k % len(seeds)])
+        ch: chan[grpc.Out] = task.channel(0)
+        s = grpc.new_session(net.Conn(-1), ch, o, t, echo, task.shared(0))
+        s.buf = data
+        if not grpc.process(&s):
+            closed += 1
+        # the handler tasks answer every call the reader started
+        it = grpc.Out.Raw("")
+        got = 0
+        while got < s.started:
+            if not ch.recv_timeout(&it, 5000):
+                print("a call never answered")
+                break
+            if it is Answer(_, _, _, _):
+                got += 1
+        answered += got
+    print(f"fuzz: {n} mutated connections, {closed} ended with GOAWAY, {answered} calls answered, no crash")
+
+fn main():
+    t = grpc.hpack_tables()
+    hpack_vectors(t)
+    huffman(t)
+    frames(t)
+    fuzz(t)

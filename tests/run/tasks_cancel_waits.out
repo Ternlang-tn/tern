@@ -1,0 +1,7 @@
+recv: 100 values back, 0 early wakes
+send: first false 0
+select: to a to b
+shared: 2
+join: done
+blocking: false
+blocking: true

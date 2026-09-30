@@ -9,13 +9,13 @@ import fs
 import os
 import time
 from syntax import Program
-from checker import check, Err, new_checker
+from checker import check, Err, new_checker, symbols_json
 from codegen import c_build_inputs, c_header, can_fail, exports, Gen, new_gen, program
-from diag import Diag, eprint, find_root, jstr, make_tmp_dir, report, setenv, unsetenv
+from diag import Diag, eprint, find_root, jstr, make_tmp_dir, report, report_with, setenv, unsetenv
 from format import fmt_command
 from lsp import lsp_serve
 from resolve import load_program
-from targets import get_target, is_wasm, JsFn, shared_ext, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_run, write_loader
+from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, split_c, split_units, shared_ext, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_run, write_loader
 
 extern "stdlib.h":
     fn c_system(cmd: str) int = "system"
@@ -30,8 +30,8 @@ extern "diag/cli.h":
 fn version() str:
     return "0.1.0"
 
-fn unwind() bool:                  # turned on once the unwind-cleanup codegen lands
-    return false
+fn unwind() bool:                  # runtime errors that are caught unwind through cleanups
+    return true
 
 fn usage() str:
     return "\n".join([
@@ -44,13 +44,23 @@ fn usage() str:
         "    tern emit  prog.tn               print generated C",
         "    tern test  [files or dirs]       run the test_* functions in *_test.tn files",
         "    tern fmt   [--check] [paths]     format .tn files (paths default to the current directory)",
+        "    tern new   NAME [--template t]   start a project: cli (default), web, or lib (`tern new --list`)",
+        "    tern add   NAME[@v] [git-url]    add a package (from the index, or any git URL) to tern.mod",
+        "    tern remove NAME                 take a package out of tern.mod and deps/",
+        "    tern search [words]              find packages: std, first-party, and the index's",
+        "    tern openapi-client SPEC.json -o DIR --name NAME [--tag T]   a typed client package for an API",
         "    tern get   [name url@tag]        fetch the packages in tern.mod into deps/",
+        "    tern audit                       the packages in tern.lock with a security advisory",
         "    tern lsp                         language server (for editors), on stdin/stdout",
         "    tern guide [topic]               print the language reference (docs/reference.md),",
         "                                     or only the sections matching topic (e.g. strings)",
         "    tern version                     print the version and where the runtime is",
         "    tern x <task>                    the Tern checkout's own tasks (tools/x.tn): test, build,",
         "                                     bootstrap, docs, llms",
+        "    tern migrate [--db URL] up | down [N] | status | new NAME",
+        "                                     apply migrations/*.sql (docs/std/migrate.md)",
+        "    tern sqlgen [--db URL] q.sql -o q.tn [--migrations DIR] [--check]",
+        "                                     typed functions from SQL queries (docs/std/sqlgen.md)",
         "",
         "    --json          with check/run/build: report compile errors as JSON on stdout",
         "    -o out          output file         -- args     arguments for `run`",
@@ -68,13 +78,13 @@ fn usage() str:
         "    -v              with test: show the output of passing tests too"])
 
 fn commands() [str]:
-    return ["run", "build", "check", "emit", "test", "fmt", "get", "lsp", "guide", "version", "help", "x"]
+    return ["run", "build", "check", "emit", "test", "fmt", "get", "lsp", "guide", "version", "help", "x", "sqlgen", "migrate", "new", "add", "remove", "search", "openapi-client", "audit"]
 
 fn value_flags() [str]:
     return ["-o", "-l", "-L", "-I", "--target", "--filter"]
 
 fn bool_flags() [str]:
-    return ["--json", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache",
+    return ["--json", "--symbols", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache",
             "-v", "--help", "--version"]
 
 struct Options:
@@ -94,6 +104,7 @@ struct Options:
     filter: str                # test --filter
     verbose: bool              # test -v
     target: str                # --target (targets.tn)
+    symbols: bool              # check --json --symbols: every definition and reference, for editors
 
 fn quote(s: str) str:          # a shell word
     return "'" + s.replace("'", "'\\''") + "'"
@@ -140,7 +151,7 @@ fn all_flags() [str]:
     return xs
 
 fn parse_args(args: [str]) Options:
-    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native")
+    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native", false)
     o.cmd = args[1]
     i = 2
     while i < len(args):
@@ -197,6 +208,8 @@ fn set_flag(o: mut Options, name: str, v: str):
         o.debug = true
     elif name == "--json":
         o.as_json = true
+    elif name == "--symbols":
+        o.symbols = true
     elif name == "--portable":
         o.portable = true
     elif name == "--native":
@@ -206,7 +219,20 @@ fn set_flag(o: mut Options, name: str, v: str):
     elif name == "-v":
         o.verbose = true
 
-# docs/reference.md, or just the `## ` sections whose heading (else text) mentions every topic
+# A std module's or first-party package's API: the comment at the top of its file ("" if name isn't one).
+fn module_api(root: str, name: str) str:
+    for f in [f"{root}/library/std/{name}.tn", f"{root}/library/{name}/{name}.tn"]:
+        if name != "prelude" and fs.exists(f):
+            out = ""
+            for line in fs.read(f).split("\n"):
+                if not line.starts_with("#"):
+                    break
+                out += (line[2..] if line.starts_with("# ") else line[1..]) + "\n"
+            return out + f"\n(the API of `import {name}`, from the top of {f})"
+    return ""
+
+# A module's API (`guide json`), else docs/reference.md, or just the `## ` sections whose
+# heading (else text) mentions every topic
 fn guide(root: str, topics: [str]) int:
     ref = root + "/docs/reference.md"
     if not fs.exists(ref):
@@ -216,6 +242,11 @@ fn guide(root: str, topics: [str]) int:
     if len(topics) == 0:
         print(text)
         return 0
+    if len(topics) == 1:
+        api = module_api(root, topics[0])
+        if api != "":
+            print(api)
+            return 0
     sections: [str] = []
     cur = ""
     for line in text.split("\n"):
@@ -316,18 +347,55 @@ fn words(xs: [str]) str:
 fn sh(cmd: str) bool:
     return c_system(cmd) == 0
 
+# The C compiler's messages are passed on; a missing header or library (a setup problem,
+# not a bug) gets said plainly, with the flags that fix it.
 fn run_cc(cmd: str, cfile: str) bool:
-    if not sh(cmd):
+    errf = cfile + ".cc-err"
+    ok = sh(f"{{ {cmd}; }} 2> {quote(errf)}")
+    msg = fs.read(errf)
+    fs.remove(errf)
+    if msg != "":
+        eprint(msg[..len(msg) - 1] if msg.ends_with("\n") else msg)
+    if ok:
+        return true
+    header = between(msg, "fatal error: '", "' file not found")
+    if header == "":
+        header = between(msg, "fatal error: ", ": No such file or directory")
+    lib = between(msg, "library '", "' not found")
+    if lib == "":
+        lib = between(msg, "library not found for -l", "\n")
+    if lib == "":
+        lib = between(msg, "cannot find -l", "\n")
+    if header != "":
+        eprint(f"tern: the C header `{header}` wasn't found (an `extern` block includes it): install its library, or say where it is: tern build -I/path/to/include -L/path/to/lib ...")
+    elif lib != "":
+        eprint(f"tern: the linker couldn't find the library `{lib}` (an `extern` block links it): install it, or say where it is: tern build -L/path/to/lib ...")
+    else:
         eprint(f"tern: the C compiler failed (a bug in tern, or in C code from an `extern` block); the generated C is at {cfile}")
-        return false
-    return true
+    return false
+
+# the text between the first `a` in s and the `b` after it, trimmed; "" if either is missing
+fn between(s: str, a: str, b: str) str:
+    i = s.find(a)
+    if i < 0:
+        return ""
+    rest = s[i + len(a)..]
+    j = rest.find(b)
+    if j < 0:
+        return ""
+    return rest[..j].trim()
 
 # Native builds default to a baseline CPU, so binaries run on other machines of the same
 # kind; --native tunes for this one.
 fn arch_flag(o: Options) str:
     if o.native:
         if is_arm():
-            return "-mcpu=native"
+            # A VM (Docker Desktop's, many clouds') may report CPU part 0x000, which clang's
+            # `native` maps to generic ARMv8.0: no LSE, so every atomic (refcounts) becomes a
+            # call. Such a CPU gets the default baseline below instead.
+            if is_mac() or not fs.read("/proc/cpuinfo").contains("CPU part\t: 0x000"):
+                return "-mcpu=native"
+            return "-march=armv8.2-a"
         return "-march=native"
     if is_arm():
         if is_mac():
@@ -346,15 +414,31 @@ fn openssl_prefix() str:
 fn std_libs() {str: [str]}:
     return {"tls": ["-lssl", "-lcrypto"]}
 
-fn std_build_flags(mods: {str: bool}, target: str, cflags: mut [str], ldflags: mut [str]):
+# Where `import tls` gets its TLS library: TERN_OPENSSL=<prefix> (any OpenSSL-compatible
+# install); by default aws-lc, which tern builds once per target (targets/awslc.tn);
+# TERN_TLS=system (or no aws-lc) the system's OpenSSL (Homebrew's on a Mac, -lssl elsewhere).
+fn tls_prefix(t: Target, root: str) str:
+    own = os.env("TERN_OPENSSL", "")
+    if own != "":
+        return own
+    if os.env("TERN_TLS", "") != "system":
+        p = awslc_prefix(t, root, cache_dir())
+        if p != "":
+            return p
+    if t.name == "native":
+        return openssl_prefix()
+    if t.name == "macos-x86_64" and fs.exists("/usr/local/opt/openssl@3/lib/libssl.a"):
+        return "/usr/local/opt/openssl@3"         # Intel Homebrew's OpenSSL (Apple silicon's is arm64-only)
+    return ""
+
+fn std_build_flags(mods: {str: bool}, t: Target, root: str, cflags: mut [str], ldflags: mut [str]):
+    target = t.name
     for m, libs in std_libs():
         if not (m in mods) or target.starts_with("wasm"):
             continue
         p = ""
-        if m == "tls" and target == "native":
-            p = openssl_prefix()
-        elif m == "tls" and target == "macos-x86_64" and fs.exists("/usr/local/opt/openssl@3/lib/libssl.a"):
-            p = "/usr/local/opt/openssl@3"         # Intel Homebrew's OpenSSL (Apple silicon's is arm64-only)
+        if m == "tls":
+            p = tls_prefix(t, root)
         if p != "" and os.env("TERN_OPENSSL_DYNAMIC", "") == "1":
             cflags.push(f"-I{p}/include")      # smaller, but needs that OpenSSL where it runs
             ldflags.push(f"-L{p}/lib")
@@ -364,7 +448,10 @@ fn std_build_flags(mods: {str: bool}, target: str, cflags: mut [str], ldflags: m
             cflags.push(f"-I{p}/include")
             ldflags.push(f"{p}/lib/libssl.a")
             ldflags.push(f"{p}/lib/libcrypto.a")
-            ldflags.push("-Wl,-dead_strip")
+            if t.kind == "native" and is_mac() or t.kind == "mac-x86" or t.kind == "ios":
+                ldflags.push("-Wl,-dead_strip")
+            else:
+                ldflags.push("-Wl,--gc-sections")
         else:
             for l in libs:
                 ldflags.push(l)
@@ -405,16 +492,24 @@ fn cache_key(csrc: str, flags: [str], sources: [str], inc_dirs: [str], lib_dirs:
     parts.push(csrc)
     return "tn-" + cli_hash("\n\u0001".join(parts))
 
-fn cache_fetch(dir: str, key: str, out: str) bool:
+fn cache_fetch(dir: str, key: str, out: str, link: bool) bool:
     src = dir + "/" + key
     if not fs.exists(src):
         return false
+    # `tern run` / `tern test` build into a temporary directory: link the cached file there
+    # instead of copying it, so it is the same file every run and macOS checks its code
+    # signature once, not on every run (seconds). An entry's bytes never change (its name is
+    # their hash), and the link goes when the directory does.
+    if link and sh(f"ln -f {quote(src)} {quote(out)} 2>/dev/null && touch {quote(src)}"):
+        return true
     tmp = out + ".tmp"         # a new file: macOS caches code signatures per inode
     return sh(f"cp -p {quote(src)} {quote(tmp)} && mv -f {quote(tmp)} {quote(out)} && touch {quote(src)}")
 
 fn cache_store(dir: str, key: str, out: str):
-    tmp = f"{dir}/{key}.tmp"
-    sh(f"mkdir -p {quote(dir)} && cp -p {quote(out)} {quote(tmp)} && mv -f {quote(tmp)} {quote(dir + "/" + key)}")
+    # (a temporary name per process: two builds of the same program store at once, and a
+    # shared one made one of them print a failed mv into the program's output)
+    tmp = quote(dir + "/" + key) + ".$$.tmp"          # ($$: the shell's pid)
+    sh(f"mkdir -p {quote(dir)} && cp -p {quote(out)} {tmp} && mv -f {tmp} {quote(dir + "/" + key)} 2>/dev/null")
     sh(f"cd {quote(dir)} && ls -t | grep -v '\\.' | tail -n +1001 | xargs rm -f")
 
 # Repeat each #line directive before every C line of its statement (a statement can be
@@ -458,7 +553,10 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
             hint = "; on macOS run `xcode-select --install`"
         eprint(f"tern: the C compiler `{ccname}` isn't installed{hint}")
         return false
-    cflags: [str] = ["-O3"]
+    # fp-contract=fast: fuse a*b+c into one instruction late, after vectorizing, instead of
+    # within each expression first (clang's default), which kept clang from pairing float
+    # work into SIMD: n-body 15% and spectral norm 20% faster (bench/float/README.md)
+    cflags: [str] = ["-O3", "-ffp-contract=fast"]
     if o.debug:
         cflags = ["-g", "-O0"]
     if t.name == "native":
@@ -484,7 +582,7 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
     if unwind() and not is_wasm(t):    # runtime errors unwind through cleanups
         cflags.push("-fexceptions")
         cflags.push("-DTERN_UNWIND")
-    std_build_flags(g.std_mods, t.name, &cflags, &ldflags)
+    std_build_flags(g.std_mods, t, root, &cflags, &ldflags)
     dir = cache_dir()
     key = ""
     if o.cache and not o.debug and dir != "":
@@ -499,12 +597,18 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         for d in o.inc_dirs:
             incs.push(d)
         key = cache_key(csrc, flags, bi.sources, incs, o.lib_dirs)
-    if key == "" or not cache_fetch(dir, key, out):
+    if key == "" or not cache_fetch(dir, key, out, (o.cmd == "run" or o.cmd == "test") and not is_wasm(t)):
         if o.debug:
             fs.write(cfile, debug_lines(csrc, cfile))
         else:
             fs.write(cfile, csrc)
-        if not compile_c(bi.sources, o, t, words(target_ar(t, root)), cc, cflags, ldflags, cfile, tmp, out):
+        sp = CSplit(false, "", "")
+        if use_split(o, t, dir) or huge(o, t, dir, csrc):
+            sp = split_c(csrc)
+        if sp.ok:
+            if not compile_split(sp, bi.sources, dir, ccw, cc, cflags, ldflags, tmp, out):
+                return false
+        elif not compile_c(bi.sources, o, t, words(target_ar(t, root)), cc, cflags, ldflags, cfile, tmp, out):
             return false
         if key != "":
             cache_store(dir, key, out)
@@ -528,6 +632,92 @@ fn js_fns(g: Gen) [JsFn]:          # the `export fn`s, for the wasm JavaScript l
             ret = "void"
         out.push(JsFn(f.name, names, types, ret, can_fail(&h, f.name)))
     return out
+
+# `tern run` and `tern test` compile the runtime as its own object, cached across programs
+# with the same features (targets/split.tn); release builds stay one unit. TERN_SPLIT=0 / 1
+# turns it off / on for any executable build.
+fn use_split(o: Options, t: Target, dir: str) bool:
+    v = os.env("TERN_SPLIT", "")
+    if v == "0" or dir == "" or o.debug or o.kind != "exe" or is_wasm(t):
+        return false
+    return v == "1" or o.cmd == "run" or o.cmd == "test"
+
+# A program whose C is this big is compiled in parallel units (targets/split.tn split_units), one
+# per UNIT_BYTES up to the cores there are: clang takes a long while over one huge unit (22 s
+# for 100k lines), mostly on one core. Smaller programs, benchmarks among them, stay one unit
+# (a release build then inlines across all of it).
+const UNIT_BYTES = 2_000_000
+
+fn unit_bytes() int:              # (TERN_UNIT_BYTES: smaller, to test the splitting on small programs)
+    return os.env("TERN_UNIT_BYTES", "").to_int(UNIT_BYTES)
+
+fn huge(o: Options, t: Target, dir: str, csrc: str) bool:
+    return os.env("TERN_SPLIT", "") != "0" and dir != "" and not o.debug and o.kind == "exe" and not is_wasm(t) and prog_bytes(csrc) > 2 * unit_bytes()
+
+fn prog_bytes(csrc: str) int:           # the generated code, after the runtime
+    k = csrc.find("// ---- C libraries (extern)")
+    return len(csrc) - k if k >= 0 else 0
+
+fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
+    units: [str] = []
+    ub = unit_bytes()
+    if len(sp.prog) > 2 * ub:
+        k = (len(sp.prog) + ub - 1) / ub
+        units = split_units(sp.prog, k if k < os.cpu_count() else os.cpu_count())
+    if len(units) == 0:
+        return compile_units(sp, [sp.prog], "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+    # Units are compiled for ThinLTO (clang): the link still inlines across them, runtime
+    # included, and makes their functions local again, as in one unit (the compiler built
+    # this way runs 1% fewer instructions than built as one unit), and it runs its code
+    # generation in parallel too. A linker that can't do that gets the units without it.
+    if cc.contains("clang") and os.env("TERN_UNIT_LTO", "1") != "0":
+        if compile_units(sp, units, " -flto=thin", sources, dir, ccw, cc, cflags, ldflags, tmp, out):
+            return true
+    return compile_units(sp, units, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+
+# The runtime object (from the build cache when it can) and the program's units, compiled at
+# once, then linked. With lto != "", a failed link is quiet (the caller tries without it).
+fn compile_units(sp: CSplit, units: [str], lto: str, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
+    rt_c = tmp + "/rt.c"
+    rt_o = tmp + "/rt.o"
+    flags = ["runtime object", lto]
+    for w in ccw:
+        flags.push(w)
+    for f in cflags:
+        flags.push(f)
+    key = cache_key(sp.rt, flags, [], [], [])
+    cfl = words(cflags) + lto
+    jobs: [str] = []
+    objs: [str] = []
+    for n, u in units:
+        c = tmp + (f"/prog{n}.c" if n > 0 else "/prog.c")
+        obj = tmp + (f"/prog{n}.o" if n > 0 else "/prog.o")
+        fs.write(c, u)
+        jobs.push(f"{cc}{cfl} -c {quote(c)} -o {quote(obj)}")
+        objs.push(obj)
+    cached = cache_fetch(dir, key, rt_o, false)
+    if not cached:
+        fs.write(rt_c, sp.rt)
+        jobs.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
+    if not run_cc(together(jobs), tmp + "/prog.c"):
+        return false
+    if not cached:
+        cache_store(dir, key, rt_o)
+    link = f"{cc}{cfl}{words(objs)} {quote(rt_o)}{words(sources)} -o {quote(out)}{words(ldflags)}"
+    if lto != "":
+        return sh(f"{{ {link}; }} 2>/dev/null")
+    return run_cc(link, tmp + "/prog.c")
+
+# shell commands run at once; it fails if any of them does
+fn together(cmds: [str]) str:
+    if len(cmds) == 1:
+        return cmds[0]
+    s = ""
+    w = "s=0;"
+    for n, c in cmds:
+        s += f"{c} & p{n}=$!; "
+        w += f" wait $p{n} || s=1;"
+    return s + w + " [ $s -eq 0 ]"
 
 fn compile_c(sources: [str], o: Options, t: Target, ar: str, cc: str, cflags: [str], ldflags: [str], cfile: str, tmp: str, out: str) bool:
     srcs = words(sources)
@@ -576,17 +766,23 @@ fn compile_program(root: str, o: Options, path: str, stop: str, tmp: str, out: s
     setenv("TERN_DIAG_MAIN", path)
     prog = load_program(root, path)
     c = new_checker(root, prog)
-    c.lib = o.kind != "exe"
+    c.lib = o.kind != "exe" or (stop == "check" and path.ends_with("_test.tn"))    # (tests have no main)
     errors = check(&c)
     for v in ["TERN_DIAG", "TERN_DIAG_MAIN", "TERN_DIAG_FILE"]:
         unsetenv(v)
+    syms = ""
+    if o.symbols and o.as_json and stop == "check":
+        syms = "\"symbols\": " + symbols_json(c, prog)
     if len(errors) > 0:
-        report(errs(errors), path, o.as_json)
+        report_with(errs(errors), path, o.as_json, syms)
         return 1
+    if syms != "":
+        print("{\"ok\": true, \"file\": " + jstr(path) + ", " + syms + "}")
+        return 2               # (printed: the caller prints nothing more)
     t = get_target(o.target)
     if stop == "check" and t.name == "native":
         return 0
-    g = new_gen(root, Program(prog.imports, c.types, c.fns), c.array_types, c.map_types, c.fn_types)
+    g = new_gen(root, Program(prog.imports, c.types, c.fns, []), c.array_types, c.map_types, c.fn_types)
     g.handle_types = c.handle_types
     g.lib = o.kind != "exe"        # a library runs on its host's threads: always portable
     for m in target_modes(t):
@@ -616,7 +812,7 @@ fn compile_program(root: str, o: Options, path: str, stop: str, tmp: str, out: s
 fn missing_features(g: Gen, t: Target) [str]:
     out: [str] = []
     uses = [g.uses_sqlite, g.uses_http, g.uses_async]
-    names = ["`import db` (SQLite)", "`http.serve` (the web server)", "`import task` / `import net` / `import web` (tasks and sockets)"]
+    names = ["`import sqlite`", "`http.serve` (the web server)", "`import task` / `import net` / `import roost` (tasks and sockets)"]
     for i, f in ["sqlite", "http", "async"]:
         if uses[i] and not (f in t.features):
             out.push(f"{names[i]} is not available on {t.name}")
@@ -673,10 +869,13 @@ fn main():
     if cmd == "x":                     # `tern run ROOT/tools/x.tn -- args`
         line = quote(cli_exe()) + " run " + quote(root + "/tools/x.tn") + " --" + words(rest)
         os.exit(exit_status(c_system(line)))
+    if cmd == "sqlgen" or cmd == "migrate" or cmd == "new" or cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "openapi-client" or cmd == "get" or cmd == "audit":
+        tool = "pkg" if cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "get" or cmd == "audit" else cmd.replace("-", "_")   # commands written in Tern:
+        pre = " " + cmd if tool == "pkg" else ""                                        # `tern run ROOT/tools/TOOL.tn -- args`
+        line = "TERN_ROOT=" + quote(root) + " TERN=" + quote(cli_exe()) + " " + quote(cli_exe()) + " run " + quote(root + "/tools/" + tool + ".tn") + " --" + pre + words(rest)
+        os.exit(exit_status(c_system(line)))
     if cmd == "lsp":
         os.exit(lsp_serve(quote(cli_exe()) + " check --json"))
-    if cmd == "get":
-        os.exit(get_command(rest))
     o = parse_args(args)
     if cmd == "test":
         os.exit(run_tests(root, o))
@@ -691,6 +890,8 @@ fn main():
         os.exit(66)
     if cmd == "check" or cmd == "emit":
         status = compile_program(root, o, path, cmd, "", "")
+        if status == 2:
+            os.exit(0)
         if status == 0 and cmd == "check":
             if o.as_json:
                 print("{\"ok\": true, \"file\": " + jstr(path) + "}")
@@ -866,172 +1067,4 @@ fn run_test_file(root: str, o: Options, path: str) [int]:     # [passed, failed]
     print(f"{word}  {path}: {passed} passed, {failed} failed ({time.now_ms() - t_file} ms)")
     return [passed, failed]
 
-# ============================================================== tern get (design/packages.md)
-
-struct Dep:
-    name: str
-    url: str
-    version: str
-
-fn valid_name(s: str) bool:
-    if s == "" or (s.byte(0) >= 48 and s.byte(0) <= 57):
-        return false
-    for i in 0..len(s):
-        if not is_word(s.byte(i)):
-            return false
-    return true
-
-fn last_at(s: str) int:
-    i = len(s) - 1
-    while i >= 0 and s[i] != "@":
-        i -= 1
-    return i
-
-fn read_mod(path: str, deps: mut [Dep]) str:        # "" or the error
-    for n, raw in fs.read(path).split("\n"):
-        line = raw.trim()
-        if line == "" or line.starts_with("#"):
-            continue
-        k = line.find("=")
-        bad = f"{path}:{n + 1}: expected `name = url@version`"
-        if k < 0:
-            return bad
-        name = line[..k].trim()
-        spec = line[k + 1..].trim()
-        at = last_at(spec)
-        if at <= 0 or at == len(spec) - 1 or not valid_name(name):
-            return bad
-        deps.push(Dep(name, spec[..at], spec[at + 1..]))
-    return ""
-
-fn read_lock(path: str) {str: [str]}:
-    lock: {str: [str]} = {}
-    if fs.exists(path):
-        for line in fs.read(path).split("\n"):
-            parts = line.split(" ")
-            if len(parts) == 4:
-                lock[parts[0]] = parts[1..]
-    return lock
-
-# Runs git; its output (trimmed) goes into out. "" or the error.
-fn git(args: [str], cwd: str, tmp: str, out: mut str) str:
-    cmd = "git"
-    if cwd != "":
-        cmd += " -C " + quote(cwd)
-    log = tmp + "/git.out"
-    if not sh(f"{cmd}{words(args)} > {quote(log)} 2> {quote(log + ".err")}"):
-        return f"git {" ".join(args)} failed: {fs.read(log + ".err").trim()}"
-    out = fs.read(log).trim()
-    return ""
-
-# Puts the package at commit `want` (or its version when want is "") in deps/NAME.
-fn fetch(d: Dep, want: str, tmp: str, commit: mut str) str:
-    dest = "deps/" + d.name
-    have = fs.read(dest + "/.commit").trim()
-    if want != "" and have == want:
-        commit = want
-        return ""
-    work = tmp + "/" + d.name
-    ignored = ""
-    e = git(["clone", "--quiet", d.url, work], "", tmp, &ignored)
-    if e == "":
-        rev = want
-        if rev == "":
-            rev = d.version
-        e = git(["checkout", "--quiet", rev], work, tmp, &ignored)
-    if e == "":
-        e = git(["rev-parse", "HEAD"], work, tmp, &commit)
-    if e != "" or have == commit:
-        return e
-    fs.write(work + "/.commit", commit + "\n")
-    if not sh(f"rm -rf {quote(work + "/.git")} {quote(dest)} && mkdir -p deps && mv {quote(work)} {quote(dest)}"):
-        return f"can't move the package into {dest}"
-    return ""
-
-fn set_mod_line(name: str, spec: str):
-    lines: [str] = []
-    if fs.exists("tern.mod"):
-        lines = fs.read("tern.mod").split("\n")
-    line = f"{name} = {spec}"
-    done = false
-    for i in 0..len(lines):
-        if lines[i].contains("=") and lines[i].split("=")[0].trim() == name and not done:
-            lines[i] = line
-            done = true
-    if not done:
-        if len(lines) > 0 and lines[len(lines) - 1] == "":
-            lines.pop()
-        lines.push(line)
-    fs.write("tern.mod", "\n".join(lines) + "\n")
-
-fn get_command(args: [str]) int:
-    bad_flag = false
-    for a in args:
-        if a.starts_with("-"):
-            bad_flag = true
-    if (len(args) != 0 and len(args) != 2) or bad_flag:
-        eprint("tern: usage: tern get [NAME URL@VERSION]")
-        return 1
-    tmp = new_tmp()
-    e = sync(args, tmp)
-    sh("rm -rf " + quote(tmp))
-    if e != "":
-        eprint("tern: " + e)
-        return 1
-    return 0
-
-fn sync(args: [str], tmp: str) str:
-    if len(args) == 2:
-        if not args[1].contains("@") or not valid_name(args[0]):
-            return "usage: tern get NAME URL@VERSION"
-        set_mod_line(args[0], args[1])
-    if not fs.exists("tern.mod"):
-        return "no tern.mod here; `tern get NAME URL@VERSION` creates one"
-    lock = read_lock("tern.lock")
-    todo: [Dep] = []
-    e = read_mod("tern.mod", &todo)
-    if e != "":
-        return e
-    where: [str] = []
-    for d in todo:
-        where.push("tern.mod")
-    chosen: {str: Dep} = {}
-    chosen_in: {str: str} = {}
-    locked: [str] = []
-    i = 0
-    while i < len(todo):
-        d = todo[i]
-        w = where[i]
-        i += 1
-        if d.name in chosen:
-            p = chosen[d.name]
-            if (p.url != d.url or p.version != d.version) and chosen_in[d.name] != "tern.mod":
-                return f"`{d.name}` is {d.url}@{d.version} in {w} but {p.url}@{p.version} in {chosen_in[d.name]}; choose one in tern.mod"
-            continue
-        chosen[d.name] = d
-        chosen_in[d.name] = w
-        want = ""
-        if d.name in lock:
-            old = lock[d.name]
-            if old[0] == d.url and old[1] == d.version:
-                want = old[2]
-        commit = ""
-        e = fetch(d, want, tmp, &commit)
-        if e != "":
-            return e
-        print(f"{d.name} {d.version} {commit[..12]}")
-        locked.push(f"{d.name} {d.url} {d.version} {commit}")
-        sub = "deps/" + d.name + "/tern.mod"
-        if fs.exists(sub):
-            more: [Dep] = []
-            e = read_mod(sub, &more)
-            if e != "":
-                return e
-            for m in more:
-                todo.push(m)
-                where.push(copy(sub))
-    text = ""
-    for line in locked.sort_by(fn(x) x):
-        text += line + "\n"
-    fs.write("tern.lock", text)
-    return ""
+# `tern get`, `add`, `remove`, `search`, `audit`: tools/pkg.tn (design/packages.md).

@@ -12,9 +12,13 @@
 //   as a Rust future, yet every task can recurse 64MB deep, and there's no per-task
 //   stack to map, protect, or grow. A task that's resumed before anything else ran on
 //   the stack isn't copied at all.
-// - A task stays on the worker that first runs it (its frames live at that worker's
-//   stack addresses). Tasks that haven't started yet are just a closure, and idle
-//   workers steal those, so a burst of spawns spreads over every core.
+// - Tasks that haven't started yet are just a closure, and idle workers steal those, so
+//   a burst of spawns spreads over every core. A started task can move too, while it
+//   waits on a channel or a join (tern_migrate): its frames are copied to the same
+//   offset on the other worker's stack and the addresses in them rebased. A task that
+//   talks more than it computes moves to the worker that wakes it (as Go puts a woken
+//   goroutine on the waker's P), so a producer and its consumer end up on one core;
+//   one that computes is handed to an idle worker instead (tern_offload).
 // - A task[T] handle is small (a closure and a result slot); the running state (saved
 //   registers, the stack copy, the current wait) is pooled per worker and recycled when
 //   the task ends.
@@ -92,7 +96,7 @@ static inline void tern_alock(int *l) {
         int n = spins < 8 ? 1 << spins : 256;
         while (__atomic_load_n(l, __ATOMIC_RELAXED)) {
             for (int i = 0; i < n; i++) TERN_RELAX();
-            if (spins > 64) sched_yield();
+            if (spins > 4) sched_yield();       // (contended: let the holder run. Spinning 64 rounds first tripled a queue broker's CPU with 14 workers)
         }
         if (!__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) return;
     }
@@ -169,6 +173,7 @@ typedef struct tern_twait { pthread_mutex_t mu; pthread_cond_t cv; uint64_t toke
 // One wait: a task's (in its tcb) or an OS thread's (on its stack; threads don't move).
 typedef struct tern_waiter {
     struct tern_waiter *next;
+    struct tern_waiter *prev;     // (in a channel's or lock's queue: unlinked in O(1), see tern_wq_remove)
     tern_tcb *t;              // NULL: an OS thread (tw)
     tern_twait *tw;
     uint64_t token;
@@ -184,7 +189,8 @@ typedef struct tern_task {
     tern_obj h;
     uint8_t done;
     bool failed, joined, cancelled, is_main;
-    bool quiet;               // spawned while a web request was handled: its failure doesn't end the program
+    bool quiet : 1;           // spawned while a web request was handled: its failure doesn't end the program
+    bool net : 1;             // spawned by a socket's task: starts as one (TERN_TF_IO)
     uint8_t lock;
     uint8_t started;
     tern_waiter *joiners;
@@ -213,17 +219,35 @@ struct tern_tcb {
                               // template doesn't predict (unless they fit in `inl`)
     uint32_t token;           // the current wait's token (0: not waiting)
     uint32_t seq;             // last token handed out
-    uint32_t task_ref;        // its task[T] handle (compressed)
-    uint32_t fn_ref;          // its closure while it runs (compressed; 0: none)
+    tern_ref task_ref;        // its task[T] handle (compressed)
+    tern_ref fn_ref;          // its closure while it runs (compressed; 0: none)
     int32_t timer_idx;        // position in the worker's timer heap, or -1
     uint32_t saved_len;       // bytes of frames
-    uint32_t saved_cap;       // words `saved` can hold
+    uint32_t saved_cap : 24;  // words `saved` can hold
+    uint32_t moved_from : 8;  // taken from worker moved_from-1: rebase its frames when restored
     uint8_t wid;              // its worker
     uint8_t state;
-    bool own_stack;           // main: runs on its own stack (never copied)
     bool in_inl;              // its stored frame words are in `inl` (not `saved`)
+    uint8_t flags;            // TERN_TF_* (changed only by the thread running or holding the task)
     uint64_t inl[TERN_INLINE_WORDS];   // a bitmap word and the exceptions, when few
 };
+_Static_assert(sizeof(tern_tcb) == 80 + (sizeof(tern_ref) - 4) * 2, "a waiting task's state stays small: 80 bytes, 88 with 64-bit references");
+#define TERN_TF_OWN 1          // main: runs on its own stack (never copied)
+#define TERN_TF_MOVABLE 2      // parked where another worker may take it (see tern_migrate)
+#define TERN_TF_OFF 4          // its frames are copied aside (not on its worker's stack)
+#define TERN_TF_LONG 8         // its last run was long: it computes (spread it, don't gather it)
+#define TERN_TF_IO 16          // it has read or written a socket: its work is its connection's
+                               // (spread, don't gather: a waker doesn't take it)
+#define TERN_TF_NETWOKEN 32    // a socket's task woke it last: it serves connections (don't hand
+                               // it to another worker: tern_offload)
+#define TERN_TF_PIN 64         // (times 0-3) holds something tied to its thread, like a SQLite
+                               // transaction: it stays put (3 means for good)
+static inline bool tern_tf(const tern_tcb *t, int f) { return (__atomic_load_n(&t->flags, __ATOMIC_ACQUIRE) & f) != 0; }
+static inline void tern_tf_set(tern_tcb *t, int f, bool on) {
+    if (on) __atomic_fetch_or(&t->flags, (uint8_t)f, __ATOMIC_RELEASE);
+    else __atomic_fetch_and(&t->flags, (uint8_t)~f, __ATOMIC_RELEASE);
+}
+#define TERN_OWN(t) tern_tf(t, TERN_TF_OWN)
 #define TERN_TW(t) (&tern_workers[(t)->wid])
 #define TERN_TT(t) ((tern_task *)tern_dec((t)->task_ref))
 #define TERN_TF(t) ((t)->fn_ref ? (tern_fnv *)tern_dec((t)->fn_ref) : (tern_fnv *)NULL)
@@ -252,6 +276,10 @@ typedef struct tern_aw {
     tern_task *sq[256];
     // spawned from other threads, or overflowing the ring: a locked list
     int fr_lock; tern_task *fh, *ftl; int64_t nfresh;
+    // connections placed here (tern_spawn_conn): a locked list other workers leave alone
+    // unless it waits too long, and how many connections this worker serves
+    int pl_lock; tern_task *plh, *pltl; uint64_t pl_since;
+    int nconn;
     int pfd;                           // kqueue / epoll
 #ifndef __APPLE__
     int efd;                           // eventfd for wake-ups
@@ -263,9 +291,13 @@ typedef struct tern_aw {
     struct tern_frame_tmpl *tmpls[64]; // frame templates, by frame size (see tern_evict)
     size_t tmpl_bytes;                 // (capped at 1MB per worker)
     int nevicted;                      // tasks whose frames are copied aside right now
+    int nstolen;                       // of those, taken by other workers (atomic)
+    uint64_t run_t0;                   // when the running task was switched in (TERN_TICKS)
     int started;                       // its thread is running (workers start when first needed)
     int has_fds;                       // sockets were registered with its poller (else polling can wait for sleep)
     struct tern_chan *defer;           // senders to wake before the running task waits (see tern_chan_recv_ex)
+    tern_tcb *acc_t; int acc_fd;       // the task here that net.accept just gave a connection, and its fd
+                                       // (its next task.spawn is placed like web.serve's: tern_spawn_task)
     tern_jmp_buf fail_jb;              // where a runtime error in a task lands (in tern_arun)
     uint64_t tick;
     // for deadlock detection (each written only by this worker's thread; see tern_deadlock_check)
@@ -273,13 +305,15 @@ typedef struct tern_aw {
     int64_t nruns;                     // times a task was run here (progress)
     int64_t nblk[4];                   // tasks here waiting, with no timeout, on each TERN_BLK_ kind
     int64_t dl_runs;                   // progress seen at the last check (-1: none)
+    int64_t dl_since;                  // when that check first saw every task blocked
     char pad[64];
 } tern_aw;
 
 static tern_aw *tern_workers;
 static int tern_nw;                    // number of async workers
-static __thread tern_aw *tern_w;       // this thread's worker (NULL on other threads)
-static __thread int tern_scope_depth;  // inside a `parallel:` block: wait like a thread
+TERN_TLS(tern_aw *tern_w;)             // this thread's worker (NULL on other threads)
+TERN_TLS(int tern_scope_depth;)        // inside a `parallel:` block: wait like a thread
+TERN_TLS(uint32_t tern_sel_rot;)       // (channel select's rotating start)
 static int tern_async_on;
 static int tern_main_worker0;          // main() runs as a task on worker 0 (tern_async_main)
 static int tern_idle_workers;
@@ -358,9 +392,10 @@ static tern_tcb *tern_tcb_get(tern_aw *w) {
     w->tcb_pool = t->next;
     w->ntcb--;
     uint64_t *saved = t->saved;
-    uint32_t cap = t->saved_cap;
+    uint32_t cap = t->saved_cap, seq = t->seq;
     memset(t, 0, sizeof *t);
     t->saved = saved; t->saved_cap = cap;
+    t->seq = seq;             // (tokens keep counting: a stale wait record of the last task here never matches)
     t->wid = (uint8_t)w->id;
     t->timer_idx = -1;
     return t;
@@ -406,15 +441,103 @@ static void tern_inbox_push(tern_aw *w, tern_tcb *t) {
     tern_aunlock(&w->in_lock);
     tern_notify(w);
 }
+// Moving a waiting task to another worker. Its frames hold addresses on its worker's
+// stack (frame pointers, pointers to its locals) and in that worker's stack slot (the
+// heap, found by masking the frame address). They move to the same offset on the new
+// worker's stack, and every word pointing into the old places is rebased. A task is
+// movable only while it waits on a channel or a join with no timeout, outside any
+// catch point of its own (a jmp_buf in its frames holds mangled pointers), and only
+// once its frames are copied aside (so its old worker is done with them).
+#if defined(__aarch64__)
+static inline uint64_t tern_ticks(void) { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
+static inline uint64_t tern_ticks_per_ms(void) { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f / 1000; }
+#else
+static inline uint64_t tern_ticks(void) { return __builtin_ia32_rdtsc(); }
+static inline uint64_t tern_ticks_per_ms(void) { return 2000000; }   // (roughly: only compared with a threshold)
+#endif
+// a task starts or stops holding a per-thread resource (db.h: a connection with its open transaction)
+static void tern_task_pin(void *t, int d) {
+    if (!t) return;
+    tern_tcb *x = (tern_tcb *)t;
+    int n = x->flags >> 6;
+    if (n == 3) return;                    // (too many to count: pinned for good)
+    __atomic_store_n(&x->flags, (uint8_t)((x->flags & 63) | ((n + d) << 6)), __ATOMIC_RELEASE);
+}
+static uint32_t tern_long_run;         // a task that ran longer than this computes: spread it, don't gather it
+#if !defined(TERN_PORTABLE) && !defined(TERN_NO_MIGRATE) && !defined(TERN_MIGRATE)
+#define TERN_MIGRATE 1
+#endif
+static int tern_mig_stress;            // TERN_MIGRATE_STRESS=1: move tasks at every chance (testing)
+#if defined(TERN_MIGRATE) && !defined(TERN_PORTABLE)
+static bool tern_migrate(tern_tcb *t, tern_aw *from, tern_aw *me) {
+    int f = __atomic_load_n(&t->flags, __ATOMIC_ACQUIRE);
+    if (!me || !me->cur || !(f & TERN_TF_MOVABLE) || !(f & TERN_TF_OFF)) return false;
+    // gather only tasks that talk in memory: not one that computes, serves a socket, or is
+    // woken by a socket's task (a queue fed by many connections would chase them around)
+    if (!tern_mig_stress && ((f & (TERN_TF_LONG | TERN_TF_IO)) || (me->cur->flags & TERN_TF_IO))) return false;
+    if (!t->moved_from) t->moved_from = (uint8_t)(from->id + 1);   // (where its frames' addresses point)
+    t->wid = (uint8_t)me->id;
+    __atomic_fetch_add(&from->nstolen, 1, __ATOMIC_RELAXED);
+    me->nevicted++;
+    return true;
+}
+#define TERN_RELOC_SLACK 512
+static void tern_relocate(tern_aw *w, tern_tcb *t) {
+    tern_aw *from = &tern_workers[t->moved_from - 1];
+    t->moved_from = 0;
+    uintptr_t otop = (uintptr_t)from->rs_top, oslot = otop - TERN_STACK;
+    intptr_t d = (intptr_t)((uintptr_t)w->rs_top - otop);
+    uintptr_t lo = otop - t->saved_len - TERN_RELOC_SLACK;
+    uint64_t *f = (uint64_t *)(w->rs_top - t->saved_len);
+    uint32_t n = t->saved_len / 8;
+    for (uint32_t i = 0; i < n; i++) {
+#if defined(__aarch64__)
+        if (i >= 12 && i < 20) continue;         // d8-d15 in the switch frame
+#else
+        if (i == 0) continue;                    // mxcsr and the x87 control word
+#endif
+        uint64_t v = f[i];
+        if ((v >= lo && v <= otop) || (v >= oslot && v < oslot + TERN_STACK_GUARD)) f[i] = v + (uint64_t)d;
+    }
+    t->sp = (char *)t->sp + d;
+}
+// TERN_MIGRATE_STRESS: every movable task goes to a different worker each time it wakes
+static bool tern_stress_move(tern_tcb *t, tern_aw *w, tern_aw *me) {
+    if (!tern_tf(t, TERN_TF_MOVABLE) || t->moved_from || !tern_tf(t, TERN_TF_OFF) || tern_nw < 2) return false;
+    static int rr;
+    tern_aw *v = NULL;
+    for (int k = 0; k < tern_nw && !v; k++) {
+        tern_aw *c = &tern_workers[(uint32_t)__atomic_fetch_add(&rr, 1, __ATOMIC_RELAXED) % (uint32_t)tern_nw];
+        if (c != w && __atomic_load_n(&c->started, __ATOMIC_ACQUIRE)) v = c;
+    }
+    if (!v) return false;
+    t->moved_from = (uint8_t)(w->id + 1);
+    t->wid = (uint8_t)v->id;
+    __atomic_fetch_add(&w->nstolen, 1, __ATOMIC_RELAXED);
+    if (v == me) { me->nevicted++; tern_rq_push(me, t); }
+    else { __atomic_fetch_sub(&v->nstolen, 1, __ATOMIC_RELAXED); tern_inbox_push(v, t); }
+    return true;
+}
+#else
+static inline bool tern_stress_move(tern_tcb *t, tern_aw *w, tern_aw *me) { (void)t; (void)w; (void)me; return false; }
+static inline bool tern_migrate(tern_tcb *t, tern_aw *from, tern_aw *me) { (void)t; (void)from; (void)me; return false; }
+static inline void tern_relocate(tern_aw *w, tern_tcb *t) { (void)w; (void)t; }
+#endif
 // a started task became ready: on its own worker it runs next; otherwise hand it over
 static void tern_enqueue(tern_tcb *t) {
     tern_aw *w = TERN_TW(t), *me = tern_w;
+    bool netwoken = me && me->cur && (me->cur->flags & TERN_TF_IO);
+    if (netwoken != ((t->flags & TERN_TF_NETWOKEN) != 0)) tern_tf_set(t, TERN_TF_NETWOKEN, netwoken);
+    if (TERN_UNLIKELY(tern_mig_stress) && tern_stress_move(t, w, me)) return;
     if (w == me && me->cur) {
         // woken by the running task (a channel handoff): run it next, like tokio's LIFO slot
         if (me->lifo) tern_rq_push(me, me->lifo);
         me->lifo = t;
     } else if (w == me) {
         tern_rq_push(me, t);                   // woken by the poller or a timer: in order (fair)
+    } else if (tern_migrate(t, w, me)) {
+        if (me->lifo) tern_rq_push(me, me->lifo);
+        me->lifo = t;
     } else {
         tern_inbox_push(w, t);
     }
@@ -504,7 +627,11 @@ static void tern_fresh_push(tern_aw *w, tern_task *t, bool local) {
         w->fnext_tick = w->tick;
         if (old) {
             tern_sq_push(w, old);
-            tern_wake_idle();
+            // wake an idle worker when work starts piling up, then every 64 spawns: waking
+            // one per spawn is a syscall each, and a burst of spawns wakes everybody over
+            // and over (thieves that find plenty wake the next themselves)
+            uint32_t n = tern_sq_len(w);
+            if (n <= 1 || (n & 63) == 0) tern_wake_idle();
         }
         return;
     }
@@ -513,8 +640,39 @@ static void tern_fresh_push(tern_aw *w, tern_task *t, bool local) {
     tern_notify(w);
     tern_wake_idle();
 }
+// someone to wake: a worker asleep, or one not started yet (and nobody already looking)
+static inline bool tern_could_wake(void) {
+    return (__atomic_load_n(&tern_idle_workers, __ATOMIC_RELAXED) || __atomic_load_n(&tern_nstarted, __ATOMIC_RELAXED) < tern_nw) &&
+           !__atomic_load_n(&tern_searching, __ATOMIC_RELAXED);
+}
+// connections placed on this worker (tern_spawn_conn): its owner starts them; another
+// worker takes one only once it has waited this long (its worker is stuck, or its
+// thread isn't getting a core)
+static uint64_t tern_pl_stale;
+static inline bool tern_has_placed(tern_aw *w) { return __atomic_load_n(&w->plh, __ATOMIC_RELAXED) != NULL; }
+static tern_task *tern_placed_pop(tern_aw *w) {
+    if (!tern_has_placed(w)) return NULL;
+    tern_alock(&w->pl_lock);
+    tern_task *t = w->plh;
+    if (t) {
+        __atomic_store_n(&w->pl_since, tern_ticks(), __ATOMIC_RELAXED);   // (the next one's wait starts now)
+        __atomic_store_n(&w->plh, TERN_FNEXT(t), __ATOMIC_RELEASE);
+        if (!w->plh) w->pltl = NULL;
+    }
+    tern_aunlock(&w->pl_lock);
+    return t;
+}
 static tern_task *tern_fresh_pop(tern_aw *w) {
-    tern_task *t = tern_sq_pop(w);
+    // the task spawned last runs first, as fnext promises: the older ones wait in the ring,
+    // where idle workers can take them (fnext itself is out of their reach once this worker
+    // moves on: taken last, it waited behind a whole task, CPU-bound fan-outs half serial)
+    if (__atomic_load_n(&w->fnext, __ATOMIC_RELAXED)) {
+        tern_task *n = __atomic_exchange_n(&w->fnext, NULL, __ATOMIC_ACQ_REL);
+        if (n) return n;
+    }
+    tern_task *t = tern_placed_pop(w);
+    if (t) return t;
+    t = tern_sq_pop(w);
     if (t) return t;
     if (__atomic_load_n(&w->nfresh, __ATOMIC_RELAXED)) {
         tern_alock(&w->fr_lock);
@@ -523,7 +681,6 @@ static tern_task *tern_fresh_pop(tern_aw *w) {
         tern_aunlock(&w->fr_lock);
         if (t) return t;
     }
-    if (__atomic_load_n(&w->fnext, __ATOMIC_RELAXED)) return __atomic_exchange_n(&w->fnext, NULL, __ATOMIC_ACQ_REL);
     return NULL;
 }
 // take half of another worker's not-yet-started tasks (or its next task, when that
@@ -572,6 +729,11 @@ static tern_task *tern_steal_fresh(tern_aw *me) {
                 if (take > 1 || __atomic_load_n(&v->nfresh, __ATOMIC_RELAXED)) tern_wake_idle_ex(true);
                 return first;
             }
+        }
+        // a connection placed there that has waited too long
+        if (__atomic_load_n(&v->plh, __ATOMIC_ACQUIRE) && tern_ticks() - __atomic_load_n(&v->pl_since, __ATOMIC_RELAXED) > tern_pl_stale) {
+            tern_task *t = tern_placed_pop(v);
+            if (t) return t;
         }
         // its next task has waited since an earlier look (the worker has been running one
         // task all along): take it
@@ -678,6 +840,8 @@ static int64_t tern_timers_fire(tern_aw *w) {   // ns until the next timer (-1: 
 
 // ---- waiting
 static void tern_cancelled_fail(tern_tcb *t);
+// (a fresh look at the thread-local after a switch: the task may be on another thread now)
+__attribute__((noinline)) static void tern_set_catch(tern_jmp_buf *c) { tern_catch = c; }
 // Begin a wait: returns its token. Register the waiter, then call tern_park().
 static inline uint64_t tern_wait_begin(tern_tcb *t) {
     uint64_t tok = ++t->seq;
@@ -698,7 +862,7 @@ static inline bool tern_wait_cancel(tern_tcb *t, uint64_t tok) {
 // goes through the scheduler anyway, so timers and I/O are never starved.
 static bool tern_switch_direct(tern_aw *w, tern_tcb *t) {
     tern_tcb *b = w->lifo;
-    if (!b || !(t->own_stack ? w->rs_owner == b : b->own_stack)) return false;
+    if (!b || !(TERN_OWN(t) ? w->rs_owner == b : TERN_OWN(b)) || TERN_UNLIKELY(tern_mig_stress)) return false;
     if (TERN_UNLIKELY(++w->tick % 61 == 0)) return false;
     uint8_t s = TERN_S_PARKING;
     if (!__atomic_compare_exchange_n(&t->state, &s, TERN_S_PARKED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -714,32 +878,68 @@ static bool tern_switch_direct(tern_aw *w, tern_tcb *t) {
 }
 // Switch out until the wait is completed (returns at once if it already was). `kind`:
 // what a wait with no timeout waits for (TERN_BLK_NONE: a wait something outside the
-// tasks will end: a timer, I/O, the blocking pool).
-static void tern_park_k(tern_tcb *t, int kind) {
-    if (TERN_UNLIKELY(TERN_TT(t)->cancelled) && tern_wait_cancel(t, __atomic_load_n(&t->token, __ATOMIC_ACQUIRE))) {
+// tasks will end: a timer, I/O, the blocking pool). A cancelled task fails here (TERN_PC_FAIL),
+// or returns true (TERN_PC_LEAVE: the caller leaves the queues its wait record is in and
+// fails, or, when its wait was completed anyway, carries on to fail at its next wait), or
+// waits on (TERN_PC_IGNORE: for something that must end before the task can).
+enum { TERN_PC_FAIL, TERN_PC_LEAVE, TERN_PC_IGNORE };
+__attribute__((always_inline)) static inline bool tern_park_c(tern_tcb *t, int kind, int on_cancel) {
+    if (TERN_UNLIKELY(TERN_TT(t)->cancelled) && on_cancel != TERN_PC_IGNORE &&
+        tern_wait_cancel(t, __atomic_load_n(&t->token, __ATOMIC_ACQUIRE))) {
         if (t->timer_idx >= 0) tern_timer_del(TERN_TW(t), t);
+        if (on_cancel) return true;
         tern_cancelled_fail(t);
     }
     if (TERN_UNLIKELY(TERN_TW(t)->defer != NULL)) tern_defer_flush(TERN_TW(t));
     uint8_t s = TERN_S_NOTIFIED;
-    if (!__atomic_compare_exchange_n(&t->state, &s, TERN_S_RUNNING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    // (usually nobody completed the wait yet: a plain load first spares a failing CAS)
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != TERN_S_NOTIFIED ||
+        !__atomic_compare_exchange_n(&t->state, &s, TERN_S_RUNNING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         tern_jmp_buf *c = tern_catch;
         tern_aw *w = TERN_TW(t);
         if (kind >= 0) {
             TERN_BUMP(w->nblk[kind], 1);
-            if (t->own_stack) tern_main_blk = kind;
+            if (TERN_OWN(t)) tern_main_blk = kind;
         }
+        bool movable = kind >= 0 && kind != TERN_BLK_SHARED && t->flags < TERN_TF_PIN && !(t->flags & TERN_TF_OWN) && c == &w->fail_jb;
+        if (movable) tern_tf_set(t, TERN_TF_MOVABLE, true);
         if (!tern_switch_direct(w, t)) tern_ctx_swap(&t->sp, w->sched_sp);
+        if (movable) tern_tf_set(t, TERN_TF_MOVABLE, false);
+        tern_aw *now = TERN_TW(t);             // (maybe another worker: see tern_migrate)
         if (kind >= 0) {
-            TERN_BUMP(w->nblk[kind], -1);
-            if (t->own_stack) tern_main_blk = TERN_BLK_NONE;
+            TERN_BUMP(now->nblk[kind], -1);    // (deadlock detection sums them over workers)
+            if (TERN_OWN(t)) tern_main_blk = TERN_BLK_NONE;
         }
-        tern_catch = c;
+        tern_set_catch(c == &w->fail_jb ? &now->fail_jb : c);
     }
     if (t->timer_idx >= 0) tern_timer_del(TERN_TW(t), t);
-    if (TERN_UNLIKELY(TERN_TT(t)->cancelled)) tern_cancelled_fail(t);
+    if (TERN_UNLIKELY(TERN_TT(t)->cancelled)) {
+        if (on_cancel) return true;
+        tern_cancelled_fail(t);
+    }
+    return false;
 }
+static void tern_park_k(tern_tcb *t, int kind) { tern_park_c(t, kind, TERN_PC_FAIL); }
+static bool tern_park_leave(tern_tcb *t, int kind) { return tern_park_c(t, kind, TERN_PC_LEAVE); }
 static inline void tern_park(tern_tcb *t) { tern_park_k(t, TERN_BLK_NONE); }
+// other tasks are ready to run on this worker (so a task with more work at hand, like a
+// connection with pipelined requests, should let them go first: tern_yield)
+static inline bool tern_worker_has_ready(void) {
+    tern_aw *w = tern_w;
+    return w && !tern_scope_depth && (w->lifo || w->rh || __atomic_load_n(&w->ih, __ATOMIC_RELAXED));
+}
+// hand work to another worker? only when this one has a backlog (2+ tasks waiting) and some
+// other worker is idle to take it (with one worker, all busy, or no queue, it only costs)
+static inline bool tern_worker_backlog(void) {
+    tern_aw *w = tern_w;
+    if (!w || tern_scope_depth) return false;
+    int n = (w->lifo != NULL) + (w->rh != NULL) + (w->rh && w->rh->next) + (__atomic_load_n(&w->ih, __ATOMIC_RELAXED) != NULL);
+    return n >= 2;
+}
+static inline bool tern_worker_should_offload(void) {
+    return tern_nw > 1 && tern_worker_backlog() &&
+           (__atomic_load_n(&tern_idle_workers, __ATOMIC_RELAXED) > 0 || __atomic_load_n(&tern_searching, __ATOMIC_RELAXED) > 0);
+}
 static void tern_yield(void) {
     tern_tcb *t = tern_cur();
     if (!t) { sched_yield(); return; }
@@ -810,6 +1010,14 @@ static bool tern_waiter_wait_k(tern_tcb *me, tern_waiter *wt, tern_twait *tw, in
 static bool tern_waiter_wait(tern_tcb *me, tern_waiter *wt, tern_twait *tw, int64_t timeout_ns) {
     return tern_waiter_wait_k(me, wt, tw, timeout_ns, TERN_BLK_NONE);
 }
+// the same, but a cancelled task returns true instead of failing: the caller takes its wait
+// record out of the queue it's in first (see tern_park_c). Whoever completes a wait sets
+// its `ok`, so a cancelled task can tell whether it was completed anyway.
+static bool tern_waiter_wait_leave(tern_tcb *me, tern_waiter *wt, tern_twait *tw, int64_t timeout_ns, int kind) {
+    if (!me) { tern_waiter_wait_k(me, wt, tw, timeout_ns, kind); return false; }
+    if (timeout_ns >= 0) tern_timer_add(TERN_TW(me), me, tern_mono_ns() + timeout_ns, wt->token);
+    return tern_park_leave(me, timeout_ns >= 0 ? TERN_BLK_NONE : kind);
+}
 // done with a wait record (a task's goes back to its worker's pool)
 static inline void tern_waiter_end(tern_tcb *me, tern_waiter *wt) {
     if (!me) return;
@@ -847,6 +1055,12 @@ typedef struct tern_fd {
     int eof;
     uint32_t use;                  // operations in progress, plus the CLOSING / CLOSED bits
     int drained;                   // the last read was short: the socket is (almost surely) empty
+    int hup;                       // the poller reported the peer's end (EOF): never skip a read
+    int home;                      // counted in this worker's nconn (plus 1; 0: not counted)
+    int regw;                      // the worker whose poller has it (plus 1; 0: not registered)
+    int shared;                    // tasks on several workers use it at once: its registration stays put
+    int mv;                        // (a lock: its registration moves one worker at a time)
+                                   // (runtime/net.h sets it for a Redis connection)
 } tern_fd;
 #define TERN_FD_CLOSING 0x80000000u
 #define TERN_FD_CLOSED 0x40000000u
@@ -869,9 +1083,15 @@ static tern_fd *tern_fdst(int fd) {
     }
     return &chunk[fd % TERN_FD_CHUNK];
 }
-static void tern_poll_register(tern_aw *w, int fd, tern_fd *st) {
-    if (__atomic_exchange_n(&st->reg, 1, __ATOMIC_ACQ_REL)) return;
-    __atomic_store_n(&w->has_fds, 1, __ATOMIC_RELAXED);
+// a connection's count moves with its registration (see tern_spawn_conn)
+static void tern_fd_home(tern_fd *st, tern_aw *w) {
+    int h = st->home;
+    if (h == (w ? w->id + 1 : 0)) return;
+    if (h) __atomic_fetch_sub(&tern_workers[h - 1].nconn, 1, __ATOMIC_RELAXED);
+    if (w) __atomic_fetch_add(&w->nconn, 1, __ATOMIC_RELAXED);
+    st->home = w ? w->id + 1 : 0;
+}
+static void tern_poll_add(tern_aw *w, int fd, tern_fd *st) {
 #ifdef __APPLE__
     struct kevent64_s ev[2];      // (kevent64 throughout: a kqueue can't mix it with kevent)
     EV_SET64(&ev[0], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, (uint64_t)(uintptr_t)st, 0, 0);
@@ -883,6 +1103,49 @@ static void tern_poll_register(tern_aw *w, int fd, tern_fd *st) {
     ev.data.ptr = st;
     epoll_ctl(w->pfd, EPOLL_CTL_ADD, fd, &ev);
 #endif
+}
+static void tern_poll_register(tern_aw *w, int fd, tern_fd *st) {
+    if (__atomic_exchange_n(&st->reg, 1, __ATOMIC_ACQ_REL)) {
+        // Registered with another worker's poller: its events would reach this task through
+        // that worker (a hand-off to this one's inbox, and often a second thread woken up). A
+        // socket that one task at a time uses, like a pooled database connection that tasks
+        // on every worker take turns with, moves to this worker's poller when it changes
+        // hands. A shared one (a Redis connection with callers on several workers, whose
+        // readers take turns) stays put rather than bounce between pollers.
+        // Moves happen one at a time under st->mv, so the registration always ends up on the
+        // poller regw names: two unlocked moves (a reader on one worker, a writer on another)
+        // could interleave add, add, delete, delete and leave it on neither. And a socket
+        // that a task on another worker is waiting on right now is shared: moving it would
+        // take the registration from under that task, and its next wait would move it back.
+        int at = __atomic_load_n(&st->regw, __ATOMIC_ACQUIRE);
+        if (!at || at == w->id + 1 || __atomic_load_n(&st->shared, __ATOMIC_RELAXED)) return;
+        tern_alock(&st->mv);
+        at = __atomic_load_n(&st->regw, __ATOMIC_ACQUIRE);
+        tern_tcb *r = __atomic_load_n(&st->rt, __ATOMIC_ACQUIRE), *wr = __atomic_load_n(&st->wt, __ATOMIC_ACQUIRE);
+        if ((r && TERN_TW(r) != w) || (wr && TERN_TW(wr) != w)) __atomic_store_n(&st->shared, 1, __ATOMIC_RELAXED);
+        else if (at && at != w->id + 1 && !__atomic_load_n(&st->shared, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&w->has_fds, 1, __ATOMIC_RELAXED);
+            tern_poll_add(w, fd, st);           // (added first: an event already pending is reported here)
+#ifdef __APPLE__
+            struct kevent64_s ev[2];
+            EV_SET64(&ev[0], fd, EVFILT_READ, EV_DELETE, 0, 0, 0, 0, 0);
+            EV_SET64(&ev[1], fd, EVFILT_WRITE, EV_DELETE, 0, 0, 0, 0, 0);
+            kevent64(tern_workers[at - 1].pfd, ev, 2, NULL, 0, 0, NULL);
+#else
+            epoll_ctl(tern_workers[at - 1].pfd, EPOLL_CTL_DEL, fd, NULL);
+#endif
+            __atomic_store_n(&st->regw, w->id + 1, __ATOMIC_RELEASE);
+            if (st->home) tern_fd_home(st, w);
+        }
+        tern_aunlock(&st->mv);
+        return;
+    }
+    if (st->home) tern_fd_home(st, w);        // (taken by another worker before it waited)
+    __atomic_store_n(&w->has_fds, 1, __ATOMIC_RELAXED);
+    tern_alock(&st->mv);
+    __atomic_store_n(&st->regw, w->id + 1, __ATOMIC_RELEASE);
+    tern_poll_add(w, fd, st);
+    tern_aunlock(&st->mv);
 }
 static inline void tern_fd_ready(tern_fd *st, bool rd, bool wr) {
     if (rd) {
@@ -929,6 +1192,8 @@ static bool tern_fd_wait(int fd, bool want_write, int64_t timeout_ms) {
 // operation then ends as if the peer had closed), and the last one out closes the fd. So
 // the fd number can't be reused under a task still using it.
 static bool tern_fd_enter(tern_fd *st) {
+    tern_tcb *t = tern_cur();
+    if (t && !(t->flags & TERN_TF_IO)) tern_tf_set(t, TERN_TF_IO, true);   // (a socket's task: see TERN_TF_IO)
     uint32_t u = __atomic_load_n(&st->use, __ATOMIC_ACQUIRE);
     do {
         if (u & TERN_FD_CLOSING) return false;
@@ -944,7 +1209,9 @@ static void tern_fd_really_close(int fd, tern_fd *st) {
 #endif
     free(st->buf);
     st->buf = NULL; st->blen = st->boff = st->bcap = 0;
-    st->reg = 0; st->rready = st->wready = 0; st->rt = st->wt = NULL; st->kind = 0; st->eof = 0;
+    tern_fd_home(st, NULL);
+    st->reg = 0; st->rready = st->wready = 0; st->rt = st->wt = NULL; st->kind = 0; st->eof = 0; st->hup = 0;
+    st->regw = 0; st->shared = 0;
     close(fd);
     // the slot is free again: the next socket with this number starts fresh (web.h and
     // extern code may open sockets without tern_fd_open)
@@ -976,12 +1243,15 @@ static void tern_fd_close(int fd) {
 static tern_fd *tern_fd_open(int fd, int kind) {
     tern_fd *st = tern_fdst(fd);
     free(st->buf);                 // whatever an earlier socket with this number left
+    tern_fd_home(st, NULL);
     st->buf = NULL; st->blen = st->boff = st->bcap = 0;
     st->reg = 0;                   // (closing an fd drops its kqueue / epoll registration)
+    st->regw = 0; st->shared = 0;
     st->rt = st->wt = NULL;
     st->kind = kind;
     st->eof = 0;
     st->drained = 0;
+    st->hup = 0;
     st->rready = st->wready = 0;
     __atomic_store_n(&st->use, 0, __ATOMIC_RELEASE);
     return st;
@@ -990,6 +1260,7 @@ static tern_fd *tern_fd_open(int fd, int kind) {
 static void tern_fd_forget(int fd) {
     tern_fd *st = tern_fdst(fd);
     free(st->buf);
+    tern_fd_home(st, NULL);
     memset(st, 0, sizeof *st);
 }
 
@@ -1007,6 +1278,8 @@ static void tern_poll(tern_aw *w, int64_t timeout_ns) {
     for (int i = 0; i < n; i++) {
         if (evs[i].filter == EVFILT_USER) { __atomic_store_n(&w->notified, 0, __ATOMIC_SEQ_CST); continue; }
         tern_fd *st = (tern_fd *)(uintptr_t)evs[i].udata;
+        // data and the peer's FIN can come in one edge: remember the FIN (see tern_sock_drained)
+        if (evs[i].filter == EVFILT_READ && (evs[i].flags & EV_EOF)) __atomic_store_n(&st->hup, 1, __ATOMIC_SEQ_CST);
         tern_fd_ready(st, evs[i].filter == EVFILT_READ, evs[i].filter == EVFILT_WRITE);
     }
 #else
@@ -1020,6 +1293,7 @@ static void tern_poll(tern_aw *w, int64_t timeout_ns) {
             continue;
         }
         uint32_t e = evs[i].events;
+        if (e & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) __atomic_store_n(&((tern_fd *)evs[i].data.ptr)->hup, 1, __ATOMIC_SEQ_CST);
         tern_fd_ready((tern_fd *)evs[i].data.ptr, e & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR),
                       e & (EPOLLOUT | EPOLLHUP | EPOLLERR));
     }
@@ -1119,7 +1393,7 @@ static void tern_evict(tern_aw *w) {
     tern_frames_release(o);
     // Templates pay off when many tasks wait at once; with a few hundred (a server's
     // connections, each resumed within milliseconds) a plain copy is cheaper.
-    if (++w->nevicted > 256 && n <= TERN_TMPL_MAX_WORDS) {
+    if (++w->nevicted - __atomic_load_n(&w->nstolen, __ATOMIC_RELAXED) > 256 && n <= TERN_TMPL_MAX_WORDS) {
         // the best template of this size, or a new one
         uint32_t slot = n % 64, bitw = (n + 63) / 64, limit = n / 4;
         tern_frame_tmpl *best = NULL;
@@ -1151,14 +1425,17 @@ static void tern_evict(tern_aw *w) {
                 }
             best->uses++;
             o->tmpl = best;
+            tern_tf_set(o, TERN_TF_OFF, true);
             return;
         }
     }
     memcpy(tern_saved_room(o, n), f, len);            // no template fits: a plain copy
+    tern_tf_set(o, TERN_TF_OFF, true);
 }
 // put a task's frames back on the shared stack
 static void tern_restore(tern_aw *w, tern_tcb *t) {
     w->nevicted--;
+    tern_tf_set(t, TERN_TF_OFF, false);
     uint32_t n = t->saved_len / 8;
     uint64_t *f = (uint64_t *)(w->rs_top - t->saved_len);
     const uint64_t *src = t->in_inl ? t->inl : t->saved;
@@ -1205,6 +1482,7 @@ static inline tern_tcb *tern_next_ready(tern_aw *w) {
 static tern_tcb *tern_start_task(tern_aw *w, tern_task *task) {
     tern_tcb *t = tern_tcb_get(w);
     t->task_ref = tern_enc(task);
+    if (task->net) t->flags = TERN_TF_IO;
     task->tcb = t;
     __atomic_store_n(&task->started, 1, __ATOMIC_RELEASE);
     t->state = TERN_S_READY;
@@ -1212,10 +1490,10 @@ static tern_tcb *tern_start_task(tern_aw *w, tern_task *task) {
 }
 
 static void tern_arun(tern_aw *w, tern_tcb *t) {
-    if (!t->own_stack && w->rs_owner != t) {
+    if (!TERN_OWN(t) && w->rs_owner != t) {
         tern_evict(w);
         if (!t->sp) t->sp = tern_ctx_new(w->rs_top, tern_task_main, t);
-        else tern_restore(w, t);
+        else { tern_restore(w, t); if (TERN_UNLIKELY(t->moved_from)) tern_relocate(w, t); }
         w->rs_owner = t;
     }
     t->state = TERN_S_RUNNING;
@@ -1239,7 +1517,9 @@ static void tern_arun(tern_aw *w, tern_tcb *t) {
         tern_switched_out(w);
         return;
     }
+    w->run_t0 = tern_ticks();
     tern_ctx_swap(&w->sched_sp, t->sp);
+    tern_tf_set(w->cur, TERN_TF_LONG, tern_ticks() - w->run_t0 > tern_long_run);
     tern_switched_out(w);
 }
 // the task that just switched to the scheduler: parked, ready again, or finished
@@ -1248,6 +1528,7 @@ static void tern_switched_out(tern_aw *w) {
     w->cur = NULL;
     tern_catch = NULL;                         // (the scheduler itself catches nothing)
     uint8_t s = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+    if (TERN_UNLIKELY(tern_mig_stress) && s == TERN_S_PARKING && tern_tf(t, TERN_TF_MOVABLE) && w->rs_owner == t) tern_evict(w);
     if (s == TERN_S_PARKING) {
         if (__atomic_compare_exchange_n(&t->state, &s, TERN_S_PARKED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
         s = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
@@ -1283,7 +1564,7 @@ static bool tern_all_blocked(int64_t *nblk, int64_t *runs) {
         *runs += __atomic_load_n(&v->nruns, __ATOMIC_RELAXED);
         for (int k = 0; k < 4; k++) nblk[k] += __atomic_load_n(&v->nblk[k], __ATOMIC_RELAXED);
         if (__atomic_load_n(&v->lifo, __ATOMIC_RELAXED) || __atomic_load_n(&v->rh, __ATOMIC_RELAXED) ||
-            __atomic_load_n(&v->ih, __ATOMIC_RELAXED) || tern_has_fresh(v))
+            __atomic_load_n(&v->ih, __ATOMIC_RELAXED) || tern_has_fresh(v) || tern_has_placed(v))
             return false;
     }
     for (int k = 0; k < 4; k++) blocked += nblk[k];
@@ -1310,25 +1591,81 @@ __attribute__((noreturn, cold)) static void tern_deadlock_fail(int64_t *nblk) {
     _exit(2);
 }
 static int64_t tern_deadlock_check(tern_aw *w, int64_t wait) {
+    // a connection placed on some worker and not started yet: sleep 1ms at most, then take it
+    // if it has waited too long (tern_steal_fresh). Its worker was notified; this only makes
+    // sure a lost notification costs a millisecond, not a hang (I/O waits aren't deadlocks).
+    if (wait < 0 || wait > 1000000)
+        for (int i = 0; i < tern_nw; i++)
+            if (tern_has_placed(&tern_workers[i])) return 1000000;
 #ifdef TERN_WITH_HTTP
     return wait;                         // (the old server's threads wake tasks from outside)
 #endif
     if (wait >= 0 || !tern_main_worker0) return wait;
     int64_t nblk[4], runs;
     if (!tern_all_blocked(nblk, &runs)) { w->dl_runs = -1; return wait; }
-    if (w->dl_runs == runs) tern_deadlock_fail(nblk);
-    w->dl_runs = runs;
+    // no task run for a full second of blocked checks. (Two checks with no run between them
+    // aren't enough: a spurious wake-up can bring the second one microseconds after the
+    // first, while a task that just handed a lock over is preempted before queueing the
+    // new holder; under load that faked a deadlock in a busy program.)
+    int64_t now = tern_mono_ns();
+    if (w->dl_runs != runs) { w->dl_runs = runs; w->dl_since = now; }
+    else if (now - w->dl_since >= 1000000000) tern_deadlock_fail(nblk);
     return 100 * 1000000;
 }
 
+#if defined(TERN_MIGRATE) && !defined(TERN_PORTABLE)
+// A ready task that computes (its last run was long), with more work queued here and a
+// worker asleep: hand it to that worker, frames and all (Go's work stealing, pushed).
+static bool tern_offload(tern_aw *w, tern_tcb *t) {
+    int f = __atomic_load_n(&t->flags, __ATOMIC_ACQUIRE);
+    if (!(f & TERN_TF_MOVABLE) || t->moved_from || !(f & TERN_TF_OFF)) return false;
+    // (a real backlog: two more tasks ready here. With one, handing it over costs a wake-up and
+    // a cold cache for little: a queue's actor bounced between cores that way)
+    int more = (w->lifo != NULL) + (w->rh != NULL) + (w->rh && w->rh->next);
+    // (and not a socket's task, or one they feed: its poller and its peers are here)
+    if (!tern_mig_stress && (!(f & TERN_TF_LONG) || (f & (TERN_TF_IO | TERN_TF_NETWOKEN)) || more < 2 ||
+                             !__atomic_load_n(&tern_idle_workers, __ATOMIC_RELAXED)))
+        return false;
+    for (int i = 1; i < tern_nw; i++) {
+        tern_aw *v = &tern_workers[(w->id + i) % tern_nw];
+        if (!__atomic_load_n(&v->started, __ATOMIC_ACQUIRE)) continue;
+        if (!tern_mig_stress && !__atomic_load_n(&v->sleeping, __ATOMIC_RELAXED)) continue;
+        if (!t->moved_from) t->moved_from = (uint8_t)(w->id + 1);   // (not yet restored since its last move)
+        t->wid = (uint8_t)v->id;
+        __atomic_fetch_add(&w->nstolen, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_sub(&v->nstolen, 1, __ATOMIC_RELAXED);
+        tern_inbox_push(v, t);
+        return true;
+    }
+    return false;
+}
+#else
+static inline bool tern_offload(tern_aw *w, tern_tcb *t) { (void)w; (void)t; return false; }
+#endif
 static void tern_sched_loop(tern_aw *w) {
     for (;;) {
         tern_tcb *t = tern_next_ready(w);
+        if (t && TERN_UNLIKELY(tern_offload(w, t))) continue;
         if (t) { tern_arun(w, t); continue; }
         tern_task *f = tern_fresh_pop(w);
-        if (f) { tern_arun(w, tern_start_task(w, f)); continue; }
+        if (f) {
+            // starting one while more wait here, and nobody is looking for work: wake a worker
+            // (as Go's wakep). A task that computes never waits, so it only spreads before
+            // it starts; without this, tasks a busy handler spawned could run one by one here
+            if (tern_could_wake() && tern_has_fresh(w))
+                tern_wake_idle_ex(true);           // (it starts a worker that isn't running yet, if none is idle)
+            tern_arun(w, tern_start_task(w, f));
+            continue;
+        }
         int64_t wait = tern_timers_fire(w);
         if (w->lifo || w->rh) continue;
+#if defined(TERN_MIGRATE) && !defined(TERN_PORTABLE)
+        // going idle: a parked task that another worker may want gets its frames copied aside
+        // (then that worker can take it); one that would only come back here stays put
+        if (w->rs_owner && (w->rs_owner->flags & (TERN_TF_MOVABLE | TERN_TF_LONG | TERN_TF_IO)) == TERN_TF_MOVABLE &&
+            __atomic_load_n(&w->rs_owner->state, __ATOMIC_ACQUIRE) == TERN_S_PARKED)
+            tern_evict(w);
+#endif
         // idle: look around for a while before sleeping (a wake-up then costs no syscall).
         // At most half the workers search at once: on a busy machine, a crowd of spinning
         // workers mostly gets in the way of the ones with work.
@@ -1339,7 +1676,7 @@ static void tern_sched_loop(tern_aw *w) {
             if ((f = tern_steal_fresh(w))) { found = true; break; }
             for (int i = 0; i < 64; i++) {
                 TERN_RELAX();
-                if (__atomic_load_n(&w->ih, __ATOMIC_RELAXED) || tern_has_fresh(w)) { found = true; break; }
+                if (__atomic_load_n(&w->ih, __ATOMIC_RELAXED) || tern_has_fresh(w) || tern_has_placed(w)) { found = true; break; }
             }
             if (!found && (spin & 7) == 7 && w->has_fds) {
                 tern_poll(w, 0);
@@ -1348,12 +1685,22 @@ static void tern_sched_loop(tern_aw *w) {
         }
         __atomic_sub_fetch(&tern_searching, 1, __ATOMIC_SEQ_CST);
         if (!f && !spins) f = tern_steal_fresh(w);
-        if (f) { tern_arun(w, tern_start_task(w, f)); continue; }
+        if (f) {
+            // unstarted tasks left (here or anywhere): pass the wake-up on, now that this worker
+            // no longer counts as searching (from inside the search it saw itself and did nothing)
+            if (tern_could_wake()) {
+                bool more = tern_has_fresh(w);
+                for (int i = 0; i < tern_nw && !more; i++) more = tern_has_fresh(&tern_workers[i]);
+                if (more) tern_wake_idle_ex(true);
+            }
+            tern_arun(w, tern_start_task(w, f));
+            continue;
+        }
         if (found) continue;
         // nothing to do: sleep in the poller until an event, a timer, or a notification
         __atomic_store_n(&w->sleeping, 1, __ATOMIC_SEQ_CST);
         __atomic_fetch_add(&tern_idle_workers, 1, __ATOMIC_SEQ_CST);
-        if (!__atomic_load_n(&w->ih, __ATOMIC_SEQ_CST) && !tern_has_fresh(w)) {
+        if (!__atomic_load_n(&w->ih, __ATOMIC_SEQ_CST) && !tern_has_fresh(w) && !tern_has_placed(w)) {
             wait = tern_timers_fire(w);
             if (!w->lifo && !w->rh) tern_poll(w, tern_deadlock_check(w, wait));
         }
@@ -1396,16 +1743,18 @@ static void tern_task_main(void *arg) {
     tern_ctx_swap(&t->sp, TERN_TW(t)->sched_sp);     // never resumed
     __builtin_trap();
 }
+static int64_t tern_ncancelling;              // cancelled tasks that haven't ended yet (main waits for them)
 static void tern_task_finish(tern_task *task) {
     TERN_BUMP(tern_w->nfinished, 1);
     tern_block_lock(&task->lock);
+    if (task->cancelled) __atomic_sub_fetch(&tern_ncancelling, 1, __ATOMIC_RELAXED);
     task->tcb = NULL;
     __atomic_store_n(&task->done, 1, __ATOMIC_RELEASE);
     tern_waiter *j = task->joiners, *claimed = NULL;
     task->joiners = NULL;
     for (tern_waiter *n; j; j = n) {          // claim under the lock, wake after it
         n = j->next;
-        if (tern_claim(j)) { j->next = claimed; claimed = j; }
+        if (tern_claim(j)) { j->ok = 1; j->next = claimed; claimed = j; }
     }
     // nobody holds the handle (only the runtime's reference): nobody will ever see the error
     if (task->failed && !task->joined && (__atomic_load_n(&task->h.rc, __ATOMIC_ACQUIRE) & TERN_RC_MASK) == 1) {
@@ -1418,8 +1767,22 @@ static void tern_task_finish(tern_task *task) {
         tern_wake(claimed);
     }
 }
+// task-locals (locals.h): a table per task that uses them, in a side table
+struct tern_tl;
+static int64_t tern_tl_tasks;                  // tasks with a table (0: nothing to look up)
+TERN_TLS(struct tern_tl *tern_tl_thread;)
+static void tern_tl_inherit(tern_task *child);
+static void tern_tl_forget(uint64_t task);
+// the worker the running task is on (0 .. TERN_ASYNC_THREADS-1; -1 outside tasks): library/redis
+// keeps a worker's tasks on one connection
+static int64_t tern_cur_worker(void) { return tern_cur() ? TERN_TW(tern_cur())->id : -1; }
+static uint64_t tern_cur_task_id(void) {        // for error reports
+    tern_tcb *t = tern_cur();
+    return t ? t->task_ref : 0;
+}
 static void tern_task_drop(tern_obj *o) {
     tern_task *task = (tern_task *)o;
+    if (TERN_UNLIKELY(__atomic_load_n(&tern_tl_tasks, __ATOMIC_ACQUIRE))) tern_tl_forget(tern_ref_bits(tern_enc(task)));
     if (!task->started) {                      // never ran (the program is ending)
         rl_fn(task->u.f.fn);
         return;
@@ -1433,8 +1796,7 @@ static void tern_task_drop(tern_obj *o) {
 }
 
 static void tern_async_start(void);
-// spawn: the new task runs next on this worker, or on whichever worker steals it
-static tern_task *tern_spawn_task(tern_fnv *f, void (*run)(tern_fnv *, void *), const tern_ty *rty) {
+static tern_task *tern_task_new(tern_fnv *f, void (*run)(tern_fnv *, void *), const tern_ty *rty) {
     if (TERN_UNLIKELY(!__atomic_load_n(&tern_async_on, __ATOMIC_ACQUIRE))) tern_async_start();
     size_t rs = rty ? (rty->size + 7) & ~(size_t)7 : 0;
     if (rs < sizeof(((tern_task *)0)->u)) rs = sizeof(((tern_task *)0)->u);
@@ -1450,14 +1812,107 @@ static tern_task *tern_spawn_task(tern_fnv *f, void (*run)(tern_fnv *, void *), 
     // the server goes on), or by such a task: a failure there doesn't end the program
     tern_tcb *me = tern_cur();
     if (me && ((tern_catch && tern_catch != &TERN_TW(me)->fail_jb) || TERN_TT(me)->quiet)) task->quiet = true;
+    if (me && (me->flags & TERN_TF_IO)) task->net = true;       // (a connection's helper: its writer, say)
+    if (TERN_UNLIKELY(__atomic_load_n(&tern_tl_tasks, __ATOMIC_RELAXED) || tern_tl_thread)) tern_tl_inherit(task);
     if (w) TERN_BUMP(w->nspawned, 1);
     else __atomic_fetch_add(&tern_nspawned_ext, 1, __ATOMIC_RELAXED);
-    if (w && !tern_scope_depth) tern_fresh_push(w, task, true);
-    else tern_fresh_push(&tern_workers[__atomic_fetch_add(&tern_rr, 1, __ATOMIC_RELAXED) % tern_nw], task, false);
+    return task;
+}
+// spawn: the new task runs next on this worker, or on whichever worker steals it
+// (stealable: queue it where idle workers look first, and wake one: for work the spawner
+// hands off because its own worker is busy)
+static tern_task *tern_spawn_task_ex(tern_fnv *f, void (*run)(tern_fnv *, void *), const tern_ty *rty, bool stealable) {
+    tern_task *task = tern_task_new(f, run, rty);
+    tern_aw *w = tern_w;
+    if (w && stealable) {
+        tern_fresh_list_push(w, task);
+        tern_wake_idle_ex(true);
+    } else if (w && !tern_scope_depth) {
+        tern_fresh_push(w, task, true);
+    } else {
+        tern_fresh_push(&tern_workers[__atomic_fetch_add(&tern_rr, 1, __ATOMIC_RELAXED) % tern_nw], task, false);
+    }
+    return task;
+}
+static tern_task *tern_spawn_conn(int fd, tern_fnv *f, void (*run)(tern_fnv *, void *), const tern_ty *rty);
+// A task that has just accepted a connection (net.accept) and spawns: that's the
+// connection's task (`task.spawn(fn() serve(conn))`), placed like web.serve's. Only while
+// the socket isn't registered with a poller yet (nobody waited on it): a wrong guess costs
+// placement, never correctness.
+static tern_task *tern_spawn_task(tern_fnv *f, void (*run)(tern_fnv *, void *), const tern_ty *rty) {
+    tern_aw *w = tern_w;
+    if (w && w->acc_t && w->acc_t == tern_cur()) {
+        int fd = w->acc_fd;
+        w->acc_t = NULL;
+        tern_fd *st = tern_fdst(fd);
+        if (st->kind == 2 && !__atomic_load_n(&st->reg, __ATOMIC_ACQUIRE)) return tern_spawn_conn(fd, f, run, rty);
+    }
+    return tern_spawn_task_ex(f, run, rty, false);
+}
+// A server's new connection (socket fd): its task goes to the worker serving the fewest
+// connections, which it then stays on (its socket is registered with that worker's
+// poller). Left to work stealing, whichever worker was idle at the moment (usually the
+// accepting one) took most of a burst of new connections, and kept them for good.
+static tern_task *tern_spawn_conn(int fd, tern_fnv *f, void (*run)(tern_fnv *, void *), const tern_ty *rty) {
+    if (!tern_w || tern_scope_depth || tern_nw < 2) {
+        tern_scope_depth++;                    // (round-robin, as for a spawn outside the tasks)
+        tern_task *t = tern_spawn_task(f, run, rty);
+        tern_scope_depth--;
+        return t;
+    }
+    tern_task *task = tern_task_new(f, run, rty);
+    tern_aw *v = NULL;
+    int start = (int)((uint32_t)__atomic_fetch_add(&tern_rr, 1, __ATOMIC_RELAXED) % (uint32_t)tern_nw);
+    int64_t best = INT64_MAX;
+    uint64_t now = tern_ticks();
+    for (int k = 0; k < tern_nw; k++) {
+        tern_aw *c = &tern_workers[(start + k) % tern_nw];
+        int64_t n = __atomic_load_n(&c->nconn, __ATOMIC_RELAXED);
+        // (not one that has been running one task for a while, a handler computing, unless all are)
+        if (__atomic_load_n(&c->cur, __ATOMIC_RELAXED) && now - __atomic_load_n(&c->run_t0, __ATOMIC_RELAXED) > tern_pl_stale)
+            n += (int64_t)1 << 32;
+        if (n < best) { best = n; v = c; }
+    }
+    tern_fd_home(tern_fdst(fd), v);
+    TERN_FNEXT(task) = NULL;
+    tern_alock(&v->pl_lock);
+    if (v->pltl) TERN_FNEXT(v->pltl) = task;
+    else { __atomic_store_n(&v->pl_since, tern_ticks(), __ATOMIC_RELAXED); __atomic_store_n(&v->plh, task, __ATOMIC_RELEASE); }
+    v->pltl = task;
+    tern_aunlock(&v->pl_lock);
+    if (!__atomic_load_n(&v->started, __ATOMIC_ACQUIRE)) tern_worker_start(v);
+    else if (v != tern_w) tern_notify(v);
     return task;
 }
 // join: wait for the task, then copy its result into out (a +1 reference)
+static void tern_join_wait(tern_task *task, int line);
 static void tern_join(tern_task *task, void *out, int line) {
+    tern_join_wait(task, line);
+    task->joined = true;
+    if (task->failed) {
+        snprintf(tern_panic_msg, sizeof tern_panic_msg, "%s", task->u.err ? task->u.err : "task failed");
+        tern_fail();
+    }
+    if (task->rty && out) {
+        memcpy(out, task->u.result, task->rty->size);
+        if (task->rty->rt) task->rty->rt(out);
+    }
+}
+// the same, but a failed task returns false (its error in tern_panic_msg) instead of raising it
+static bool tern_join_ok(tern_task *task, void *out) {
+    tern_join_wait(task, 0);
+    task->joined = true;
+    if (task->failed) {
+        snprintf(tern_panic_msg, sizeof tern_panic_msg, "%s", task->u.err ? task->u.err : "task failed");
+        return false;
+    }
+    if (task->rty && out) {
+        memcpy(out, task->u.result, task->rty->size);
+        if (task->rty->rt) task->rty->rt(out);
+    }
+    return true;
+}
+static void tern_join_wait(tern_task *task, int line) {
     tern_h_check(task, "task", line);
     if (!__atomic_load_n(&task->done, __ATOMIC_ACQUIRE)) {
         tern_tcb *me = tern_cur();
@@ -1470,20 +1925,18 @@ static void tern_join(tern_task *task, void *out, int line) {
             wt->next = task->joiners;
             task->joiners = wt;
             tern_block_unlock(&task->lock);
-            tern_waiter_wait_k(me, wt, &tw, -1, TERN_BLK_JOIN);
+            if (TERN_UNLIKELY(tern_waiter_wait_leave(me, wt, &tw, -1, TERN_BLK_JOIN)) && wt->ok != 1) {
+                tern_block_lock(&task->lock);          // cancelled: leave the joiners
+                for (tern_waiter **p = &task->joiners; *p; p = &(*p)->next)
+                    if (*p == wt) { *p = wt->next; break; }
+                tern_block_unlock(&task->lock);
+                tern_waiter_end(me, wt);
+                tern_cancelled_fail(me);
+            }
             tern_waiter_end(me, wt);
         } else {
             tern_block_unlock(&task->lock);
         }
-    }
-    task->joined = true;
-    if (task->failed) {
-        snprintf(tern_panic_msg, sizeof tern_panic_msg, "%s", task->u.err ? task->u.err : "task failed");
-        tern_fail();
-    }
-    if (task->rty && out) {
-        memcpy(out, task->u.result, task->rty->size);
-        if (task->rty->rt) task->rty->rt(out);
     }
 }
 static bool tern_task_done(tern_task *task, int line) {
@@ -1503,6 +1956,7 @@ static void tern_task_cancel(tern_task *task, int line) {
         task->joined = true;                   // (cancelling a task that failed discards its error)
     } else {
         task->joined = true;                   // a cancelled task's error isn't news
+        if (!task->cancelled) __atomic_add_fetch(&tern_ncancelling, 1, __ATOMIC_RELAXED);
         __atomic_store_n(&task->cancelled, true, __ATOMIC_SEQ_CST);
         tern_tcb *t = __atomic_load_n(&task->started, __ATOMIC_ACQUIRE) ? task->tcb : NULL;    // (before it starts, `tcb` is a queue link)
         if (t) {
@@ -1522,10 +1976,12 @@ typedef struct tern_chan {
     tern_obj h;
     int lock;
     bool closed;
+    int64_t len;
+    tern_waiter *sq;              // (closed, len, sq: what a select's look reads, together at the front)
     const tern_ty *ty;
-    int64_t cap, len, head, bcap;
+    int64_t cap, head, bcap;
     char *buf;
-    tern_waiter *rq, *rqt, *sq, *sqt;
+    tern_waiter *rq, *rqt, *sqt;
 } tern_chan;
 static void tern_chan_drop(tern_obj *o) {
     tern_chan *c = (tern_chan *)o;
@@ -1546,25 +2002,32 @@ static tern_chan *tern_chan_new(int64_t cap, const tern_ty *ty, int line) {
     if (!c->buf) tern_oom();
     return c;
 }
+// Waiter queues are doubly linked: a select waits in every channel's queue and leaves
+// all but one of them when it wakes (a walk to find itself there was quadratic when
+// thousands of tasks select on one shared channel).
 static inline void tern_wq_push(tern_waiter **h, tern_waiter **tl, tern_waiter *w) {
-    w->next = NULL; w->linked = true;
+    w->next = NULL; w->prev = *tl; w->linked = true;
     if (*tl) (*tl)->next = w; else *h = w;
     *tl = w;
 }
+static inline void tern_wq_push_front(tern_waiter **h, tern_waiter **tl, tern_waiter *w) {
+    w->prev = NULL; w->next = *h; w->linked = true;
+    if (*h) (*h)->prev = w; else *tl = w;
+    *h = w;
+}
 static inline tern_waiter *tern_wq_pop(tern_waiter **h, tern_waiter **tl) {
     tern_waiter *w = *h;
-    if (w) { *h = w->next; if (!*h) *tl = NULL; w->linked = false; }
+    if (w) {
+        *h = w->next;
+        if (*h) (*h)->prev = NULL; else *tl = NULL;
+        w->linked = false;
+    }
     return w;
 }
-static void tern_wq_remove(tern_waiter **h, tern_waiter **tl, tern_waiter *w) {
+static inline void tern_wq_remove(tern_waiter **h, tern_waiter **tl, tern_waiter *w) {
     if (!w->linked) return;
-    tern_waiter *p = NULL;
-    for (tern_waiter *x = *h; x; p = x, x = x->next) {
-        if (x != w) continue;
-        if (p) p->next = x->next; else *h = x->next;
-        if (*tl == x) *tl = p;
-        break;
-    }
+    if (w->prev) w->prev->next = w->next; else *h = w->next;
+    if (w->next) w->next->prev = w->prev; else *tl = w->prev;
     w->linked = false;
 }
 static void tern_chan_grow(tern_chan *c) {
@@ -1597,9 +2060,9 @@ static int tern_chan_block(tern_chan *c, tern_waiter **h, tern_waiter **tl, void
     wt->ok = -2;                    // the channel sets 0 or 1 before waking us; a timeout leaves -2
     tern_wq_push(h, tl, wt);
     tern_aunlock(&c->lock);
-    tern_waiter_wait_k(me, wt, &tw, timeout_ns, sending ? TERN_BLK_SEND : TERN_BLK_RECV);
+    bool cancelled = tern_waiter_wait_leave(me, wt, &tw, timeout_ns, sending ? TERN_BLK_SEND : TERN_BLK_RECV);
     int ok = wt->ok;
-    if (ok == -2) {                 // timed out: unlink if still queued
+    if (ok == -2) {                 // timed out (or cancelled): unlink if still queued
         tern_alock(&c->lock);
         tern_wq_remove(h, tl, wt);
         tern_aunlock(&c->lock);
@@ -1609,6 +2072,10 @@ static int tern_chan_block(tern_chan *c, tern_waiter **h, tern_waiter **tl, void
         if (ok == 1 && !sending) memcpy(v, slot, sz);
         if (slot != (void *)wt->xfer) free(slot);
         tern_waiter_end(me, wt);
+    }
+    if (TERN_UNLIKELY(cancelled) && ok != 1) {
+        if (sending && c->ty->rl) c->ty->rl(v);       // (not sent: still ours)
+        tern_cancelled_fail(me);
     }
     return ok;
 }
@@ -1740,7 +2207,7 @@ static void tern_chan_recv(tern_chan *c, void *out, int line) {
 static void tern_chan_close(tern_chan *c, int line) {
     tern_h_check(c, "channel", line);
     tern_alock(&c->lock);
-    c->closed = true;
+    __atomic_store_n(&c->closed, true, __ATOMIC_RELEASE);   // (select looks without the lock)
     tern_waiter *claimed = NULL, *w;
     while ((w = tern_wq_pop(&c->rq, &c->rqt)) || (w = tern_wq_pop(&c->sq, &c->sqt)))
         if (tern_claim(w)) { w->ok = 0; w->next = claimed; claimed = w; }   // claimed under the lock
@@ -1761,14 +2228,22 @@ static int64_t tern_chan_select(tern_chan **chs, int64_t n, void *out, int64_t t
     for (int64_t i = 0; i < n; i++) tern_h_check(chs[i], "channel", line);
     tern_tcb *me = tern_cur();
     size_t sz = chs[0]->ty->size;
-    static __thread uint32_t rot;
     int64_t deadline = timeout_ns > 0 ? tern_mono_ns() + timeout_ns : 0;
     for (;;) {
         // look without waiting, from a rotating start so no channel is favored
-        int64_t closed = 0, start = rot++ % (uint64_t)n;
+        int64_t closed = 0, start = tern_sel_rot++ % (uint64_t)n;
         for (int64_t k = 0; k < n; k++) {
-            int64_t i = (start + k) % n;
+            int64_t i = start + k < n ? start + k : start + k - n;
             tern_chan *c = chs[i];
+            // (a look without the lock first: most of a wide select's channels are empty,
+            // and locking each one makes every channel's line dirty. A value that arrives
+            // after this look is seen when the wait registers, under the lock.)
+            // (closed first: once it's set no value comes, so an empty look after it is final)
+            bool cl = __atomic_load_n(&c->closed, __ATOMIC_ACQUIRE);
+            if (!__atomic_load_n(&c->len, __ATOMIC_ACQUIRE) && !__atomic_load_n(&c->sq, __ATOMIC_ACQUIRE)) {
+                closed += cl;
+                continue;
+            }
             int r = tern_chan_recv_ex(c, out, 0, line);
             if (r == 1) return i;
             if (r == 0) closed++;
@@ -1813,11 +2288,12 @@ static int64_t tern_chan_select(tern_chan **chs, int64_t n, void *out, int64_t t
             if (!c->closed) tern_wq_push(&c->rq, &c->rqt, wt);
             tern_aunlock(&c->lock);
         }
+        bool cancelled = false;
         if (got < 0 && __atomic_load_n(&me->token, __ATOMIC_ACQUIRE) == tok) {
             if (timeout_ns >= 0) tern_timer_add(TERN_TW(me), me, deadline, tok);
-            tern_park_k(me, timeout_ns >= 0 ? TERN_BLK_NONE : TERN_BLK_RECV);
+            cancelled = tern_park_leave(me, timeout_ns >= 0 ? TERN_BLK_NONE : TERN_BLK_RECV);
         } else if (got < 0) {
-            tern_park(me);                            // completed while registering: consume it
+            cancelled = tern_park_leave(me, TERN_BLK_NONE);   // completed while registering: consume it
         }
         // leave every queue; find the channel that completed us, if any
         for (int64_t i = 0; i < reg; i++) {
@@ -1832,6 +2308,7 @@ static int64_t tern_chan_select(tern_chan **chs, int64_t n, void *out, int64_t t
             TERN_TW(me)->wpool = wt;
         }
         if (got >= 0) return got;
+        if (TERN_UNLIKELY(cancelled)) tern_cancelled_fail(me);
         // woken by a close, or timed out: look again (the loop re-checks both)
     }
 }
@@ -1840,12 +2317,13 @@ static int64_t tern_chan_select(tern_chan **chs, int64_t n, void *out, int64_t t
 // shared[T]: one value many tasks can read and change. get() returns a snapshot (O(1):
 // values are copy-on-write); update(f) runs f on the value under a lock that parks
 // tasks (not threads) while another update runs.
-typedef struct { int spin; bool locked; void *owner; tern_waiter *h, *t; } tern_amutex;
+typedef struct { int spin; bool locked, woken; void *owner; tern_waiter *h, *t; } tern_amutex;
 // who holds a lock: the task, or (outside tasks) the thread
 static inline void *tern_amutex_me(void) {
     tern_tcb *t = tern_cur();
     return t ? (void *)t : (void *)&tern_scope_depth;
 }
+static void tern_amutex_wake_next(tern_amutex *m);
 static void tern_amutex_lock_at(tern_amutex *m, int line) {
     void *me_id = tern_amutex_me();
     tern_alock(&m->spin);
@@ -1854,29 +2332,72 @@ static void tern_amutex_lock_at(tern_amutex *m, int line) {
         tern_aunlock(&m->spin);
         tern_panic(line, "a shared value was used inside its own update (the update holds it until it returns)");
     }
+    // Wait. The unlocker frees the lock and wakes the first waiter (ok = 2), which then
+    // competes for it: a task that is running may take it first (barging), so a hot lock
+    // changes hands without a context switch each time. A waiter that loses goes back to
+    // the front, and once it has waited 1ms the unlocker hands the lock straight to it
+    // (ok = 1), so nobody starves. And while a woken waiter is on its way, unlocking wakes
+    // nobody else (m->woken): several woken at once would mostly lose to the running tasks
+    // and park again, a context switch each. (Go's sync.Mutex works the same way.)
     tern_tcb *me = tern_cur();
-    tern_waiter local;
-    tern_twait tw;
-    tern_waiter *wt = tern_waiter_begin(me, &local, &tw);
-    tern_wq_push(&m->h, &m->t, wt);
-    tern_aunlock(&m->spin);
-    tern_waiter_wait_k(me, wt, &tw, -1, TERN_BLK_SHARED);   // the unlocker hands the lock straight to us
-    tern_waiter_end(me, wt);
+    uint64_t since = tern_ticks();
+    for (bool front = false;; front = true) {
+        tern_waiter local;
+        tern_twait tw;
+        tern_waiter *wt = tern_waiter_begin(me, &local, &tw);
+        memcpy(wt->xfer, &since, sizeof since);
+        if (front) tern_wq_push_front(&m->h, &m->t, wt); else tern_wq_push(&m->h, &m->t, wt);
+        tern_aunlock(&m->spin);
+        bool cancelled = tern_waiter_wait_leave(me, wt, &tw, -1, TERN_BLK_SHARED);
+        int ok = wt->ok;
+        if (TERN_UNLIKELY(cancelled) && ok != 1) {
+            tern_alock(&m->spin);              // cancelled: leave the queue (or pass the wake-up on)
+            tern_wq_remove(&m->h, &m->t, wt);
+            if (ok == 2) m->woken = false;
+            tern_aunlock(&m->spin);
+            tern_waiter_end(me, wt);
+            if (ok == 2) tern_amutex_wake_next(m);
+            tern_cancelled_fail(me);
+        }
+        tern_waiter_end(me, wt);
+        if (ok == 1) break;                    // handed over
+        tern_alock(&m->spin);
+        m->woken = false;
+        if (!m->locked) { m->locked = true; tern_aunlock(&m->spin); break; }
+    }
     __atomic_store_n(&m->owner, me_id, __ATOMIC_RELAXED);
 }
 static void tern_amutex_lock(tern_amutex *m) { tern_amutex_lock_at(m, 0); }
-static void tern_amutex_unlock(tern_amutex *m) {
-    tern_alock(&m->spin);
-    m->owner = NULL;
+// (under m->spin) the first waiter still waiting, claimed: 1ms or more in line gets the lock
+// handed to it (ok = 1, still locked), the rest compete for it once woken (ok = 2, unlocked)
+static tern_waiter *tern_amutex_next(tern_amutex *m) {
     tern_waiter *w;
     while ((w = tern_wq_pop(&m->h, &m->t))) {
         if (!tern_claim(w)) continue;
-        tern_aunlock(&m->spin);
-        tern_wake(w);
-        return;
+        uint64_t since;
+        memcpy(&since, w->xfer, sizeof since);
+        w->ok = tern_ticks() - since >= tern_ticks_per_ms() ? 1 : 2;
+        if (w->ok == 2) { m->locked = false; m->woken = true; }
+        return w;
     }
     m->locked = false;
+    return NULL;
+}
+static void tern_amutex_unlock(tern_amutex *m) {
+    tern_alock(&m->spin);
+    m->owner = NULL;
+    if (m->woken) { m->locked = false; tern_aunlock(&m->spin); return; }   // (it will compete for it)
+    tern_waiter *w = tern_amutex_next(m);
     tern_aunlock(&m->spin);
+    if (w) tern_wake(w);
+}
+// a woken waiter that was cancelled instead of competing: wake the next one, if the lock is free
+static void tern_amutex_wake_next(tern_amutex *m) {
+    tern_alock(&m->spin);
+    tern_waiter *w = m->locked || m->woken ? NULL : tern_amutex_next(m);
+    if (w && w->ok == 1) m->locked = true;   // (tern_amutex_next hands over: keep it held for it)
+    tern_aunlock(&m->spin);
+    if (w) tern_wake(w);
 }
 typedef struct tern_shared {
     tern_obj h;
@@ -1934,6 +2455,7 @@ typedef struct tern_bjob {
     void *out;
     tern_waiter *wt;              // the waiting task's wait record (or a thread's)
     char *err;
+    bool finished;                // (under tern_bmu)
 } tern_bjob;
 static pthread_mutex_t tern_bmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t tern_bcv = PTHREAD_COND_INITIALIZER;
@@ -1955,7 +2477,12 @@ static void *tern_bthread(void *arg) {         // (started by tern_thread_create
         if (!tern_setjmp(jb)) j->run(j->fn, j->out);
         else j->err = strdup(tern_panic_msg);
         tern_catch = NULL;
-        if (tern_claim(j->wt)) tern_wake(j->wt);
+        pthread_mutex_lock(&tern_bmu);          // (a cancelled task waits again for this: tern_blocking)
+        j->finished = true;
+        bool claimed = tern_claim(j->wt);
+        if (claimed) j->wt->ok = 1;
+        pthread_mutex_unlock(&tern_bmu);
+        if (claimed) tern_wake(j->wt);
     }
     return NULL;
 }
@@ -2003,12 +2530,22 @@ static void tern_blocking(tern_fnv *f, void (*run)(tern_fnv *, void *), void *ou
             if (none) tern_thread_failed(rc);
         }
     }
-    tern_waiter_wait(me, wt, NULL, -1);
+    bool cancelled = tern_waiter_wait_leave(me, wt, NULL, -1, TERN_BLK_NONE) && wt->ok != 1;
+    while (TERN_UNLIKELY(cancelled)) {
+        // cancelled, but the job can't be stopped and uses what this task lent it: wait it out
+        pthread_mutex_lock(&tern_bmu);
+        bool running = !jp->finished;
+        if (running) wt->token = tern_wait_begin(me);
+        pthread_mutex_unlock(&tern_bmu);
+        if (!running) break;
+        tern_park_c(me, TERN_BLK_NONE, TERN_PC_IGNORE);
+    }
     tern_waiter_end(me, wt);
     char *err = jp->err;
-    if (size) memcpy(out, jp->out, size);
+    if (size && !cancelled) memcpy(out, jp->out, size);   // (cancelled: a result holding references leaks them)
     free(jp->out);
     free(jp);
+    if (TERN_UNLIKELY(cancelled)) { free(err); tern_cancelled_fail(me); }
     if (err) {
         snprintf(tern_panic_msg, sizeof tern_panic_msg, "%s", err);
         free(err);
@@ -2045,13 +2582,18 @@ static void tern_aw_init(tern_aw *w, int id) {
     epoll_ctl(w->pfd, EPOLL_CTL_ADD, w->efd, &ev);
 #endif
     w->rs_top = tern_run_stack_new(&w->sched_top);
+#ifdef TERN_SLOT_TLS
+    tern_tb_of(w->rs_top - TERN_STACK)->w = w;   // (its scheduler and its tasks run in this slot)
+#endif
 }
 static void tern_sched_entry_worker(void *arg) { tern_sched_loop((tern_aw *)arg); }
 // A worker thread only starts here: it moves straight onto its scheduler stack (in the
 // worker's slot), so the thread's own small stack is barely touched.
 static void *tern_aw_thread(void *arg) {
     tern_aw *w = (tern_aw *)arg;
-    tern_w = w;
+#ifndef TERN_SLOT_TLS
+    tern_w = w;                                  // (native builds: set in its slot by tern_aw_init)
+#endif
     tern_segv_stack();
     __atomic_store_n(&tern_starting, 0, __ATOMIC_RELEASE);
     void *boot;
@@ -2066,17 +2608,23 @@ static void tern_async_start(void) {
     }
     const char *ts = getenv("TERN_ASYNC_THREADS");
     tern_nw = ts && atoi(ts) > 0 ? atoi(ts) : tern_nworkers;
+    tern_long_run = (uint32_t)(tern_ticks_per_ms() / 20);         // 50us
+    tern_pl_stale = tern_ticks_per_ms();                           // 1ms
+    tern_mig_stress = getenv("TERN_MIGRATE_STRESS") != NULL;
     if (tern_nw > 256) tern_nw = 256;
     tern_fds = (tern_fd **)calloc(1024, sizeof(tern_fd *));
     tern_workers = (tern_aw *)calloc((size_t)tern_nw, sizeof(tern_aw));
     for (int i = 0; i < tern_nw; i++) tern_aw_init(&tern_workers[i], i);
     signal(SIGPIPE, SIG_IGN);
     tern_segv_task_hook = tern_segv_in_task;
+    tern_report_task_id = tern_cur_task_id;
 #ifdef TERN_UNWINDING_ON
     tern_unwind_boundary = (void *)tern_task_main;
 #endif
     tern_segv_install();
     __atomic_store_n(&tern_async_on, 1, __ATOMIC_RELEASE);
+    if (tern_mig_stress)                       // (every worker running: somewhere to move tasks to)
+        for (int i = 1; i < tern_nw; i++) tern_worker_start(&tern_workers[i]);
     // worker 0 belongs to main (tern_async_main); the others get threads when there's
     // work for them (tern_worker_start)
     if (tern_main_worker0) { tern_workers[0].started = 1; tern_nstarted = 1; }
@@ -2115,11 +2663,14 @@ static void tern_async_main(void (*mainfn)(void)) {
     t->wid = (uint8_t)w->id;
     t->task_ref = tern_enc(task);
     task->tcb = t;
-    t->own_stack = true;
+    t->flags = TERN_TF_OWN;
     t->state = TERN_S_RUNNING;
     w->sched_sp = tern_ctx_new(w->sched_top, tern_sched_entry, w);
     w->cur = t;
     mainfn();
+    // tasks cancelled on the way out (an early return from task.try_all) end at their next
+    // wait, microseconds away: let them, so what they hold is freed rather than abandoned
+    for (int i = 0; i < 200 && __atomic_load_n(&tern_ncancelling, __ATOMIC_RELAXED) > 0; i++) tern_async_sleep(1);
     w->cur = NULL;
 }
 

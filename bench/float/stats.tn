@@ -1,0 +1,16 @@
+fn main():
+    n = 2000000
+    xs = [0.0] * n
+    for i in 0..n:
+        xs[i] = float(i % 1000) * 0.001
+    t = 0.0
+    for rep in 0..50:
+        m = 0.0
+        for x in xs:
+            m += x
+        m = m / float(n)
+        v = 0.0
+        for x in xs:
+            v += (x - m) * (x - m)
+        t += v / float(n)
+    print(t)

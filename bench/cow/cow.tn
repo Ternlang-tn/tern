@@ -1,0 +1,79 @@
+# Copy-on-write under pressure: keep snapshots of a big value while changing it.
+#   cow flat   200,000 ints; per step 16 random writes, then a snapshot (ring of 8), 2,000 steps
+#   cow rows   1000 x 1000 grid ([[int]]); per step 1 write, then a snapshot, 2,000 steps
+#   cow map    100,000-entry {int: int}; per step 16 updates, then a snapshot, 300 steps
+# Each snapshot is `ring[k] = state`: lazy, so the copy happens at the next write to state.
+import os
+
+fn next(x: int) int:                          # 64-bit LCG (wraps)
+    return x * 6364136223846793005 + 1442695040888963407
+
+fn pick(x: int, n: int) int:
+    return (x >>> 33) % n
+
+fn flat() int:
+    n = 200000
+    state = [0] * n
+    ring: [[int]] = [[]] * 8
+    x = 1
+    for step in 0..2000:
+        for k in 0..16:
+            x = next(x)
+            state[pick(x, n)] += step + k
+        ring[step % 8] = state
+    total = 0
+    for s in ring:
+        for i in 0..n:
+            total += s[i] * (i % 7 + 1)
+    return total
+
+fn rows() int:
+    n = 1000
+    grid: [[int]] = []
+    for r in 0..n:
+        grid.push([0] * n)
+    ring: [[[int]]] = [[]] * 8
+    x = 1
+    for step in 0..2000:
+        x = next(x)
+        grid[pick(x, n)][(x >>> 13) % n] += step
+        ring[step % 8] = grid
+    total = 0
+    for g in ring:
+        for r in 0..n:
+            for c in 0..n:
+                total += g[r][c] * ((r + c) % 7 + 1)
+    return total
+
+fn maps() int:
+    n = 100000
+    state: {int: int} = {}
+    for i in 0..n:
+        state[i * 7919 % 1000003] = i
+    keys = state.keys()
+    ring: [{int: int}] = [{}] * 4
+    x = 1
+    for step in 0..300:
+        for k in 0..16:
+            x = next(x)
+            state[keys[pick(x, n)]] += step + k
+        ring[step % 4] = state
+    total = 0
+    for m in ring:
+        for k, v in m:
+            total += v * (k % 7 + 1)
+    return total
+
+fn main():
+    args = os.args()
+    which = "flat"
+    if len(args) > 1:
+        which = args[1]
+    if which == "flat":
+        print(flat())
+    elif which == "rows":
+        print(rows())
+    elif which == "map":
+        print(maps())
+    else:
+        print("usage: cow flat|rows|map")

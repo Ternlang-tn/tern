@@ -1,0 +1,97 @@
+# Generics: a binary min-heap and a merge sort written once for any ordered T, used with
+# int and float. bench/generics/handwritten.tn is the same code written for each type;
+# rust/ is the same algorithm with Rust generics (Vec<T>, T: PartialOrd + Copy).
+struct Heap[T]:
+    items: [T]
+
+fn heap_push[T: Ord](h: mut Heap[T], x: T):
+    h.items.push(x)
+    i = len(h.items) - 1
+    while i > 0:
+        p = (i - 1) / 2
+        if h.items[p] <= h.items[i]:
+            break
+        t = h.items[p]
+        h.items[p] = h.items[i]
+        h.items[i] = t
+        i = p
+
+fn heap_pop[T: Ord](h: mut Heap[T]) T:
+    top = h.items[0]
+    last = h.items.pop()
+    n = len(h.items)
+    if n > 0:
+        h.items[0] = last
+        i = 0
+        while true:
+            l = 2 * i + 1
+            if l >= n:
+                break
+            c = l
+            if l + 1 < n and h.items[l + 1] < h.items[l]:
+                c = l + 1
+            if h.items[i] <= h.items[c]:
+                break
+            t = h.items[c]
+            h.items[c] = h.items[i]
+            h.items[i] = t
+            i = c
+    return top
+
+fn merge_sort[T: Ord](xs: mut [T], tmp: mut [T], lo: int, hi: int):
+    if hi - lo < 2:
+        return
+    mid = (lo + hi) / 2
+    merge_sort(&xs, &tmp, lo, mid)
+    merge_sort(&xs, &tmp, mid, hi)
+    i = lo
+    j = mid
+    k = lo
+    while i < mid and j < hi:
+        if xs[j] < xs[i]:
+            tmp[k] = xs[j]
+            j += 1
+        else:
+            tmp[k] = xs[i]
+            i += 1
+        k += 1
+    while i < mid:
+        tmp[k] = xs[i]
+        i += 1
+        k += 1
+    while j < hi:
+        tmp[k] = xs[j]
+        j += 1
+        k += 1
+    for m in lo..hi:
+        xs[m] = tmp[m]
+
+fn main():
+    n = 5_000_000
+    seed = 42
+    h = Heap[int]([])
+    for i in 0..n:
+        seed = (seed * 6364136223846793005 + 1442695040888963407) >>> 1
+        h.heap_push(seed % 1_000_000_007)
+    check = 0
+    prev = -1
+    ordered = true
+    for i in 0..n:
+        v = h.heap_pop()
+        if v < prev:
+            ordered = false
+        prev = v
+        check = (check * 31 + v) % 1_000_000_007
+    print("heap", ordered, check)
+    m = 3_000_000
+    fs: [float] = []
+    for i in 0..m:
+        seed = (seed * 6364136223846793005 + 1442695040888963407) >>> 1
+        fs.push(float(seed % 1_000_000) / 7.0)
+    tmp = [0.0] * m
+    merge_sort(&fs, &tmp, 0, m)
+    sorted = true
+    for i in 1..m:
+        if fs[i] < fs[i - 1]:
+            sorted = false
+    print("sort", sorted, fs[0], fs[m / 2], fs[m - 1])

@@ -1,0 +1,48 @@
+# What the API sends and receives. JSON field names are the struct field names.
+import roost
+
+struct SignupReq:
+    email: str
+    name: str
+    password: str
+
+struct LoginReq:
+    email: str
+    password: str
+
+struct NoteReq:
+    title: str
+    body: str
+
+struct Note:
+    id: int
+    title: str
+    body: str
+    created_at: str
+
+struct Created:
+    id: int
+
+struct TokenRes:
+    token: str
+
+struct UserRow:
+    id: int
+    password_hash: str
+
+fn check_signup(s: SignupReq) roost.Check:
+    v = roost.check()
+    v.email("email", s.email)
+    v.max_len("email", s.email, 200)
+    v.required("name", s.name)
+    v.max_len("name", s.name, 100)
+    v.min_len("password", s.password, 8)
+    v.max_len("password", s.password, 200)
+    return v
+
+fn check_note(n: NoteReq) roost.Check:
+    v = roost.check()
+    v.required("title", n.title)
+    v.max_len("title", n.title, 200)
+    v.max_len("body", n.body, 100000)
+    return v

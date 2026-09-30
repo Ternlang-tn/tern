@@ -19,3 +19,12 @@ static inline int64_t tern_ushr(int64_t a, int64_t n, int line) {
     if (TERN_UNLIKELY((uint64_t)n > 63)) tern_bad_shift(n, line);
     return (int64_t)((uint64_t)a >> n);
 }
+// ---------------------------------------------------------------- the prelude's runtime error
+// o.unwrap() on None, r.unwrap() on Err (library/std/prelude.tn)
+__attribute__((noreturn, cold, noinline)) static void tern_panic_s(Str_t *s, int line) {
+    char m[256];
+    size_t n = s->len < sizeof m - 1 ? s->len : sizeof m - 1;
+    memcpy(m, s->data, n);
+    m[n] = 0;
+    tern_panic(line, m);
+}

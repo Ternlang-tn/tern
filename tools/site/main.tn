@@ -1,15 +1,19 @@
-# Builds the documentation website from docs/*.md: static HTML, no dependencies.
+# Builds the ternlang.dev website: static HTML, no dependencies.
 #
 #     tern run tools/site/main.tn                  write build/site/ (open build/site/index.html)
 #     tern run tools/site/main.tn -- -o DIR        write somewhere else
 #     tern run tools/site/main.tn -- --check       fail on broken links between pages or anchors
 #
-# docs/_nav.md sets the sidebar and page order. markdown.tn renders the subset of Markdown
-# the docs use; highlight.tn colors Tern and shell code. Search runs in the browser from
-# search.js (a script rather than JSON, so the site also works from file://).
+# The documentation (docs/*.md) goes to docs/; docs/_nav.md sets the sidebar and page order.
+# markdown.tn renders the subset of Markdown the docs use; highlight.tn colors Tern and shell
+# code. Search runs in the browser from search.js (a script rather than JSON, so the site also
+# works from file://). The pages outside the docs (the home page, ternts, 404) are hand-written
+# HTML in docs/_home/, copied to the root with each <pre data-hl="tern|shell"> highlighted;
+# llms.txt, llms-full.txt, and GitHub Pages' CNAME and .nojekyll go there too.
 import fs
 import os
 import markdown
+import highlight
 from markdown import Ctx, Problem, TocEntry, Rendered, out_path
 from textutil import escape, strip, is_space, is_space_at, json_str, prefix_cps, find_from
 from paths import normpath, path_join, dirname, relpath, abspath
@@ -123,13 +127,13 @@ fn page_html(page: str, p: Page, nav: [NavItem]) str:
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
         f"<title>{escape(p.title, true)}{suffix}</title>",
         f"<link rel=\"stylesheet\" href=\"{up}style.css\">",
-        "<link rel=\"icon\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1 15 8 8 15 1 8z' fill='%23e0533a'/%3E%3C/svg%3E\">",
+        f"<link rel=\"icon\" href=\"{up}../favicon.svg\" type=\"image/svg+xml\">",
         "<script>try{var t=localStorage.getItem('tern-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>",
         "</head>",
         "<body>",
         "<header class=\"top\">",
         "  <button class=\"menu\" aria-label=\"Menu\">&#9776;</button>",
-        f"  <a class=\"brand\" href=\"{up}index.html\">Tern</a>",
+        f"  <a class=\"brand\" href=\"{up}../index.html\">Tern</a>",
         "  <div class=\"search\"><input type=\"search\" placeholder=\"Search the docs  ( / )\" aria-label=\"Search\"><div class=\"results\" hidden></div></div>",
         "  <button class=\"theme\" aria-label=\"Toggle dark mode\">&#9680;</button>",
         "</header>",
@@ -140,7 +144,7 @@ fn page_html(page: str, p: Page, nav: [NavItem]) str:
         p.body,
         "</article>",
         f"<div class=\"pn\">{pn}</div>",
-        "<footer>Source: <code>" + escape("docs/" + page, true) + "</code>. Every example on this page is compiled and run by <code>tests/docs.py</code>.</footer>",
+        "<footer>Source: <code>" + escape("docs/" + page, true) + "</code>. Every example on this page is compiled and run by <code>tern x test docs</code>.</footer>",
         "</main>",
         toc_html,
         "</div>",
@@ -242,6 +246,44 @@ fn write_file(path: str, text: str):
         os.eprint(fs.error())
         os.exit(1)
 
+# the hand-written pages: <pre data-hl="LANG">code</pre> -> highlighted like a docs code block
+fn highlight_pres(html: str) str:
+    out = ""
+    i = 0
+    a = find_from(html, "<pre data-hl=\"", 0)
+    while a >= 0:
+        q = find_from(html, "\"", a + 14)
+        gt = find_from(html, ">", q)
+        e = find_from(html, "</pre>", gt)
+        code = html[gt + 1..e].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        body = highlight.tern(code) if html[a + 14..q] == "tern" else highlight.shell(code)
+        out += html[i..a] + "<pre><code>" + body + "</code></pre>"
+        i = e + 6
+        a = find_from(html, "<pre data-hl=\"", i)
+    return out + html[i..]
+
+# relative href="..." and src="..." in a written page that point at no file in the site
+fn missing_links(out_dir: str, page: str) [str]:
+    html = fs.read(out_dir + "/" + page)
+    bad: [str] = []
+    for attr in [" href=\"", " src=\""]:
+        i = find_from(html, attr, 0)
+        while i >= 0:
+            s = i + len(attr)
+            e = find_from(html, "\"", s)
+            url = html[s..e]
+            k = find_from(url, "#", 0)
+            if k >= 0:
+                url = url[..k]
+            if url != "" and not url.contains(":"):
+                path = normpath(path_join(dirname(page), url))
+                if url.ends_with("/") or url == "." or url == "./":
+                    path = path_join(path, "index.html")
+                if not fs.exists(out_dir + "/" + path):
+                    bad.push(html[s..e])
+            i = find_from(html, attr, e)
+    return bad
+
 fn nav_index(nav: [NavItem], it: NavItem) int:
     for k, x in nav:
         if x.has_section == it.has_section and x.section == it.section and x.title == it.title and x.path == it.path:
@@ -294,13 +336,36 @@ fn build(root: str, out_dir: str, check: bool) int:
         return 1 if len(bad) > 0 else 0
     if fs.exists(out_dir):
         fs.remove_all(out_dir)
+    doc_out = out_dir + "/docs"
     for page, p in rendered:
-        write_file(out_dir + "/" + out_path(page), page_html(page, p, live))
+        write_file(doc_out + "/" + out_path(page), page_html(page, p, live))
     for f in ctx.files.keys():
-        copy_file(f, out_dir + "/src/" + relpath(f, root))
+        copy_file(f, doc_out + "/src/" + relpath(f, root))
     for name in fs.list(docs + "/_site"):
-        copy_file(docs + "/_site/" + name, out_dir + "/" + name)
-    write_file(out_dir + "/search.js", "window.TERN_SEARCH=[" + ",".join(index) + "];\n")
+        copy_file(docs + "/_site/" + name, doc_out + "/" + name)
+    write_file(doc_out + "/search.js", "window.TERN_SEARCH=[" + ",".join(index) + "];\n")
+    home = docs + "/_home"
+    for f in fs.walk(home):
+        dest = out_dir + "/" + relpath(f, home)
+        if f.ends_with(".html"):
+            write_file(dest, highlight_pres(read_text(f)))
+        else:
+            copy_file(f, dest)
+    # the ternts page runs ternts itself: its WebAssembly build, from the ternts checkout
+    # beside this one (or $TERNTS_ROOT)
+    ternts = os.env("TERNTS_ROOT", dirname(root) + "/ternts") + "/js/ternts.wasm"
+    if fs.exists(ternts):
+        copy_file(ternts, out_dir + "/ts/ternts.wasm")
+    else:
+        bad.push(f"{ternts} not found: the ternts page's playground won't run (set TERNTS_ROOT)")
+    copy_file(root + "/llms.txt", out_dir + "/llms.txt")
+    copy_file(root + "/llms-full.txt", out_dir + "/llms-full.txt")
+    write_file(out_dir + "/CNAME", "ternlang.dev\n")
+    write_file(out_dir + "/.nojekyll", "")
+    for f in fs.walk(home):
+        if f.ends_with(".html"):
+            for target in missing_links(out_dir, relpath(f, home)):
+                bad.push(f"docs/_home/{relpath(f, home)}: broken link to {target}")
     for b in bad:
         print("warning:", b)
     shown = relpath(out_dir, os.cwd())

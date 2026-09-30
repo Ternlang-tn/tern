@@ -2,7 +2,7 @@
 extern "geom.h" source "geom.c":
     fn area(w: float, h: float) float
     fn fill(buf: mut [float], v: float, n: int)
-    fn sum(xs: [float], n: int) float
+    fn fsum(xs: [float], n: int) float = "sum"            # `sum` is a builtin: rename it
     fn isum(xs: [int], n: int) int
     fn minmax(xs: [int], n: int, lo: mut int, hi: mut int)
     fn greeting(loud: bool) str
@@ -22,7 +22,7 @@ fn main():
     buf = [0.0] * 5
     before = buf                     # a copy: C writes into buf's own storage only
     fill(&buf, 1.5, len(buf))
-    print(buf, before, sum(buf, len(buf)))
+    print(buf, before, fsum(buf, len(buf)))
     xs = [4, -2, 9, 7]
     lo = 1000
     hi = -1000

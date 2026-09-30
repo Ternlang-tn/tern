@@ -9,7 +9,7 @@
 #include <dirent.h>
 
 // os.error(): why the last os call on this thread failed ("" after a success)
-static __thread char tern_os_err[300];
+TERN_TLS(char tern_os_err[300];)
 static Str_t *tern_os_error(void) { return str_from(tern_os_err, (int64_t)strlen(tern_os_err)); }
 
 typedef struct {
@@ -87,6 +87,10 @@ static int64_t tern_os_spawn(const Str_t *cmd, const StrArr_t *args, const Str_t
     (void)cmd; (void)args; (void)dir; (void)env; (void)out_mode; (void)err_mode;
     snprintf(tern_os_err, sizeof tern_os_err, "os.spawn: no subprocesses on wasm");
     return -1;
+#elif defined(TERN_NO_SPAWN)
+    (void)cmd; (void)args; (void)dir; (void)env; (void)out_mode; (void)err_mode;
+    snprintf(tern_os_err, sizeof tern_os_err, "os.spawn: %s", TERN_NO_SPAWN);
+    return -1;
 #else
     char **argv = (char **)calloc((size_t)args->len + 2, sizeof(char *));
     if (!argv) tern_oom();
@@ -113,7 +117,7 @@ static int64_t tern_os_spawn(const Str_t *cmd, const StrArr_t *args, const Str_t
             fcntl(ep[0], F_SETFD, FD_CLOEXEC); fcntl(ep[1], F_SETFD, FD_CLOEXEC);
             pid_t p = fork();
             if (p == 0) {                 // the child: only async-signal-safe calls until exec
-                setpgid(0, 0);
+                setpgid(0, 0); tern_child_nofile();
                 dup2(cin, 0); dup2(cout, 1); dup2(cerr, 2);
                 if (cdir && chdir(cdir) != 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(127); }
                 environ = envp;
@@ -129,6 +133,13 @@ static int64_t tern_os_spawn(const Str_t *cmd, const StrArr_t *args, const Str_t
             if (rc && p > 0) { int st; waitpid(p, &st, 0); }
             else pid = p;
         }
+    }
+#elif defined(TERN_VSPAWN)
+    else {
+        tern_vspawn_req req = { { cin, cout, cerr }, cdir, true, argv, envp, 0 };
+        pid_t p;
+        rc = tern_vspawn(&p, &req);
+        if (rc == 0) pid = p;
     }
 #else
     else {
@@ -415,6 +426,22 @@ static bool tern_fs_copy(const Str_t *from, const Str_t *to) {
 done:
     if (in >= 0) close(in);
     free(a); free(b);
+    return ok;
+}
+
+// sets a file's permission bits (0o600: only the owner reads and writes); WASI has no
+// permissions, so there it only checks the file exists
+static bool tern_fs_chmod(const Str_t *path, int64_t mode) {
+    char *p = tern_cstr(path);
+#ifdef __wasi__
+    struct stat st;
+    bool ok = stat(p, &st) == 0;
+    (void)mode;
+#else
+    bool ok = chmod(p, (mode_t)(mode & 07777)) == 0;
+#endif
+    if (!ok) tern_fs_fail("can't change the permissions of", p); else tern_fs_err[0] = 0;
+    free(p);
     return ok;
 }
 

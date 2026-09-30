@@ -1,7 +1,7 @@
 # Evaluation order: calls run in order, compound assignments evaluate their target once,
 # and library calls with side effects (files, random, the database) run in order too.
 import fs
-import db
+import sqlite
 
 struct Cell:
     hits: [int]
@@ -34,6 +34,6 @@ fn main():
 
     print("99999999999999999999".to_int(-1), "-9223372036854775808".to_int(0), "9223372036854775807".to_int(0))
 
-    d = db.open(":memory:")
+    d = sqlite.open(":memory:")
     d.exec("CREATE TABLE a (x INTEGER); CREATE TABLE b (y INTEGER); INSERT INTO b VALUES (7);", [])
     print(d.query("SELECT y FROM b", []), d.query("SELECT count(*) AS n FROM a", []))

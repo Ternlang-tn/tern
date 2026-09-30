@@ -1,0 +1,22 @@
+struct P:
+    x, y, z, vx, vy, vz: float
+
+fn main():
+    n = 10000
+    ps: [P] = []
+    for i in 0..n:
+        f = float(i)
+        ps.push(P(f, f * 0.5, f * 0.25, 1.0, -0.5, 0.25))
+    dt = 0.001
+    for step in 0..2000:
+        for i in 0..n:
+            ps[i].vx -= ps[i].x * dt
+            ps[i].vy -= ps[i].y * dt
+            ps[i].vz -= ps[i].z * dt
+            ps[i].x += ps[i].vx * dt
+            ps[i].y += ps[i].vy * dt
+            ps[i].z += ps[i].vz * dt
+    t = 0.0
+    for p in ps:
+        t += p.x + p.y + p.z
+    print(t)

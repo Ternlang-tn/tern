@@ -1,0 +1,14 @@
+# tern test: every function in the package's header comment.
+import __NAME__
+import testing
+
+fn test_slug():
+    testing.eq_str(__NAME__.slug("Hello, World!"), "hello-world")
+    testing.eq_str(__NAME__.slug("  --Tern 2.0--  "), "tern-2-0")
+    testing.eq_str(__NAME__.slug("!!!"), "")
+
+fn test_slug_max():
+    testing.eq_str(__NAME__.slug_max("A very long title", 6), "a-very")
+    testing.eq_str(__NAME__.slug_max("A very long title", 8), "a-very")
+    testing.eq_str(__NAME__.slug_max("abcdefgh", 4), "abcd")
+    testing.eq_str(__NAME__.slug_max("short", 50), "short")

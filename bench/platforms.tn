@@ -1,0 +1,204 @@
+# Tern vs Rust on the other platforms: WebAssembly and the C boundary.
+#
+#   bin/tern run bench/platforms.tn [-- wasm wasm_threads ffi closures]     env: RUNS (5)
+#
+# wasm:  the five benchmarks from bench/tern and bench/rust, compiled to wasm32-wasip1 and run
+#        with wasmtime (time includes wasmtime's startup and compilation of the module).
+# wasm_threads: wasm32-wasip1-threads under Node, both languages through Tern's JS host
+#        (runtime/js), which runs any WASI-threads module: parallel blocks vs rayon.
+# ffi:   calling C from each language (tern_call.tn / rust_call), and calling each language
+#        from C (host.c linked against a Tern or a Rust static library).
+# closures: map / filter / sort_by and a hot closure-call loop (closures/closures.tn vs
+#        idiomatic Rust iterators and sort_by_key).
+# Tern and Rust runs are interleaved; each cell is the median of RUNS runs (after one warm-up
+# run, which lets wasmtime compile and cache the module), with the peak RSS.
+# Needs: bin/tern (./install.sh), wasmtime, node, the wasm C toolchain (see `tern build --target
+# wasm`), cargo with the wasm32-wasip1 and wasm32-wasip1-threads targets.
+import benchkit
+import fmt
+import fs
+import os
+
+struct M:                      # a measured program
+    secs: float
+    rss: int
+    size: int
+    out: str
+
+struct Row:
+    name: str
+    t: M
+    r: M
+
+# Runs a and b alternately `runs` times (after a warm-up run of each, if warm).
+fn measure2(env: [str], a: [str], b: [str], runs: int, warm: bool) (M, M):
+    cmds = [a, b]
+    ts: [[float]] = [[], []]
+    rss = [0, 0]
+    outs = ["", ""]
+    if warm:
+        for c in cmds:
+            benchkit.timed("", env, c[0], c[1..])
+    for r in 0..runs:
+        for i, c in cmds:
+            run = benchkit.timed("", env, c[0], c[1..])
+            if run.status != 0:
+                os.eprint(f"{c[0]} failed:\n{run.err}")
+                os.exit(1)
+            ts[i].push(run.secs)
+            rss[i] = max(rss[i], run.rss)
+            ls = run.out.trim().split("\n")
+            outs[i] = ls[len(ls) - 1]
+    return M(benchkit.median(ts[0]), rss[0], 0, outs[0]), M(benchkit.median(ts[1]), rss[1], 0, outs[1])
+
+fn norm(out: str) str:
+    ws: [str] = []
+    for w in benchkit.words(out):
+        f = w.to_float(-7.7e300)
+        ws.push(fmt.fixed(f, 8) if f != -7.7e300 and abs(f) < 1e15 else w)
+    return " ".join(ws)
+
+fn table(title: str, rows: [Row], runs: int):
+    print(f"\n## {title}  (median of {runs} runs)\n")
+    print("| benchmark | Tern | Rust | Tern vs Rust | Tern RAM | Rust RAM | Tern size | Rust size |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    for row in rows:
+        t = row.t
+        r = row.r
+        speed = f"{fmt.fixed(r.secs / t.secs, 2)}x faster" if t.secs <= r.secs else f"{fmt.fixed(t.secs / r.secs, 2)}x slower"
+        same = "" if norm(t.out) == norm(r.out) else "  (answers differ!)"
+        print(f"| {row.name}{same} | {fmt.fixed(t.secs * 1000.0, 0)}ms | {fmt.fixed(r.secs * 1000.0, 0)}ms | {speed} | " +
+              f"{fmt.fixed(float(t.rss) / 1048576.0, 0)}MB | {fmt.fixed(float(r.rss) / 1048576.0, 0)}MB | {kb(t.size)} | {kb(r.size)} |")
+    os.flush()
+
+fn kb(b: int) str:
+    if b == 0:
+        return "-"
+    return f"{fmt.fixed(float(b) / 1024.0, 0)} KB"
+
+fn sized(m: M, path: str) M:
+    return M(m.secs, m.rss, fs.stat(path).size, m.out)
+
+fn brew(f: str) str:
+    return benchkit.sh("brew --prefix " + f).out.trim()
+
+# cargo build for a wasm target, with the wasm C toolchain for mimalloc (a C library): a
+# wasi-sdk (WASI_SDK_PATH, /opt/wasi-sdk) or Homebrew's llvm + wasi-libc + wasi-runtimes
+fn wasm_cargo(here: str, target: str):
+    sdk = os.env("WASI_SDK_PATH", "/opt/wasi-sdk")
+    clang = sdk + "/bin/clang"
+    flags = f"--sysroot={sdk}/share/wasi-sysroot"
+    if not fs.exists(clang):
+        clang = brew("llvm") + "/bin/clang"
+        flags = f"--sysroot={brew("wasi-libc")}/share/wasi-sysroot -resource-dir {brew("wasi-runtimes")}/share/wasi-runtimes"
+    t = target.replace("-", "_")
+    ar = benchkit.parent(clang) + "/llvm-ar"
+    benchkit.must(f"cd {benchkit.q(here + "/rust_wasm")} && CC_{t}={benchkit.q(clang)} AR_{t}={benchkit.q(ar)} CFLAGS_{t}={benchkit.q(flags)} " +
+                  f"cargo build --release --offline -q --target {target}", "cargo build --target " + target)
+
+# x.wasm -> x.mjs: Tern's Node host for WASI-threads modules, as `tern run --target
+# wasm-threads` writes it (compiler/targets/targets.tn, write_runner)
+fn write_runner(root: str, wasm: str) str:
+    js = root + "/runtime/js"
+    host = "\n" + fs.read(js + "/host.js").replace("__INITIAL__", "512").replace("__MAXIMUM__", "32768")
+    name = wasm[len(benchkit.parent(wasm)) + 1..len(wasm) - 5]
+    out = wasm[..len(wasm) - 5] + ".mjs"
+    fs.write(out, fs.read(js + "/run.mjs").replace("__HOST__", host).replace("__NAME__", name))
+    return out
+
+fn wasm(root: str, here: str, out: str, runs: int):
+    os.eprint("building wasm...")
+    wasm_cargo(here, "wasm32-wasip1")
+    tern = benchkit.tern(root)
+    rows: [Row] = []
+    pairs = [("fib", "fib"), ("nbody", "nbody"), ("sieve", "sieve"), ("tasks", "tasks"), ("trees", "trees"), ("trees", "trees_mimalloc")]
+    for pr in pairs:
+        b = pr.0
+        tw = f"{out}/tern_{b}.wasm"
+        benchkit.must(f"{benchkit.q(tern)} build {benchkit.q(here + "/tern/" + b + ".tn")} --target wasm -o {benchkit.q(tw)}", "tern build --target wasm " + b)
+        rw = f"{here}/rust_wasm/target/wasm32-wasip1/release/{pr.1}.wasm"
+        t, r = measure2([], ["wasmtime", "run", tw], ["wasmtime", "run", rw], runs, true)
+        label = b
+        if pr.1 != b:
+            label = b + " (Rust + mimalloc)"
+        elif b == "trees":
+            label = b + " (Rust default allocator)"
+        rows.push(Row(label, sized(t, tw), sized(r, rw)))
+    table("WebAssembly (wasm32-wasip1, wasmtime)", rows, runs)
+
+fn wasm_threads(root: str, here: str, out: str, runs: int):
+    os.eprint("building threaded wasm...")
+    wasm_cargo(here, "wasm32-wasip1-threads")
+    cores = str(benchkit.cores())
+    env = ["RAYON_NUM_THREADS=" + cores, "TERN_THREADS=" + cores]
+    tern = benchkit.tern(root)
+    rows: [Row] = []
+    # binary-trees twice for Rust: with mimalloc (per-thread heaps, the fair comparison) and
+    # with the default allocator (wasi-libc's dlmalloc behind one global lock: minutes a run, so
+    # only 2 runs; it measures that lock, not the language)
+    cases = [("fib", "fib", "fib"), ("tasks", "tasks", "tasks"), ("trees", "trees_mimalloc", "trees (Rust + mimalloc)"),
+             ("trees", "trees", "trees (Rust default allocator: an allocator artifact, 2 runs)")]
+    for c in cases:
+        tw = f"{out}/tern_threads_{c.0}.wasm"
+        if not fs.exists(tw):
+            benchkit.must(f"{benchkit.q(tern)} build {benchkit.q(here + "/tern/" + c.0 + ".tn")} --target wasm-threads -o {benchkit.q(tw)}", "tern build --target wasm-threads " + c.0)
+        rw = f"{out}/rust_threads_{c.1}.wasm"
+        fs.copy(f"{here}/rust_wasm/target/wasm32-wasip1-threads/release/{c.1}.wasm", rw)
+        slow = c.1 == "trees"
+        # these runs are short and noisy (Node starts a worker per core each time): take more
+        n = min(runs, 2) if slow else max(runs, 9)
+        t, r = measure2(env, ["node", "--no-warnings", write_runner(root, tw)], ["node", "--no-warnings", write_runner(root, rw)], n, not slow)
+        rows.push(Row(c.2, sized(t, tw), sized(r, rw)))
+    table(f"Threaded WebAssembly (wasm32-wasip1-threads, Node, {cores} threads)", rows, runs)
+
+fn ffi(root: str, here: str, out: str, runs: int):
+    os.eprint("building ffi...")
+    d = here + "/ffi"
+    q = benchkit.q
+    benchkit.must(f"cd {q(d + "/rust_call")} && cargo build --release --offline -q", "cargo build rust_call")
+    benchkit.must(f"cd {q(d + "/rust_lib")} && cargo build --release --offline -q", "cargo build rust_lib")
+    tern = q(benchkit.tern(root))
+    tc = out + "/tern_call"
+    benchkit.must(f"{tern} build {q(d + "/tern_call.tn")} -o {q(tc)}", "tern build tern_call")
+    tl = out + "/libtl.a"
+    benchkit.must(f"{tern} build --lib {q(d + "/tern_lib.tn")} -o {q(tl)}", "tern build --lib")
+    ht = out + "/host_tern"
+    hr = out + "/host_rust"
+    benchkit.must(f"cc -O2 {q(d + "/host.c")} {q(tl)} -lm -lpthread -o {q(ht)}", "cc host_tern")
+    benchkit.must(f"cc -O2 {q(d + "/host.c")} {q(d + "/rust_lib/target/release/librust_lib.a")} -o {q(hr)}", "cc host_rust")
+    rows: [Row] = []
+    t, r = measure2([], [tc], [d + "/rust_call/target/release/rust_call"], runs, true)
+    rows.push(Row("calling C: 200M calls + 5M string args", t, r))
+    t2, r2 = measure2([], [ht], [hr], runs, true)
+    rows.push(Row("called from C: 200M calls + 2M string calls", t2, r2))
+    table("The C boundary (native)", rows, runs)
+
+fn closures(root: str, here: str, out: str, runs: int):
+    os.eprint("building closures...")
+    d = here + "/closures"
+    benchkit.must(f"cd {benchkit.q(d + "/rust")} && cargo build --release --offline -q", "cargo build closures")
+    tb = out + "/tern_closures"
+    benchkit.must(f"{benchkit.q(benchkit.tern(root))} build {benchkit.q(d + "/closures.tn")} -o {benchkit.q(tb)}", "tern build closures")
+    t, r = measure2([], [tb], [d + "/rust/target/release/closures"], runs, true)
+    table("Closures: map / filter / sort_by over 2M structs + 50M closure calls (native)", [Row("closures", t, r)], runs)
+
+fn main():
+    root = benchkit.root()
+    here = root + "/bench"
+    runs = benchkit.env_int("RUNS", 5)
+    out = fs.temp_dir("ternbench")
+    what: [str] = []
+    args = os.args()
+    for i in 1..len(args):
+        what.push(args[i])
+    if len(what) == 0:
+        what = ["wasm", "wasm_threads", "ffi", "closures"]
+    if "wasm" in what:
+        wasm(root, here, out, runs)
+    if "wasm_threads" in what:
+        wasm_threads(root, here, out, runs)
+    if "ffi" in what:
+        ffi(root, here, out, runs)
+    if "closures" in what:
+        closures(root, here, out, runs)
+    fs.remove_all(out)

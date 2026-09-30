@@ -1,0 +1,2 @@
+2: error: `\ud83d` is half of a UTF-16 surrogate pair, not a character: write the character's own code point, like `\u{1F600}` for 😀
+1 error(s); not compiled.

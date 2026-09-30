@@ -1,0 +1,27 @@
+# JSON: encode 100,000 records to text, decode the text back into structs, 5 times.
+import json
+
+struct User:
+    id: int
+    name: str
+    email: str
+    tags: [str]
+    active: bool
+
+fn main():
+    users: [User] = []
+    for i in 0..100000:
+        users.push(User(i, f"user{i}", f"user{i}@example.com", [f"t{i % 10}", f"g{i % 7}"], i % 3 == 0))
+    check = 0
+    for round in 0..5:
+        text = json.encode(users)
+        back: [User] = []
+        if not json.decode(text, &back):
+            print("decode failed")
+            return
+        check += len(text)
+        for u in back:
+            check += u.id + len(u.name) + len(u.tags)
+            if u.active:
+                check += 1
+    print(check)

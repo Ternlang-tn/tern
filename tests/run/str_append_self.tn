@@ -1,0 +1,33 @@
+# s += s[a..b] appends in place (linear, not a copy per append); closures capturing `h`
+struct W:
+    out: str
+    parts: [str]
+
+fn grow(s: mut str, n: int):
+    for i in 0..n:
+        s += s[i..i + 2]
+
+fn main():
+    s = "abcdef"
+    t = s                              # shared: appending to s must leave t alone
+    s += s[1..3]
+    s += s[len(s) - 2..]
+    print(s, t)
+    w = W("xyz", ["pq", "r"])
+    w.out += w.out[..2]
+    w.parts[0] += w.parts[0][1..]
+    w.parts[1] += w.parts[0][..1]
+    print(w)
+    u = "ab"
+    u = u + u[..1]
+    grow(&u, 3)
+    print(u)
+    big = "0123456789"
+    for i in 0..100000:
+        big += big[i..i + 3]
+    print(len(big), big[..20], big[len(big) - 6..])
+    h = 41
+    g = fn() h + 1
+    hdr = 1
+    k = fn(x: int) x + h + hdr
+    print(g(), k(1))

@@ -194,14 +194,19 @@ why. `rename` moves a file or directory (replacing a file at `to`); within one f
 system it is atomic, which makes "write to a temporary name, then rename" the safe way to
 replace a file.
 
-## walk, copy, remove_all, temp_dir
+## walk, copy, chmod, remove_all, temp_dir
 
 ```text
 fn walk(dir: str) [str]
 fn copy(from: str, to: str) bool
+fn chmod(path: str, mode: int) bool
 fn remove_all(path: str) bool
 fn temp_dir(prefix: str) str
 ```
+
+`chmod` sets a file's permission bits: `fs.chmod(path, 0o600)` lets only its owner read and
+write it, which is what a file holding a key or a secret wants (on WebAssembly, which has
+no permissions, it only checks that the file exists).
 
 `walk` lists every file below `dir` (not the directories themselves), as `dir/sub/name`
 paths, sorted. `copy` copies a file's bytes and its permissions (a copied program stays
@@ -238,14 +243,18 @@ fn create(path: str) File            for writing (an existing file is emptied)
 fn open_append(path: str) File       for writing at the end
 fn ok(f: File) bool
 fn read_line(f: File) str            the next line with its "\n" ("" at the end)
-fn read_some(f: File, max: int) str  up to max bytes ("" at the end)
-fn put(f: File, text: str) bool
+fn read_some(f: File, max: int) str  up to max bytes: on a pipe, what has arrived ("" at the end)
+fn put(f: File, text: str) bool      buffered: see flush
+fn flush(f: File) bool               write out what was put so far (readers see it now)
 fn close(f: File) bool
 ```
 
 For files too big to read at once, or logs written as you go. Check `f.ok()` after
 opening (`fs.error()` says why it failed). Lines keep their `"\n"`, so an empty line is
 `"\n"` and only the end of the file is `""`; the last line may lack the `"\n"`.
+Writes are buffered: `f.flush()` writes out what was put so far, and `f.close()` (or the
+program's end) writes out the rest. Reading at the end of a file that is still growing (a log)
+returns `""`, and the next read picks up what was added since.
 
 ```tern
 import fs
@@ -279,6 +288,43 @@ false can't open /tmp/tern_fs_doc.txt: No such file or directory
 In a task, file calls run on the task's thread; for very large files use `task.blocking`
 so the other tasks on that core keep running.
 
+## With Result
+
+```text
+fn try_read(path: str) Result[str, str]
+fn try_write(path: str, text: str) Result[int, str]      bytes written
+fn try_append(path: str, text: str) Result[int, str]
+fn try_list(dir: str) Result[[str], str]
+fn try_stat(path: str) Result[Info, str]
+fn try_open(path: str) Result[File, str]
+```
+
+The same operations as `Result` values, whose error says what failed and why, so `?` can
+pass a failure up:
+
+```tern
+import fs
+
+fn port_from(path: str) Result[int, str]:
+    text = fs.try_read(path)?
+    port = text.trim().to_int(-1)
+    if port < 0:
+        return Err("config: not a port number: " + text.trim())
+    return Ok(port)
+
+fn main():
+    fs.try_write("/tmp/tern_port.txt", "8080\n")
+    print(port_from("/tmp/tern_port.txt").unwrap_or(80))
+    r = port_from("/tmp/tern_no_such_file")
+    if r is Err(e):
+        print(e)
+```
+
+```output
+8080
+fs: can't read /tmp/tern_no_such_file: No such file or directory
+```
+
 ## A complete example
 
 A small note-taking store: settings in a JSON file with defaults, and one file per note in
@@ -307,7 +353,7 @@ fn save_note(dir: str, title: str, body: str) bool:
 
 fn main():
     root = "/tmp/tern_notes"
-    fs.write(root + ".json", "{\"author\": \"ada\"}")
+    fs.write(root + ".json", `{"author": "ada"}`)
     s = load_settings(root + ".json")
     print(s.author, s.max_notes)
     save_note(root, "Shopping List", "tea, milk")

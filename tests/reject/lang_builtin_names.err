@@ -1,0 +1,7 @@
+4: error: `abs` is a builtin, so an extern or exported function can't have that name
+6: error: `find` is a builtin, so an extern or exported function can't have that name
+20: error: `get` takes 2 argument(s), got 1
+21: error: argument 2 of `get` should be int, not str
+22: error: argument 1 of `get` should be Store, not Other
+23: error: `get` takes 2 argument(s), got 1
+6 error(s); not compiled.

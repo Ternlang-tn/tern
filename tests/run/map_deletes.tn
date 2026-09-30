@@ -1,0 +1,36 @@
+# {int: V} maps keep no hash per entry; deleted entries are marked in a bitmap. Deleting,
+# re-inserting, iterating, comparing, copying and encoding must behave as before.
+import json
+
+fn main():
+    m: {int: str} = {}
+    for i in 0..20:
+        m[i] = f"v{i}"
+    for i in 0..20:
+        if i % 3 == 0:
+            m.remove(i)
+    m[3] = "back"                     # deleted, then inserted again: a new entry at the end
+    m.remove(4)
+    m.remove(4)                       # already gone
+    print(len(m), 3 in m, 4 in m, m.get(6, "none"), m[3])
+    print(m.keys())
+    snap = m                          # shared: the next write copies (with deleted entries)
+    m[100] = "new"
+    print(len(snap), len(m), snap == m)
+    a: {int: int} = {1: 1, 2: 2, 3: 3}
+    b: {int: int} = {3: 3, 9: 9, 2: 2, 1: 1}
+    b.remove(9)
+    print(a == b, b == a, json.encode(b))
+    grow: {int: int} = {}
+    for i in 0..5000:
+        grow[i] = i
+        if i % 2 == 1:
+            grow.remove(i - 1)
+    t = 0
+    for k, v in grow:
+        t += k - v
+    print(len(grow), t, grow.get(4998, -1), grow.get(4999, -1))
+    for k in [7, 8]:
+        if k in grow:
+            grow[k] += 10
+    print(grow[7], 8 in grow)

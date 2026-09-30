@@ -15,6 +15,7 @@ for what in "$@"; do
         async) bin/tern run bench/async/run.tn > /out/async.md 2>&1 ;;
         web2) THREADS=1 bin/tern run bench/web2/run.tn > /out/web2.md 2>&1 ;;
         latency) bin/tern run bench/web2/latency.tn > /out/latency.md 2>&1 ;;
+        latency4) THREADS=4 LOADS=0.5,0.8,0.95 SERVERS=Tern,Rust bin/tern run bench/web2/latency.tn > /out/latency4.md 2>&1 ;;
         shell) bash ;;
     esac
 done

@@ -1,0 +1,94 @@
+# ternq under limits: --max-queues, a queue whose files can't be opened (the broker keeps
+# running and the queue works once they can be), delivery with --sync none when nothing
+# else wakes the queue up, and many waiting pulls at once.
+import broker
+import queue
+import task
+import time
+import fs
+import net
+
+fn start(cfg: broker.Config) int:
+    started: chan[int] = task.channel(0)
+    task.spawn(fn() broker.serve(cfg, started))
+    return started.recv()
+
+fn stop_broker(port: int):
+    c = net.connect("127.0.0.1", port)
+    c.write("X\n")
+    time.sleep(200)
+    c.close()
+
+fn bodies(ms: [queue.Msg]) str:
+    return ",".join(ms.map(fn(m) m.body))
+
+fn pull_one(c: queue.Client, s: queue.Sub, got: shared[int]):
+    ms = c.fetch_wait(s, 1, 5000)
+    for m in ms:
+        c.ack(m)
+    k = len(ms)
+    got.update(fn(n: mut int) add(&n, k))
+
+fn add(n: mut int, k: int):
+    n += k
+
+fn main():
+    base = fs.temp_dir("tern_queue_limits")
+    dir = base + "/data"
+    cfg = broker.defaults(dir)
+    cfg.port = 0
+    cfg.sync = 0
+    cfg.max_queues = 4
+    port = start(cfg)
+    c = queue.connect("127.0.0.1", port)
+
+    # --sync none: a lone publish reaches a waiting consumer with no other traffic
+    s = c.subscribe("ns", "g", 10)
+    m = queue.empty_msg()
+    for i in 0..20:
+        c.publish("ns", f"m{i}")
+        if not s.next_timeout(&m, 2000):
+            print("stalled at", i)
+            break
+        c.ack(m)
+    print("no-sync delivery", m.body)
+
+    # many pull consumers waiting at once, each answered by one message
+    got = task.shared(0)
+    hs: [task[int]] = []
+    subs: [queue.Sub] = []
+    for i in 0..200:
+        subs.push(c.subscribe("pulls", "g", 0))
+    for sb in subs:
+        hs.push(task.spawn(fn() pull_waiter(c, sb, got)))
+    time.sleep(200)
+    for i in 0..200:
+        c.publish("pulls", f"p{i}")
+    for h in hs:
+        h.join()
+    print("waiting pulls answered", got.get())
+    t0 = time.now_ms()
+    print("a pull that times out", len(c.fetch_wait(subs[0], 5, 150)), time.now_ms() - t0 >= 140)
+
+    # a queue whose directory can't be made: publishing fails, the broker carries on
+    fs.write(dir + "/blocked", "a file where the queue's directory would go")
+    print("publish to a broken queue", c.publish("blocked", "x"))
+    print("other queues still work", c.publish("ns", "after"))
+    fs.remove(dir + "/blocked")
+    time.sleep(150)
+    print("once it can be made", c.publish("blocked", "y"))
+    bs = c.subscribe("blocked", "g", 1)
+    print("delivered", bs.next_timeout(&m, 2000), m.body)
+
+    # --max-queues 4: ns, pulls, blocked, and one more
+    print("4th queue", c.publish("q4", "x"))
+    print("5th queue", c.publish("q5", "x"))
+    print("existing queue", c.publish("q4", "y"))
+    print(c.queues())
+    c.close()
+    stop_broker(port)
+    fs.remove_all(base)
+
+fn pull_waiter(c: queue.Client, s: queue.Sub, got: shared[int]) int:
+    pull_one(c, s, got)
+    return 0

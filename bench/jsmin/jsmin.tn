@@ -1,0 +1,417 @@
+# jsmin: a JavaScript whitespace-and-comment minifier, the part of
+# `esbuild --minify-whitespace` / swc / terser that doesn't rename or rewrite.
+#
+#   jsmin IN.js [OUT.js]              minify one file (stdout when OUT is missing)
+#   jsmin --bench N FILE...           minify each file N times, print the best time
+#   jsmin --many OUTDIR FILE...       minify many files in parallel (like a bundler's minify pass)
+#
+# It works on tokens, not an AST: runs of source between gaps (whitespace and
+# comments) are copied as they are, and each gap becomes nothing, a space (when
+# the tokens on both sides would otherwise merge), or a newline (when the line
+# break could matter to automatic semicolon insertion).
+import fs
+import os
+import time
+
+fn is_ident(c: int) bool:
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95 or c == 36 or c == 92 or c >= 128
+
+fn is_digit(c: int) bool:
+    return c >= 48 and c <= 57
+
+# Length of the Unicode space or line terminator at i (negative: a line
+# terminator), or 0 when the bytes there aren't one.
+fn uni_space(s: str, i: int) int:
+    n = len(s)
+    c = s.byte(i)
+    if c == 0xc2 and i + 1 < n and s.byte(i + 1) == 0xa0:
+        return 2
+    if c == 0xef and i + 2 < n and s.byte(i + 1) == 0xbb and s.byte(i + 2) == 0xbf:
+        return 3
+    if c == 0xe2 and i + 2 < n:
+        d = s.byte(i + 1)
+        e = s.byte(i + 2)
+        if d == 0x80 and (e == 0xa8 or e == 0xa9):
+            return -3
+        if (d == 0x80 and (e <= 0x8a or e == 0xaf)) or (d == 0x81 and e == 0x9f):
+            return 3
+    if c == 0xe3 and i + 2 < n and s.byte(i + 1) == 0x80 and s.byte(i + 2) == 0x80:
+        return 3
+    if c == 0xe1 and i + 2 < n and s.byte(i + 1) == 0x9a and s.byte(i + 2) == 0x80:
+        return 3
+    return 0
+
+fn word_at(s: str, a: int, w: str) bool:
+    for k in 1..len(w):
+        if s.byte(a + k) != w.byte(k):
+            return false
+    return true
+
+const W_PLAIN = 0      # an identifier: `/` after it divides, a line break after it may matter
+const W_OPERATOR = 1   # typeof, in, new, else...: `/` starts a regex, the statement goes on
+const W_CONTROL = 2    # if, for, while, with: the `)` closing their `(` is followed by a regex
+const W_ENDS = 3       # return, throw, yield, await, of: `/` starts a regex, a line break matters
+
+fn word_kind(s: str, a: int, b: int) int:
+    n = b - a
+    if n < 2 or n > 10:
+        return W_PLAIN
+    c = s.byte(a)
+    if c == 105:                                   # i
+        if n == 2 and s.byte(a + 1) == 110: return W_OPERATOR
+        if n == 2 and s.byte(a + 1) == 102: return W_CONTROL
+        if n == 10 and word_at(s, a, "instanceof"): return W_OPERATOR
+    elif c == 114:
+        if n == 6 and word_at(s, a, "return"): return W_ENDS
+    elif c == 116:
+        if n == 6 and word_at(s, a, "typeof"): return W_OPERATOR
+        if n == 5 and word_at(s, a, "throw"): return W_ENDS
+        if n == 3 and word_at(s, a, "try"): return W_OPERATOR
+    elif c == 110:
+        if n == 3 and word_at(s, a, "new"): return W_OPERATOR
+    elif c == 100:
+        if n == 2 and s.byte(a + 1) == 111: return W_OPERATOR
+        if n == 6 and word_at(s, a, "delete"): return W_OPERATOR
+    elif c == 118:
+        if n == 4 and word_at(s, a, "void"): return W_OPERATOR
+        if n == 3 and word_at(s, a, "var"): return W_OPERATOR
+    elif c == 99:
+        if n == 4 and word_at(s, a, "case"): return W_OPERATOR
+        if n == 5 and (word_at(s, a, "const") or word_at(s, a, "class") or word_at(s, a, "catch")): return W_OPERATOR
+    elif c == 101:
+        if n == 4 and word_at(s, a, "else"): return W_OPERATOR
+        if n == 7 and word_at(s, a, "extends"): return W_OPERATOR
+    elif c == 102:
+        if n == 3 and word_at(s, a, "for"): return W_CONTROL
+        if n == 8 and word_at(s, a, "function"): return W_OPERATOR
+        if n == 7 and word_at(s, a, "finally"): return W_OPERATOR
+    elif c == 119:
+        if n == 5 and word_at(s, a, "while"): return W_CONTROL
+        if n == 4 and word_at(s, a, "with"): return W_CONTROL
+    elif c == 115:
+        if n == 6 and word_at(s, a, "switch"): return W_OPERATOR
+    elif c == 121:
+        if n == 5 and word_at(s, a, "yield"): return W_ENDS
+    elif c == 97:
+        if n == 5 and word_at(s, a, "await"): return W_ENDS
+    elif c == 111:
+        if n == 2 and s.byte(a + 1) == 102: return W_ENDS
+    return W_PLAIN
+
+# End of the string literal whose quote q is at i-1.
+fn skip_string(s: str, i: int, q: int) int:
+    n = len(s)
+    j = i
+    while j < n:
+        c = s.byte(j)
+        if c == q:
+            return j + 1
+        if c == 92:
+            j += 2
+        else:
+            j += 1
+    return n
+
+# Template text starting at i (just after "`" or "}"): the index after the closing
+# "`", or minus the index after "${".
+fn skip_template(s: str, i: int) int:
+    n = len(s)
+    j = i
+    while j < n:
+        c = s.byte(j)
+        if c == 96:
+            return j + 1
+        if c == 92:
+            j += 2
+        elif c == 36 and j + 1 < n and s.byte(j + 1) == 123:
+            return -(j + 2)
+        else:
+            j += 1
+    return n
+
+# End of the regex literal whose "/" is at i, flags included, or -1 if the line
+# ends first (then the "/" was a division after all).
+fn skip_regex(s: str, i: int) int:
+    n = len(s)
+    j = i + 1
+    in_class = false
+    while j < n:
+        c = s.byte(j)
+        if c == 92:
+            j += 2
+            continue
+        if c == 10 or c == 13:
+            return -1
+        if c == 91:
+            in_class = true
+        elif c == 93:
+            in_class = false
+        elif c == 47 and not in_class:
+            j += 1
+            while j < n and is_ident(s.byte(j)):
+                j += 1
+            return j
+        j += 1
+    return -1
+
+fn skip_number(s: str, i: int) int:
+    n = len(s)
+    j = i + 1
+    hex = s.byte(i) == 48 and j < n and (s.byte(j) | 32) != 101 and (s.byte(j) | 32) >= 97
+    dot = s.byte(i) == 46
+    exp = false
+    while j < n:
+        c = s.byte(j)
+        if c == 46 and not dot and not exp and not hex:
+            dot = true
+        elif (c == 43 or c == 45) and not hex and (s.byte(j - 1) | 32) == 101:
+            exp = true
+        elif is_ident(c):
+            if (c | 32) == 101 and not hex:
+                exp = true
+        else:
+            return j
+        j += 1
+    return n
+
+# Can a statement start with the token at i? If not, a line break before it can
+# never end a statement, so it can go.
+fn can_start(s: str, i: int) bool:
+    c = s.byte(i)
+    if c == 46:
+        return i + 1 < len(s) and is_digit(s.byte(i + 1))
+    if c == 33:
+        return not (i + 1 < len(s) and s.byte(i + 1) == 61)
+    return not (c == 44 or c == 59 or c == 41 or c == 93 or c == 125 or c == 63 or c == 58 or c == 61 or c == 42 or c == 37 or c == 38 or c == 124 or c == 94 or c == 60 or c == 62)
+
+fn minify(src: str) str:
+    n = len(src)
+    out = ""
+    i = 0
+    if n >= 2 and src.byte(0) == 35 and src.byte(1) == 33:     # #! line
+        while i < n and src.byte(i) != 10:
+            i += 1
+        i = min(i + 1, n)
+        out += src[..i]
+    start = i          # the verbatim run being copied starts here
+    tok_end = -1       # where the last token ended, when a gap follows it
+    gap = false
+    nl = false
+    re_ok = true       # a "/" here starts a regex
+    can_end = false    # the last token can end a statement
+    num = false        # the last token is a number
+    ctrl = false       # the last token is if/for/while/with
+    bare = false       # a ";" here would be a whole statement body (after `if (...)`, `else`, a label)
+    semi = false       # a ";" was held back: it is dropped when "}" comes next
+    parens: [bool] = []
+    braces: [bool] = []
+    while i < n:
+        c = src.byte(i)
+        if c == 32 or c == 10 or c == 9 or c == 13 or c == 11 or c == 12:
+            if not gap:
+                out += src[start..i]
+                tok_end = i
+                gap = true
+            if c == 10 or c == 13:
+                nl = true
+            i += 1
+            continue
+        if c == 47 and i + 1 < n:
+            d = src.byte(i + 1)
+            if d == 47 or d == 42:
+                if not gap:
+                    out += src[start..i]
+                    tok_end = i
+                    gap = true
+                if d == 47:
+                    i += 2
+                    while i < n and src.byte(i) != 10 and src.byte(i) != 13:
+                        if src.byte(i) == 0xe2 and uni_space(src, i) < 0:
+                            break
+                        i += 1
+                else:
+                    i += 2
+                    while i < n and not (src.byte(i) == 42 and i + 1 < n and src.byte(i + 1) == 47):
+                        b = src.byte(i)
+                        if b == 10 or b == 13 or (b == 0xe2 and uni_space(src, i) < 0):
+                            nl = true
+                        i += 1
+                    i += 2
+                continue
+        if c >= 128:
+            w = uni_space(src, i)
+            if w != 0:
+                if not gap:
+                    out += src[start..i]
+                    tok_end = i
+                    gap = true
+                if w < 0:
+                    nl = true
+                    i -= w
+                else:
+                    i += w
+                continue
+        if gap:
+            if tok_end > 0:
+                last = src.byte(tok_end - 1)
+                if nl and can_end and can_start(src, i):
+                    out += "\n"
+                elif is_ident(last) and (is_ident(c) or c == 35):
+                    out += " "
+                elif (last == c and (c == 43 or c == 45)) or (last == 47 and (c == 47 or c == 42)) or (last == 60 and c == 33) or (last == 45 and c == 62) or (num and c == 46):
+                    out += " "
+            start = i
+            gap = false
+            nl = false
+        if semi:
+            if c != 125:
+                out += ";"
+            semi = false
+        was_bare = bare
+        bare = false
+        # one token
+        if is_ident(c) and not is_digit(c):
+            j = i + 1
+            while j < n and is_ident(src.byte(j)):
+                j += 1
+            if src.byte(j - 1) >= 128:           # an identifier can't swallow a Unicode space
+                j = i + 1
+                while j < n and is_ident(src.byte(j)) and not (src.byte(j) >= 128 and uni_space(src, j) != 0):
+                    j += 1
+            k = word_kind(src, i, j)
+            bare = k == W_OPERATOR
+            re_ok = k != W_PLAIN
+            can_end = k == W_PLAIN or k == W_ENDS
+            ctrl = k == W_CONTROL
+            num = false
+            i = j
+            continue
+        if is_digit(c) or (c == 46 and i + 1 < n and is_digit(src.byte(i + 1))):
+            i = skip_number(src, i)
+            re_ok = false
+            can_end = true
+            num = true
+            ctrl = false
+            continue
+        num = false
+        if c == 34 or c == 39:
+            i = skip_string(src, i + 1, c)
+            re_ok = false
+            can_end = true
+            ctrl = false
+            continue
+        if c == 96 or (c == 125 and len(braces) > 0 and braces[len(braces) - 1]):
+            if c == 125:
+                braces.pop()
+            j = skip_template(src, i + 1)
+            if j < 0:
+                braces.push(true)
+                i = -j
+                re_ok = true
+                can_end = false
+            else:
+                i = j
+                re_ok = false
+                can_end = true
+            ctrl = false
+            continue
+        if c == 47 and re_ok:
+            j = skip_regex(src, i)
+            if j > 0:
+                i = j
+                re_ok = false
+                can_end = true
+                ctrl = false
+                continue
+        # punctuation, one character at a time (but ++ and -- together)
+        if c == 40:
+            parens.push(ctrl)
+            re_ok = true
+            can_end = false
+        elif c == 41:
+            re_ok = len(parens) > 0 and parens.pop()
+            bare = re_ok
+            can_end = true
+        elif c == 59 and not was_bare:
+            out += src[start..i]
+            start = i + 1
+            semi = true
+            re_ok = true
+            can_end = false
+        elif c == 58:
+            bare = true
+            re_ok = true
+            can_end = false
+        elif c == 93:
+            re_ok = false
+            can_end = true
+        elif c == 123:
+            braces.push(false)
+            re_ok = true
+            can_end = false
+        elif c == 125:
+            if len(braces) > 0:
+                braces.pop()
+            re_ok = true
+            can_end = true
+        elif (c == 43 or c == 45) and i + 1 < n and src.byte(i + 1) == c:
+            i += 1
+            re_ok = false
+            can_end = true
+        else:
+            re_ok = true
+            can_end = false
+        ctrl = false
+        i += 1
+    if not gap:
+        out += src[start..n]
+    if semi:
+        out += ";"
+    return out
+
+fn bench(files: [str], reps: int):
+    for path in files:
+        src = fs.read(path)
+        best = 0
+        size = 0
+        for r in 0..reps:
+            t0 = time.mono_ns()
+            m = minify(src)
+            t = time.mono_ns() - t0
+            if r == 0 or t < best:
+                best = t
+            size = len(m)
+        mbs = float(len(src)) / (float(best) / 1e9) / 1e6
+        print(f"{path}\t{len(src)}\t{size}\t{float(best) / 1e6}ms\t{int(mbs)} MB/s")
+
+fn main():
+    args = os.args()
+    if len(args) >= 4 and args[1] == "--bench":
+        rest: [str] = []
+        for k in 3..len(args):
+            rest.push(args[k])
+        bench(rest, args[2].to_int(10))
+        return
+    if len(args) >= 4 and args[1] == "--many":
+        outdir = args[2]
+        files: [str] = []
+        for k in 3..len(args):
+            files.push(args[k])
+        total = [0] * len(files)
+        parallel for k in 0..len(files):
+            m = minify(fs.read(files[k]))
+            fs.write(f"{outdir}/{k}.js", m)
+            total[k] = len(m)
+        sum = 0
+        for t in total:
+            sum += t
+        print(f"{len(files)} files, {sum} bytes out")
+        return
+    if len(args) < 2:
+        os.eprint("usage: jsmin IN.js [OUT.js] | --bench N FILE... | --many OUTDIR FILE...")
+        os.exit(1)
+    m = minify(fs.read(args[1]))
+    if len(args) >= 3:
+        fs.write(args[2], m)
+    else:
+        print(m)

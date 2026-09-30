@@ -180,10 +180,11 @@ fn main():
 
 ```text
 fn duration(seconds: float) str      "1h2m3.5s", "250ms", "12us"
-fn parse_duration(s: str) float      "1h30m", "2.5s", "300ms", "-1m" -> seconds
+fn parse_duration(s: str) float      "1h30m", "2.5s", "300ms", "-1m", "7d" -> seconds
 ```
 
-The format Go uses: units `h`, `m`, `s`, `ms`, `us`, `ns`. `parse_duration` returns `0.0` and
+The format Go uses (units `h`, `m`, `s`, `ms`, `us`, `ns`), plus days `d` (24h) and weeks `w`
+(7d), so a lookback like `7d` or `2w` can be written directly. `parse_duration` returns `0.0` and
 sets `time.error()` for text that isn't a duration (a bare number needs a unit).
 
 ```tern
@@ -195,14 +196,20 @@ fn main():
     took = float(time.mono_ns() - start) / 1e9
     print(took >= 0.015)
     print(time.duration(3723.5), time.duration(0.25))
-    print(time.parse_duration("1h30m"), time.parse_duration("300ms"))
+    print(time.parse_duration("1h30m"), time.parse_duration("300ms"), time.parse_duration("7d"))
 ```
 
 ```output
 true
 1h2m3.5s 250ms
-5400.0 0.3
+5400.0 0.3 604800.0
 ```
+
+## With Result
+
+`try_parse_rfc3339(s)`, `try_parse(s, layout)` and `try_parse_duration(s)` return
+`Result[float, str]`: `t = time.try_parse_rfc3339(s)?`. The error reads like
+`"time: not an RFC 3339 time: yesterday"`.
 
 ## A complete example
 

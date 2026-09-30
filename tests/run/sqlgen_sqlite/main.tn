@@ -1,0 +1,63 @@
+# sqlgen against SQLite: users_db.tn is what sqlgen writes for queries.sql (checked here),
+# and the generated functions work on a database made from migrations/.
+import sqlite
+import fs
+import migrate
+import sqlgen
+import users_db
+
+fn check_generated(d: sqlite.Db, here: str) Result[int, str]:
+    code = sqlgen.generate(sqlgen.sqlite(d), [here + "/queries.sql"])?
+    print("users_db.tn is current:", code == fs.read(here + "/users_db.tn"))
+    return Ok(0)
+
+fn exercise(d: sqlite.Db):
+    ada = users_db.create_user(d, "Ada", "ada@example.com").unwrap()
+    bob = users_db.create_user(d, "Bob", "").unwrap()
+    print("ids", ada, bob)
+    print(users_db.get_user(d, bob).is_some(), users_db.get_user(d, 999))
+    if users_db.get_user(d, ada) is Some(u):
+        print(u.name, u.email, u.active, u.score, u.created != "")
+    print(users_db.rename_user(d, "Robert", bob), users_db.rename_user(d, "x", 999))
+    print(users_db.list_users(d, true, 10))
+    print(users_db.list_users(d, false, 10))
+    print(users_db.count_users(d))
+    users_db.add_post(d, ada, "hello")
+    users_db.add_post(d, ada, "again")
+    print(users_db.user_posts(d, ada))
+    print(users_db.user_posts(d, bob))
+    d.exec("UPDATE users SET score = 2.5 WHERE id = ?", [str(ada)])
+    print(users_db.scores(d, 1.0), users_db.scores(d, 9.0))
+    print(users_db.set_email(d, Option[str].None, ada), users_db.get_user(d, ada).unwrap().email)
+    print(users_db.set_email(d, Some("new@example.com"), ada), users_db.get_user(d, ada).unwrap().email)
+    for u in users_db.all_users(d):
+        print(u.id, u.name, u.email, u.active)
+    found: Option[users_db.User] = users_db.user_named(d, "Robert")
+    print(found.is_some(), users_db.user_named(d, "nobody").is_none())
+
+fn problems(d: sqlite.Db):
+    cases = [
+        "-- name: q :one\nSELECT nope FROM users;",
+        "-- name: q :one\nUPDATE users SET name = 'x';",
+        "-- name: q :one\nSELECT 1 + 1;",
+        "-- name: q :one\nSELECT @id AS a, ? AS b;",
+        "-- name: q :one\nSELECT @id:long AS a;",
+        "-- name: q :one\nSELECT 1 AS \"n: number\";",
+    ]
+    for c in cases:
+        qs = sqlgen.parse_queries("q.sql", c)
+        if qs is Err(e):
+            print(e)
+            continue
+        for q in qs.unwrap():
+            print(sqlgen.describe_query(sqlgen.sqlite(d), q, {}).err().unwrap_or("ok"))
+
+fn main():
+    here = "run/sqlgen_sqlite" if fs.exists("run/sqlgen_sqlite") else "."
+    dir = fs.temp_dir("tern_sqlgen")
+    d = sqlite.open(dir + "/app.db")
+    migrate.sqlite(d).up(here + "/migrations").unwrap()
+    check_generated(d, here).unwrap()
+    exercise(d)
+    problems(d)
+    fs.remove_all(dir)

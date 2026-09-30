@@ -39,7 +39,8 @@ fn lookups(db: pg.Pool, first: int) int:
 
 fn main():
     url = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
-    db = pg.pool(url, 4)
+    # its own application_name, so killing "its" connections below leaves other programs' alone
+    db = pg.pool(url + ("&" if url.contains("?") else "?") + "application_name=tern_std_pg", 4)
     if not db.ok():
         os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
         os.exit(1)
@@ -88,7 +89,7 @@ fn main():
     print("50 tasks x 20 lookups:", total)
 
     # a connection the server drops is replaced
-    db.exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'tern' AND pid <> pg_backend_pid()", [])
+    db.exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'tern_std_pg' AND pid <> pg_backend_pid()", [])
     for i in 0..6:
         db.exec("SELECT 1", [])
     print(db.query("SELECT 7 AS seven", []))

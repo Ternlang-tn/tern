@@ -1,0 +1,61 @@
+# the prelude: Option and Result, `is` tests that bind, and `?` returning early
+struct User:
+    name: str
+    age: int
+
+fn find_user(us: [User], name: str) Option[User]:
+    for u in us:
+        if u.name == name:
+            return Some(u)
+    return None
+
+fn parse_age(s: str) Result[int, str]:
+    n = s.to_int(-1)
+    if n < 0:
+        return Err(f"bad age {s}")
+    return Ok(n)
+
+fn older(us: [User], name: str) Option[int]:
+    u = find_user(us, name)?
+    return Some(u.age + 1)
+
+fn total(xs: [str]) Result[int, str]:
+    t = 0
+    for x in xs:
+        t += parse_age(x)?
+    return Ok(t)
+
+fn main():
+    us = [User("ada", 36), User("bob", 25)]
+    if find_user(us, "bob") is Some(u) and u.age > 20:
+        print("found", u.name, u.age)
+    if find_user(us, "zed") is Some(u):
+        print("no")
+    else:
+        print("zed missing", find_user(us, "zed") is None)
+    print(older(us, "ada"), older(us, "q"), total(["1", "2"]), total(["1", "x", "3"]))
+    names = ["b", "a"]
+    cur: Option[str] = Some("start")
+    n = 0
+    while cur is Some(s):
+        print("at", s)
+        n += 1
+        cur = Some(names[n - 1]) if n <= len(names) else None
+    r = parse_age("x")
+    match r:
+        Ok(v):
+            print(v)
+        Err(e):
+            print("error:", e)
+    print(parse_age("5") is Ok(_), r.unwrap_or(0))
+    print(find_user(us, "ada").unwrap().name, parse_age("9").ok(), parse_age("q").err(), Some([1]).is_some())
+    m: {str: Option[str]} = {"a": Some("x"), "b": None}
+    for k, v in m:
+        if v is Some(s):
+            print(k, s)
+        else:
+            print(k, "nothing", v.unwrap_or("default"))
+    rs: [Result[int, str]] = [Ok(1), Err("e"), Ok(3)]
+    good = rs.filter(fn(r) r is Ok(_))
+    print(good, len(good))
+    print(Option[int].None, Result[str, int].Err(4))

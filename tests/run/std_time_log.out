@@ -24,7 +24,12 @@ true
 1.5h 5400.0 
 -2m3s -123.0 
 45us 4.5e-05 
-7 0.0 not a duration: "7" (write e.g. "1h30m", "2.5s", "300ms")
+7 0.0 not a duration: "7" (write e.g. "1h30m", "7d", "2.5s", "300ms")
+7d 604800.0 
+2w1d12h 1339200.0 
 true true
 true
 true false true false
+recent: warn careful {}
+recent: error silenced {}
+true false

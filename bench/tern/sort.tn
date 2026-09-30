@@ -1,0 +1,22 @@
+# Records: sort 1M by a float key and by a string key (stable), then filter + map.
+struct Rec:
+    name: str
+    age: int
+    score: float
+
+fn main():
+    x = 99
+    recs: [Rec] = []
+    for i in 0..1_000_000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        a = ((x >> 33) & 0x7fffffff) % 90
+        x = x * 6364136223846793005 + 1442695040888963407
+        s = float((x >> 33) & 0x7fffffff) / 2147483648.0
+        recs.push(Rec(f"user{(x >> 20) & 0xfffff}", a, s))
+    by_score = recs.sort_by(fn(r) r.score)
+    by_name = recs.sort_by(fn(r) r.name)
+    adults = recs.filter(fn(r) r.age >= 18).map(fn(r) r.age)
+    t = 0
+    for a in adults:
+        t += a
+    print(by_score[0].name, by_score[999_999].name, by_name[0].name, by_name[999_999].name, len(adults), t)

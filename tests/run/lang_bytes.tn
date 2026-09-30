@@ -1,0 +1,60 @@
+# byte: 0-255, [byte] packed one per byte; arithmetic on bytes gives ints; byte(n) wraps
+import json
+
+struct Pixel:
+    r, g, b: byte
+
+struct Px:
+    v: byte
+    tag: str
+
+fn brighten(b: byte, by: int) byte:
+    return byte(min(int(b) + by, 255))
+
+fn fill(buf: mut [byte], v: byte):
+    for i in 0..len(buf):
+        buf[i] = v
+
+fn main():
+    x: byte = 200
+    y = byte(300)                 # the low 8 bits: 44
+    z = x + y                     # an int: 244
+    x += 100                      # compound assignment wraps: 44
+    buf = [byte(0)] * 8
+    buf[1] = 255
+    buf[2] = byte(z)
+    buf.push(7)
+    s = 0
+    for v in buf:
+        s += v
+    print(x, y, z, buf, s, int(x) * 1000, float(y), str(x), f"x={x}", -x)
+    print(x == 300, x < 1000, x + 300, 3 in buf, 255 in buf)
+
+    p = Pixel(1, 2, 250)
+    print(p, json.encode(p), json.encode(buf), buf == [0, 255, 244, 0, 0, 0, 0, 0, 7])
+    q = Pixel(0, 0, 0)
+    print(json.decode("{\"r\":9,\"g\":300,\"b\":1}", &q), q)      # 300 isn't a byte
+    counts: {byte: int} = {}
+    counts[x] = counts.get(x, 0) + 1
+    print(counts)
+
+    text = "hello"
+    bs = text.to_bytes()          # shares the string's memory until one of them changes
+    bs[0] = 72
+    print(text, bs, bs.to_str(), "".to_bytes(), "abc".to_bytes().to_str())
+
+    xs: [byte] = [5, 200, 3, 9]
+    print(xs.map(fn(v) byte(v * 2)), xs.filter(fn(v) v > 4), xs.sort_by(fn(v) int(v)), xs[1..3])
+    last = xs.pop()
+    print(last, xs)
+    out = [byte(0)] * 1000
+    parallel for i in 0..1000:
+        out[i] = byte(i)
+    total = 0
+    for v in out:
+        total += v
+    ps = [Px(1, "a"), Px(255, "b")]
+    ps[0].v += 9
+    sevens = [byte(7)] * 3
+    fill(&sevens, brighten(250, 10))
+    print(total, ps, sevens)

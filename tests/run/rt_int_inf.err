@@ -1,1 +1,1 @@
-runtime error (line 8): can't convert inf to int
+runtime error in main (rt_int_inf.tn:8): can't convert inf to int

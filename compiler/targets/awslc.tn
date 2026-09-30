@@ -1,0 +1,289 @@
+# aws-lc for `import tls`: tern compiles its own copy of aws-lc (a pinned release: a sparse
+# git clone checked against the tag's commit, or the tarball against its SHA-256) once per target, with the same C compiler it uses for that
+# target (Docker for Linux, the NDK for Android, Xcode for iOS), and caches the static
+# libraries under <cache>/aws-lc-<version>/<target>/ (a name with dots: the build cache's
+# pruning leaves those alone). No cmake, Go or Perl: awslc.txt
+# lists each source file and its flags per target, taken from aws-lc's own CMake build, and
+# the assembly comes pregenerated in aws-lc's tree. TERN_TLS=system uses the system OpenSSL
+# instead; TERN_OPENSSL=<prefix> any OpenSSL-compatible install.
+import fs
+import os
+import random
+from diag import eprint
+
+struct AwslcRecipe:
+    version: str
+    url: str
+    sha256: str
+    dir: str
+    git: str                     # "<repository> <tag>"
+    commit: str                  # the tag's commit, checked after the clone
+    sparse: [str]                # the paths the build needs (git sparse-checkout patterns)
+    flags: {str: [str]}          # flag group -> flags ($SRC: the source directory)
+    files: [str]                 # "<group> <path>" for the chosen target
+
+# the recipe's section for a target key ("linux-aarch64", "apple-aarch64", ...)
+fn awslc_recipe(root: str, key: str) AwslcRecipe:
+    r = AwslcRecipe("", "", "", "", "", "", [], {}, [])
+    cur = ""
+    for line in fs.read(root + "/compiler/targets/awslc.txt").split("\n"):
+        if line == "" or line.starts_with("#"):
+            continue
+        sp = line.find(" ")
+        if sp < 0:
+            continue
+        word = line[..sp]
+        rest = line[sp + 1..]
+        if word == "version":
+            r.version = rest
+        elif word == "url":
+            r.url = rest
+        elif word == "sha256":
+            r.sha256 = rest
+        elif word == "dir":
+            r.dir = rest
+        elif word == "git":
+            r.git = rest
+        elif word == "commit":
+            r.commit = rest
+        elif word == "sparse":
+            r.sparse = rest.split(" ")
+        elif word == "flags":
+            sp2 = rest.find(" ")
+            if sp2 < 0:
+                r.flags[rest] = []
+            else:
+                r.flags[rest[..sp2]] = rest[sp2 + 1..].split(" ")
+        elif word == "target":
+            cur = rest
+        elif cur == key:
+            r.files.push(line)
+    return r
+
+# which recipe section a target uses
+fn awslc_key(t: Target) str:
+    if t.kind == "native":
+        if host_is_mac():
+            if host_is_arm():
+                return "apple-aarch64"
+            return "apple-x86_64"
+        if host_is_arm():
+            return "linux-aarch64"
+        return "linux-x86_64"
+    if t.kind == "mac-x86":
+        return "apple-x86_64"
+    if t.kind == "linux":
+        if t.platform == "linux/amd64":
+            return "linux-x86_64"
+        return "linux-aarch64"
+    if t.kind == "ios":
+        return "ios-aarch64"
+    if t.kind == "android":
+        if t.triple.starts_with("x86_64"):
+            return "android-x86_64"
+        return "android-aarch64"
+    return ""
+
+fn awslc_fail(msg: str) str:
+    eprint("tern: " + msg + " (TERN_TLS=system uses the system's OpenSSL instead)")
+    return ""
+
+# The source files the build needs, fetched with git: a shallow, blobless clone of the tag
+# with only the recipe's paths checked out (about 8 MB over the network, 48 MB on disk),
+# checked against the pinned commit (git checks every object's hash). false if it didn't work.
+fn awslc_git(r: AwslcRecipe, src: str) bool:
+    if r.git == "" or r.commit == "" or which("git") == "":
+        return false
+    sp = r.git.find(" ")
+    part = src + ".part"
+    os.run("rm", ["-rf", part])
+    eprint(f"tern: downloading aws-lc {r.version} (git, about 8 MB; once, for `import tls`)...")
+    cl = os.run("git", ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout",
+                        "--branch", r.git[sp + 1..], r.git[..sp], part])
+    if cl.status != 0:
+        eprint("tern: git couldn't fetch aws-lc (" + cl.err.trim() + "); trying the release tarball")
+        return false
+    os.run("git", ["-C", part, "config", "core.sparseCheckout", "true"])
+    fs.write(part + "/.git/info/sparse-checkout", "\n".join(r.sparse) + "\n")
+    co = os.run("git", ["-C", part, "checkout", "--quiet", r.commit])
+    head = os.run("git", ["-C", part, "rev-parse", "HEAD"]).out.trim()
+    if co.status != 0 or head != r.commit or not fs.exists(part + "/include/openssl/ssl.h"):
+        eprint("tern: the aws-lc checkout isn't the pinned commit " + r.commit + "; trying the release tarball")
+        os.run("rm", ["-rf", part])
+        return false
+    os.run("rm", ["-rf", part + "/.git"])
+    fs.rename(part, src)
+    return true
+
+# the sources, downloaded and checked once; "" on failure (after saying why)
+fn awslc_source(cache: str, r: AwslcRecipe) str:
+    base = cache + "/aws-lc-" + r.version
+    src = base + "/" + r.dir
+    if fs.exists(src + "/include/openssl/ssl.h"):
+        return src
+    fs.mkdir(cache)
+    fs.mkdir(base)
+    if os.env("TERN_AWSLC_TARBALL", "") == "" and awslc_git(r, src):
+        return src
+    tgz = base + "/src.tar.gz"
+    if not fs.exists(tgz):
+        if which("curl") == "":
+            return awslc_fail("building aws-lc for TLS needs git or curl to download its source")
+        eprint(f"tern: downloading aws-lc {r.version} (the release tarball, about 130 MB; once, for `import tls`)...")
+        dl = os.run("curl", ["-fsSL", "--retry", "2", "-o", tgz + ".part", r.url])
+        if dl.status != 0:
+            return awslc_fail("couldn't download aws-lc from " + r.url + ": " + dl.err.trim())
+        fs.rename(tgz + ".part", tgz)
+    sum = ""
+    if which("shasum") != "":
+        sum = os.run("shasum", ["-a", "256", tgz]).out
+    elif which("sha256sum") != "":
+        sum = os.run("sha256sum", [tgz]).out
+    if not sum.starts_with(r.sha256 + " "):
+        fs.remove(tgz)
+        return awslc_fail("the aws-lc download doesn't match its pinned SHA-256; deleted it, try again")
+    un = os.run("tar", ["-xzf", tgz, "-C", base])
+    if un.status != 0 or not fs.exists(src + "/include/openssl/ssl.h"):
+        return awslc_fail("couldn't unpack aws-lc: " + un.err.trim())
+    fs.remove(tgz)
+    return src
+
+# the C++ compiler that goes with a target's C compiler
+fn awslc_cxx(t: Target, cc: [str]) [str]:
+    out: [str] = []
+    for w in cc:
+        if w == "clang":
+            out.push("clang++")
+        elif w.ends_with("/clang"):
+            out.push(w + "++")
+        else:
+            out.push(w)
+    if t.kind == "native" and len(cc) == 1 and cc[0] != "clang":
+        return [os.env("CXX", "clang++")]
+    return out
+
+# The compile commands for every source (C, C++ and assembly), each writing obj/<n>.o.
+fn awslc_commands(t: Target, root: str, r: AwslcRecipe, src: str, obj: str) [[str]]:
+    cc = target_cc(t, root)
+    if t.kind == "linux":
+        cc = ["clang"]                           # (run inside one container, below)
+    cxx = awslc_cxx(t, cc)
+    cmds: [[str]] = []
+    for n, line in r.files:
+        sp = line.find(" ")
+        group = line[..sp]
+        path = src + "/" + line[sp + 1..]
+        cmd: [str] = []
+        for w in (cxx if group.starts_with("cc") else cc):
+            cmd.push(w)
+        opt = "-O2"
+        if path.contains("/jitterentropy/"):
+            opt = "-O0"                          # (jitterentropy refuses to be optimized)
+        for f in [opt, "-fPIC", "-ffunction-sections", "-fdata-sections", "-w", "-c", path, "-o", f"{obj}/{n}.o"]:
+            cmd.push(f)
+        if t.kind == "linux" and t.musl:
+            cmd.push("-D_GNU_SOURCE")
+        if t.kind == "native" and host_is_mac():
+            cmd.push("-mmacosx-version-min=11.0")
+        for f in r.flags[group]:
+            if t.musl and f == "-DHAVE_LINUX_RANDOM_H":
+                continue                         # (musl builds have no kernel headers: getrandom() instead)
+            cmd.push(f.replace("$SRC", src))
+        cmds.push(cmd)
+    return cmds
+
+fn awslc_join(a: [str], b: [str]) [str]:
+    out: [str] = []
+    for w in a:
+        out.push(w)
+    for w in b:
+        out.push(w)
+    return out
+
+fn awslc_rest(a: [str]) [str]:              # all but the first word
+    out: [str] = []
+    for i in 1..len(a):
+        out.push(a[i])
+    return out
+
+fn awslc_quote(words: [str]) str:
+    return " ".join(words.map(fn(w) sh_quote(w)))
+
+# Builds (or finds) aws-lc for t: the prefix with include/ and lib/libssl.a, lib/libcrypto.a,
+# or "" if it can't (having said why).
+fn awslc_prefix(t: Target, root: str, cache: str) str:
+    key = awslc_key(t)
+    if key == "" or cache == "":
+        return ""
+    r = awslc_recipe(root, key)
+    if r.version == "" or len(r.files) == 0:
+        return awslc_fail("no aws-lc build recipe for " + t.name)
+    final = cache + "/aws-lc-" + r.version + "/" + t.name
+    if fs.exists(final + "/lib/libssl.a") and fs.exists(final + "/lib/libcrypto.a"):
+        return final
+    src = awslc_source(cache, r)
+    if src == "":
+        return ""
+    eprint(f"tern: building aws-lc {r.version} for {t.name} (once, for `import tls`; about a minute)...")
+    # Each build works in a directory of its own and renames it into place at the end.
+    # Parallel first builds (a test suite's programs that import tls, on an empty cache)
+    # used to share obj/ and the .part archives, and one cached a truncated libcrypto.a.
+    out = final + ".build-" + str(random.int(0, 1 << 40))
+    fs.mkdir(out)
+    fs.mkdir(out + "/obj")
+    fs.mkdir(out + "/lib")
+    cmds = awslc_commands(t, root, r, src, out + "/obj")
+    jobs = os.cpu_count()
+    if t.kind == "linux":
+        # one container runs a script that compiles `jobs` files at a time
+        script = "set -e\n"
+        for i, c in cmds:
+            script += awslc_quote(c) + " &\n"
+            if (i + 1) % jobs == 0:
+                script += "wait\n"
+        script += "wait\n"
+        fs.write(out + "/build.sh", script)
+        d = docker(t, root, false)
+        os.run(d[0], awslc_join(awslc_rest(d), ["sh", out + "/build.sh"]))
+        for i, c in cmds:                          # anything that didn't compile: say why
+            if not fs.exists(f"{out}/obj/{i}.o"):
+                res = os.run(d[0], awslc_join(awslc_rest(d), c))
+                return awslc_fail("building aws-lc failed:\n" + res.err.trim())
+    else:
+        running: [os.Process] = []
+        for c in cmds:
+            running.push(os.spawn_with(c[0], awslc_rest(c), os.ProcOpts("", [], "null", "null")))
+            if len(running) >= jobs:
+                for p in running:
+                    p.wait()
+                running = []
+        for p in running:
+            p.wait()
+        for i, c in cmds:                          # anything that didn't compile: say why
+            if not fs.exists(f"{out}/obj/{i}.o"):
+                res = os.run(c[0], awslc_rest(c))
+                return awslc_fail("building aws-lc failed:\n" + res.err.trim())
+    ssl: [str] = []
+    crypto: [str] = []
+    for i, line in r.files:
+        o = f"{out}/obj/{i}.o"
+        if line.contains(" ssl/"):
+            ssl.push(o)
+        else:
+            crypto.push(o)
+    ar = target_ar(t, root)
+    for lib in [("libssl.a", ssl), ("libcrypto.a", crypto)]:
+        res = os.run(ar[0], awslc_join(awslc_join(awslc_rest(ar), ["rcs", out + "/lib/" + lib.0 + ".part"]), lib.1))
+        if res.status != 0:
+            return awslc_fail("archiving aws-lc failed: " + res.err.trim())
+        fs.rename(out + "/lib/" + lib.0 + ".part", out + "/lib/" + lib.0)
+    if not fs.exists(out + "/include"):
+        os.run("cp", ["-R", src + "/include", out + "/include"])
+    os.run("rm", ["-rf", out + "/obj"])
+    if not fs.rename(out, final):
+        if not fs.exists(final + "/lib/libcrypto.a"):   # a leftover without the libraries
+            os.run("rm", ["-rf", final])
+            fs.rename(out, final)
+        os.run("rm", ["-rf", out])                        # (another build got there first)
+    eprint(f"tern: aws-lc {r.version} for {t.name} is in {final}")
+    return final

@@ -3,8 +3,342 @@
 #   import json
 #   text = json.encode(user)                 # structs, arrays, maps, str, int, float, bool
 #   ok = json.decode(req.body, &user)        # fills user; false (and no change) if invalid
+#   s = json.schema[User]()                  # User's JSON Schema (2020-12), as text
 #
 # Both are built into the compiler, which generates a dedicated encoder/decoder for
 # each type (no reflection). Struct fields map to JSON object keys by name; missing
 # keys keep their current value; unknown keys are ignored; null keeps the value.
+# To tell a missing key from an empty value, make the field an Option and start it at None:
+# a missing key (or null) leaves None, "" gives Some("").
+#   struct LinkReq:  url: str   slug: Option[str]      ... if r.slug is Some(s): ...
 # Map keys may be str or int (int keys are written as JSON strings).
+#
+# JSON whose shape isn't known ahead of time: parse it into a Value and look inside.
+#
+#   v = json.parse(text)?                    # Result[json.Value, str]
+#   v.field("user").field("name").str_or("")     # a missing key or wrong kind gives Null,
+#   v.field("tags").at(0).str_or("none")         # so lookups chain; the *_or default ends it
+#   n = v.field("count").int_or(0)   x = v.field("ratio").float_or(0.0)   b = v.field("ok").bool_or(false)
+#   for k in v.fields(): ...       for x in v.elems(): ...       v.size()
+#   m = v.to_map()                           # {str: Value}: field() scans the keys, so for many
+#                                            # lookups in a big object, index it once
+#   match v: Obj(keys, vals) / Arr(items) / Str(s) / Num(x, text) / Bool(b) / Null
+#   json.dump(v) str                         back to JSON text
+#
+# Objects keep their keys in order (and repeated keys, as written); numbers keep their text
+# too, so int_or reads integers beyond float's 2^53 exactly.
+
+enum Value:
+    Null
+    Bool(b: bool)
+    Num(x: float, text: str)
+    Str(s: str)
+    Arr(items: [Value])
+    Obj(keys: [str], vals: [Value])
+
+fn _ws(s: str, pos: mut int):
+    while pos < len(s):
+        c = s.byte(pos)
+        if c != 32 and c != 10 and c != 13 and c != 9:
+            return
+        pos += 1
+
+fn _hexval(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 97 and c <= 102:
+        return c - 87
+    if c >= 65 and c <= 70:
+        return c - 55
+    return -1
+
+fn _utf8(cp: int) str:
+    if cp < 0x80:
+        return chr(cp)
+    if cp < 0x800:
+        return chr(0xc0 | (cp >> 6)) + chr(0x80 | (cp & 0x3f))
+    if cp < 0x10000:
+        return chr(0xe0 | (cp >> 12)) + chr(0x80 | ((cp >> 6) & 0x3f)) + chr(0x80 | (cp & 0x3f))
+    return chr(0xf0 | (cp >> 18)) + chr(0x80 | ((cp >> 12) & 0x3f)) + chr(0x80 | ((cp >> 6) & 0x3f)) + chr(0x80 | (cp & 0x3f))
+
+fn _hex4(s: str, pos: int, err: mut str) int:
+    if pos + 4 > len(s):
+        err = "truncated \\u escape"
+        return 0
+    v = 0
+    for i in 0..4:
+        h = _hexval(s.byte(pos + i))
+        if h < 0:
+            err = "bad \\u escape"
+            return 0
+        v = v * 16 + h
+    return v
+
+fn _string(s: str, pos: mut int, err: mut str) str:
+    pos += 1
+    out = ""
+    start = pos
+    while pos < len(s):
+        c = s.byte(pos)
+        if c == 34:
+            out += s[start..pos]
+            pos += 1
+            return out
+        if c < 32:
+            err = "control character in a string"
+            return out
+        if c == 92:
+            out += s[start..pos]
+            if pos + 1 >= len(s):
+                break
+            e = s.byte(pos + 1)
+            pos += 2
+            match e:
+                110:
+                    out += "\n"
+                116:
+                    out += "\t"
+                114:
+                    out += "\r"
+                98:
+                    out += chr(8)
+                102:
+                    out += chr(12)
+                34:
+                    out += "\""
+                92:
+                    out += "\\"
+                47:
+                    out += "/"
+                117:
+                    cp = _hex4(s, pos, &err)
+                    pos += 4
+                    if cp >= 0xd800 and cp < 0xdc00 and pos + 6 <= len(s) and s.byte(pos) == 92 and s.byte(pos + 1) == 117:
+                        lo = _hex4(s, pos + 2, &err)
+                        if lo >= 0xdc00 and lo < 0xe000:
+                            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                            pos += 6
+                    out += _utf8(cp)
+                _:
+                    err = "bad escape \\" + chr(e)
+                    return out
+            start = pos
+        else:
+            pos += 1
+    err = "unterminated string"
+    return out
+
+fn _value(s: str, pos: mut int, err: mut str, depth: int) Value:
+    _ws(s, &pos)
+    if pos >= len(s):
+        err = "unexpected end"
+        return Value.Null
+    if depth > 512:
+        err = "nested too deeply"
+        return Value.Null
+    c = s.byte(pos)
+    if c == 34:
+        return Value.Str(_string(s, &pos, &err))
+    if c == 123:
+        pos += 1
+        keys: [str] = []
+        vals: [Value] = []
+        _ws(s, &pos)
+        if pos < len(s) and s.byte(pos) == 125:
+            pos += 1
+            return Value.Obj(keys, vals)
+        while err == "":
+            _ws(s, &pos)
+            if pos >= len(s) or s.byte(pos) != 34:
+                err = "expected a key string"
+                break
+            keys.push(_string(s, &pos, &err))
+            _ws(s, &pos)
+            if pos >= len(s) or s.byte(pos) != 58:
+                err = "expected `:` after a key"
+                break
+            pos += 1
+            vals.push(_value(s, &pos, &err, depth + 1))
+            _ws(s, &pos)
+            if pos < len(s) and s.byte(pos) == 44:
+                pos += 1
+            elif pos < len(s) and s.byte(pos) == 125:
+                pos += 1
+                break
+            else:
+                err = "expected `,` or `}`"
+        return Value.Obj(keys, vals)
+    if c == 91:
+        pos += 1
+        items: [Value] = []
+        _ws(s, &pos)
+        if pos < len(s) and s.byte(pos) == 93:
+            pos += 1
+            return Value.Arr(items)
+        while err == "":
+            items.push(_value(s, &pos, &err, depth + 1))
+            _ws(s, &pos)
+            if pos < len(s) and s.byte(pos) == 44:
+                pos += 1
+            elif pos < len(s) and s.byte(pos) == 93:
+                pos += 1
+                break
+            else:
+                err = "expected `,` or `]`"
+        return Value.Arr(items)
+    if s[pos..pos + 4] == "true":
+        pos += 4
+        return Value.Bool(true)
+    if s[pos..pos + 5] == "false":
+        pos += 5
+        return Value.Bool(false)
+    if s[pos..pos + 4] == "null":
+        pos += 4
+        return Value.Null
+    start = pos
+    while pos < len(s):
+        d = s.byte(pos)
+        if (d >= 48 and d <= 57) or d == 45 or d == 43 or d == 46 or d == 101 or d == 69:
+            pos += 1
+        else:
+            break
+    text = s[start..pos]
+    x = text.to_float(0.0)
+    if pos == start or (x == 0.0 and not _zeroish(text)):
+        err = "unexpected character"
+        return Value.Null
+    return Value.Num(x, text)
+
+fn _zeroish(t: str) bool:
+    for i in 0..len(t):
+        c = t.byte(i)
+        if c >= 49 and c <= 57:
+            return false
+    return len(t) > 0 and t != "-" and t != "."
+
+# parse JSON text into a Value (Err says what's wrong and at which byte)
+fn parse(text: str) Result[Value, str]:
+    err = ""
+    pos = 0
+    v = _value(text, &pos, &err, 0)
+    if err == "":
+        _ws(text, &pos)
+        if pos != len(text):
+            err = "extra text after the value"
+    if err != "":
+        return Err(f"json: {err} at byte {pos}")
+    return Ok(v)
+
+# the value under key in an object (the last one, if repeated), or Null
+fn field(v: Value, key: str) Value:
+    match v:
+        Obj(keys, vals):
+            i = len(keys) - 1
+            while i >= 0:
+                if keys[i] == key:
+                    return vals[i]
+                i -= 1
+        _:
+            pass
+    return Value.Null
+
+# element i of an array, or Null
+fn at(v: Value, i: int) Value:
+    match v:
+        Arr(items):
+            if i >= 0 and i < len(items):
+                return items[i]
+        _:
+            pass
+    return Value.Null
+
+fn str_or(v: Value, default: str) str:
+    match v:
+        Str(s):
+            return s
+        _:
+            return default
+
+fn float_or(v: Value, default: float) float:
+    match v:
+        Num(x, t):
+            return x
+        _:
+            return default
+
+fn int_or(v: Value, default: int) int:
+    match v:
+        Num(x, t):
+            if not (t.contains(".") or t.contains("e") or t.contains("E")):
+                return t.to_int(default)
+            if x >= -9.2e18 and x <= 9.2e18:
+                return int(x)
+            return default
+        _:
+            return default
+
+fn bool_or(v: Value, default: bool) bool:
+    match v:
+        Bool(b):
+            return b
+        _:
+            return default
+
+# an object's keys in order ([] for anything else)
+fn fields(v: Value) [str]:
+    match v:
+        Obj(keys, vals):
+            return keys
+        _:
+            return []
+
+# an object as a map (a repeated key keeps its last value, as field() does; {} for anything else)
+fn to_map(v: Value) {str: Value}:
+    m: {str: Value} = {}
+    match v:
+        Obj(keys, vals):
+            for i, k in keys:
+                m[k] = vals[i]
+        _:
+            pass
+    return m
+
+# an array's elements ([] for anything else)
+fn elems(v: Value) [Value]:
+    match v:
+        Arr(items):
+            return items
+        _:
+            return []
+
+# how many elements or keys (0 for anything else)
+fn size(v: Value) int:
+    match v:
+        Arr(items):
+            return len(items)
+        Obj(keys, vals):
+            return len(keys)
+        _:
+            return 0
+
+# the value as compact JSON text
+fn dump(v: Value) str:
+    match v:
+        Null:
+            return "null"
+        Bool(b):
+            return "true" if b else "false"
+        Num(x, t):
+            return t
+        Str(s):
+            return json_quote(s)
+        Arr(items):
+            parts: [str] = []
+            for x in items:
+                parts.push(dump(x))
+            return "[" + ",".join(parts) + "]"
+        Obj(keys, vals):
+            parts: [str] = []
+            for i, k in keys:
+                parts.push(json_quote(k) + ":" + dump(vals[i]))
+            return "{" + ",".join(parts) + "}"

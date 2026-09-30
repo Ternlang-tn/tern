@@ -8,6 +8,14 @@ struct Spec:                # a builtin's parameter types and result
 # parameter modes of each builtin; ["*"] = variadic (all read-only); [] = not a builtin
 # or no parameters (see is_builtin)
 fn builtin_modes(name: str) [str]:
+    # the prelude's runtime error (Option / Result unwrap)
+    if name == "prelude._panic":
+        return ["let"]
+    # runtime errors raised on purpose: panic(msg), assert(cond, msg)
+    if name == "panic":
+        return ["let"]
+    if name == "assert":
+        return ["let", "let"]
     # os processes, cwd, env; fs helpers (runtime/proc.h)
     if name == "os._out_bytes":
         return ["let", "let"]
@@ -39,6 +47,8 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "fs.copy":
         return ["let", "let"]
+    if name == "fs.chmod":
+        return ["let", "let"]
     if name == "fs.remove_all":
         return ["let"]
     if name == "print":
@@ -46,7 +56,7 @@ fn builtin_modes(name: str) [str]:
     if name == "len":
         return ["let"]
     if name == "push":
-        return ["inout", "sink"]
+        return ["inout", "let"]
     if name == "pop":
         return ["inout"]
     if name == "chr":
@@ -61,10 +71,10 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "abs":
         return ["let"]
-    if name == "min":
-        return ["let", "let"]
-    if name == "max":
-        return ["let", "let"]
+    if name == "sum" or name == "reversed":
+        return ["let"]
+    if name == "min" or name == "max":
+        return ["*"]                # min(a, b), or min(xs) of an array (checker builtin_type)
     if name == "str":
         return ["let"]
     if name == "join":
@@ -73,6 +83,8 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "find":
         return ["let", "let"]
+    if name == "find_from":
+        return ["let", "let", "let"]
     if name == "contains":
         return ["let", "let"]
     if name == "starts_with":
@@ -92,7 +104,9 @@ fn builtin_modes(name: str) [str]:
     if name == "to_float":
         return ["let", "let"]
     if name == "byte":
-        return ["let", "let"]
+        return ["*"]                # byte(n) converts; s.byte(i) reads a string (checker builtin_type)
+    if name == "to_bytes" or name == "to_str":
+        return ["let"]
     if name == "repeat":
         return ["let", "let"]
     if name == "get":
@@ -105,6 +119,8 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "is_null":
         return ["let"]
+    if name == "string_at":
+        return ["let", "let"]
     if name == "map":
         return ["let", "let"]
     if name == "filter":
@@ -121,7 +137,7 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "json.decode":
         return ["let", "inout"]
-    if name == "db.query_into":
+    if name == "sqlite.query_into":
         return ["let", "let", "let", "inout"]
     if name == "task.spawn":
         return ["let"]
@@ -213,12 +229,22 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "random.float":
         return []
-    if name == "db.open":
+    if name == "sqlite.open":
         return ["let"]
-    if name == "db.exec":
+    if name == "sqlite.exec":
         return ["let", "let", "let"]
-    if name == "db.query":
+    if name == "sqlite.query":
         return ["let", "let", "let"]
+    if name == "sqlite._script":
+        return ["let", "let"]
+    if name == "sqlite._script_rows":
+        return []
+    if name == "sqlite._describe":
+        return ["let", "let"]
+    if name == "sqlite.exec_later":
+        return ["let", "let", "let"]
+    if name == "sqlite.flush":
+        return ["let"]
     if name == "net.listen":
         return ["let"]
     if name == "net.listen_on":
@@ -247,75 +273,83 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "net.peer":
         return ["let"]
-    if name == "web._server_new":
+    if name == "roost._server_new":
         return []
-    if name == "web._server_route":
+    if name == "roost._server_route":
         return ["let", "let", "let", "let", "let", "let"]
-    if name == "web._server_listen":
+    if name == "roost._server_listen":
         return ["let", "let", "let", "let"]
-    if name == "web._server_wait":
+    if name == "roost._server_wait":
         return ["let"]
-    if name == "web._server_stop":
+    if name == "roost._server_stop":
         return ["let"]
-    if name == "web._header":
+    if name == "roost._header":
         return ["let", "let"]
-    if name == "web._param":
+    if name == "roost._param":
         return ["let", "let"]
-    if name == "web._param_count":
+    if name == "roost._param_count":
         return ["let"]
-    if name == "web._param_at":
+    if name == "roost._param_at":
         return ["let", "let", "let"]
-    if name == "web._form":
+    if name == "roost._form":
         return ["let", "let"]
-    if name == "web._form_count":
+    if name == "roost._form_count":
         return ["let"]
-    if name == "web._form_at":
+    if name == "roost._form_at":
         return ["let", "let", "let"]
-    if name == "web._cookie":
+    if name == "roost._cookie":
         return ["let", "let"]
-    if name == "web._ct_eq":
+    if name == "roost._ct_eq":
         return ["let", "let"]
-    if name == "web._ws_accept":
+    if name == "roost._ws_accept":
         return ["let"]
-    if name == "web._ws_recv":
+    if name == "roost._ws_recv":
         return ["let", "let"]
-    if name == "web._ws_closed":
+    if name == "roost._ws_closed":
         return ["let", "let"]
-    if name == "web._ws_binary":
+    if name == "roost._ws_binary":
         return ["let", "let"]
-    if name == "web._ws_send":
+    if name == "roost._ws_send":
         return ["let", "let", "let", "let"]
-    if name == "web._ws_close":
+    if name == "roost._ws_close":
         return ["let", "let"]
-    if name == "web._ws_connect":
+    if name == "roost._ws_connect":
         return ["let", "let"]
-    if name == "web._sse_send":
+    if name == "roost._sse_send":
         return ["let", "let", "let", "let", "let"]
-    if name == "web._sse_queue":
+    if name == "roost._sse_queue":
         return ["let", "let", "let"]
-    if name == "web._sse_flush":
+    if name == "roost._sse_flush":
         return ["let", "let"]
-    if name == "web._sse_forward":
+    if name == "roost._sse_forward":
         return ["let", "let", "let"]
-    if name == "web._fetch":
+    if name == "roost._fetch":
         return ["let", "let", "let", "let", "let"]
-    if name == "web._gzip":
+    if name == "roost._gzip":
         return ["let"]
-    if name == "web._log":
+    if name == "roost._log":
         return ["let"]
-    if name == "web._request_id":
+    if name == "roost._request_id":
         return []
-    if name == "web._now_us":
+    if name == "roost._now_us":
         return []
-    if name == "web.url_encode":
+    if name == "roost.url_encode":
         return ["let"]
-    if name == "web.error":
+    if name == "roost.error":
         return []
     if name == "crypto.sha256":
         return ["let"]
     if name == "crypto.sha512":
         return ["let"]
     if name == "crypto.hmac_sha256":
+        return ["let", "let"]
+    if name == "crypto.sha1":
+        return ["let"]
+    if name == "crypto.chacha20_poly1305":
+        return ["let", "let", "let", "let"]
+    if name == "crypto.chacha20_poly1305_open":
+        return ["let", "let", "let", "let"]
+    if name == "crypto.hmac_sha1":
         return ["let", "let"]
     if name == "crypto.hmac_sha512":
         return ["let", "let"]
@@ -359,34 +393,24 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let", "let"]
     if name == "tls._version":
         return ["let"]
+    if name == "tls._alpn":
+        return ["let"]
+    if name == "tls._alpn_server":
+        return ["let", "let"]
+    if name == "tls._client_alpn":
+        return ["let", "let", "let", "let", "let"]
     if name == "tls.trust":
         return ["let"]
-    if name == "pg._connect":
-        return ["let"]
-    if name == "pg._close":
-        return ["let"]
-    if name == "pg._broken":
-        return ["let"]
-    if name == "pg._in_tx":
-        return ["let"]
-    if name == "pg._exec":
-        return ["let", "let", "let"]
-    if name == "pg._query":
-        return ["let", "let", "let", "let"]
-    if name == "pg._pool_new":
-        return []
-    if name == "pg._bound":
-        return ["let"]
-    if name == "pg._bind":
-        return ["let", "let"]
-    if name == "pg._unbind":
-        return ["let"]
-    if name == "pg.error":
+    if name == "pg._decode_rows":
+        return ["let", "inout"]
+    if name == "pg._decode_error":
         return []
     if name == "redis._set_error":
         return ["let"]
     if name == "redis.error":
         return []
+    if name == "redis._tls":
+        return ["let", "let"]
     if name == "redis._mux_new":
         return ["let"]
     if name == "redis._mux_reset":
@@ -401,6 +425,34 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "redis._crlf":
         return ["let", "let"]
+    if name == "html.escape":
+        return ["let"]
+    if name == "html.render":
+        return ["let", "let"]
+    if name == "html.render_file":
+        return ["let", "let"]
+    if name == "html.error":
+        return []
+    if name == "re._compile":
+        return ["let"]
+    if name == "re.error":
+        return []
+    if name == "re._exec":
+        return ["let", "let", "let", "let"]
+    if name == "re._slot":
+        return ["let"]
+    if name == "re._test":
+        return ["let", "let"]
+    if name == "re._groups":
+        return ["let"]
+    if name == "re._name":
+        return ["let", "let"]
+    if name == "re._find_all":
+        return ["let", "let"]
+    if name == "re._count":
+        return ["let", "let"]
+    if name == "re._replace":
+        return ["let", "let", "let", "let"]
     if name == "time.mono_ns":
         return []
     if name == "time.mono_ms":
@@ -439,12 +491,62 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "log.set_format":
         return ["let"]
+    if name == "log._recent":
+        return ["let"]
+    if name == "log.keep":
+        return ["let"]
     if name == "os.wait_signal":
         return []
     if name == "os.flush":
         return []
     if name == "os.cpu_count":
         return []
+    if name == "os._on_error":
+        return ["let"]
+    if name == "os._last_report":
+        return []
+    if name == "task._local_set":
+        return ["let", "let"]
+    if name == "task._local_get":
+        return ["let"]
+    if name == "task._local_clear":
+        return []
+    if name == "task._atomic_new":
+        return ["let"]
+    if name == "task._atomic_get":
+        return ["let"]
+    if name == "task._atomic_set":
+        return ["let", "let"]
+    if name == "task._atomic_add":
+        return ["let", "let"]
+    if name == "task._atomic_cas":
+        return ["let", "let", "let"]
+    if name == "task._smap_new":
+        return []
+    if name == "task._smap_put":
+        return ["let", "let", "let"]
+    if name == "task._smap_get_or":
+        return ["let", "let", "let"]
+    if name == "task._smap_has":
+        return ["let", "let"]
+    if name == "task._smap_remove":
+        return ["let", "let"]
+    if name == "task._smap_len":
+        return ["let"]
+    if name == "task._smap_add":
+        return ["let", "let", "let"]
+    if name == "task._smap_get_int":
+        return ["let", "let"]
+    if name == "net._pending":
+        return ["let"]
+    if name == "net._refill":
+        return ["let", "inout", "let", "let"]
+    if name == "task._id":
+        return []
+    if name == "redis._worker":
+        return []
+    if name == "net._starttls":
+        return ["let", "let", "let"]
     if name == "os.load_avg":
         return []
     if name == "os.eprint":
@@ -469,47 +571,55 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "fs._write":
         return ["let", "let"]
+    if name == "fs._flush":
+        return ["let"]
     if name == "fs._close":
         return ["let"]
-    if name == "web._find_from":
+    if name == "roost._find_from":
         return ["let", "let", "let"]
-    if name == "web._route_stream":
+    if name == "roost._route_stream":
         return ["let"]
-    if name == "web._server_limit":
+    if name == "roost._server_limit":
         return ["let", "let"]
-    if name == "web._peer":
+    if name == "roost._peer":
         return ["let"]
-    if name == "web._client_ip":
+    if name == "roost._client_ip":
         return ["let", "let"]
-    if name == "web.trust_proxies":
-        return ["let"]
-    if name == "web._rl_new":
-        return ["let", "let"]
-    if name == "web._rl_take":
-        return ["let", "let"]
-    if name == "web._metrics_enable":
+    if name == "roost._track_routes":
         return []
-    if name == "web._metrics_text":
-        return []
-    if name == "web.metric_add":
-        return ["let", "let", "let"]
-    if name == "web.metric_set":
-        return ["let", "let", "let"]
-    if name == "web._body_read":
+    if name == "roost._route":
         return ["let"]
-    if name == "web._body_save":
+    if name == "roost.trust_proxies":
+        return ["let"]
+    if name == "roost._rl_new":
         return ["let", "let"]
-    if name == "web._part_next":
+    if name == "roost._rl_take":
+        return ["let", "let"]
+    if name == "roost._metrics_enable":
         return []
-    if name == "web._part_read":
-        return ["let"]
-    if name == "web._static":
+    if name == "roost._metrics_text":
+        return []
+    if name == "roost.metric_add":
         return ["let", "let", "let"]
-    if name == "web._server_listen_tls":
+    if name == "roost.metric_set":
+        return ["let", "let", "let"]
+    if name == "roost._body_read":
+        return ["let"]
+    if name == "roost._body_save":
+        return ["let", "let"]
+    if name == "roost._part_next":
+        return []
+    if name == "roost._part_read":
+        return ["let"]
+    if name == "roost._static":
+        return ["let", "let", "let"]
+    if name == "roost._server_listen_tls":
         return ["let", "let", "let", "let", "let", "let"]
     return []
 
 fn is_builtin(name: str) bool:
+    if name == "prelude._panic" or name == "panic" or name == "assert":
+        return true
     # os processes, cwd, env; fs helpers (runtime/proc.h)
     if name == "os._out_bytes":
         return true
@@ -541,6 +651,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "fs.copy":
         return true
+    if name == "fs.chmod":
+        return true
     if name == "fs.remove_all":
         return true
     if name == "print":
@@ -563,6 +675,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "abs":
         return true
+    if name == "sum" or name == "reversed":
+        return true
     if name == "min":
         return true
     if name == "max":
@@ -574,6 +688,8 @@ fn is_builtin(name: str) bool:
     if name == "split":
         return true
     if name == "find":
+        return true
+    if name == "find_from":
         return true
     if name == "contains":
         return true
@@ -595,6 +711,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "byte":
         return true
+    if name == "to_bytes" or name == "to_str":
+        return true
     if name == "repeat":
         return true
     if name == "get":
@@ -606,6 +724,8 @@ fn is_builtin(name: str) bool:
     if name == "values":
         return true
     if name == "is_null":
+        return true
+    if name == "string_at":
         return true
     if name == "map":
         return true
@@ -623,7 +743,7 @@ fn is_builtin(name: str) bool:
         return true
     if name == "json.decode":
         return true
-    if name == "db.query_into":
+    if name == "sqlite.query_into":
         return true
     if name == "task.spawn":
         return true
@@ -715,11 +835,21 @@ fn is_builtin(name: str) bool:
         return true
     if name == "random.float":
         return true
-    if name == "db.open":
+    if name == "sqlite.open":
         return true
-    if name == "db.exec":
+    if name == "sqlite.exec":
         return true
-    if name == "db.query":
+    if name == "sqlite.query":
+        return true
+    if name == "sqlite._script":
+        return true
+    if name == "sqlite._script_rows":
+        return true
+    if name == "sqlite._describe":
+        return true
+    if name == "sqlite.exec_later":
+        return true
+    if name == "sqlite.flush":
         return true
     if name == "net.listen":
         return true
@@ -749,75 +879,83 @@ fn is_builtin(name: str) bool:
         return true
     if name == "net.peer":
         return true
-    if name == "web._server_new":
+    if name == "roost._server_new":
         return true
-    if name == "web._server_route":
+    if name == "roost._server_route":
         return true
-    if name == "web._server_listen":
+    if name == "roost._server_listen":
         return true
-    if name == "web._server_wait":
+    if name == "roost._server_wait":
         return true
-    if name == "web._server_stop":
+    if name == "roost._server_stop":
         return true
-    if name == "web._header":
+    if name == "roost._header":
         return true
-    if name == "web._param":
+    if name == "roost._param":
         return true
-    if name == "web._param_count":
+    if name == "roost._param_count":
         return true
-    if name == "web._param_at":
+    if name == "roost._param_at":
         return true
-    if name == "web._form":
+    if name == "roost._form":
         return true
-    if name == "web._form_count":
+    if name == "roost._form_count":
         return true
-    if name == "web._form_at":
+    if name == "roost._form_at":
         return true
-    if name == "web._cookie":
+    if name == "roost._cookie":
         return true
-    if name == "web._ct_eq":
+    if name == "roost._ct_eq":
         return true
-    if name == "web._ws_accept":
+    if name == "roost._ws_accept":
         return true
-    if name == "web._ws_recv":
+    if name == "roost._ws_recv":
         return true
-    if name == "web._ws_closed":
+    if name == "roost._ws_closed":
         return true
-    if name == "web._ws_binary":
+    if name == "roost._ws_binary":
         return true
-    if name == "web._ws_send":
+    if name == "roost._ws_send":
         return true
-    if name == "web._ws_close":
+    if name == "roost._ws_close":
         return true
-    if name == "web._ws_connect":
+    if name == "roost._ws_connect":
         return true
-    if name == "web._sse_send":
+    if name == "roost._sse_send":
         return true
-    if name == "web._sse_queue":
+    if name == "roost._sse_queue":
         return true
-    if name == "web._sse_flush":
+    if name == "roost._sse_flush":
         return true
-    if name == "web._sse_forward":
+    if name == "roost._sse_forward":
         return true
-    if name == "web._fetch":
+    if name == "roost._fetch":
         return true
-    if name == "web._gzip":
+    if name == "roost._gzip":
         return true
-    if name == "web._log":
+    if name == "roost._log":
         return true
-    if name == "web._request_id":
+    if name == "roost._request_id":
         return true
-    if name == "web._now_us":
+    if name == "roost._now_us":
         return true
-    if name == "web.url_encode":
+    if name == "roost.url_encode":
         return true
-    if name == "web.error":
+    if name == "roost.error":
         return true
     if name == "crypto.sha256":
         return true
     if name == "crypto.sha512":
         return true
     if name == "crypto.hmac_sha256":
+        return true
+    if name == "crypto.sha1":
+        return true
+    if name == "crypto.chacha20_poly1305":
+        return true
+    if name == "crypto.chacha20_poly1305_open":
+        return true
+    if name == "crypto.hmac_sha1":
         return true
     if name == "crypto.hmac_sha512":
         return true
@@ -861,33 +999,23 @@ fn is_builtin(name: str) bool:
         return true
     if name == "tls._version":
         return true
+    if name == "tls._alpn":
+        return true
+    if name == "tls._alpn_server":
+        return true
+    if name == "tls._client_alpn":
+        return true
     if name == "tls.trust":
         return true
-    if name == "pg._connect":
+    if name == "pg._decode_rows":
         return true
-    if name == "pg._close":
-        return true
-    if name == "pg._broken":
-        return true
-    if name == "pg._in_tx":
-        return true
-    if name == "pg._exec":
-        return true
-    if name == "pg._query":
-        return true
-    if name == "pg._pool_new":
-        return true
-    if name == "pg._bound":
-        return true
-    if name == "pg._bind":
-        return true
-    if name == "pg._unbind":
-        return true
-    if name == "pg.error":
+    if name == "pg._decode_error":
         return true
     if name == "redis._set_error":
         return true
     if name == "redis.error":
+        return true
+    if name == "redis._tls":
         return true
     if name == "redis._mux_new":
         return true
@@ -902,6 +1030,34 @@ fn is_builtin(name: str) bool:
     if name == "redis._call1":
         return true
     if name == "redis._crlf":
+        return true
+    if name == "html.escape":
+        return true
+    if name == "html.render":
+        return true
+    if name == "html.render_file":
+        return true
+    if name == "html.error":
+        return true
+    if name == "re._compile":
+        return true
+    if name == "re.error":
+        return true
+    if name == "re._exec":
+        return true
+    if name == "re._slot":
+        return true
+    if name == "re._test":
+        return true
+    if name == "re._groups":
+        return true
+    if name == "re._name":
+        return true
+    if name == "re._find_all":
+        return true
+    if name == "re._count":
+        return true
+    if name == "re._replace":
         return true
     if name == "time.mono_ns":
         return true
@@ -941,11 +1097,61 @@ fn is_builtin(name: str) bool:
         return true
     if name == "log.set_format":
         return true
+    if name == "log._recent":
+        return true
+    if name == "log.keep":
+        return true
     if name == "os.wait_signal":
         return true
     if name == "os.flush":
         return true
     if name == "os.cpu_count":
+        return true
+    if name == "os._on_error":
+        return true
+    if name == "os._last_report":
+        return true
+    if name == "task._local_set":
+        return true
+    if name == "task._local_get":
+        return true
+    if name == "task._local_clear":
+        return true
+    if name == "task._atomic_new":
+        return true
+    if name == "task._atomic_get":
+        return true
+    if name == "task._atomic_set":
+        return true
+    if name == "task._atomic_add":
+        return true
+    if name == "task._atomic_cas":
+        return true
+    if name == "task._smap_new":
+        return true
+    if name == "task._smap_put":
+        return true
+    if name == "task._smap_get_or":
+        return true
+    if name == "task._smap_has":
+        return true
+    if name == "task._smap_remove":
+        return true
+    if name == "task._smap_len":
+        return true
+    if name == "task._smap_add":
+        return true
+    if name == "task._smap_get_int":
+        return true
+    if name == "net._pending":
+        return true
+    if name == "net._refill":
+        return true
+    if name == "task._id":
+        return true
+    if name == "redis._worker":
+        return true
+    if name == "net._starttls":
         return true
     if name == "os.load_avg":
         return true
@@ -971,50 +1177,58 @@ fn is_builtin(name: str) bool:
         return true
     if name == "fs._write":
         return true
+    if name == "fs._flush":
+        return true
     if name == "fs._close":
         return true
-    if name == "web._find_from":
+    if name == "roost._find_from":
         return true
-    if name == "web._route_stream":
+    if name == "roost._route_stream":
         return true
-    if name == "web._server_limit":
+    if name == "roost._server_limit":
         return true
-    if name == "web._peer":
+    if name == "roost._peer":
         return true
-    if name == "web._client_ip":
+    if name == "roost._client_ip":
         return true
-    if name == "web.trust_proxies":
+    if name == "roost._track_routes":
         return true
-    if name == "web._rl_new":
+    if name == "roost._route":
         return true
-    if name == "web._rl_take":
+    if name == "roost.trust_proxies":
         return true
-    if name == "web._metrics_enable":
+    if name == "roost._rl_new":
         return true
-    if name == "web._metrics_text":
+    if name == "roost._rl_take":
         return true
-    if name == "web.metric_add":
+    if name == "roost._metrics_enable":
         return true
-    if name == "web.metric_set":
+    if name == "roost._metrics_text":
         return true
-    if name == "web._body_read":
+    if name == "roost.metric_add":
         return true
-    if name == "web._body_save":
+    if name == "roost.metric_set":
         return true
-    if name == "web._part_next":
+    if name == "roost._body_read":
         return true
-    if name == "web._part_read":
+    if name == "roost._body_save":
         return true
-    if name == "web._static":
+    if name == "roost._part_next":
         return true
-    if name == "web._server_listen_tls":
+    if name == "roost._part_read":
+        return true
+    if name == "roost._static":
+        return true
+    if name == "roost._server_listen_tls":
         return true
     return false
 
-fn is_task_fn(name: str) bool:
-    return name.starts_with("task.") and is_builtin(name)
+fn is_task_fn(name: str) bool:       # (task._x: plain C functions behind task.tn's wrappers)
+    return name.starts_with("task.") and not name.starts_with("task._") and is_builtin(name)
 
 fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
+    if name == "prelude._panic":
+        return [Spec(["str"], "void")]
     # os processes, cwd, env; fs helpers (runtime/proc.h)
     if name == "os._out_bytes":
         return [Spec(["int", "int"], "str")]
@@ -1046,6 +1260,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str"], "str")]
     if name == "fs.copy":
         return [Spec(["str", "str"], "bool")]
+    if name == "fs.chmod":
+        return [Spec(["str", "int"], "bool")]
     if name == "fs.remove_all":
         return [Spec(["str"], "bool")]
     if name == "fs.read":
@@ -1100,12 +1316,22 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int"], "int")]
     if name == "random.float":
         return [Spec([], "float")]
-    if name == "db.open":
-        return [Spec(["str"], "db.Db")]
-    if name == "db.exec":
-        return [Spec(["db.Db", "str", "[str]"], "int")]
-    if name == "db.query":
-        return [Spec(["db.Db", "str", "[str]"], "[{str:str}]")]
+    if name == "sqlite.open":
+        return [Spec(["str"], "sqlite.Db")]
+    if name == "sqlite.exec":
+        return [Spec(["sqlite.Db", "str", "[str]"], "int")]
+    if name == "sqlite.query":
+        return [Spec(["sqlite.Db", "str", "[str]"], "[{str:str}]")]
+    if name == "sqlite._script":
+        return [Spec(["sqlite.Db", "str"], "str")]
+    if name == "sqlite._script_rows":
+        return [Spec([], "int")]
+    if name == "sqlite._describe":
+        return [Spec(["sqlite.Db", "str"], "str")]
+    if name == "sqlite.exec_later":
+        return [Spec(["sqlite.Db", "str", "[str]"], "void")]
+    if name == "sqlite.flush":
+        return [Spec(["sqlite.Db"], "void")]
     if name == "net.listen":
         return [Spec(["int"], "net.Listener")]
     if name == "net.listen_on":
@@ -1134,75 +1360,83 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["net.Conn"], "void")]
     if name == "net.peer":
         return [Spec(["net.Conn"], "str")]
-    if name == "web._server_new":
+    if name == "roost._server_new":
         return [Spec([], "int")]
-    if name == "web._server_route":
-        return [Spec(["int", "str", "str", "fn(web.Request)web.Response", "fn(web.Request,web.Socket)", "fn(web.Request,web.Stream)"], "void")]
-    if name == "web._server_listen":
-        return [Spec(["int", "str", "int", "fn(web.Request)web.Response"], "int")]
-    if name == "web._server_wait":
+    if name == "roost._server_route":
+        return [Spec(["int", "str", "str", "fn(roost.Request)roost.Response", "fn(roost.Request,roost.Socket)", "fn(roost.Request,roost.Stream)"], "void")]
+    if name == "roost._server_listen":
+        return [Spec(["int", "str", "int", "fn(roost.Request)roost.Response"], "int")]
+    if name == "roost._server_wait":
         return [Spec(["int"], "void")]
-    if name == "web._server_stop":
+    if name == "roost._server_stop":
         return [Spec(["int"], "void")]
-    if name == "web._header":
+    if name == "roost._header":
         return [Spec(["str", "str"], "str")]
-    if name == "web._param":
+    if name == "roost._param":
         return [Spec(["str", "str"], "str")]
-    if name == "web._param_count":
+    if name == "roost._param_count":
         return [Spec(["str"], "int")]
-    if name == "web._param_at":
+    if name == "roost._param_at":
         return [Spec(["str", "int", "bool"], "str")]
-    if name == "web._form":
+    if name == "roost._form":
         return [Spec(["str", "str"], "str")]
-    if name == "web._form_count":
+    if name == "roost._form_count":
         return [Spec(["str"], "int")]
-    if name == "web._form_at":
+    if name == "roost._form_at":
         return [Spec(["str", "int", "bool"], "str")]
-    if name == "web._cookie":
+    if name == "roost._cookie":
         return [Spec(["str", "str"], "str")]
-    if name == "web._ct_eq":
+    if name == "roost._ct_eq":
         return [Spec(["str", "str"], "bool")]
-    if name == "web._ws_accept":
+    if name == "roost._ws_accept":
         return [Spec(["str"], "str")]
-    if name == "web._ws_recv":
+    if name == "roost._ws_recv":
         return [Spec(["int", "int"], "str")]
-    if name == "web._ws_closed":
+    if name == "roost._ws_closed":
         return [Spec(["int", "int"], "bool")]
-    if name == "web._ws_binary":
+    if name == "roost._ws_binary":
         return [Spec(["int", "int"], "bool")]
-    if name == "web._ws_send":
+    if name == "roost._ws_send":
         return [Spec(["int", "int", "str", "int"], "bool")]
-    if name == "web._ws_close":
+    if name == "roost._ws_close":
         return [Spec(["int", "int"], "void")]
-    if name == "web._ws_connect":
-        return [Spec(["str", "str"], "web.Socket")]
-    if name == "web._sse_send":
+    if name == "roost._ws_connect":
+        return [Spec(["str", "str"], "roost.Socket")]
+    if name == "roost._sse_send":
         return [Spec(["int", "int", "str", "str", "bool"], "bool")]
-    if name == "web._sse_queue":
+    if name == "roost._sse_queue":
         return [Spec(["int", "int", "str"], "bool")]
-    if name == "web._sse_flush":
+    if name == "roost._sse_flush":
         return [Spec(["int", "int"], "bool")]
-    if name == "web._sse_forward":
+    if name == "roost._sse_forward":
         return [Spec(["int", "int", "chan[str]"], "bool")]
-    if name == "web._fetch":
-        return [Spec(["str", "str", "str", "str", "int"], "web.Response")]
-    if name == "web._gzip":
+    if name == "roost._fetch":
+        return [Spec(["str", "str", "str", "str", "int"], "roost.Response")]
+    if name == "roost._gzip":
         return [Spec(["str"], "str")]
-    if name == "web._log":
+    if name == "roost._log":
         return [Spec(["str"], "void")]
-    if name == "web._request_id":
+    if name == "roost._request_id":
         return [Spec([], "str")]
-    if name == "web._now_us":
+    if name == "roost._now_us":
         return [Spec([], "int")]
-    if name == "web.url_encode":
+    if name == "roost.url_encode":
         return [Spec(["str"], "str")]
-    if name == "web.error":
+    if name == "roost.error":
         return [Spec([], "str")]
     if name == "crypto.sha256":
         return [Spec(["str"], "str")]
     if name == "crypto.sha512":
         return [Spec(["str"], "str")]
     if name == "crypto.hmac_sha256":
+        return [Spec(["str", "str"], "str")]
+    if name == "crypto.sha1":
+        return [Spec(["str"], "str")]
+    if name == "crypto.chacha20_poly1305":
+        return [Spec(["str", "str", "str", "str"], "str")]
+    if name == "crypto.chacha20_poly1305_open":
+        return [Spec(["str", "str", "str", "str"], "str")]
+    if name == "crypto.hmac_sha1":
         return [Spec(["str", "str"], "str")]
     if name == "crypto.hmac_sha512":
         return [Spec(["str", "str"], "str")]
@@ -1246,34 +1480,20 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int", "int"], "bool")]
     if name == "tls._version":
         return [Spec(["int"], "str")]
+    if name == "tls._alpn":
+        return [Spec(["int"], "str")]
+    if name == "tls._alpn_server":
+        return [Spec(["int", "str"], "void")]
+    if name == "tls._client_alpn":
+        return [Spec(["int", "str", "bool", "int", "str"], "bool")]
     if name == "tls.trust":
         return [Spec(["str"], "bool")]
-    if name == "pg._connect":
-        return [Spec(["str"], "int")]
-    if name == "pg._close":
-        return [Spec(["int"], "void")]
-    if name == "pg._broken":
-        return [Spec(["int"], "bool")]
-    if name == "pg._in_tx":
-        return [Spec(["int"], "bool")]
-    if name == "pg._exec":
-        return [Spec(["int", "str", "[str]"], "int")]
-    if name == "pg._query":
-        return [Spec(["int", "str", "[str]", "int"], "str")]
-    if name == "pg._pool_new":
-        return [Spec([], "int")]
-    if name == "pg._bound":
-        return [Spec(["int"], "int")]
-    if name == "pg._bind":
-        return [Spec(["int", "int"], "void")]
-    if name == "pg._unbind":
-        return [Spec(["int"], "void")]
-    if name == "pg.error":
-        return [Spec([], "str")]
     if name == "redis._set_error":
         return [Spec(["str"], "void")]
     if name == "redis.error":
         return [Spec([], "str")]
+    if name == "redis._tls":
+        return [Spec(["int", "str"], "bool")]
     if name == "redis._mux_new":
         return [Spec(["int"], "int")]
     if name == "redis._mux_reset":
@@ -1288,6 +1508,34 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "str"], "redis.Reply")]
     if name == "redis._crlf":
         return [Spec(["str", "int"], "int")]
+    if name == "html.escape":
+        return [Spec(["str"], "str")]
+    if name == "html.render":
+        return [Spec(["str", "str"], "str")]
+    if name == "html.render_file":
+        return [Spec(["str", "str"], "str")]
+    if name == "html.error":
+        return [Spec([], "str")]
+    if name == "re._compile":
+        return [Spec(["str"], "int")]
+    if name == "re.error":
+        return [Spec([], "str")]
+    if name == "re._exec":
+        return [Spec(["int", "str", "int", "int"], "bool")]
+    if name == "re._slot":
+        return [Spec(["int"], "int")]
+    if name == "re._test":
+        return [Spec(["int", "str"], "bool")]
+    if name == "re._groups":
+        return [Spec(["int"], "int")]
+    if name == "re._name":
+        return [Spec(["int", "int"], "str")]
+    if name == "re._find_all":
+        return [Spec(["int", "str"], "int")]
+    if name == "re._count":
+        return [Spec(["int", "str"], "int")]
+    if name == "re._replace":
+        return [Spec(["int", "str", "str", "int"], "str")]
     if name == "time.mono_ns":
         return [Spec([], "int")]
     if name == "time.mono_ms":
@@ -1326,12 +1574,64 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str"], "bool")]
     if name == "log.set_format":
         return [Spec(["str"], "bool")]
+    if name == "log._recent":
+        return [Spec(["int"], "str")]
+    if name == "log.keep":
+        return [Spec(["str"], "bool")]
     if name == "os.wait_signal":
         return [Spec([], "str")]
     if name == "os.flush":
         return [Spec([], "void")]
     if name == "os.cpu_count":
         return [Spec([], "int")]
+    if name == "os._on_error":
+        return [Spec(["fn(str)"], "void")]
+    if name == "os._last_report":
+        return [Spec([], "str")]
+    if name == "task._local_set":
+        return [Spec(["str", "str"], "void")]
+    if name == "task._local_get":
+        return [Spec(["str"], "str")]
+    if name == "task._local_clear":
+        return [Spec([], "void")]
+    if name == "task._atomic_new":
+        return [Spec(["int"], "int")]
+    if name == "task._atomic_get":
+        return [Spec(["int"], "int")]
+    if name == "task._atomic_set":
+        return [Spec(["int", "int"], "void")]
+    if name == "task._atomic_add":
+        return [Spec(["int", "int"], "int")]
+    if name == "task._atomic_cas":
+        return [Spec(["int", "int", "int"], "bool")]
+    if name == "task._smap_new":
+        return [Spec([], "int")]
+    if name == "task._smap_put":
+        return [Spec(["int", "str", "str"], "void")]
+    if name == "task._smap_get_or":
+        return [Spec(["int", "str", "str"], "str")]
+    if name == "task._smap_has":
+        return [Spec(["int", "str"], "bool")]
+    if name == "task._smap_remove":
+        return [Spec(["int", "str"], "bool")]
+    if name == "task._smap_len":
+        return [Spec(["int"], "int")]
+    if name == "task._smap_add":
+        return [Spec(["int", "str", "int"], "int")]
+    if name == "task._smap_get_int":
+        return [Spec(["int", "str"], "int")]
+    if name == "pg._decode_error":
+        return [Spec([], "str")]
+    if name == "net._pending":
+        return [Spec(["int"], "bool")]
+    if name == "net._refill":
+        return [Spec(["int", "str", "int", "int"], "int")]
+    if name == "task._id":
+        return [Spec([], "int")]
+    if name == "redis._worker":
+        return [Spec([], "int")]
+    if name == "net._starttls":
+        return [Spec(["int", "str", "bool"], "bool")]
     if name == "os.load_avg":
         return [Spec([], "float")]
     if name == "os.eprint":
@@ -1356,48 +1656,56 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int"], "str")]
     if name == "fs._write":
         return [Spec(["int", "str"], "bool")]
+    if name == "fs._flush":
+        return [Spec(["int"], "bool")]
     if name == "fs._close":
         return [Spec(["int"], "bool")]
-    if name == "web._find_from":
+    if name == "roost._find_from":
         return [Spec(["str", "str", "int"], "int")]
-    if name == "web._route_stream":
+    if name == "roost._route_stream":
         return [Spec(["int"], "void")]
-    if name == "web._server_limit":
+    if name == "roost._server_limit":
         return [Spec(["int", "int"], "void")]
-    if name == "web._peer":
+    if name == "roost._peer":
         return [Spec(["int"], "str")]
-    if name == "web._client_ip":
+    if name == "roost._client_ip":
         return [Spec(["int", "str"], "str")]
-    if name == "web.trust_proxies":
-        return [Spec(["int"], "void")]
-    if name == "web._rl_new":
-        return [Spec(["float", "float"], "int")]
-    if name == "web._rl_take":
-        return [Spec(["int", "str"], "float")]
-    if name == "web._metrics_enable":
+    if name == "roost._track_routes":
         return [Spec([], "void")]
-    if name == "web._metrics_text":
+    if name == "roost._route":
+        return [Spec(["int"], "str")]
+    if name == "roost.trust_proxies":
+        return [Spec(["int"], "void")]
+    if name == "roost._rl_new":
+        return [Spec(["float", "float"], "int")]
+    if name == "roost._rl_take":
+        return [Spec(["int", "str"], "float")]
+    if name == "roost._metrics_enable":
+        return [Spec([], "void")]
+    if name == "roost._metrics_text":
         return [Spec([], "str")]
-    if name == "web.metric_add":
+    if name == "roost.metric_add":
         return [Spec(["str", "str", "float"], "void")]
-    if name == "web.metric_set":
+    if name == "roost.metric_set":
         return [Spec(["str", "str", "float"], "void")]
-    if name == "web._body_read":
+    if name == "roost._body_read":
         return [Spec(["int"], "str")]
-    if name == "web._body_save":
+    if name == "roost._body_save":
         return [Spec(["str", "bool"], "int")]
-    if name == "web._part_next":
-        return [Spec([], "web.Part")]
-    if name == "web._part_read":
+    if name == "roost._part_next":
+        return [Spec([], "roost.Part")]
+    if name == "roost._part_read":
         return [Spec(["int"], "str")]
-    if name == "web._static":
-        return [Spec(["str", "str", "str"], "web.Response")]
-    if name == "web._server_listen_tls":
-        return [Spec(["int", "str", "int", "fn(web.Request)web.Response", "str", "str"], "int")]
+    if name == "roost._static":
+        return [Spec(["str", "str", "str"], "roost.Response")]
+    if name == "roost._server_listen_tls":
+        return [Spec(["int", "str", "int", "fn(roost.Request)roost.Response", "str", "str"], "int")]
     return []
 
 # the C call ({0}, {1}, ... are the arguments, {line} the source line; `{{` / `}}` are braces)
 fn std_template(name: str) str:
+    if name == "prelude._panic":
+        return "tern_panic_s({0}, {line})"
     # os processes, cwd, env; fs helpers (runtime/proc.h)
     if name == "os._out_bytes":
         return "tern_proc_out_bytes({0}, {1}, {line})"
@@ -1429,6 +1737,8 @@ fn std_template(name: str) str:
         return "tern_fs_temp_dir({0})"
     if name == "fs.copy":
         return "tern_fs_copy({0}, {1})"
+    if name == "fs.chmod":
+        return "tern_fs_chmod({0}, {1})"
     if name == "fs.remove_all":
         return "tern_fs_remove_all({0})"
     if name == "fs.read":
@@ -1483,12 +1793,22 @@ fn std_template(name: str) str:
         return "tern_rand_int({0}, {1})"
     if name == "random.float":
         return "tern_rand_float()"
-    if name == "db.open":
-        return "((Sdb__Db_t){{ .handle = tern_db_open({0}) }})"
-    if name == "db.exec":
+    if name == "sqlite.open":
+        return "((Ssqlite__Db_t){{ .handle = tern_db_open({0}) }})"
+    if name == "sqlite.exec":
         return "tern_db_exec(({0}).handle, {1}, (StrArr_t*){2})"
-    if name == "db.query":
+    if name == "sqlite.query":
         return "tern_db_query(({0}).handle, {1}, (StrArr_t*){2})"
+    if name == "sqlite._script":
+        return "tern_db_script(({0}).handle, {1})"
+    if name == "sqlite._script_rows":
+        return "tern_db_script_rows()"
+    if name == "sqlite._describe":
+        return "tern_db_describe(({0}).handle, {1})"
+    if name == "sqlite.exec_later":
+        return "tern_db_exec_later(({0}).handle, {1}, (StrArr_t*){2})"
+    if name == "sqlite.flush":
+        return "tern_db_flush(({0}).handle)"
     if name == "net.listen":
         return "((Snet__Listener_t){{ .fd = tern_net_listen(NULL, {0}, {line}) }})"
     if name == "net.listen_on":
@@ -1517,69 +1837,69 @@ fn std_template(name: str) str:
         return "tern_net_close(({0}).fd)"
     if name == "net.peer":
         return "tern_net_peer(({0}).fd)"
-    if name == "web._server_new":
+    if name == "roost._server_new":
         return "web_server_new()"
-    if name == "web._server_route":
+    if name == "roost._server_route":
         return "web_server_route({0}, {1}, {2}, {3}, {4}, {5}, {line})"
-    if name == "web._server_listen":
+    if name == "roost._server_listen":
         return "web_server_listen({0}, {1}, {2}, {3}, {line})"
-    if name == "web._server_wait":
+    if name == "roost._server_wait":
         return "web_server_wait({0}, {line})"
-    if name == "web._server_stop":
+    if name == "roost._server_stop":
         return "web_server_stop({0}, {line})"
-    if name == "web._header":
+    if name == "roost._header":
         return "web_header_get({0}, {1})"
-    if name == "web._param":
+    if name == "roost._param":
         return "web_param_get({0}, {1})"
-    if name == "web._param_count":
+    if name == "roost._param_count":
         return "web_param_count({0})"
-    if name == "web._param_at":
+    if name == "roost._param_at":
         return "web_param_at({0}, {1}, {2})"
-    if name == "web._form":
+    if name == "roost._form":
         return "web_form_get({0}, {1})"
-    if name == "web._form_count":
+    if name == "roost._form_count":
         return "web_form_count({0})"
-    if name == "web._form_at":
+    if name == "roost._form_at":
         return "web_form_part({0}, {1}, {2})"
-    if name == "web._cookie":
+    if name == "roost._cookie":
         return "web_cookie_get({0}, {1})"
-    if name == "web._ct_eq":
+    if name == "roost._ct_eq":
         return "web_ct_eq({0}, {1})"
-    if name == "web._ws_accept":
+    if name == "roost._ws_accept":
         return "web_ws_accept({0})"
-    if name == "web._ws_recv":
+    if name == "roost._ws_recv":
         return "web_ws_recv({0}, {1})"
-    if name == "web._ws_closed":
+    if name == "roost._ws_closed":
         return "web_ws_is_closed({0}, {1})"
-    if name == "web._ws_binary":
+    if name == "roost._ws_binary":
         return "web_ws_binary({0}, {1})"
-    if name == "web._ws_send":
+    if name == "roost._ws_send":
         return "web_ws_send({0}, {1}, {2}, {3})"
-    if name == "web._ws_close":
+    if name == "roost._ws_close":
         return "web_ws_close_any({0}, {1})"
-    if name == "web._ws_connect":
-        return "({{ int64_t _g; int64_t _fd = web_ws_connect({0}, {1}, &_g); (Sweb__Socket_t){{ .fd = _fd, .gen = _g }}; }})"
-    if name == "web._sse_send":
+    if name == "roost._ws_connect":
+        return "({{ int64_t _g; int64_t _fd = web_ws_connect({0}, {1}, &_g); (Sroost__Socket_t){{ .fd = _fd, .gen = _g }}; }})"
+    if name == "roost._sse_send":
         return "web_sse_send({0}, {1}, {2}, {3}, {4})"
-    if name == "web._sse_queue":
+    if name == "roost._sse_queue":
         return "web_sse_queue({0}, {1}, {2})"
-    if name == "web._sse_flush":
+    if name == "roost._sse_flush":
         return "web_sse_flush({0}, {1})"
-    if name == "web._sse_forward":
+    if name == "roost._sse_forward":
         return "web_sse_forward({0}, {1}, {2}, {line})"
-    if name == "web._fetch":
-        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}); (Sweb__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
-    if name == "web._gzip":
+    if name == "roost._fetch":
+        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}); (Sroost__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
+    if name == "roost._gzip":
         return "web_gzip({0})"
-    if name == "web._log":
+    if name == "roost._log":
         return "web_log({0})"
-    if name == "web._request_id":
+    if name == "roost._request_id":
         return "web_request_id()"
-    if name == "web._now_us":
+    if name == "roost._now_us":
         return "web_now_us()"
-    if name == "web.url_encode":
+    if name == "roost.url_encode":
         return "web_url_encode({0})"
-    if name == "web.error":
+    if name == "roost.error":
         return "web_error()"
     if name == "crypto.sha256":
         return "tern_sha256_s({0})"
@@ -1587,6 +1907,14 @@ fn std_template(name: str) str:
         return "tern_sha512_s({0})"
     if name == "crypto.hmac_sha256":
         return "tern_hmac_sha256_s({0}, {1})"
+    if name == "crypto.sha1":
+        return "tern_sha1_s({0})"
+    if name == "crypto.chacha20_poly1305":
+        return "tern_aead_seal_s({0}, {1}, {2}, {3})"
+    if name == "crypto.chacha20_poly1305_open":
+        return "tern_aead_open_s({0}, {1}, {2}, {3})"
+    if name == "crypto.hmac_sha1":
+        return "tern_hmac_sha1_s({0}, {1})"
     if name == "crypto.hmac_sha512":
         return "tern_hmac_sha512_s({0}, {1})"
     if name == "crypto.pbkdf2_sha256":
@@ -1629,34 +1957,20 @@ fn std_template(name: str) str:
         return "tern_tls_accept({0}, {1}, {2})"
     if name == "tls._version":
         return "tern_tls_version({0})"
+    if name == "tls._alpn":
+        return "tern_tls_alpn({0})"
+    if name == "tls._alpn_server":
+        return "tern_tls_alpn_server({0}, {1})"
+    if name == "tls._client_alpn":
+        return "tern_tls_client_alpn({0}, {1}, {2}, {3}, {4})"
     if name == "tls.trust":
         return "tern_tls_trust({0})"
-    if name == "pg._connect":
-        return "tern_pg_connect({0})"
-    if name == "pg._close":
-        return "tern_pg_close({0})"
-    if name == "pg._broken":
-        return "tern_pg_broken({0})"
-    if name == "pg._in_tx":
-        return "tern_pg_in_tx({0})"
-    if name == "pg._exec":
-        return "tern_pg_exec({0}, {1}, (StrArr_t*){2})"
-    if name == "pg._query":
-        return "tern_pg_query({0}, {1}, (StrArr_t*){2}, {3})"
-    if name == "pg._pool_new":
-        return "tern_pg_pool_new()"
-    if name == "pg._bound":
-        return "tern_pg_bound({0})"
-    if name == "pg._bind":
-        return "tern_pg_bind({0}, {1})"
-    if name == "pg._unbind":
-        return "tern_pg_unbind({0})"
-    if name == "pg.error":
-        return "tern_pg_error()"
     if name == "redis._set_error":
         return "tern_redis_set_error({0})"
     if name == "redis.error":
         return "tern_redis_error()"
+    if name == "redis._tls":
+        return "tern_redis_tls({0}, {1})"
     if name == "redis._mux_new":
         return "tern_rmux_new({0})"
     if name == "redis._mux_reset":
@@ -1671,6 +1985,34 @@ fn std_template(name: str) str:
         return "({{ tern_rrep _r = tern_rmux_call1({0}, {1}); (Sredis__Reply_t){{ .kind = tern_enc(_r.kind), .text = tern_enc(_r.text), .num = _r.num, .items = 0 }}; }})"
     if name == "redis._crlf":
         return "tern_redis_crlf({0}, {1})"
+    if name == "html.escape":
+        return "tern_html_escape({0})"
+    if name == "html.render":
+        return "tern_html_render({0}, {1})"
+    if name == "html.render_file":
+        return "tern_html_render_file({0}, {1})"
+    if name == "html.error":
+        return "tern_html_error()"
+    if name == "re._compile":
+        return "tern_re_compile({0})"
+    if name == "re.error":
+        return "tern_re_error()"
+    if name == "re._exec":
+        return "tern_re_exec({0}, {1}, {2}, {3})"
+    if name == "re._slot":
+        return "tern_re_slot({0})"
+    if name == "re._test":
+        return "tern_re_test({0}, {1})"
+    if name == "re._groups":
+        return "tern_re_groups({0})"
+    if name == "re._name":
+        return "tern_re_name({0}, {1})"
+    if name == "re._find_all":
+        return "tern_re_find_all({0}, {1})"
+    if name == "re._count":
+        return "tern_re_count({0}, {1})"
+    if name == "re._replace":
+        return "tern_re_replace({0}, {1}, {2}, {3})"
     if name == "time.mono_ns":
         return "tern_mono_now_ns()"
     if name == "time.mono_ms":
@@ -1709,12 +2051,62 @@ fn std_template(name: str) str:
         return "tern_log_set_level({0})"
     if name == "log.set_format":
         return "tern_log_set_format({0})"
+    if name == "log._recent":
+        return "tern_log_recent({0})"
+    if name == "log.keep":
+        return "tern_log_keep({0})"
     if name == "os.wait_signal":
         return "tern_os_wait_signal()"
     if name == "os.flush":
         return "tern_os_flush()"
     if name == "os.cpu_count":
         return "tern_os_cpu_count()"
+    if name == "os._on_error":
+        return "tern_os_on_error({0})"
+    if name == "os._last_report":
+        return "tern_os_last_report()"
+    if name == "task._local_set":
+        return "tern_task_local_set({0}, {1})"
+    if name == "task._local_get":
+        return "tern_task_local_get({0})"
+    if name == "task._local_clear":
+        return "tern_task_local_clear()"
+    if name == "task._atomic_new":
+        return "tern_atomic_new({0})"
+    if name == "task._atomic_get":
+        return "tern_atomic_get({0})"
+    if name == "task._atomic_set":
+        return "tern_atomic_set({0}, {1})"
+    if name == "task._atomic_add":
+        return "tern_atomic_add({0}, {1})"
+    if name == "task._atomic_cas":
+        return "tern_atomic_cas({0}, {1}, {2})"
+    if name == "task._smap_new":
+        return "tern_smap_new()"
+    if name == "task._smap_put":
+        return "tern_smap_put({0}, {1}, {2})"
+    if name == "task._smap_get_or":
+        return "tern_smap_get_or({0}, {1}, {2})"
+    if name == "task._smap_has":
+        return "tern_smap_has({0}, {1})"
+    if name == "task._smap_remove":
+        return "tern_smap_remove({0}, {1})"
+    if name == "task._smap_len":
+        return "tern_smap_len({0})"
+    if name == "task._smap_add":
+        return "tern_smap_add({0}, {1}, {2})"
+    if name == "task._smap_get_int":
+        return "tern_smap_get_int({0}, {1})"
+    if name == "pg._decode_error":
+        return "tern_pgd_take_error()"
+    if name == "net._pending":
+        return "tern_net_pending({0})"
+    if name == "task._id":
+        return "(int64_t)tern_cur_task_id()"
+    if name == "redis._worker":
+        return "tern_cur_worker()"
+    if name == "net._starttls":
+        return "tern_net_starttls({0}, {1}, {2})"
     if name == "os.load_avg":
         return "tern_os_load_avg()"
     if name == "os.eprint":
@@ -1739,49 +2131,57 @@ fn std_template(name: str) str:
         return "tern_file_read({0}, {1}, {line})"
     if name == "fs._write":
         return "tern_file_write({0}, {1}, {line})"
+    if name == "fs._flush":
+        return "tern_file_flush({0}, {line})"
     if name == "fs._close":
         return "tern_file_close({0})"
-    if name == "web._find_from":
+    if name == "roost._find_from":
         return "web_find_from({0}, {1}, {2})"
-    if name == "web._route_stream":
+    if name == "roost._route_stream":
         return "web_route_stream({0}, {line})"
-    if name == "web._server_limit":
+    if name == "roost._server_limit":
         return "web_server_limit({0}, {1}, {line})"
-    if name == "web._peer":
+    if name == "roost._peer":
         return "web_peer({0})"
-    if name == "web._client_ip":
+    if name == "roost._client_ip":
         return "web_client_ip({0}, {1})"
-    if name == "web.trust_proxies":
+    if name == "roost._track_routes":
+        return "web_track_routes()"
+    if name == "roost._route":
+        return "web_route_of({0})"
+    if name == "roost.trust_proxies":
         return "web_trust_proxies({0})"
-    if name == "web._rl_new":
+    if name == "roost._rl_new":
         return "web_rl_new({0}, {1})"
-    if name == "web._rl_take":
+    if name == "roost._rl_take":
         return "web_rl_take({0}, {1})"
-    if name == "web._metrics_enable":
+    if name == "roost._metrics_enable":
         return "web_metrics_enable()"
-    if name == "web._metrics_text":
+    if name == "roost._metrics_text":
         return "web_metrics_text()"
-    if name == "web.metric_add":
+    if name == "roost.metric_add":
         return "web_metric_put({0}, {1}, {2}, false)"
-    if name == "web.metric_set":
+    if name == "roost.metric_set":
         return "web_metric_put({0}, {1}, {2}, true)"
-    if name == "web._body_read":
+    if name == "roost._body_read":
         return "web_body_read({0}, {line})"
-    if name == "web._body_save":
+    if name == "roost._body_save":
         return "web_body_save({0}, {1}, {line})"
-    if name == "web._part_next":
-        return "({{ web_part _p = web_part_next({line}); (Sweb__Part_t){{ .name = tern_enc(_p.name), .filename = tern_enc(_p.filename), .content_type = tern_enc(_p.ct), .data = tern_enc(TERN_EMPTY_STR) }}; }})"
-    if name == "web._part_read":
+    if name == "roost._part_next":
+        return "({{ web_part _p = web_part_next({line}); (Sroost__Part_t){{ .name = tern_enc(_p.name), .filename = tern_enc(_p.filename), .content_type = tern_enc(_p.ct), .data = tern_enc(TERN_EMPTY_STR) }}; }})"
+    if name == "roost._part_read":
         return "web_part_read({0}, {line})"
-    if name == "web._static":
-        return "({{ web_sres _s = web_static({0}, {1}, {2}); (Sweb__Response_t){{ .status = _s.status, .content_type = tern_enc(_s.ct), .body = tern_enc(_s.body), .headers = tern_enc(_s.headers), .upgrade = _s.up }}; }})"
-    if name == "web._server_listen_tls":
+    if name == "roost._static":
+        return "({{ web_sres _s = web_static({0}, {1}, {2}); (Sroost__Response_t){{ .status = _s.status, .content_type = tern_enc(_s.ct), .body = tern_enc(_s.body), .headers = tern_enc(_s.headers), .upgrade = _s.up }}; }})"
+    if name == "roost._server_listen_tls":
         return "web_server_listen_tls({0}, {1}, {2}, {3}, {4}, {5}, {line})"
     return ""
 
 fn str_spec(name: str) [Spec]:      # STR_FNS; [] if not one
     if name == "find":
         return [Spec(["str", "str"], "int")]
+    if name == "find_from":
+        return [Spec(["str", "str", "int"], "int")]
     if name == "contains":
         return [Spec(["str", "str"], "bool")]
     if name == "starts_with":
@@ -1802,6 +2202,10 @@ fn str_spec(name: str) [Spec]:      # STR_FNS; [] if not one
         return [Spec(["str", "float"], "float")]
     if name == "byte":
         return [Spec(["str", "int"], "int")]
+    if name == "to_bytes":
+        return [Spec(["str"], "[byte]")]
+    if name == "to_str":
+        return [Spec(["[byte]"], "str")]
     if name == "repeat":
         return [Spec(["str", "int"], "str")]
     if name == "split":
@@ -1815,18 +2219,18 @@ fn str_spec(name: str) [Spec]:      # STR_FNS; [] if not one
     return []
 
 fn method_alias(recv: str, name: str) str:      # METHOD_ALIASES; "" if none
-    if recv == "web.Router" and name == "get":
-        return "web.route_get"
-    if recv == "web.Router" and name == "post":
-        return "web.route_post"
-    if recv == "web.Router" and name == "put":
-        return "web.route_put"
-    if recv == "web.Router" and name == "delete":
-        return "web.route_delete"
-    if recv == "web.Router" and name == "patch":
-        return "web.route_patch"
-    if recv == "web.Stream" and name == "send":
-        return "web.sse_send"
-    if recv == "web.Request" and name == "json":
+    if recv == "roost.Router" and name == "get":
+        return "roost.route_get"
+    if recv == "roost.Router" and name == "post":
+        return "roost.route_post"
+    if recv == "roost.Router" and name == "put":
+        return "roost.route_put"
+    if recv == "roost.Router" and name == "delete":
+        return "roost.route_delete"
+    if recv == "roost.Router" and name == "patch":
+        return "roost.route_patch"
+    if recv == "roost.Stream" and name == "send":
+        return "roost.sse_send"
+    if recv == "roost.Request" and name == "json":
         return "json.decode"
     return ""

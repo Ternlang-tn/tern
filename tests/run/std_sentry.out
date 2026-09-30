@@ -1,0 +1,38 @@
+https://pub@o1.ingest.sentry.io/42 -> https://o1.ingest.sentry.io/api/42/envelope/
+http://pub:sec@localhost:9000/sub/path/7/ -> http://localhost:9000/sub/path/api/7/envelope/
+ftp://x@h/1 -> error: it must start with https:// or http://
+http://h/1 -> error: no public key before @
+http://k@h/abc -> error: the project id isn't a number
+http://k@h -> error: no project id at the end
+empty DSN: false sentry: no DSN, so nothing is sent true
+bad DSN: sentry: bad DSN: it must start with https:// or http://
+ok: true
+message:
+  flushed: true id len 32
+  envelope: 4 lines, item event length ok: true header has event_id: true
+  level warning platform native release shop@1.0 env test msg hello sentry id len 32 tags {"region": "eu"} transaction 
+  user: true breadcrumb: true filtered: true leak: false
+result:
+  events: 1
+  envelope: 4 lines, item event length ok: true header has event_id: true
+  level error platform native release shop@1.0 env test msg pg: query failed: timeout id len 32 tags {} transaction 
+error report:
+  envelope: 4 lines, item event length ok: true header has event_id: true
+  "exception":{"values":[{"type":"runtime error in load","value":"index 3 out of bounds (length 1)","stacktrace":{"frames":[{"instruction_addr":"0x10","in_app":true,"function":"main"},{"instruction_addr":"0xff","in_app":false,"function":"roost._limited"},{"instruction_addr":"0x1fff","in_app":true,"function":"load","filename":"app.tn","lineno":12},{"instruction_addr":"0x1000","in_app":false,"function":"tern_oob"}]}}]}
+  image: true true true
+  scope from the report: true
+middleware:
+  status 200 id len 32
+  envelope: 4 lines, item event length ok: true header has event_id: true
+  level info platform native release shop@1.0 env test msg user 9 id len 32 tags {} transaction GET /users/{id}
+  url: true query: true auth filtered: true other header: true leaks: false
+retry after a 500:
+  flushed: true delivered: 1 hits: 6
+rate limited:
+  held: true dropped + 1
+queue bound:
+  queued 2 dropped 3 sent 2
+on_error:
+  failed task: 1 true
+  handler status: 500
+  handler panic: 1 with its request: true

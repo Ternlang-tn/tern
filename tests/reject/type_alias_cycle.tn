@@ -1,0 +1,6 @@
+# an alias that leads back to itself
+type A = B
+type B = [A]
+
+fn main():
+    x: A = []

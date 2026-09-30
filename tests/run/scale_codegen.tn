@@ -1,0 +1,162 @@
+# Shapes that are big in the C they make: a match with more than 64 arms (flat ifs, not a
+# nested else-if chain) and a long + chain (spilled into variables); clang used to crash on both.
+
+enum K:
+    A0(s: str)
+    A1(s: str)
+    A2(s: str)
+    A3(s: str)
+    A4(s: str)
+    A5(s: str)
+    A6(s: str)
+    A7(s: str)
+    A8(s: str)
+    A9(s: str)
+    A10(s: str)
+    A11(s: str)
+    A12(s: str)
+    A13(s: str)
+    A14(s: str)
+    A15(s: str)
+    A16(s: str)
+    A17(s: str)
+    A18(s: str)
+    A19(s: str)
+    A20(s: str)
+    A21(s: str)
+    A22(s: str)
+    A23(s: str)
+    A24(s: str)
+    A25(s: str)
+    A26(s: str)
+    A27(s: str)
+    A28(s: str)
+    A29(s: str)
+    A30(s: str)
+    A31(s: str)
+    A32(s: str)
+    A33(s: str)
+    A34(s: str)
+    A35(s: str)
+    A36(s: str)
+    A37(s: str)
+    A38(s: str)
+    A39(s: str)
+    A40(s: str)
+    A41(s: str)
+    A42(s: str)
+    A43(s: str)
+    A44(s: str)
+    A45(s: str)
+    A46(s: str)
+    A47(s: str)
+    A48(s: str)
+    A49(s: str)
+    A50(s: str)
+    A51(s: str)
+    A52(s: str)
+    A53(s: str)
+    A54(s: str)
+    A55(s: str)
+    A56(s: str)
+    A57(s: str)
+    A58(s: str)
+    A59(s: str)
+    A60(s: str)
+    A61(s: str)
+    A62(s: str)
+    A63(s: str)
+    A64(s: str)
+    A65(s: str)
+    A66(s: str)
+    A67(s: str)
+    A68(s: str)
+    A69(s: str)
+    Stop
+    Skip
+
+fn chain(n: int) int:
+    return n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n + n
+
+fn main():
+    xs = [K.A1("one"), K.Skip, K.A69("last"), K.Stop, K.A2("never")]
+    out = ""
+    for x in xs:
+        match x:
+            A0(s): out += s + "0;"
+            A1(s): out += s + "1;"
+            A2(s): out += s + "2;"
+            A3(s): out += s + "3;"
+            A4(s): out += s + "4;"
+            A5(s): out += s + "5;"
+            A6(s): out += s + "6;"
+            A7(s): out += s + "7;"
+            A8(s): out += s + "8;"
+            A9(s): out += s + "9;"
+            A10(s): out += s + "10;"
+            A11(s): out += s + "11;"
+            A12(s): out += s + "12;"
+            A13(s): out += s + "13;"
+            A14(s): out += s + "14;"
+            A15(s): out += s + "15;"
+            A16(s): out += s + "16;"
+            A17(s): out += s + "17;"
+            A18(s): out += s + "18;"
+            A19(s): out += s + "19;"
+            A20(s): out += s + "20;"
+            A21(s): out += s + "21;"
+            A22(s): out += s + "22;"
+            A23(s): out += s + "23;"
+            A24(s): out += s + "24;"
+            A25(s): out += s + "25;"
+            A26(s): out += s + "26;"
+            A27(s): out += s + "27;"
+            A28(s): out += s + "28;"
+            A29(s): out += s + "29;"
+            A30(s): out += s + "30;"
+            A31(s): out += s + "31;"
+            A32(s): out += s + "32;"
+            A33(s): out += s + "33;"
+            A34(s): out += s + "34;"
+            A35(s): out += s + "35;"
+            A36(s): out += s + "36;"
+            A37(s): out += s + "37;"
+            A38(s): out += s + "38;"
+            A39(s): out += s + "39;"
+            A40(s): out += s + "40;"
+            A41(s): out += s + "41;"
+            A42(s): out += s + "42;"
+            A43(s): out += s + "43;"
+            A44(s): out += s + "44;"
+            A45(s): out += s + "45;"
+            A46(s): out += s + "46;"
+            A47(s): out += s + "47;"
+            A48(s): out += s + "48;"
+            A49(s): out += s + "49;"
+            A50(s): out += s + "50;"
+            A51(s): out += s + "51;"
+            A52(s): out += s + "52;"
+            A53(s): out += s + "53;"
+            A54(s): out += s + "54;"
+            A55(s): out += s + "55;"
+            A56(s): out += s + "56;"
+            A57(s): out += s + "57;"
+            A58(s): out += s + "58;"
+            A59(s): out += s + "59;"
+            A60(s): out += s + "60;"
+            A61(s): out += s + "61;"
+            A62(s): out += s + "62;"
+            A63(s): out += s + "63;"
+            A64(s): out += s + "64;"
+            A65(s): out += s + "65;"
+            A66(s): out += s + "66;"
+            A67(s): out += s + "67;"
+            A68(s): out += s + "68;"
+            A69(s): out += s + "69;"
+            Stop:
+                break
+            Skip:
+                continue
+        out += "|"
+    f = 0.5
+    print(out, chain(2), f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f + f)

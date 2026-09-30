@@ -1,0 +1,9 @@
+12: error: `+` needs numbers, not Pt (in `total[Pt]`, used on line 25)
+18: error: `Sortable` isn't a constraint; the constraints are Eq, Ord, and Hash
+24: error: `largest[Pt]`: `T` must be Ord (int, float, or str), and Pt isn't
+26: error: `T` in `same` is int from an earlier argument, but argument 2 is str
+27: error: can't tell what `T` is in this call to `make`; write it: `make[int](...)`
+28: error: `Pair` needs type arguments: `Pair[int, int]`
+29: error: `Pair` takes 2 type argument(s) (A, B), got 1
+30: error: `largest` is generic: to use it as a value, write its type arguments, e.g. `largest[int]`
+8 error(s); not compiled.

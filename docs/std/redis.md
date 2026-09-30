@@ -27,10 +27,14 @@ fn ok(c: Client) bool
 fn error() str
 ```
 
-The URL is `redis://[:password@]host[:port][/db]` (port 6379 and database 0 by default).
+The URL is `redis://[:password@]host[:port][/db]` (port 6379 and database 0 by default), or
+`rediss://...` for TLS, which needs `import tls` and checks the server's certificate (use
+`tls.trust(ca_file)` for a private CA, as managed Redis services often have).
 The first connection opens right away so `c.ok()` reports a wrong address or password;
 the others open when enough tasks need them at once, and a connection that breaks is
-replaced on its next use. A `Client` is a handle: copy it into tasks and closures freely.
+replaced on its next use. Each task keeps to one of the pool's connections, so the
+commands of tasks woken by one batch of replies go out together in one write. A `Client` is
+a handle: copy it into tasks and closures freely.
 
 When a call fails, it returns `""`, `false`, `0` or `-1`, and `redis.error()` says why:
 the server's message (`ERR unknown command 'X'`, `WRONGTYPE ...`) or a connection problem.
@@ -101,7 +105,18 @@ fn main():
         print(m.channel, m.data)
 ```
 
+## With Result
+
+```text
+fn try_get(c: Client, key: str) Result[Option[str], str]     None: no such key
+fn try_cmd(c: Client, args: [str]) Result[Reply, str]
+```
+
+`try_get` tells a missing key (`Ok(None)`) from an empty value (`Ok(Some(""))`) and from a
+failure (`Err("redis: connection lost")`); `try_cmd` turns an error reply into
+`Err("redis: command failed: WRONGTYPE ...")`.
+
 ## Performance
 
-See `bench/std/results.md` (`python3 bench/std/run.py redis`, against the Rust `redis`
+See `bench/std/results.md` (`tern run bench/std/run.tn -- redis`, against the Rust `redis`
 crate and Go's `go-redis`).

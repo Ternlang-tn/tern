@@ -1,0 +1,98 @@
+# sqlgen against PostgreSQL: users_db.tn is what sqlgen writes for queries.sql (checked
+# here), and the generated functions work on a database made from migrations/.
+# $TERN_PG_URL, or the scratch cluster the stdlib tests use; skipped without a server.
+import crypto
+import fs
+import migrate
+import os
+import pg
+import sqlgen
+import time
+import users_db
+
+fn check_generated(p: pg.Pool, here: str) Result[int, str]:
+    code = sqlgen.generate(sqlgen.postgres(p), [here + "/queries.sql"])?
+    print("users_db.tn is current:", code == fs.read(here + "/users_db.tn"))
+    return Ok(0)
+
+fn exercise(p: pg.Pool) Result[int, str]:
+    ada = users_db.create_user(p, "Ada", "ada@example.com")?.unwrap()
+    bob = users_db.create_user(p, "Bob", "")?.unwrap()
+    print("ids", ada, bob)
+    print(users_db.get_user(p, bob)?.is_some(), users_db.get_user(p, 999)?)
+    if users_db.get_user(p, ada)? is Some(u):
+        print(u.name, u.email, u.mood, u.active, u.created > 1700000000.0)
+    print(users_db.rename_user(p, "Robert", bob)?, users_db.rename_user(p, "x", 999)?)
+    print(users_db.list_users(p, true, 10)?)
+    print(users_db.count_users(p)?)
+    users_db.add_post(p, ada, "hello")?
+    users_db.add_post(p, ada, "again")?
+    print(users_db.user_posts(p, ada)?)
+    print(users_db.user_posts(p, bob)?)
+    p.run("UPDATE users SET score = 2.5 WHERE id = $1", [str(ada)])?
+    print(users_db.scores(p, 1.0)?, users_db.scores(p, 9.0)?)
+    print(users_db.set_email(p, Option[str].None, ada)?, users_db.get_user(p, ada)?.unwrap().email)
+    print(users_db.set_email(p, Some("new@example.com"), ada)?, users_db.get_user(p, ada)?.unwrap().email)
+    for u in users_db.all_users(p)?:
+        print(u.id, u.name, u.email, u.active)
+    found: Option[users_db.User] = users_db.user_named(p, "Robert")?
+    print(found.is_some(), users_db.user_named(p, "nobody")?.is_none())
+    users_db.set_tags(p, ["admin", "has, comma", "q\"uote"], ada)?
+    print(users_db.users_with_ids(p, [bob, ada, 999])?)
+    users_db.set_mood(p, Some(users_db.Mood.SoSo), ada)?
+    print(users_db.users_in_mood(p, users_db.Mood.SoSo)?, users_db.users_in_mood(p, users_db.Mood.Happy)?, users_db.get_user(p, ada)?.unwrap().mood, users_db.mood_label(users_db.Mood.SoSo))
+    users_db.set_mood(p, Option[users_db.Mood].None, ada)?
+    print(users_db.users_since(p, 0.0)?, users_db.users_since(p, time.now() + 3600.0)?, users_db.users_since(p, time.now() - 3600.0)?)
+    if users_db.get_user(p, ada)? is Some(u):
+        print("created within a minute:", time.now() - u.created < 60.0)
+    return Ok(0)
+
+# the same checks sqlgen makes when it generates: each is an error naming the query
+fn problems(p: pg.Pool):
+    for l in ["in progress", "In-Progress", "so_so", "a.b", "2x", ""]:
+        print(l, sqlgen.variant_name(l))
+    cases = [
+        "-- name: q :one\nSELECT nope FROM users;",
+        "-- name: q :one\nSELECT count(*) FROM users;",
+        "-- name: q :one\nUPDATE users SET name = 'x';",
+        "-- name: q :many\nSELECT 1 AS \"x!\", 2 AS \"y?\" FROM users;\n-- name: q :exec\nSELECT 1;",
+        "-- name: get :one\nSELECT 1 AS x;",
+        "-- name: q :some\nSELECT 1 AS x;",
+        "-- name: q :one\nSELECT @id AS a, $1 AS b;",
+        "-- name: q :one\nSELECT 1 AS x; SELECT 2 AS y;",
+        "SELECT 1;\n-- name: q :one\nSELECT 1 AS x;",
+        "-- name: q :one\nSELECT 1 + 1;",
+        "-- name: q :one\nSELECT 1 AS \"my col\";",
+        "-- name: q :one\nSELECT 1 AS x, 2 AS x;",
+    ]
+    for c in cases:
+        qs = sqlgen.parse_queries("q.sql", c)
+        if qs is Err(e):
+            print(e)
+            continue
+        for q in qs.unwrap():
+            r = sqlgen.describe_query(sqlgen.postgres(p), q, {})
+            print(r.err().unwrap_or("ok"))
+
+# Ok's value, or stop with the error (it says what went wrong: a busy server, a lost connection)
+fn must[T](r: Result[T, str], what: str) T:
+    if r is Err(e):
+        panic(what + ": " + e)
+    return r.unwrap()
+
+fn main():
+    base = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    admin = pg.connect(base)
+    if not admin.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    here = "run/sqlgen_pg" if fs.exists("run/sqlgen_pg") else "."
+    name = "tern_sqlgen_" + crypto.hex(crypto.random_bytes(4))     # its own: suites may run at once
+    must(admin.run_script(f"CREATE DATABASE {name}"), "creating the database")
+    p = pg.pool(sqlgen.with_database(base, name), 4)
+    must(migrate.postgres(p).up(here + "/migrations"), "migrating")
+    must(check_generated(p, here), "generating")
+    must(exercise(p), "running the queries")
+    problems(p)
+    p.close()
+    must(admin.run_script(f"DROP DATABASE {name} WITH (FORCE)"), "dropping the database")

@@ -1,0 +1,592 @@
+# pg: the PostgreSQL wire protocol (version 3), in Tern (pg.tn builds the API on it):
+# connecting (TLS through SSLRequest; SCRAM-SHA-256 or password logins), statements through
+# the extended protocol with each connection's prepared statements kept by their SQL, scripts
+# through the simple protocol, and replies read into what the API returns.
+
+# a statement prepared on a connection
+struct Stmt:
+    name: str                   # "t3" ("": unnamed, prepared again each time)
+    cols: [str]                 # the columns it returns
+    keys: [str]                 # ... as JSON keys: "\"id\":"
+    types: [int]                # ... and their type OIDs
+    head: str                   # Bind's constant start: portal, name, parameter formats ("": not prepared)
+    fmts: str                   # ... and its result formats for pg.fetch (numbers in binary; "": all text)
+
+struct Conn:
+    sock: net.Conn
+    live: bool                  # false: no connection (an empty slot in a pool)
+    buf: str                    # bytes read and not used yet, from `at` on
+    at: int
+    ms: int                     # the message just read: where its body starts in buf,
+    ml: int                     # ... its length,
+    mt: int                     # ... and its type ('D', 'Z', ...)
+    stmts: {str: Stmt}          # the statements prepared here, by their SQL
+    txs: int                    # from ReadyForQuery: 'I' idle, 'T' in a transaction, 'E' a failed one
+    broken: bool
+    no_cache: bool              # ?statement_cache=off: unnamed statements only (PgBouncer)
+    born_ms: int                # opened, and last used (time.mono_ms): for the pool
+    used_ms: int
+    uses: int                   # statements run (the pool looks at idle connections every so often)
+
+# what a statement's reply comes to
+struct Reply:
+    ok: bool
+    affected: int               # rows changed (or returned)
+    out: str                    # the rows: JSON (modes 1-3) or raw (mode 4)
+
+struct Url:
+    user: str
+    password: str
+    host: str
+    port: int
+    db: str
+    ssl: str
+    app: str
+    cache: str
+
+fn _no_conn() Conn:
+    return Conn(net.Conn(-1), false, "", 0, 0, 0, 0, {}, 73, true, false, 0, 0, 0)
+
+fn _fail_reply(msg: str) Reply:
+    _set_err(msg)
+    return Reply(false, -1, "")
+
+# ---------------------------------------------------------------- bytes
+
+fn _u32(n: int) str:
+    return chr((n >> 24) & 255) + chr((n >> 16) & 255) + chr((n >> 8) & 255) + chr(n & 255)
+
+fn _u16(n: int) str:
+    return chr((n >> 8) & 255) + chr(n & 255)
+
+fn _le32(n: int) str:                   # (the raw rows' header is read with memcpy: native order)
+    return chr(n & 255) + chr((n >> 8) & 255) + chr((n >> 16) & 255) + chr((n >> 24) & 255)
+
+fn _msg(t: str, body: str) str:
+    return t + _u32(len(body) + 4) + body
+
+fn _be32(s: str, i: int) int:
+    return (s.byte(i) << 24) | (s.byte(i + 1) << 16) | (s.byte(i + 2) << 8) | s.byte(i + 3)
+
+fn _be16(s: str, i: int) int:
+    return (s.byte(i) << 8) | s.byte(i + 1)
+
+fn _i32(s: str, i: int) int:
+    v = _be32(s, i)
+    return v - 4294967296 if v >= 2147483648 else v
+
+# the NUL-terminated string at s[i..] (before e)
+fn _cstr(s: str, i: int, e: int) str:
+    j = i
+    while j < e and s.byte(j) != 0:
+        j += 1
+    return s[i..j]
+
+# ---------------------------------------------------------------- reading and writing
+
+# at least n bytes from c.at in c.buf
+fn _read(c: mut Conn, n: int) bool:
+    while len(c.buf) - c.at < n:
+        got = c.sock.refill(&c.buf, c.at, 65536)       # (what was at c.at is now at 0)
+        c.ms -= c.at
+        c.at = 0
+        if got == 0:
+            c.broken = true
+            why = net.error()
+            _set_err("pg: connection lost" + (" (" + why + ")" if why != "" else ""))
+            return false
+    return true
+
+# the next message (notices, parameter changes and notifications skipped): c.mt, c.ms, c.ml
+fn _next(c: mut Conn) bool:
+    while true:
+        c.at = c.ms + c.ml
+        if len(c.buf) - c.at < 5 and not _read(&c, 5):
+            return false
+        n = _be32(c.buf, c.at + 1)
+        if n < 4 or n > 1073741824:
+            c.broken = true
+            _set_err("pg: protocol error (bad message length)")
+            return false
+        c.ms = c.at + 5
+        c.ml = 0
+        if len(c.buf) - c.at < n + 1 and not _read(&c, n + 1):
+            return false
+        c.mt = c.buf.byte(c.at)
+        c.ms = c.at + 5
+        c.ml = n - 4
+        if not (c.mt == 78 or c.mt == 83 or c.mt == 65):
+            return true
+    return false
+
+fn _send(c: mut Conn, out: str) bool:
+    if c.sock.write(out):
+        return true
+    c.broken = true
+    why = net.error()
+    _set_err("pg: connection lost" + (" (" + why + ")" if why != "" else ""))
+    return false
+
+# an ErrorResponse: "ERROR 42P01: relation \"x\" does not exist (DETAIL) hint: HINT"
+fn _server_error(c: Conn) str:
+    sev = "ERROR"
+    code = ""
+    msg = ""
+    detail = ""
+    hint = ""
+    i = c.ms
+    e = c.ms + c.ml
+    while i < e and c.buf.byte(i) != 0:
+        f = c.buf.byte(i)
+        v = _cstr(c.buf, i + 1, e)
+        i += len(v) + 2
+        if f == 83:
+            sev = v
+        elif f == 67:
+            code = v
+        elif f == 77:
+            msg = v
+        elif f == 68:
+            detail = v
+        elif f == 72:
+            hint = v
+    out = f"{sev} {code}: {msg}"
+    if detail != "":
+        out += f" ({detail})"
+    if hint != "":
+        out += " hint: " + hint
+    return out
+
+# ---------------------------------------------------------------- connecting
+
+# postgres://user:password@host:port/dbname?sslmode=require&application_name=x&statement_cache=off
+fn _parse_url(url: str) Result[Url, str]:
+    rest = ""
+    if url.starts_with("postgresql://"):
+        rest = url[13..]
+    elif url.starts_with("postgres://"):
+        rest = url[11..]
+    else:
+        return Err("pg: not a postgres:// url")
+    u = Url("postgres", "", "localhost", 5432, "", "prefer", "tern", "")
+    query = ""
+    q = rest.find("?")
+    if q >= 0:
+        query = rest[q + 1..]
+        rest = rest[..q]
+    hostpart = rest
+    slash = rest.find("/")
+    if slash >= 0:
+        u.db = _unescape(rest[slash + 1..])
+        hostpart = rest[..slash]
+    at = _last(hostpart, "@")
+    if at >= 0:
+        cred = hostpart[..at]
+        hostpart = hostpart[at + 1..]
+        colon = cred.find(":")
+        if colon >= 0:
+            u.user = _unescape(cred[..colon])
+            u.password = _unescape(cred[colon + 1..])
+        else:
+            u.user = _unescape(cred)
+    if hostpart.starts_with("["):
+        rb = hostpart.find("]")
+        if rb < 0:
+            return Err("pg: not a postgres:// url")
+        u.host = hostpart[1..rb]
+        if hostpart[rb + 1..].starts_with(":"):
+            u.port = hostpart[rb + 2..].to_int(5432)
+    else:
+        colon = _last(hostpart, ":")
+        if colon >= 0:
+            u.port = hostpart[colon + 1..].to_int(5432)
+            hostpart = hostpart[..colon]
+        if hostpart != "":
+            u.host = _unescape(hostpart)
+    if u.db == "":
+        u.db = u.user
+    for kv in query.split("&"):
+        eq = kv.find("=")
+        if eq < 0:
+            continue
+        v = _unescape(kv[eq + 1..])
+        k = kv[..eq]
+        if k == "sslmode":
+            u.ssl = v
+        elif k == "application_name":
+            u.app = v
+        elif k == "statement_cache":
+            u.cache = v
+    return Ok(u)
+
+fn _last(s: str, sub: str) int:        # (sub: one byte)
+    b = sub.byte(0)
+    i = len(s) - 1
+    while i >= 0 and s.byte(i) != b:
+        i -= 1
+    return i
+
+fn _unescape(s: str) str:             # %40 -> @
+    if not s.contains("%"):
+        return s
+    out = ""
+    i = 0
+    while i < len(s):
+        if s[i] == "%" and i + 2 < len(s) + 0 and _hex(s.byte(i + 1)) >= 0 and _hex(s.byte(i + 2)) >= 0:
+            out += chr(_hex(s.byte(i + 1)) * 16 + _hex(s.byte(i + 2)))
+            i += 3
+        else:
+            out += s[i]
+            i += 1
+    return out
+
+fn _hex(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 97 and c <= 102:
+        return c - 87
+    if c >= 65 and c <= 70:
+        return c - 55
+    return -1
+
+# a new connection, logged in and ready; or not live, and pg.error() says why
+fn _open(url: str) Conn:
+    r = _open_r(url)
+    if r is Err(e):
+        _set_err(e)
+        return _no_conn()
+    _set_err("")
+    return r.unwrap()
+
+fn _open_r(url: str) Result[Conn, str]:
+    u = _parse_url(url)?
+    sock = net.connect(u.host, u.port)
+    if not sock.ok():
+        return Err("pg: " + net.error())
+    now = time.mono_ms()
+    c = Conn(sock, true, "", 0, 0, 0, 0, {}, 73, false, u.cache == "off", now, now, 0)
+    r = _login(&c, u)
+    if r is Err(e):
+        sock.close()
+        return Err(e)
+    return Ok(c)
+
+fn _login(c: mut Conn, u: Url) Result[int, str]:
+    if not (u.ssl in ["disable", "prefer", "allow"]):
+        if not _send(&c, _u32(8) + _u32(80877103)):           # SSLRequest
+            return Err(error())
+        answer = c.sock.read_exact(1)
+        if answer != "S":
+            return Err("pg: the server doesn't accept TLS connections")
+        if not c.sock.starttls(u.host, u.ssl == "verify-full"):
+            return Err("pg: " + net.error())
+    body = _u32(196608) + "user\x00" + u.user + "\x00database\x00" + u.db + "\x00application_name\x00" + u.app + "\x00client_encoding\x00UTF8\x00\x00"
+    if not _send(&c, _u32(len(body) + 4) + body):
+        return Err(error())
+    while true:
+        if not _next(&c):
+            return Err(error())
+        if c.mt == 69:
+            return Err(_server_error(c))
+        if c.mt == 90:
+            c.txs = c.buf.byte(c.ms)
+            return Ok(0)
+        if c.mt != 82 or c.ml < 4:
+            continue                                          # BackendKeyData, ...
+        kind = _be32(c.buf, c.ms)
+        if kind == 0:
+            continue                                          # AuthenticationOk
+        if kind == 3:                                         # a password in clear (over TLS, one hopes)
+            if not _send(&c, _msg("p", u.password + "\x00")):
+                return Err(error())
+        elif kind == 10:
+            mechs = c.buf[c.ms + 4..c.ms + c.ml]
+            if not mechs.contains("SCRAM-SHA-256\x00"):
+                return Err("pg: the server wants a SASL mechanism other than SCRAM-SHA-256")
+            _scram(&c, u.password)?
+        else:
+            return Err(f"pg: unsupported authentication method {kind} (use scram-sha-256 or password)")
+    return Err("pg: login failed")
+
+# SCRAM-SHA-256 (RFC 5802 / 7677), what PostgreSQL uses by default
+fn _scram(c: mut Conn, password: str) Result[int, str]:
+    nonce = crypto.base64(crypto.random_bytes(18))
+    first_bare = "n=,r=" + nonce
+    first = "n,," + first_bare
+    if not _send(&c, _msg("p", "SCRAM-SHA-256\x00" + _u32(len(first)) + first)):
+        return Err(error())
+    server_first = _sasl_reply(&c, 11)?
+    rnonce = ""
+    salt64 = ""
+    iters = 0
+    for part in server_first.split(","):
+        if part.starts_with("r="):
+            rnonce = part[2..]
+        elif part.starts_with("s="):
+            salt64 = part[2..]
+        elif part.starts_with("i="):
+            iters = part[2..].to_int(0)
+    if not rnonce.starts_with(nonce):
+        return Err("pg: SCRAM: bad server message")
+    salt = crypto.base64_decode(salt64)
+    if salt == "" or iters < 1:
+        return Err("pg: SCRAM: bad salt")
+    salted = crypto.pbkdf2_sha256(password, salt, iters, 32)
+    client_key = crypto.hmac_sha256(salted, "Client Key")
+    final_bare = "c=biws,r=" + rnonce
+    auth = first_bare + "," + server_first + "," + final_bare
+    sig = crypto.hmac_sha256(crypto.sha256(client_key), auth)
+    proof = ""
+    for i in 0..32:
+        proof += chr(client_key.byte(i) ^ sig.byte(i))
+    if not _send(&c, _msg("p", final_bare + ",p=" + crypto.base64(proof))):
+        return Err(error())
+    server_final = _sasl_reply(&c, 12)?
+    want = "v=" + crypto.base64(crypto.hmac_sha256(crypto.hmac_sha256(salted, "Server Key"), auth))
+    if not server_final.starts_with(want):
+        return Err("pg: SCRAM: the server's signature is wrong (not the real server?)")
+    return Ok(0)
+
+fn _sasl_reply(c: mut Conn, want: int) Result[str, str]:
+    if not _next(&c):
+        return Err(error())
+    if c.mt == 69:
+        return Err(_server_error(c))
+    if c.mt != 82 or c.ml < 4 or _be32(c.buf, c.ms) != want:
+        return Err("pg: SCRAM: unexpected reply")
+    return Ok(c.buf[c.ms + 4..c.ms + c.ml])
+
+fn _close_conn(c: Conn):
+    if c.live and not c.broken:
+        c.sock.write("X\x00\x00\x00\x04")                    # Terminate
+    if c.live:
+        c.sock.close()
+
+# ---------------------------------------------------------------- statements
+
+# Types a prepared statement's rows bring back in binary, for pg.fetch (mode 4): numbers
+# and booleans, which the server then needn't format nor the decoder parse.
+fn _binary(oid: int) bool:
+    return oid == 16 or oid == 20 or oid == 21 or oid == 23 or oid == 26 or oid == 700 or oid == 701
+
+# Runs sql with params. mode 0: the rows affected; 1: the rows as JSON (typed); 2: as JSON,
+# every value a string (NULL: ""); 3: like 1, only the first row, an object ("null": none);
+# 4: raw, for the decoders the compiler writes (pg._decode_rows).
+fn _run(c: mut Conn, sql: str, params: [str], mode: int) Reply:
+    if c.broken:
+        return _fail_reply("pg: the connection is broken")
+    st = c.stmts.get(sql, Stmt("", [], [], [], "", ""))
+    cached = st.head != ""
+    pre = ""
+    if not cached:
+        name = "t" + str(len(c.stmts)) if not c.no_cache and len(c.stmts) < 256 else ""
+        st = Stmt(name, [], [], [], "\x00" + name + "\x00\x00\x00", "")
+        pre = _msg("P", name + "\x00" + sql + "\x00\x00\x00") + _msg("D", "S" + name + "\x00")
+    binary = mode == 4 and cached and st.fmts != ""
+    fm = st.fmts if binary else "\x00\x00"
+    vals: [str] = []                                          # the parameters, as Bind has them
+    size = 0
+    for v in params:
+        if v == "\x00":
+            vals.push("\xff\xff\xff\xff")                     # pg.NULL
+            size += 4
+        else:
+            vals.push(_u32(len(v)))
+            vals.push(v)
+            size += 4 + len(v)
+    out = pre + "B" + _u32(6 + len(st.head) + size + len(fm)) + st.head + _u16(len(params)) + "".join(vals) + fm + "E\x00\x00\x00\x09\x00\x00\x00\x00\x00S\x00\x00\x00\x04"
+    if not _send(&c, out):
+        return Reply(false, -1, "")
+    res = "[" if mode == 1 or mode == 2 else ""
+    rows = 0
+    affected = 0
+    err = ""
+    parsed = cached
+    described = cached
+    while _next(&c):
+        t = c.mt
+        if t == 90:                                           # ReadyForQuery
+            c.txs = c.buf.byte(c.ms)
+            if not cached and parsed and st.name != "" and described:
+                c.stmts[sql] = st                             # kept, even if running it failed
+            if err != "":
+                return _fail_reply(err)
+            if mode == 1 or mode == 2:
+                res += "]"
+            elif mode == 3 and rows == 0:
+                res = "null"
+            elif mode == 4 and rows == 0:
+                res = _raw_header(st, binary)
+            _set_err("")
+            return Reply(true, affected, res)
+        if t == 69:
+            if err == "":
+                err = _server_error(c)
+        elif err != "":
+            pass
+        elif t == 49:                                         # ParseComplete
+            parsed = true
+        elif t == 84 and not cached:                          # RowDescription
+            st = _row_description(c, st.name, st.head)
+            described = true
+        elif t == 110 and not cached:                         # NoData
+            described = true
+        elif t == 68:                                         # DataRow
+            if mode == 4:
+                if rows == 0:
+                    res = _raw_header(st, binary)
+                # this row and the ones right after it in the buffer, copied as one block
+                # (whole messages: the decoder steps over each one's type and length)
+                end = c.ms + c.ml
+                k = 1
+                while end + 5 <= len(c.buf) and c.buf.byte(end) == 68:
+                    m = _be32(c.buf, end + 1)
+                    if end + 1 + m > len(c.buf):
+                        break
+                    end += 1 + m
+                    k += 1
+                res += c.buf[c.ms - 5..end]
+                rows += k
+                c.ml = end - c.ms                                 # (the next message is after the block)
+                continue
+            rows += 1
+            if mode != 0 and not (mode == 3 and rows > 1):
+                if rows > 1:
+                    res += ","
+                res += _json_row(c, st, mode)
+        elif t == 67:                                         # CommandComplete: "UPDATE 2"
+            affected = _tag_count(_cstr(c.buf, c.ms, c.ms + c.ml), rows)
+    return Reply(false, -1, "")
+
+fn _row_description(c: Conn, name: str, head: str) Stmt:
+    st = Stmt(name, [], [], [], head, "")
+    n = _be16(c.buf, c.ms)
+    i = c.ms + 2
+    e = c.ms + c.ml
+    for k in 0..n:
+        col = _cstr(c.buf, i, e)
+        i += len(col) + 1
+        st.cols.push(copy(col))
+        st.keys.push(json_quote(col) + ":")
+        st.types.push(_be32(c.buf, i + 6))
+        i += 18
+    fm = _u16(n)
+    any = false
+    for t in st.types:
+        fm += "\x00\x01" if _binary(t) else "\x00\x00"
+        any = any or _binary(t)
+    if any:
+        st.fmts = fm
+    return st
+
+fn _tag_count(tag: str, rows: int) int:
+    sp = _last(tag, " ")
+    return rows if sp < 0 else tag[sp + 1..].to_int(rows)
+
+# a DataRow as a JSON object
+fn _json_row(c: Conn, st: Stmt, mode: int) str:
+    out = "{"
+    n = min(_be16(c.buf, c.ms), len(st.keys))
+    i = c.ms + 2
+    for k in 0..n:
+        vlen = _i32(c.buf, i)
+        i += 4
+        if k > 0:
+            out += ","
+        out += st.keys[k]
+        if vlen < 0:
+            out += "\"\"" if mode == 2 else "null"
+            continue
+        v = c.buf[i..i + vlen]
+        i += vlen
+        out += _json_value(v, st.types[k], mode)
+    return out + "}"
+
+fn _json_value(v: str, oid: int, mode: int) str:
+    if mode != 2:
+        if oid == 16:
+            return "true" if v == "t" else "false"
+        if oid == 20 or oid == 21 or oid == 23 or oid == 26:
+            return v
+        if (oid == 700 or oid == 701 or oid == 1700) and len(v) > 0 and not v.ends_with("y") and (v[0] == "-" or (v.byte(0) >= 48 and v.byte(0) <= 57)):
+            return v
+    return json_quote(v)
+
+# the raw rows' header (runtime/pg.h, tern_pgd_*): the columns, their types and formats;
+# after it come the DataRow messages, whole
+fn _raw_header(st: Stmt, binary: bool) str:
+    out = _le32(len(st.cols))
+    for k, col in st.cols:
+        out += _le32(st.types[k]) + _le32(1 if binary and _binary(st.types[k]) else 0) + _le32(len(col)) + col
+    return out
+
+# Several statements in one string, through the simple protocol: in one implicit transaction
+# unless the script has its own BEGIN / COMMIT; the first error stops the rest. The rows
+# affected, added up.
+fn _script(c: mut Conn, sql: str) Reply:
+    if c.broken:
+        return _fail_reply("pg: the connection is broken")
+    if not _send(&c, _msg("Q", sql + "\x00")):
+        return Reply(false, -1, "")
+    total = 0
+    err = ""
+    while _next(&c):
+        t = c.mt
+        if t == 90:
+            c.txs = c.buf.byte(c.ms)
+            if err != "":
+                return _fail_reply(err)
+            _set_err("")
+            return Reply(true, total, "")
+        if t == 69 and err == "":
+            err = _server_error(c)
+        elif t == 67:
+            tag = _cstr(c.buf, c.ms, c.ms + c.ml)
+            sp = _last(tag, " ")
+            if sp >= 0:
+                total += tag[sp + 1..].to_int(0)
+        elif t == 71:                                         # CopyInResponse: a script can't send data
+            if not _send(&c, _msg("f", "COPY FROM STDIN is not supported in a script\x00")):
+                return Reply(false, -1, "")
+    return Reply(false, -1, "")
+
+struct _RawCol:
+    name: str
+    oid: int
+    table: int
+    column: int
+
+struct _Raw:
+    params: [int]
+    columns: [_RawCol]
+
+# what the server knows about a statement, without running it (Parse and Describe, unnamed)
+fn _describe_raw(c: mut Conn, sql: str) Result[_Raw, str]:
+    if c.broken:
+        return Err("pg: the connection is broken")
+    out = _msg("P", "\x00" + sql + "\x00\x00\x00") + _msg("D", "S\x00") + "S\x00\x00\x00\x04"
+    if not _send(&c, out):
+        return Err(error())
+    raw = _Raw([], [])
+    err = ""
+    while _next(&c):
+        t = c.mt
+        if t == 90:
+            c.txs = c.buf.byte(c.ms)
+            if err != "":
+                return Err(err)
+            return Ok(raw)
+        if t == 69 and err == "":
+            err = _server_error(c)
+        elif t == 116 and err == "":                          # ParameterDescription
+            for k in 0.._be16(c.buf, c.ms):
+                raw.params.push(_be32(c.buf, c.ms + 2 + 4 * k))
+        elif t == 84 and err == "":
+            i = c.ms + 2
+            e = c.ms + c.ml
+            for k in 0.._be16(c.buf, c.ms):
+                col = _cstr(c.buf, i, e)
+                i += len(col) + 1
+                raw.columns.push(_RawCol(copy(col), _be32(c.buf, i + 6), _be32(c.buf, i), _be16(c.buf, i + 4)))
+                i += 18
+    return Err(error())

@@ -1,0 +1,26 @@
+&lt;a href=&quot;x&quot;&gt;Tom &amp; &#39;Jerry&#39;&lt;/a&gt;
+Hello &lt;b&gt;Ada&lt;/b&gt;!
+raw: <b>Ada</b>
+Ada is 36, .
+[1][two][true][]
+yes no zero
+12;3;
+a (outer) b (inner) 
+{"s":"\u003c/script\u003e\u003c!--"}
+unicode: café 😀 &quot;q&quot;
+a b
+true line 1: {{#...}} is never closed
+true line 1: {{/if}} closes nothing
+true line 1: unknown block {{#loop x}} (use #each, #if, #unless)
+true line 1: a {{ without }}
+true line 1: {{else}} outside {{#if}}
+true line 1: {{> x.html}} works in html.render_file only
+true the data isn't JSON (pass json.encode(value))
+<html><title>Users &amp; &lt;friends&gt;</title><body>
+<nav><a href="/?a=1&amp;b=2">Home</a></nav>
+
+<ul><li class="admin">0: Ada</li><li class="user">1: Bob &lt;script&gt;</li></ul>
+<script>const data = [{"name":"Ada","admin":true},{"name":"Bob \u003cscript\u003e","admin":false}];</script>
+</body></html>
+
+true can't read the template run/std_html/missing.html

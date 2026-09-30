@@ -1,0 +1,20 @@
+# type aliases: another module's type under a new name (construction, from-import, methods from
+# the original's module), aliases built from and of other aliases, and `type` as a plain name
+
+import shapes
+from shapes import Point
+
+type Id = int
+type Names = {str: Id}
+
+struct type_holder:
+    type: str                    # `type` is still an ordinary name
+
+fn main():
+    a = shapes.Point(3, -4)      # constructs a geo.Pos
+    b: Point = Point(1, 2)
+    route: shapes.Route = [a, b]
+    print(a.norm1(), b.x, shapes.length(route))   # methods come from geo
+    n: Names = {"ada": 7}
+    type = type_holder("json")
+    print(n["ada"], type.type)

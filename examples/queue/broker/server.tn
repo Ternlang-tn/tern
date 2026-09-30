@@ -68,20 +68,23 @@ struct Registry:
     followers: {int: chan[str]}
     epoch: int
 
-# the inbox of a queue, starting its task the first time
-fn queue_inbox(reg: shared[Registry], name: str, cfg: Config) chan[Cmd]:
+# the inbox of a queue, starting its task the first time; None if that would make more
+# than --max-queues (a dead-letter queue the broker makes itself is always allowed)
+fn queue_inbox(reg: shared[Registry], name: str, cfg: Config, internal: bool) Option[chan[Cmd]]:
     r = reg.get()
     if name in r.queues:
-        return r.queues[name]
-    fn add(rg: mut Registry) chan[Cmd]:
+        return Some(r.queues[name])
+    fn add(rg: mut Registry) Option[chan[Cmd]]:
         if not (name in rg.queues):
+            if cfg.max_queues > 0 and len(rg.queues) >= cfg.max_queues and not internal:
+                return None
             inbox: chan[Cmd] = task.channel(0)
             ready: chan[int] = task.channel(0)
             task.spawn(fn() run_queue(name, cfg, reg, inbox, ready))
             rg.queues[name] = inbox
             for fid, out in rg.followers:
                 inbox.send(Cmd.Follow(fid, out))
-        return rg.queues[name]
+        return Some(rg.queues[name])
     return reg.update(add)
 
 # a follower connected: every queue (now and later) streams its log to `out`
@@ -95,12 +98,16 @@ fn drop_follower(rg: mut Registry, fid: int):
     for name, inbox in rg.queues:
         inbox.send(Cmd.Unfollow(fid))
 
-fn lookup(cache: mut {str: chan[Cmd]}, reg: shared[Registry], name: str, cfg: Config) chan[Cmd]:
+fn lookup(cache: mut {str: chan[Cmd]}, reg: shared[Registry], name: str, cfg: Config) Option[chan[Cmd]]:
     if name in cache:
-        return cache[name]
-    q = queue_inbox(reg, name, cfg)
-    cache[name] = q
+        return Some(cache[name])
+    q = queue_inbox(reg, name, cfg, false)
+    if q is Some(inbox):
+        cache[name] = inbox
     return q
+
+fn too_many(id: int, cfg: Config) str:
+    return f"E {id} too many queues (the broker's limit is {cfg.max_queues}: --max-queues)\n"
 
 # the connection's outgoing frames, written in as few writes as possible ("" stops it)
 fn writer(c: net.Conn, out: chan[str]):
@@ -212,7 +219,10 @@ fn serve_conn(c: net.Conn, conn: int, reg: shared[Registry], cfg: Config, ctl: c
             if delay > 0:
                 at = time.now_ms() + delay
             crc = qio_crc32(body, n)
-            lookup(&cache, reg, q, cfg).send(Cmd.Pub(conn, out, id, body, crc, at))
+            if lookup(&cache, reg, q, cfg) is Some(inbox):
+                inbox.send(Cmd.Pub(conn, out, id, body, crc, at))
+            else:
+                out.send(too_many(id, cfg))
         elif op == 66:                                 # B id queue delay n len...
             id = read_int(line, &pos)
             q = read_word(line, &pos)
@@ -241,7 +251,10 @@ fn serve_conn(c: net.Conn, conn: int, reg: shared[Registry], cfg: Config, ctl: c
             at = 0
             if delay > 0:
                 at = time.now_ms() + delay
-            lookup(&cache, reg, q, cfg).send(Cmd.Batch(conn, out, id, blob, lens, crcs, at))
+            if lookup(&cache, reg, q, cfg) is Some(inbox):
+                inbox.send(Cmd.Batch(conn, out, id, blob, lens, crcs, at))
+            else:
+                out.send(too_many(id, cfg))
         elif op == 65 or op == 78:                     # A / N sid seq...
             sid = read_int(line, &pos)
             seqs: [int] = []
@@ -264,10 +277,12 @@ fn serve_conn(c: net.Conn, conn: int, reg: shared[Registry], cfg: Config, ctl: c
             if sid < 0 or sid >= 100000 or pf < 0 or not valid_name(q) or not valid_name(g) or sid in subs:
                 out.send(f"E {sid} bad subscribe\n")
                 continue
-            inbox = lookup(&cache, reg, q, cfg)
-            cid = conn * 100000 + sid
-            subs[sid] = Sub(inbox, cid)
-            inbox.send(Cmd.Sub(cid, sid, out, g, pf))
+            if lookup(&cache, reg, q, cfg) is Some(inbox):
+                cid = conn * 100000 + sid
+                subs[sid] = Sub(inbox, cid)
+                inbox.send(Cmd.Sub(cid, sid, out, g, pf))
+            else:
+                out.send(too_many(sid, cfg))
         elif op == 70:                                 # F sid max [wait]
             sid = read_int(line, &pos)
             mx = read_int(line, &pos)
@@ -284,8 +299,8 @@ fn serve_conn(c: net.Conn, conn: int, reg: shared[Registry], cfg: Config, ctl: c
         elif op == 84:                                 # T id queue
             id = read_int(line, &pos)
             q = read_word(line, &pos)
-            if q in reg.get().queues:
-                lookup(&cache, reg, q, cfg).send(Cmd.Stats(out, id))
+            if q in reg.get().queues and lookup(&cache, reg, q, cfg) is Some(inbox):
+                inbox.send(Cmd.Stats(out, id))
             else:
                 out.send(f"E {id} no such queue\n")
         elif op == 76:                                 # L id
@@ -313,8 +328,8 @@ fn serve_conn(c: net.Conn, conn: int, reg: shared[Registry], cfg: Config, ctl: c
         elif op == 79 and follower:                    # O queue upto
             q = read_word(line, &pos)
             upto = read_int(line, &pos)
-            if valid_name(q) and upto > 0:
-                lookup(&cache, reg, q, cfg).send(Cmd.RepAck(conn, upto))
+            if valid_name(q) and upto > 0 and lookup(&cache, reg, q, cfg) is Some(inbox):
+                inbox.send(Cmd.RepAck(conn, upto))
         elif op == 88 or op == 82:
             out.send("E 0 admin commands need --token (or a broker listening on 127.0.0.1 only)\n")
         else:
@@ -446,10 +461,18 @@ fn set_inbox(rg: mut Registry, name: str, inbox: chan[Cmd]):
 # reached, which makes it stop. Without --replicas the primary acks publishes after its
 # own fsync, so a follower may miss the last moments before a crash; with --replicas N
 # it acks only once N followers confirmed them.
+#
+# Each session starts over: the primary sends every queue again (C, then its segments,
+# the last one with upto > 0). That copy goes to <data>/.sync/<queue> and replaces the
+# queue's directory only once it's complete (at its first W with upto > 0, before we
+# confirm it). So if the session breaks off mid-copy (the primary dies right after a
+# reconnect), the previous complete copy is still there to promote: nothing a client was
+# told is replicated goes missing.
 struct Replica:
     seg_fd: {str: int}       # queue -> the segment file being appended to
     seg_base: {str: int}
     ack_fd: {str: int}
+    live: {str: bool}        # queues whose copy in this session is complete (in <data>/<queue>)
 
 fn follow(cfg: Config, host: str, port: int, started: chan[int]):
     fs.mkdir(cfg.dir)
@@ -475,6 +498,7 @@ fn follow(cfg: Config, host: str, port: int, started: chan[int]):
             said = true
         time.sleep(200)
     mine += 1
+    fs.remove_all(cfg.dir + "/.sync")      # a copy that never completed
     write_epoch(cfg.dir, mine, cfg.full)
     if cfg.verbose:
         say(f"ternq: the primary is gone; promoting this follower (epoch {mine})")
@@ -525,10 +549,10 @@ fn replicate(cfg: Config, c: net.Conn, mine: int) int:
     write_epoch(cfg.dir, theirs, cfg.full)
     if fs.exists(cfg.dir + "/fenced"):
         fs.remove(cfg.dir + "/fenced")
-    wipe_queues(cfg.dir)         # the primary sends everything again
+    fs.remove_all(cfg.dir + "/.sync")      # the primary sends everything again (see Replica)
     if cfg.verbose:
         say(f"ternq: following (epoch {theirs})")
-    rp = Replica({}, {}, {})
+    rp = Replica({}, {}, {}, {})
     ok = true
     while ok:
         line = c.read_line()
@@ -542,7 +566,7 @@ fn replicate(cfg: Config, c: net.Conn, mine: int) int:
         q = read_word(line, &pos)
         if not valid_name(q):
             break
-        dir = cfg.dir + "/" + q
+        dir = replica_dir(rp, cfg, q)
         if op == 87:                               # W queue segment upto len
             base = read_int(line, &pos)
             upto = read_int(line, &pos)
@@ -556,6 +580,8 @@ fn replicate(cfg: Config, c: net.Conn, mine: int) int:
             if not task.blocking(fn() append_sync(fd, data, sync, full)):
                 fail("follower: writing the log failed")
             if upto > 0:
+                if not (q in rp.live):
+                    go_live(&rp, cfg, q)
                 c.write(f"O {q} {upto}\n")
         elif op == 89:                             # Y queue len
             n = read_int(line, &pos)
@@ -570,8 +596,8 @@ fn replicate(cfg: Config, c: net.Conn, mine: int) int:
                 break
             replica_acks(&rp, cfg, q)
             lg = Log(dir, -1, 0, 0, [], rp.ack_fd[q], 0)
-            checkpoint(&lg, data, cfg.full)
-            rp.ack_fd[q] = lg.ack_fd
+            if not checkpoint(&lg, data, cfg.full):          # (the old one and acks.log stay valid)
+                say("ternq: follower: can't write " + dir + "/groups.ckpt")
         elif op == 68:                             # D queue low
             low = read_int(line, &pos)
             names = fs.list(dir).filter(fn(n) n.ends_with(".log") and n != "acks.log").sort_by(fn(n) n)
@@ -594,12 +620,25 @@ fn watchdog(c: net.Conn, heard: shared[int], done: shared[bool], silence: int):
             qio_shutdown(c.fd)
             return
 
-# remove every queue's files (a follower starting over from the primary's copy)
-fn wipe_queues(dir: str):
-    for name in fs.list(dir):
-        if valid_name(name) and fs.exists(dir + "/" + name + "/acks.log"):
-            for f in fs.list(dir + "/" + name):
-                fs.remove(dir + "/" + name + "/" + f)
+# where this session writes queue q: its staging copy until that's complete, then the real one
+fn replica_dir(rp: Replica, cfg: Config, q: str) str:
+    if q in rp.live:
+        return cfg.dir + "/" + q
+    return cfg.dir + "/.sync/" + q
+
+# q's new copy is complete: it replaces the old one (the open files move with it). A
+# crash between the two renames leaves the queue out until the next session sends it again.
+fn go_live(rp: mut Replica, cfg: Config, q: str):
+    real = cfg.dir + "/" + q
+    old = cfg.dir + "/.sync/" + q + ".old"
+    fs.remove_all(old)
+    if fs.exists(real) and not fs.rename(real, old):
+        fail("follower: can't move " + real + " aside")
+    if not fs.rename(cfg.dir + "/.sync/" + q, real):
+        fail("follower: can't move the new copy of " + q + " into place")
+    qio_fsync_dir(cfg.dir)
+    fs.remove_all(old)
+    rp.live[q] = true
 
 fn append_sync(fd: int, data: str, sync: bool, full: int) bool:
     if qio_write(fd, data, len(data)) != 0:
@@ -611,9 +650,8 @@ fn replica_segment(rp: mut Replica, cfg: Config, q: str, base: int) int:
         return rp.seg_fd[q]
     if q in rp.seg_fd:
         qio_close(rp.seg_fd[q])
-    dir = cfg.dir + "/" + q
-    fs.mkdir(cfg.dir)
-    fs.mkdir(dir)
+    dir = replica_dir(rp, cfg, q)
+    make_dirs(cfg, dir)
     qio_truncate(seg_path(dir, base), 0)          # the primary sends each segment from its start
     fd = qio_open_append(seg_path(dir, base))
     if fd < 0:
@@ -625,7 +663,12 @@ fn replica_segment(rp: mut Replica, cfg: Config, q: str, base: int) int:
 
 fn replica_acks(rp: mut Replica, cfg: Config, q: str) int:
     if not (q in rp.ack_fd):
-        fs.mkdir(cfg.dir)
-        fs.mkdir(cfg.dir + "/" + q)
-        rp.ack_fd[q] = qio_open_append(cfg.dir + "/" + q + "/acks.log")
+        dir = replica_dir(rp, cfg, q)
+        make_dirs(cfg, dir)
+        rp.ack_fd[q] = qio_open_append(dir + "/acks.log")
     return rp.ack_fd[q]
+
+fn make_dirs(cfg: Config, dir: str):
+    fs.mkdir(cfg.dir)
+    fs.mkdir(cfg.dir + "/.sync")
+    fs.mkdir(dir)

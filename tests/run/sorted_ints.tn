@@ -1,0 +1,38 @@
+# sorted() on [int] (an in-place radix sort) agrees with the stable sort_by path
+fn gen(n: int, seed: int, kind: int) [int]:
+    xs: [int] = []
+    s = seed
+    for i in 0..n:
+        s = s * 6364136223846793005 + 1442695040888963407
+        r = s >> 11
+        if kind == 0:
+            xs.push(r)                                   # full 53-bit range, both signs
+        elif kind == 1:
+            xs.push(r % 10)                              # few distinct
+        elif kind == 2:
+            xs.push(1000000000 + (r & 255))              # one top byte, low byte varies
+        elif kind == 3:
+            xs.push(s)                                   # full 64 bits
+        elif kind == 4:
+            xs.push(i)                                   # already sorted
+        elif kind == 5:
+            xs.push(n - i)                               # reversed
+        else:
+            v = 9223372036854775807 if r % 3 == 0 else -9223372036854775807 - 1
+            xs.push(v if r % 2 == 0 else r % 1000)       # extremes
+    return xs
+
+fn main():
+    bad = 0
+    runs = 0
+    for n in [0, 1, 2, 3, 7, 8, 9, 255, 256, 257, 1000, 4099, 70000]:
+        for kind in 0..7:
+            for seed in [1, 99]:
+                xs = gen(n, seed, kind)
+                a = xs.sorted()
+                b = xs.sort_by(fn(x) x + 0)
+                runs += 1
+                if a != b:
+                    bad += 1
+                    print("mismatch n", n, "kind", kind, "seed", seed)
+    print(runs, "runs", bad, "bad")

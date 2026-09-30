@@ -55,5 +55,5 @@ smallest set of primitives that lets `async.h`/`net.h` be ported line for line.
 
 - Every rule in "Who may use it" gets a `tests/reject/unsafe_*.tn` test.
 - The ported runtime passes `tests/run/tasks_*.tn`, `net_*.tn`, and `web_*.tn`.
-- `bench/async/run.py` and `bench/web2` show no slowdown against the C versions (the same
+- `bench/async/run.tn` and `bench/web2` show no slowdown against the C versions (the same
   machine code is the target; anything slower is a compiler bug to fix).

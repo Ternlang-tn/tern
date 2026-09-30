@@ -1,0 +1,5 @@
+# A program's own module named `db` is that module, not the old name of the sqlite package.
+import db
+
+fn main():
+    print(db.open("x").name)

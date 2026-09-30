@@ -6,13 +6,13 @@ from diag import fail_at
 struct Parser:
     toks: [Token]
     i: int
-    structs: [str]          # struct names, so `Name(...)` builds a struct
+    structs: {str: bool}    # struct names, so `Name(...)` builds a struct
 
 fn new_parser(toks: [Token]) Parser:
-    names: [str] = []
+    names: {str: bool} = {}
     for k in 0..len(toks) - 1:
         if toks[k].kind == "kw" and toks[k].val == "struct":
-            names.push(toks[k + 1].val)
+            names[toks[k + 1].val] = true
     return Parser(toks, 0, names)
 
 fn peek(p: Parser, k: int) Token:
@@ -71,8 +71,15 @@ fn accept(p: mut Parser, val: str) bool:
         return true
     return false
 
+# the top-level names seen so far, for "defined twice" (the arrays in Program are slow to search)
+struct Names:
+    types: {str: bool}
+    fns: {str: bool}        # functions, not consts
+    consts: {str: bool}
+
 fn parse_program(p: mut Parser) Program:
-    prog = Program([], [], [])
+    prog = Program([], [], [], [])
+    seen = Names({}, {}, {})
     while not at_kind(p, "eof"):
         if at_kind(p, "newline"):
             p.i += 1
@@ -91,55 +98,56 @@ fn parse_program(p: mut Parser) Program:
             prog.imports.push(Import(line, m, "", names))
             eat_kind(&p, "newline")
         elif at(p, "struct"):
-            st = parse_struct(&p)
-            for t in prog.types:
-                if t.name == st.name:
-                    fail(st.line, f"`{st.name}` is defined twice")
-            prog.types.push(st)
+            add_type(&prog, &seen, parse_struct(&p))
         elif at(p, "enum"):
-            en = parse_enum(&p)
-            for t in prog.types:
-                if t.name == en.name:
-                    fail(en.line, f"`{en.name}` is defined twice")
-            prog.types.push(en)
+            add_type(&prog, &seen, parse_enum(&p))
         elif at(p, "const"):                   # const MAX_USERS = 100
             c = parse_const(&p)
-            for t in prog.types:
-                if t.name == c.name:
-                    fail(c.line, f"`{c.name}` is defined twice")
-            for g in prog.fns:
-                if g.name == c.name:
-                    fail(c.line, f"`{c.name}` is defined twice")
+            if c.name in seen.types or c.name in seen.fns or c.name in seen.consts:
+                fail(c.line, f"`{c.name}` is defined twice")
+            seen.consts[c.name] = true
             prog.fns.push(c)
         elif at(p, "fn"):
-            add_fn(&prog, parse_fn(&p))
+            add_fn(&prog, &seen, parse_fn(&p))
         elif at(p, "export"):
             eat(&p, "export")
             if not at(p, "fn"):
                 fail(p.toks[p.i].line, "`export` goes before `fn`")
             f = parse_fn(&p)
             f.exported = true
-            add_fn(&prog, f)
+            add_fn(&prog, &seen, f)
         elif at(p, "extern"):
             ex = parse_extern(&p)
             for st in ex.types:
-                for t in prog.types:
-                    if t.name == st.name:
-                        fail(st.line, f"`{st.name}` is defined twice")
-                prog.types.push(st)
+                add_type(&prog, &seen, st)
             for f in ex.fns:
-                add_fn(&prog, f)
+                add_fn(&prog, &seen, f)
+        elif at_type_alias(p):                 # type Request = http.Request (`type` is a soft keyword)
+            line = p.toks[p.i].line
+            p.i += 1
+            n = eat_kind(&p, "name").val
+            eat(&p, "=")
+            target = parse_type(&p)
+            eat_kind(&p, "newline")
+            if n in seen.types or n in seen.fns or n in seen.consts:
+                fail(line, f"`{n}` is defined twice")
+            seen.types[n] = true
+            prog.aliases.push(TypeAlias(line, n, target, ""))
         else:
-            fail(p.toks[p.i].line, "expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level")
+            fail(p.toks[p.i].line, "expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level")
     for c in prog.fns:
-        if is_const(c):
-            for t in prog.types:
-                if t.name == c.name:
-                    fail(c.line, f"`{c.name}` is defined twice")
-            for g in prog.fns:
-                if g.name == c.name and not is_const(g):
-                    fail(c.line, f"`{c.name}` is defined twice")
+        if is_const(c) and (c.name in seen.types or c.name in seen.fns):
+            fail(c.line, f"`{c.name}` is defined twice")
     return prog
+
+fn at_type_alias(p: Parser) bool:
+    return at_kind(p, "name") and p.toks[p.i].val == "type" and peek(p, 1).kind == "name" and peek(p, 2).val == "="
+
+fn add_type(prog: mut Program, seen: mut Names, t: TypeDecl):
+    if t.name in seen.types:
+        fail(t.line, f"`{t.name}` is defined twice")
+    seen.types[t.name] = true
+    prog.types.push(t)
 
 # A top-level `const NAME[: type] = value`. The parser keeps it among the functions (marked by
 # cname "=const", the value in its one statement); the module loader takes it out again.
@@ -152,7 +160,7 @@ fn parse_const(p: mut Parser) Func:
     eat(&p, "=")
     e = parse_expr(&p, 0)
     eat_kind(&p, "newline")
-    return Func(line, name, false, [], annot, [Stmt.ExprStmt(line, e)], false, "=const", false, "", [], [], "", false)
+    return Func(line, name, false, [], annot, [Stmt.ExprStmt(line, e)], false, "=const", false, "", [], [], "", false, [], [])
 
 fn is_const(f: Func) bool:
     return f.cname == "=const"
@@ -165,10 +173,10 @@ fn const_value(f: Func) Expr:
             pass
     return Expr.Name(f.line, "", "?", "")
 
-fn add_fn(prog: mut Program, f: Func):
-    for g in prog.fns:
-        if g.name == f.name and not is_const(g):
-            fail(f.line, f"function `{f.name}` is defined twice")
+fn add_fn(prog: mut Program, seen: mut Names, f: Func):
+    if f.name in seen.fns:
+        fail(f.line, f"function `{f.name}` is defined twice")
+    seen.fns[f.name] = true
     prog.fns.push(f)
 
 struct Extern:              # an extern block's functions and C structs
@@ -222,7 +230,9 @@ fn parse_extern(p: mut Parser) Extern:
                 fail(p.toks[p.i].line, "after `=`, write the C function name in quotes: `= \"c_name\"`")
             cname = next_tok(&p).val
         eat_kind(&p, "newline")
-        ex.fns.push(Func(h.line, h.name, false, h.params, ret, [], true, cname, has_header, header, sources, links, "", owned))
+        if len(h.tparams) > 0:
+            fail(h.line, "a C function can't be generic")
+        ex.fns.push(Func(h.line, h.name, false, h.params, ret, [], true, cname, has_header, header, sources, links, "", owned, [], []))
     eat_kind(&p, "dedent")
     return ex
 
@@ -253,7 +263,7 @@ fn parse_extern_struct(p: mut Parser, cheader: [str]) TypeDecl:
             fields.push(Field(nm, t))
         eat_kind(&p, "newline")
     eat_kind(&p, "dedent")
-    return TypeDecl("struct", line, name, fields, [], "", [], cname, cheader)
+    return TypeDecl("struct", line, name, fields, [], "", [], cname, cheader, [])
 
 fn starts_type(p: Parser) bool:
     t = p.toks[p.i]
@@ -299,16 +309,18 @@ fn parse_type(p: mut Parser) str:
     name = eat_kind(&p, "name").val
     if accept(&p, "."):
         name = name + "." + eat_kind(&p, "name").val
-    elif (name == "chan" or name == "task" or name == "shared") and at(p, "["):    # chan[int], task[str]
-        eat(&p, "[")
-        inner = parse_type(&p)
+    if accept(&p, "["):                         # chan[int], Pair[int, str]: type arguments
+        args = [parse_type(&p)]
+        while accept(&p, ","):
+            args.push(parse_type(&p))
         eat(&p, "]")
-        return name + "[" + inner + "]"
+        return name + "[" + ",".join(args) + "]"
     return name
 
 fn parse_struct(p: mut Parser) TypeDecl:
     line = eat(&p, "struct").line
     name = eat_kind(&p, "name").val
+    tps = parse_tparams(&p).names
     eat(&p, ":")
     eat_kind(&p, "newline")
     eat_kind(&p, "indent")
@@ -326,15 +338,17 @@ fn parse_struct(p: mut Parser) TypeDecl:
             fields.push(Field(nm, t))
         eat_kind(&p, "newline")
     eat_kind(&p, "dedent")
-    return TypeDecl("struct", line, name, fields, [], "", [], "", [])
+    return TypeDecl("struct", line, name, fields, [], "", [], "", [], tps)
 
 fn parse_enum(p: mut Parser) TypeDecl:
     line = eat(&p, "enum").line
     name = eat_kind(&p, "name").val
+    tps = parse_tparams(&p).names
     eat(&p, ":")
     eat_kind(&p, "newline")
     eat_kind(&p, "indent")
     variants: [Variant] = []
+    vnames: {str: bool} = {}
     while not at_kind(p, "dedent"):
         if at_kind(p, "newline"):
             p.i += 1
@@ -350,24 +364,54 @@ fn parse_enum(p: mut Parser) TypeDecl:
                 if not at(p, ")"):
                     eat(&p, ",")
             eat(&p, ")")
-        for v in variants:
-            if v.name == vname:
-                fail(vline, f"enum `{name}` has two variants named `{vname}`")
+        if vname in vnames:
+            fail(vline, f"enum `{name}` has two variants named `{vname}`")
+        vnames[vname] = true
         variants.push(Variant(vname, fields))
         eat_kind(&p, "newline")
     eat_kind(&p, "dedent")
     if len(variants) == 0:
         fail(line, f"enum `{name}` needs at least one variant")
-    return TypeDecl("enum", line, name, [], variants, "", [], "", [])
+    return TypeDecl("enum", line, name, [], variants, "", [], "", [], tps)
 
 struct FnHead:
     line: int
     name: str
     params: [Param]
+    tparams: [str]
+    bounds: [str]
+
+struct TParams:
+    names: [str]
+    bounds: [str]
+
+# [T, K: Hash, V: Ord + Eq] after a generic function's or type's name
+fn parse_tparams(p: mut Parser) TParams:
+    out = TParams([], [])
+    if not accept(&p, "["):
+        return out
+    while not at(p, "]"):
+        t = eat_kind(&p, "name")
+        if t.val in out.names:
+            fail(t.line, f"type parameter `{t.val}` is listed twice")
+        bound = ""
+        if accept(&p, ":"):
+            bound = eat_kind(&p, "name").val
+            while accept(&p, "+"):
+                bound += "+" + eat_kind(&p, "name").val
+        out.names.push(t.val)
+        out.bounds.push(bound)
+        if not at(p, "]"):
+            eat(&p, ",")
+    eat(&p, "]")
+    if len(out.names) == 0:
+        fail(p.toks[p.i].line, "`[]` after a name needs type parameters: `[T]`")
+    return out
 
 fn parse_fn_head(p: mut Parser) FnHead:
     line = eat(&p, "fn").line
     name = eat_kind(&p, "name").val
+    tp = parse_tparams(&p)
     eat(&p, "(")
     params: [Param] = []
     while not at(p, ")"):
@@ -383,7 +427,7 @@ fn parse_fn_head(p: mut Parser) FnHead:
         if not at(p, ")"):
             eat(&p, ",")
     eat(&p, ")")
-    return FnHead(line, name, params)
+    return FnHead(line, name, params, tp.names, tp.bounds)
 
 fn parse_fn(p: mut Parser) Func:
     h = parse_fn_head(&p)
@@ -391,7 +435,7 @@ fn parse_fn(p: mut Parser) Func:
     if accept(&p, "->") or not at(p, ":"):     # Go style: `fn add(a: int) int:`
         ret = parse_type(&p)
     body = parse_block(&p)
-    return Func(h.line, h.name, false, h.params, ret, body, false, "", false, "", [], [], "", false)
+    return Func(h.line, h.name, false, h.params, ret, body, false, "", false, "", [], [], "", false, h.tparams, h.bounds)
 
 fn parse_block(p: mut Parser) [Stmt]:
     eat(&p, ":")
@@ -491,8 +535,20 @@ fn parse_stmt(p: mut Parser) Stmt:
             if at_kind(p, "newline"):
                 p.i += 1
                 continue
-            pat = parse_pattern(&p)
-            arms.push(Arm(pat, parse_block(&p)))
+            pats = [parse_pattern(&p)]
+            while accept(&p, "|"):                         # `"a" | "b":` one body for each
+                pats.push(parse_pattern(&p))
+            body = parse_block(&p)
+            if len(pats) > 1:
+                for q in pats:
+                    match q:
+                        PVariant(ql, qn, qq, qb):
+                            if len(qb) > 0:
+                                fail(ql, f"`{qn}(...)` binds names, so it can't share an arm with `|`; give it an arm of its own")
+                        _:
+                            pass
+            for q in pats:
+                arms.push(Arm(q, body))
         eat_kind(&p, "dedent")
         return Stmt.Match(t.line, subject, arms, false)
     st = parse_simple(&p)
@@ -533,7 +589,7 @@ fn parse_simple(p: mut Parser) Stmt:
     for op in ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]:
         if accept(&p, op):
             check_target(e, t.line)
-            rhs = Expr.Bin(t.line, "", op[..len(op) - 1], e, parse_expr(&p, 0))
+            rhs = Expr.Bin(t.line, "op=", op[..len(op) - 1], e, parse_expr(&p, 0))   # ("op=": for a byte target)
             return Stmt.Assign(t.line, e, rhs)
     return Stmt.ExprStmt(t.line, e)
 
@@ -614,7 +670,13 @@ fn parse_binary(p: mut Parser, lvl: int) Expr:
         return parse_unary(&p)
     left = parse_binary(&p, lvl + 1)
     ops = binops(lvl)
-    while (p.toks[p.i].kind == "sym" or p.toks[p.i].kind == "kw") and p.toks[p.i].val in ops:
+    while ((p.toks[p.i].kind == "sym" or p.toks[p.i].kind == "kw") and p.toks[p.i].val in ops) or (lvl == 2 and at_is(p)):
+        if at_is(p):                                    # x is Some(v): a pattern test
+            line = next_tok(&p).line
+            if at(p, "not"):
+                fail(line, "write `not (x is Pattern)`: there is no `is not`")
+            left = Expr.Is(expr_line(left), "", left, parse_pattern(&p), false)
+            continue
         op = next_tok(&p).val
         right = parse_binary(&p, lvl + 1)
         one = single_item(left)
@@ -623,6 +685,9 @@ fn parse_binary(p: mut Parser, lvl: int) Expr:
         else:
             left = Expr.Bin(expr_line(left), "", op, left, right)
     return left
+
+fn at_is(p: Parser) bool:
+    return p.toks[p.i].kind == "name" and p.toks[p.i].val == "is"
 
 fn parse_unary(p: mut Parser) Expr:
     t = p.toks[p.i]
@@ -701,6 +766,9 @@ fn parse_args(p: mut Parser) Args:
 fn parse_postfix(p: mut Parser) Expr:
     e = parse_primary(&p)
     while true:
+        if accept(&p, "?"):                                 # x?: unwrap an Option / Result, or return early
+            e = Expr.Try(expr_line(e), "", e)
+            continue
         if accept(&p, "."):
             if at_kind(p, "int") or at_kind(p, "float"):       # t.0, and t.0.1 (lexed as a float)
                 for part in next_tok(&p).val.split("."):
@@ -721,6 +789,11 @@ fn parse_postfix(p: mut Parser) Expr:
                 e = Expr.Slice(expr_line(e), "", e, [], hi)
                 continue
             idx = parse_expr(&p, 0)
+            if at(p, ","):                                # f[int, str]: type arguments (the resolver checks)
+                targs = [idx]
+                while accept(&p, ","):
+                    targs.push(parse_expr(&p, 0))
+                idx = Expr.Tuple(expr_line(idx), ",", targs)
             if accept(&p, ".."):                          # xs[lo..hi] / xs[lo..]
                 hi: [Expr] = []
                 if not at(p, "]"):

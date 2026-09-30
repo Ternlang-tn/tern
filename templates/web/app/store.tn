@@ -1,0 +1,39 @@
+# The SQL. Parameters are bound, never pasted into the query. Each function takes the App
+# so handlers read as one line per step.
+
+# The new user's id, or 0 when the email is taken.
+fn add_user(a: App, email: str, name: str, password_hash: str) int:
+    ids: [Created] = []
+    a.store.query_into("INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING RETURNING id",
+                       [email, name, password_hash], &ids)
+    if len(ids) == 0:
+        return 0
+    return ids[0].id
+
+fn find_user(a: App, email: str, u: mut UserRow) bool:
+    return a.store.query_into("SELECT id, password_hash FROM users WHERE email = ?", [email], &u) > 0
+
+fn add_note(a: App, user: str, n: NoteReq) Note:
+    out = Note(0, "", "", "")
+    a.store.query_into("INSERT INTO notes (user_id, title, body) VALUES (?, ?, ?) RETURNING id, title, body, created_at",
+                       [user, n.title, n.body], &out)
+    return out
+
+fn notes_of(a: App, user: str) [Note]:
+    out: [Note] = []
+    a.store.query_into("SELECT id, title, body, created_at FROM notes WHERE user_id = ? ORDER BY id DESC LIMIT 100",
+                       [user], &out)
+    return out
+
+fn find_note(a: App, user: str, id: int, n: mut Note) bool:
+    return a.store.query_into("SELECT id, title, body, created_at FROM notes WHERE id = ? AND user_id = ?",
+                              [str(id), user], &n) > 0
+
+fn update_note(a: App, user: str, id: int, n: NoteReq, out: mut Note) bool:
+    return a.store.query_into("UPDATE notes SET title = ?, body = ? WHERE id = ? AND user_id = ? RETURNING id, title, body, created_at",
+                              [n.title, n.body, str(id), user], &out) > 0
+
+fn delete_note(a: App, user: str, id: int) bool:
+    gone: [Created] = []
+    a.store.query_into("DELETE FROM notes WHERE id = ? AND user_id = ? RETURNING id", [str(id), user], &gone)
+    return len(gone) > 0

@@ -1,0 +1,120 @@
+# A regression guard for the compiler and runtime: builds the compute benchmarks with the
+# current bin/tern, runs each on one thread (so instruction counts don't include idle
+# workers' spinning), and compares what the machine's load doesn't disturb (instructions
+# retired, peak RSS, and the program's output) with a saved baseline.
+#
+#   bin/tern run bench/guard.tn -- check     compare with bench/guard_baseline.json (exit 1 on a regression)
+#   bin/tern run bench/guard.tn -- record    measure and save a new baseline
+#   env: RUNS (3), GUARD_INSTR (percent, 2), GUARD_RSS (percent, 5)
+#
+# Run `check` before landing a change to compiler/codegen or runtime/, and `record` after a
+# change that is meant to move the numbers. Instructions are macOS-only (`/usr/bin/time -l`);
+# elsewhere only RSS and output are compared.
+import benchkit
+import fmt
+import fs
+import json
+import os
+
+struct Prog:
+    name: str
+    src: str                   # relative to bench/
+    args: [str]
+
+struct Mark:
+    name: str
+    instr: int                 # fewest instructions retired over the runs
+    rss: int                   # smallest peak RSS over the runs, bytes
+    out: str                   # the program's output (it must not change)
+
+fn progs() [Prog]:
+    out: [Prog] = []
+    for b in ["tasks", "fib", "nbody", "sieve", "trees", "words", "lines", "intmap", "sort", "json"]:
+        out.push(Prog(b, "tern/" + b + ".tn", []))
+    out.push(Prog("generics", "generics/generic.tn", []))
+    for c in ["flat", "rows", "map"]:
+        out.push(Prog("cow-" + c, "cow/cow.tn", [c]))
+    return out
+
+fn measure(here: str, tern: str, runs: int) [Mark]:
+    bin = here + "/bin/guard"
+    fs.mkdir(here + "/bin")
+    fs.mkdir(bin)
+    marks: [Mark] = []
+    built: {str: str} = {}
+    for p in progs():
+        exe = bin + "/" + p.src.replace("/", "_").replace(".tn", "")
+        if not (p.src in built):
+            benchkit.must(f"{benchkit.q(tern)} build --native {benchkit.q(here + "/" + p.src)} -o {benchkit.q(exe)}", "tern build " + p.src)
+            built[p.src] = exe
+        m = Mark(p.name, 0, 0, "")
+        for r in 0..runs:
+            run = benchkit.timed(here, ["TERN_THREADS=1"], exe, p.args)
+            if run.status != 0:
+                os.eprint(f"guard: {p.name} failed:\n{run.err}")
+                os.exit(1)
+            if r == 0 or run.instr < m.instr:
+                m.instr = run.instr
+            if r == 0 or run.rss < m.rss:
+                m.rss = run.rss
+            m.out = run.out
+        os.eprint(f"  {p.name}: {fmt.fixed(float(m.instr) / 1e9, 2)}G instructions, {benchkit.mb(m.rss)}")
+        marks.push(m)
+    return marks
+
+fn pct(new: int, old: int) float:
+    if old == 0:
+        return 0.0
+    return float(new - old) * 100.0 / float(old)
+
+fn main():
+    args = os.args()
+    if len(args) < 2 or not (args[1] == "check" or args[1] == "record"):
+        os.eprint("usage: bin/tern run bench/guard.tn -- check|record")
+        os.exit(64)
+    here = benchkit.root() + "/bench"
+    base_file = here + "/guard_baseline.json"
+    runs = benchkit.env_int("RUNS", 3)
+    os.eprint(f"guard: {args[1]}, {runs} runs each on one thread (load average {benchkit.num(benchkit.load())})")
+    marks = measure(here, benchkit.tern(benchkit.root()), runs)
+    if args[1] == "record":
+        fs.write(base_file, json.encode(marks) + "\n")
+        print(f"guard: saved {len(marks)} baselines to bench/guard_baseline.json")
+        return
+    base: [Mark] = []
+    if not json.decode(fs.read(base_file), &base) or len(base) == 0:
+        os.eprint("guard: no baseline yet: run `bin/tern run bench/guard.tn -- record` first")
+        os.exit(1)
+    max_instr = float(benchkit.env_int("GUARD_INSTR", 2))
+    max_rss = float(benchkit.env_int("GUARD_RSS", 5))
+    old: {str: Mark} = {}
+    for b in base:
+        old[b.name] = b
+    bad = 0
+    print("| program | instructions | vs baseline | peak RSS | vs baseline | output |")
+    print("|---|---:|---:|---:|---:|---|")
+    for m in marks:
+        if not (m.name in old):
+            print(f"| {m.name} | {fmt.fixed(float(m.instr) / 1e9, 2)}G | new | {benchkit.mb(m.rss)} | new | |")
+            continue
+        o = old[m.name]
+        di = pct(m.instr, o.instr)
+        dr = pct(m.rss, o.rss)
+        flags: [str] = []
+        if di > max_instr:
+            flags.push("instructions")
+        # (a few MB of RSS is noise for a small program: flag only a real change)
+        if dr > max_rss and m.rss - o.rss > 2 * 1048576:
+            flags.push("RSS")
+        same = m.out == o.out
+        if not same:
+            flags.push("output")
+        note = "same" if same else "CHANGED"
+        if len(flags) > 0:
+            bad += 1
+            note += " **REGRESSION: " + ", ".join(flags) + "**"
+        print(f"| {m.name} | {fmt.fixed(float(m.instr) / 1e9, 2)}G | {fmt.fixed(di, 2)}% | {benchkit.mb(m.rss)} | {fmt.fixed(dr, 1)}% | {note} |")
+    if bad > 0:
+        print(f"\nguard: {bad} regression(s) (thresholds: instructions +{benchkit.num(max_instr)}%, RSS +{benchkit.num(max_rss)}%)")
+        os.exit(1)
+    print("\nguard: no regressions")

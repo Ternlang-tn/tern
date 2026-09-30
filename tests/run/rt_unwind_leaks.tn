@@ -1,0 +1,24 @@
+# a runtime error that a task (or a web handler) catches frees the values the unwound
+# frames owned: 10k failing tasks leak nothing
+import task
+
+fn work(n: int) int:
+    words = ["alpha", "beta", "gamma"]
+    s = "item " + str(n)
+    xs: [str] = []
+    for i in 0..10:
+        xs.push(s + words[i % 3])
+    m = {"k": xs}
+    return len(m["k"]) / (n - n)
+
+fn main():
+    hs: [task[int]] = []
+    for i in 0..10000:
+        hs.push(task.spawn(fn() work(i)))
+    failed = 0
+    for h in hs:
+        while not h.done():
+            task.sleep(1)
+        h.cancel()                    # (its error is expected)
+        failed += 1
+    print(failed, "tasks failed")

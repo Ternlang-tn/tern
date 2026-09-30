@@ -1,0 +1,30 @@
+# enum fields read from text labels: sqlite.query_into and pg.fetch; loose names (so_so is SoSo),
+# Option enums, and a label that names no variant (pg: Err; SQLite: a runtime error)
+import sqlite
+import os
+import pg
+
+enum Mood:
+    Happy
+    Sad
+    SoSo
+
+struct Row:
+    id: int
+    mood: Mood
+    prev: Option[Mood]
+
+fn main():
+    d = sqlite.open(":memory:")
+    d.run_script("CREATE TABLE t (id INTEGER, mood TEXT, prev TEXT); INSERT INTO t VALUES (1, 'happy', NULL), (2, 'so_so', 'Sad'), (3, 'SoSo', 'HAPPY')").unwrap()
+    rows: [Row] = []
+    d.query_into("SELECT * FROM t ORDER BY id", [], &rows)
+    print(rows)
+    p = pg.connect(os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres"))
+    if not p.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    print(p.fetch[Row]("SELECT 1 AS id, 'so_so' AS mood, NULL AS prev UNION ALL SELECT 2, 'Sad', 'happy'", []))
+    print(p.fetch[Row]("SELECT 1 AS id, 'grumpy' AS mood", []))
+    d.exec("INSERT INTO t VALUES (4, 'grumpy', NULL)", [])
+    d.query_into("SELECT * FROM t ORDER BY id", [], &rows)

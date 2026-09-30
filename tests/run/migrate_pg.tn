@@ -1,0 +1,104 @@
+# the migrate package on PostgreSQL: $TERN_PG_URL, or the scratch cluster the stdlib tests
+# use (postgres://postgres:tern@127.0.0.1:55432/postgres). Skipped when there's no server.
+import crypto
+import fs
+import migrate
+import os
+import pg
+import task
+
+fn put(dir: str, name: str, text: str):
+    fs.write(dir + "/" + name, text)
+
+fn names(ms: [migrate.Migration]) [str]:
+    return ms.map(fn(m) migrate.label(m))
+
+fn show(t: migrate.Target, dir: str):
+    for s in t.status(dir).unwrap():
+        print(" ", s.state, s.version, s.name, s.applied_at.ends_with("Z"))
+
+fn tables(p: pg.Pool) [str]:
+    rows = p.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename", [])
+    return rows.map(fn(r) r["tablename"])
+
+# the same server, another database: postgres://u:p@host:port/NAME?query
+fn with_database(url: str, name: str) str:
+    at = url.find("//") + 2
+    slash = url[at..].find("/")
+    if slash < 0:
+        return url + "/" + name
+    rest = url[at + slash + 1..]
+    q = rest.find("?")
+    return url[..at + slash + 1] + name + ("" if q < 0 else rest[q..])
+
+fn up_count(t: migrate.Target, dir: str) int:
+    r = t.up(dir)
+    if r is Err(e):
+        print(e)
+    return len(r.unwrap_or([]))
+
+# Ok's value, or stop with the error (it says what went wrong: a busy server, a lost connection)
+fn must[T](r: Result[T, str], what: str) T:
+    if r is Err(e):
+        panic(what + ": " + e)
+    return r.unwrap()
+
+fn main():
+    base = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    admin = pg.connect(base)
+    if not admin.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    name = "tern_migrate_" + crypto.hex(crypto.random_bytes(4))    # its own: suites may run at once
+    must(admin.run_script(f"CREATE DATABASE {name}"), "creating the database")
+    url = with_database(base, name)
+    p = pg.pool(url, 4)
+    t = migrate.postgres(p)
+    dir = fs.temp_dir("tern_migrate_pg")
+    put(dir, "0001_create_users.sql", "-- migrate:up\nCREATE TABLE users (id bigserial PRIMARY KEY, name text NOT NULL);\nINSERT INTO users (name) VALUES ('it''s; me');\nCREATE FUNCTION shout(s text) RETURNS text AS $$ BEGIN RETURN upper(s) || '!'; END; $$ LANGUAGE plpgsql;\n-- migrate:down\nDROP FUNCTION shout(text);\nDROP TABLE users;\n")
+    put(dir, "0002_add_email.up.sql", "ALTER TABLE users ADD COLUMN email text;")
+    put(dir, "0002_add_email.down.sql", "ALTER TABLE users DROP COLUMN email;")
+
+    print("up", names(must(t.up(dir), "up")))
+    print("again", names(must(t.up(dir), "up again")))
+    show(t, dir)
+    print(tables(p), p.query("SELECT shout(name) AS s, email FROM users", []))
+
+    # a failing migration leaves nothing behind, and the pool is fine afterwards
+    put(dir, "0003_broken.sql", "CREATE TABLE posts (id int);\nINSERT INTO nope VALUES (1);\n")
+    print(t.up(dir))
+    print(tables(p), p.query("SELECT count(*) AS n FROM tern_migrations", []))
+    fs.remove(dir + "/0003_broken.sql")
+
+    # no-transaction: statements one at a time (CREATE INDEX CONCURRENTLY refuses a transaction)
+    put(dir, "0003_index.sql", "-- migrate:no-transaction\nCREATE INDEX CONCURRENTLY users_name ON users (name);\nCREATE INDEX CONCURRENTLY users_email ON users (email);\n-- migrate:down\nDROP INDEX CONCURRENTLY users_email;\nDROP INDEX CONCURRENTLY users_name;\n")
+    print("up", names(t.up(dir).unwrap()))
+    print(p.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'users' ORDER BY indexname", []))
+
+    # changed after it was applied
+    put(dir, "0002_add_email.up.sql", "ALTER TABLE users ADD COLUMN email varchar(200);")
+    print(t.up(dir))
+    put(dir, "0002_add_email.up.sql", "ALTER TABLE users ADD COLUMN email text;")
+
+    print("down", names(t.down(dir, 1).unwrap()))
+    print(p.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'users' ORDER BY indexname", []))
+    print("down", names(t.down(dir, 9).unwrap()))
+    print(tables(p))
+    show(t, dir)
+
+    # eight tasks (eight connections) race: the lock lets one apply, the others find nothing
+    hs: [task[int]] = []
+    for i in 0..8:
+        hs.push(task.spawn(fn() up_count(t, dir)))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print("tasks applied", total)
+    show(t, dir)
+
+    # open() from a url
+    t2 = migrate.open(url).unwrap()
+    print(len(t2.status(dir).unwrap()), migrate.open("postgres://postgres:wrong@127.0.0.1:1/x").is_err())
+    p.close()
+    must(admin.run_script(f"DROP DATABASE {name} WITH (FORCE)"), "dropping the database")
+    fs.remove_all(dir)

@@ -1,0 +1,9 @@
+hello true
+ world true
+short
+ 200001 tail  without newline true
+true appended
+
+true buffered true
+false can't write: the file was opened for reading
+40000 0

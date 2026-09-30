@@ -1,0 +1,42 @@
+# structural == on structs, arrays, tuples, maps, and enums with values; maps keyed by structs,
+# tuples, enums, bools, and arrays
+struct P:
+    x: int
+    tags: [str]
+enum Shape:
+    Circle(r: float)
+    Rect(w: float, h: float)
+    Empty
+enum Expr:
+    Num(v: int)
+    Add(l: Expr, r: Expr)
+enum Tag:
+    A
+    B(n: int)
+fn main():
+    a = P(1, ["a"])
+    b = P(1, ["a"])
+    print(a == b, a != b, a == P(2, []), [1, 2] == [1, 2], [[1], [2]] == [[1], [3]])
+    print((1, "a") == (1, "a"), Shape.Circle(1.0) == Shape.Circle(1.0), Shape.Rect(1.0, 2.0) == Shape.Empty)
+    print({"a": 1, "b": 2} == {"b": 2, "a": 1}, {"a": [1]} == {"a": [2]}, Some(3) == Some(3), Some(3) == None)
+    print(Expr.Add(Expr.Num(1), Expr.Num(2)) == Expr.Add(Expr.Num(1), Expr.Num(2)), [true, false] == [true, false])
+    m: {P: str} = {}
+    m[a] = "first"
+    m[P(2, ["z"])] = "second"
+    print(m[b], P(2, ["z"]) in m, P(3, []) in m, len(m))
+    grid: {(int, int): str} = {(0, 0): "origin"}
+    grid[(1, 2)] = "x"
+    print(grid[(1, 2)], grid.get((5, 5), "?"), (0, 0) in grid)
+    seen: {bool: int} = {true: 1}
+    seen[false] = 0
+    counts: {Tag: int} = {}
+    for s in [Tag.A, Tag.B(3), Tag.A]:
+        counts[s] = counts.get(s, 0) + 1
+    print(seen, counts, a in [b], Some(2) in [Some(1), None, Some(2)])
+    keyed: {[int]: str} = {[1, 2]: "a"}
+    keyed[[3]] = "b"
+    print(keyed[[1, 2]], [3] in keyed, len(keyed))
+    ns: {(str, int): [int]} = {}
+    ns[("x", 1)] = [1]
+    ns[("x", 1)].push(2)
+    print(ns)

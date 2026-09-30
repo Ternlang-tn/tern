@@ -4,7 +4,7 @@
 import net
 import tls
 import task
-import web
+import roost
 
 fn echo(c: net.Conn, s: tls.Server):
     if not tls.accept(c, s):                           # (the client that gave up)
@@ -27,27 +27,27 @@ fn serve_echo(l: net.Listener, s: tls.Server, n: int):
 fn main():
     dir = "run/std_tls/"
     # before trusting the test CA, its certificates are rejected
-    r = web.router()
-    r.get("/hello/{name}", fn(req) web.text("hello " + req.param("name") + " over TLS"))
-    r.post("/echo", fn(req) web.text(req.body))
-    srv = web.start_tls(r, "127.0.0.1", 0, dir + "cert.pem", dir + "key.pem")
+    r = roost.router()
+    r.get("/hello/{name}", fn(req) roost.text("hello " + req.param("name") + " over TLS"))
+    r.post("/echo", fn(req) roost.text(req.body))
+    srv = roost.start_tls(r, "127.0.0.1", 0, dir + "cert.pem", dir + "key.pem")
     base = f"https://localhost:{srv.port}"
-    res = web.get(base + "/hello/ada")
+    res = roost.get(base + "/hello/ada")
     print(res.status, res.body.contains("certificate verify failed"))
 
     print(tls.trust(dir + "ca.pem"))
-    res = web.get(base + "/hello/ada")
+    res = roost.get(base + "/hello/ada")
     print(res.status, res.body)
     big = "x".repeat(300000)
-    res = web.post(base + "/echo", big, "text/plain")
+    res = roost.post(base + "/echo", big, "text/plain")
     print(res.status, len(res.body), res.body == big)
     for i in 0..20:                                   # pooled keep-alive TLS connections
-        res = web.get(base + f"/hello/{i}")
+        res = roost.get(base + f"/hello/{i}")
         if res.body != f"hello {i} over TLS":
             print("FAIL", i, res.body)
-    ip = web.get(f"https://127.0.0.1:{srv.port}/hello/ip")
+    ip = roost.get(f"https://127.0.0.1:{srv.port}/hello/ip")
     print(ip.body)
-    plain = web.get(f"http://localhost:{srv.port}/hello/plain")   # plain HTTP to a TLS port
+    plain = roost.get(f"http://localhost:{srv.port}/hello/plain")   # plain HTTP to a TLS port
     print(plain.status)
     srv.stop()
 

@@ -1,0 +1,24 @@
+# """ strings over lines (indentation removed, escapes, f""" interpolation) and `raw` strings
+fn main():
+    a = `{"name": "n", "path": "C:\dir\file"}`
+    print(a, len(a))
+    sql = """
+        SELECT id, name
+        FROM users
+          WHERE name = 'it''s'
+        ORDER BY id
+        """
+    print(sql)
+    name = "ada"
+    n = 3
+    html = f"""
+        <p class="x">Hello, {name}!</p>
+        <p>{n * 2} {{braces}} and a \t tab</p>
+        """
+    print(html)
+    one = """say "hi" to \u{1F600}"""
+    print(one)
+    raw_multi = `line one
+    line two \n stays`
+    print(raw_multi)
+    print("after", n)

@@ -1,0 +1,24 @@
+# a match on an int, str, or bool must handle every value
+fn main():
+    n = 3
+    match n:
+        1:
+            print("one")
+    s = "a"
+    match s:
+        "a":
+            print("a")
+    b = true
+    match b:
+        true:
+            print("yes")
+    match b:
+        true:
+            print("yes")
+        false:
+            print("no")
+    match n:
+        1:
+            pass
+        _:
+            pass

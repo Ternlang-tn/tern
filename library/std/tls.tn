@@ -1,6 +1,7 @@
-# tls: encrypted connections (TLS 1.2 / 1.3, OpenSSL linked statically into programs that
-# import tls; nothing is linked otherwise). Importing tls also turns on https:// in
-# web.get / web.fetch and HTTPS serving with web.serve_tls.
+# tls: encrypted connections (TLS 1.2 / 1.3, aws-lc linked statically into programs that
+# import tls, built once per target by tern; nothing is linked otherwise; TERN_TLS=system
+# uses the system's OpenSSL). Importing tls also turns on https:// in
+# roost.get / roost.fetch and HTTPS serving with roost.serve_tls.
 #
 #   import net
 #   import tls
@@ -24,6 +25,14 @@
 #   tls.trust(ca_file str) bool                         also trust the CAs in this PEM file, for
 #                                                       every verified connection (a private CA)
 #   tls.error() str                                     why the last connect / upgrade / accept failed
+#
+# ALPN (which protocol the connection speaks, agreed in the handshake: "h2" for HTTP/2 and gRPC,
+# "http/1.1"):
+#   tls.set_alpn(s Server, protocols [str])             the protocols s speaks, preferred first; a
+#                                                       client offering only others fails the
+#                                                       handshake; one offering none gets none
+#   tls.connect_alpn(host str, port int, protocols [str]) net.Conn   connect (verified), offering these
+#   tls.alpn(c net.Conn) str                            the protocol agreed ("" if none, or plain)
 #
 # Certificates are checked against $SSL_CERT_FILE / $SSL_CERT_DIR if set, else the system's
 # CA bundle (/etc/ssl/cert.pem on macOS; /etc/ssl/certs/ca-certificates.crt and the like on
@@ -59,5 +68,37 @@ fn accept(c: net.Conn, s: Server) bool:
 fn version(c: net.Conn) str:
     return _version(c.fd)
 
+# ALPN's wire form: each name after its length (names of 1 to 255 bytes; others are skipped)
+fn _alpn_list(protocols: [str]) str:
+    out = ""
+    for p in protocols:
+        if len(p) > 0 and len(p) < 256:
+            out += chr(len(p)) + p
+    return out
+
+fn set_alpn(s: Server, protocols: [str]):
+    _alpn_server(s.ctx, _alpn_list(protocols))
+
+fn connect_alpn(host: str, port: int, protocols: [str]) net.Conn:
+    c = net.connect(host, port)
+    if c.ok() and not _client_alpn(c.fd, host, true, 30000, _alpn_list(protocols)):
+        c.close()
+        return net.Conn(-1)
+    return c
+
+fn alpn(c: net.Conn) str:
+    return _alpn(c.fd)
+
 fn error() str:
     return net.error()
+
+# with Result: c = tls.dial("example.com", 443)?
+#   (Err: "tls: handshake: certificate verify failed: hostname mismatch")
+fn dial(host: str, port: int) Result[net.Conn, str]:
+    c = connect(host, port)
+    if not c.ok():
+        why = error()
+        if why.starts_with("tls "):
+            why = why[4..]
+        return Err("tls: " + why)
+    return Ok(c)

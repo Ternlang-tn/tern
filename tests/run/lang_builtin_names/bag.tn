@@ -1,0 +1,24 @@
+# a module whose functions are named like builtins
+struct Bag:
+    items: [str]
+
+fn get(b: Bag, i: int) str:
+    return b.items[i]
+
+fn find(b: Bag, s: str) int:
+    for i in 0..len(b.items):
+        if b.items[i] == s:
+            return i
+    return -1
+
+fn lookup(m: {str: int}, k: str) int:
+    return get(m, k, -1) + m.get(k, -1)      # the builtin, beside our own get
+
+fn first_of(b: Bag) str:
+    return get(b, 0)
+
+fn contains[T: Eq](xs: [T], x: T) bool:
+    for y in xs:
+        if y == x:
+            return true
+    return false

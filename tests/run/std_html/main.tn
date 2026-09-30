@@ -1,0 +1,40 @@
+# html: escaping, templates (values, nesting, each / if / unless / else, raw, json, partials),
+# rendering from json.encode of structs, and template errors. Paths are relative to tests/.
+import html
+import json
+
+struct User:
+    name: str
+    admin: bool
+
+struct Link:
+    url: str
+    text: str
+
+struct Page:
+    title: str
+    users: [User]
+    links: [Link]
+
+fn main():
+    print(html.escape("<a href=\"x\">Tom & 'Jerry'</a>"))
+    print(html.render("Hello {{name}}!", "{\"name\":\"<b>Ada</b>\"}"))
+    print(html.render("raw: {{{name}}}", "{\"name\":\"<b>Ada</b>\"}"))
+    print(html.render("{{user.name}} is {{user.age}}, {{user.missing}}.", "{\"user\":{\"name\":\"Ada\",\"age\":36}}"))
+    print(html.render("{{#each xs}}[{{.}}]{{/each}}", "{\"xs\":[1,\"two\",true,null]}"))
+    print(html.render("{{#if ok}}yes{{else}}no{{/if}} {{#if empty}}yes{{else}}no{{/if}} {{#unless zero}}zero{{/unless}}",
+                      "{\"ok\":1,\"empty\":[],\"zero\":0}"))
+    print(html.render("{{#each rows}}{{#each .}}{{.}}{{/each}};{{/each}}", "{\"rows\":[[1,2],[3]]}"))
+    print(html.render("{{#each items}}{{name}} ({{shop}}) {{/each}}", "{\"shop\":\"outer\",\"items\":[{\"name\":\"a\"},{\"name\":\"b\",\"shop\":\"inner\"}]}"))
+    print(html.render("{{json x}}", "{\"x\":{\"s\":\"</script><!--\"}}"))
+    print(html.render("unicode: {{s}}", "{\"s\":\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\"\"}"))
+    print(html.render("a {{! a comment }}b", ""))
+
+    for bad in ["{{#if x}}open", "{{/if}}", "{{#loop x}}{{/loop}}", "{{name", "{{else}}", "{{> x.html}}"]:
+        out = html.render(bad, "{}")
+        print(out == "", html.error())
+    print(html.render("{{x}}", "not json") == "", html.error())
+
+    p = Page("Users & <friends>", [User("Ada", true), User("Bob <script>", false)], [Link("/?a=1&b=2", "Home")])
+    print(html.render_file("run/std_html/layout.html", json.encode(p)))
+    print(html.render_file("run/std_html/missing.html", "{}") == "", html.error())

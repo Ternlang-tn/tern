@@ -1,0 +1,132 @@
+# The HTTP API. Reads go through Redis (a few seconds of staleness is fine for a catalog);
+# orders run in a database transaction that checks and takes the stock in one statement.
+import auth
+import crypto
+import json
+import log
+import pg
+import redis
+import time
+import roost
+
+fn error_json(status: int, message: str) roost.Response:
+    return roost.with_status(roost.json("{\"error\":" + message.json_quote() + "}"), status)
+
+fn signup(app: App, req: roost.Request) roost.Response:
+    s = SignupReq("", "", "")
+    if not req.json(&s):
+        return error_json(400, "expected a JSON body")
+    v = check_signup(s)
+    if not v.valid():
+        return v.problems()
+    hash = crypto.hash_password(s.password)
+    rows = app.db.query_json("INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING RETURNING id",
+                             [s.email.lower(), s.name, hash])
+    ids: [Created] = []
+    json.decode(rows, &ids)
+    if len(ids) == 0:
+        if pg.error() != "":
+            return error_json(500, "database error")
+        return error_json(409, "that email is taken")
+    return roost.with_status(roost.json(json.encode(ids[0])), 201)
+
+# at most 10 login attempts a minute per client IP and account, counted in Redis so every
+# server instance shares the count
+fn login_allowed(app: App, ip: str, email: str) bool:
+    key = "shop:login:" + ip + ":" + email
+    r = app.cache.pipeline([["INCR", key], ["EXPIRE", key, "60", "NX"]])
+    return r[0].kind != "int" or r[0].num <= 10
+
+fn login(app: App, req: roost.Request) roost.Response:
+    l = LoginReq("", "")
+    if not req.json(&l):
+        return error_json(400, "expected a JSON body")
+    if not login_allowed(app, req.client_ip(), l.email.lower()):
+        res = error_json(429, "too many login attempts, try again in a minute")
+        res.set_header("Retry-After", "60")
+        return res
+    u = UserRow(0, "")
+    found = json.decode(app.db.query_row_json("SELECT id, password_hash FROM users WHERE email = $1", [l.email.lower()]), &u)
+    if not found or not crypto.verify_password(l.password, u.password_hash):
+        return error_json(401, "wrong email or password")
+    return roost.json(json.encode(TokenRes(auth.jwt_for(str(u.id), app.secret, 86400))))
+
+fn list_products(app: App, req: roost.Request) roost.Response:
+    page = page_of(req)
+    key = "shop:products:" + str(page)
+    cached = app.cache.get_str(key)
+    if cached != "":
+        return roost.json(cached)
+    body = app.db.query_json("SELECT id, name, description, price_cents, stock FROM products ORDER BY id LIMIT 20 OFFSET $1",
+                             [str((page - 1) * 20)])
+    if pg.error() != "":
+        return error_json(500, "database error")
+    app.cache.set_ex(key, body, 10)
+    return roost.json(body)
+
+fn get_product(app: App, req: roost.Request) roost.Response:
+    id = req.param_int("id", 0)
+    key = "shop:product:" + str(id)
+    cached = app.cache.get_str(key)
+    if cached != "":
+        return roost.json(cached)
+    row = app.db.query_row_json("SELECT id, name, description, price_cents, stock FROM products WHERE id = $1", [str(id)])
+    if row == "null":
+        return error_json(404, "no such product")
+    app.cache.set_ex(key, row, 30)
+    return roost.json(row)
+
+fn create_order(app: App, req: roost.Request) roost.Response:
+    user = req.ctx_value("jwt.sub")
+    o = OrderReq(0, 0)
+    if not req.json(&o):
+        return error_json(400, "expected a JSON body")
+    v = check_order(o)
+    if not v.valid():
+        return v.problems()
+    app.db.begin()
+    p = Product(0, "", "", 0, 0)
+    ok = json.decode(app.db.query_row_json("UPDATE products SET stock = stock - $1 WHERE id = $2 AND stock >= $1 RETURNING id, name, description, price_cents, stock",
+                                           [str(o.qty), str(o.product_id)]), &p)
+    if not ok:
+        app.db.rollback()
+        return error_json(409, "not enough stock (or no such product)")
+    ord = Order(0, 0, 0, 0, "")
+    json.decode(app.db.query_row_json("INSERT INTO orders (user_id, product_id, qty, total_cents) VALUES ($1, $2, $3, $4) RETURNING id, product_id, qty, total_cents, created_at::text AS created_at",
+                                      [user, str(o.product_id), str(o.qty), str(o.qty * p.price_cents)]), &ord)
+    if not app.db.commit() or ord.id == 0:
+        log.error_with("order failed", {"err": pg.error()})
+        app.db.rollback()
+        return error_json(500, "database error")
+    app.cache.del("shop:product:" + str(o.product_id))
+    return roost.with_status(roost.json(json.encode(ord)), 201)
+
+fn list_orders(app: App, req: roost.Request) roost.Response:
+    body = app.db.query_json("SELECT id, product_id, qty, total_cents, created_at::text AS created_at FROM orders WHERE user_id = $1 ORDER BY id DESC LIMIT 20",
+                             [req.ctx_value("jwt.sub")])
+    return roost.json(body)
+
+# one structured log line per request (TERN_LOG_LEVEL=warn turns them off)
+fn access_log(req: roost.Request, inner: fn(roost.Request) roost.Response) roost.Response:
+    start = time.mono_ns()
+    res = inner(req)
+    log.info_with("request", {"method": req.method, "path": req.path, "status": str(res.status),
+                              "ms": str(float(time.mono_ns() - start) / 1000000.0), "ip": req.client_ip()})
+    return res
+
+fn routes(app: App, public_dir: str) roost.Router:
+    r = roost.router()
+    r.get("/healthz", fn(req) roost.text("ok"))
+    r.post("/api/signup", fn(req) signup(app, req))
+    r.post("/api/login", fn(req) login(app, req))
+    r.get("/api/products", fn(req) list_products(app, req))
+    r.get("/api/products/{id}", fn(req) get_product(app, req))
+    orders = roost.router()
+    orders.post("/", fn(req) create_order(app, req))
+    orders.get("/", fn(req) list_orders(app, req))
+    orders.layer(auth.require_jwt(app.secret))
+    r.nest("/api/orders", orders)
+    r.metrics("/metrics")
+    r.files("/", public_dir)
+    r.wrap(access_log)
+    return r

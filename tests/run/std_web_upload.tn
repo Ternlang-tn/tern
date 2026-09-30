@@ -5,63 +5,63 @@
 import crypto
 import fs
 import net
-import web
+import roost
 
 fn form_body(b: str, big: str) str:
     head = "--" + b + "\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nMy file\r\n--" + b
     doc = "\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\n"
     return head + doc + big + "\r\n--" + b + "--\r\n"
 
-fn buffered(req: web.Request) web.Response:
+fn buffered(req: roost.Request) roost.Response:
     out = ""
     for p in req.parts():
         out += f"[{p.name}|{p.filename}|{p.content_type}|{len(p.data)}]"
-    return web.text(out + " title=" + req.part("title").data)
+    return roost.text(out + " title=" + req.part("title").data)
 
-fn count(req: web.Request) web.Response:
+fn count(req: roost.Request) roost.Response:
     n = 0
     chunk = req.read_body(10000)
     while chunk != "":
         n += len(chunk)
         chunk = req.read_body(10000)
-    return web.text(f"counted {n}")
+    return roost.text(f"counted {n}")
 
-fn save(req: web.Request) web.Response:
+fn save(req: roost.Request) roost.Response:
     n = req.save_body("/tmp/tern_upload_body.bin")
-    return web.text(f"saved {n} {crypto.hex(crypto.sha256(fs.read("/tmp/tern_upload_body.bin")))[..16]}")
+    return roost.text(f"saved {n} {crypto.hex(crypto.sha256(fs.read("/tmp/tern_upload_body.bin")))[..16]}")
 
-fn streamed(req: web.Request) web.Response:
+fn streamed(req: roost.Request) roost.Response:
     out = ""
-    p = web.Part("", "", "", "")
+    p = roost.Part("", "", "", "")
     while req.next_part(&p):
         if p.filename == "":
             out += f"{p.name}={req.read_part(100)} "
         else:
             n = req.save_part("/tmp/tern_upload_part.bin")
             out += f"{p.name}:{p.filename}:{p.content_type}:{n}:{fs.read("/tmp/tern_upload_part.bin") == "line\n".repeat(50000)} "
-    return web.text(out)
+    return roost.text(out)
 
-fn ignore(req: web.Request) web.Response:
-    return web.text("didn't read it")
+fn ignore(req: roost.Request) roost.Response:
+    return roost.text("didn't read it")
 
 fn main():
-    r = web.router()
+    r = roost.router()
     r.post("/buffered", buffered)
     r.post_stream("/count", count)
     r.post_stream("/save", save)
     r.post_stream("/parts", streamed)
     r.put_stream("/ignore", ignore)
-    r.get("/hello", fn(req) web.text("hello"))
-    srv = web.start(r, 0)
+    r.get("/hello", fn(req) roost.text("hello"))
+    srv = roost.start(r, 0)
     base = f"http://127.0.0.1:{srv.port}"
     big = "line\n".repeat(50000)
     ct = "multipart/form-data; boundary=zzBOUNDzz"
-    print(web.post(base + "/buffered", form_body("zzBOUNDzz", "small text"), ct).body)
-    print(web.post(base + "/count", "x".repeat(1234567), "application/octet-stream").body)
-    print(web.post(base + "/save", big, "text/plain").body, crypto.hex(crypto.sha256(big))[..16])
-    print(web.post(base + "/parts", form_body("zzBOUNDzz", big), ct).body)
-    print(web.fetch(web.ClientRequest("PUT", base + "/ignore", "", "y".repeat(500000), 10000, 0)).body)
-    print(web.get(base + "/hello").body)
+    print(roost.post(base + "/buffered", form_body("zzBOUNDzz", "small text"), ct).body)
+    print(roost.post(base + "/count", "x".repeat(1234567), "application/octet-stream").body)
+    print(roost.post(base + "/save", big, "text/plain").body, crypto.hex(crypto.sha256(big))[..16])
+    print(roost.post(base + "/parts", form_body("zzBOUNDzz", big), ct).body)
+    print(roost.fetch(roost.ClientRequest("PUT", base + "/ignore", "", "y".repeat(500000), 10000, 0)).body)
+    print(roost.get(base + "/hello").body)
 
     # chunked, then another request on the same connection
     c = net.connect("127.0.0.1", srv.port)

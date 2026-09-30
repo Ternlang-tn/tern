@@ -1,0 +1,57 @@
+# fs.File a piece at a time: read_some returns what has arrived on a pipe (it used to wait
+# for max bytes), lines longer than the read buffer, tailing a growing file, flush, and
+# tasks on several threads sharing one File.
+import fs
+import os
+import task
+import time
+
+fn log_lines(f: fs.File, id: int, n: int):
+    for i in 0..n:
+        f.put(f"task {id} line {i}\n")
+
+fn main():
+    dir = fs.temp_dir("pieces")
+    fifo = dir + "/fifo"
+    os.run("mkfifo", [fifo])
+    p = os.spawn("sh", ["-c", f"exec 3>{fifo}; printf hello >&3; sleep 1; printf ' world' >&3"])
+    f = fs.open(fifo)
+    t0 = time.now()
+    a = f.read_some(1000)
+    print(a, time.now() - t0 < 0.5)
+    print(f.read_some(1000), f.read_some(1000) == "")
+    f.close()
+    p.wait()
+
+    path = dir + "/long.txt"
+    fs.write(path, "short\n" + "x" * 200000 + "\n" + "tail without newline")
+    g = fs.open(path)
+    print(g.read_line(), len(g.read_line()), g.read_some(4), g.read_line(), g.read_line() == "")
+    fs.append(path, "\nappended\n")
+    print(g.read_line() == "\n", g.read_line())
+    g.close()
+
+    w = fs.create(dir + "/w.txt")
+    w.put("buffered")
+    before = fs.read(dir + "/w.txt")
+    w.flush()
+    print(before == "", fs.read(dir + "/w.txt"), w.read_some(10) == "")
+    w.close()
+    r = fs.open(path)
+    print(r.put("x"), fs.error())
+    r.close()
+
+    shared = fs.create(dir + "/shared.txt")
+    hs: [task[void]] = []
+    for id in 0..8:
+        hs.push(task.spawn(fn() log_lines(shared, id, 5000)))
+    for h in hs:
+        h.join()
+    shared.close()
+    lines = fs.read(dir + "/shared.txt").split("\n")
+    bad = 0
+    for l in lines:
+        if l != "" and not l.starts_with("task "):
+            bad += 1
+    print(len(lines) - 1, bad)
+    fs.remove_all(dir)

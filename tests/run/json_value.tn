@@ -1,0 +1,13 @@
+# json.parse: JSON of unknown shape as a json.Value; lookups chain and default.
+import json
+
+fn main() Result[int, str]:
+    v = json.parse("{\"user\": {\"name\": \"Ada \\u00e9\\ud83d\\ude00\", \"age\": 36, \"big\": 9007199254740993}, \"tags\": [\"a\", 2, true, null, 1.5e3], \"ok\": false}")?
+    print(v.field("user").field("name").str_or("?"), v.field("user").field("age").int_or(0), v.field("user").field("big").int_or(0))
+    print(v.field("tags").at(0).str_or(""), v.field("tags").at(1).int_or(0), v.field("tags").at(2).bool_or(false), v.field("tags").at(3) is Null, v.field("tags").at(4).float_or(0.0))
+    print(v.field("nope").field("deeper").str_or("default"), v.field("tags").at(99) is Null, v.size(), v.fields())
+    for x in v.field("tags").elems():
+        print(json.dump(x))
+    print(json.dump(v))
+    print(json.parse("[1, 2").is_err(), json.parse("{\"a\" 1}").err().unwrap_or(""), json.parse("tru").is_err(), json.parse(" 7 ").is_ok())
+    return Ok(0)

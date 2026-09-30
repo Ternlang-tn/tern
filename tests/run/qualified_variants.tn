@@ -1,0 +1,18 @@
+# a variant of another module's enum, named through the module (json.Null) or its enum (json.Value.Null)
+import json
+
+fn kind(v: json.Value) str:
+    match v:
+        json.Num(x, _):
+            return f"number {x}"
+        json.Value.Str(s):
+            return "string " + s
+        Bool(b):
+            return "bool"
+        _:
+            return "other"
+
+fn main():
+    v = json.parse("{\"a\": 3, \"b\": \"hi\"}").unwrap_or(json.Null)
+    print(kind(v.field("a")), kind(v.field("b")), kind(json.Null), kind(json.Str("made")), kind(json.Value.Null))
+    print(json.dump(json.Arr([json.Num(1.0, "1"), json.Bool(true), json.Null])))

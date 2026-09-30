@@ -1,0 +1,18 @@
+# The wasm workloads in Rust, as most Rust wasm code is written: serde_json for JSON and the
+# default allocator (dlmalloc on wasm32-wasip1).
+[package]
+name = "wasm_apps"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

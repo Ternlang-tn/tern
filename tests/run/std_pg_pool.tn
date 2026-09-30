@@ -1,0 +1,101 @@
+# The pg pool: waiting and giving up (pool_timeout), replacing old connections
+# (max_lifetime), closing idle ones (max_idle), noticing connections the server closed,
+# unnamed statements for PgBouncer (statement_cache=off), close(), and stats().
+# $TERN_PG_URL, or the scratch cluster the stdlib tests use; skipped without a server.
+import os
+import pg
+import task
+import time
+
+fn url_with(base: str, params: str) str:
+    return base + ("&" if base.contains("?") else "?") + params
+
+fn pid(p: pg.Pool) str:
+    rows = p.query("SELECT pg_backend_pid()::text AS pid", [])
+    return rows[0]["pid"] if len(rows) > 0 else "none: " + pg.error()
+
+# holds the pool's one connection in a transaction until told to let go
+fn hold(p: pg.Pool, started: chan[int], go: chan[int]) int:
+    p.begin()
+    p.exec("SELECT 1", [])
+    started.send(1)
+    go.recv()
+    p.rollback()
+    return 0
+
+fn busy(p: pg.Pool, ms: int) int:
+    p.begin()
+    p.exec("SELECT pg_sleep($1)", [str(float(ms) / 1000.0)])
+    p.commit()
+    return 0
+
+fn main():
+    base = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    admin = pg.connect(base)
+    if not admin.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+
+    # every connection in use: wait up to pool_timeout, then an error that says why
+    p = pg.pool(url_with(base, "application_name=tern_pool_a&pool_timeout=200ms"), 1)
+    started: chan[int] = task.channel(1)
+    go: chan[int] = task.channel(1)
+    h = task.spawn(fn() hold(p, started, go))
+    started.recv()
+    t0 = time.mono_ms()
+    n = p.exec("SELECT 1", [])
+    waited = time.mono_ms() - t0
+    print("while held:", n, pg.error(), waited >= 150 and waited < 2000)
+    go.send(1)
+    h.join()
+    s = p.stats()
+    print("timeouts", s.timeouts, "waits", s.waits, "waiting", s.waiting, "in use", s.in_use, "idle", s.idle, "open", s.open)
+    # a wait that ends in time
+    h2 = task.spawn(fn() busy(p, 100))
+    task.sleep(20)
+    print("after waiting:", p.query("SELECT 7 AS n", []), p.stats().waits >= 2)
+    h2.join()
+
+    # max_lifetime: an old connection is replaced before it is used again
+    q = pg.pool(url_with(base, "application_name=tern_pool_b&max_lifetime=150ms"), 1)
+    first = pid(q)
+    task.sleep(300)
+    print("replaced after max_lifetime:", pid(q) != first, q.stats().opened, q.stats().closed)
+
+    # max_idle: after a busy spell, idle connections are closed and the pool shrinks
+    r = pg.pool(url_with(base, "application_name=tern_pool_c&max_idle=150ms"), 3)
+    hs: [task[int]] = []
+    for i in 0..3:
+        hs.push(task.spawn(fn() busy(r, 100)))
+    for x in hs:
+        x.join()
+    print("open after the busy spell:", r.stats().open)
+    task.sleep(300)
+    r.exec("SELECT 1", [])
+    rs = r.stats()
+    print("open after idling:", rs.open, "closed", rs.closed, "idle", rs.idle)
+
+    # the server closes connections (a restart, pg_terminate_backend): an idle connection
+    # is checked before use, so the next statement doesn't fail
+    k = pg.pool(url_with(base, "application_name=tern_pool_d"), 1)
+    before = pid(k)
+    admin.exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'tern_pool_d'", [])
+    task.sleep(300)
+    after = pid(k)
+    print("after a restart:", after != before and not after.starts_with("none"), k.stats().closed)
+
+    # statement_cache=off (PgBouncer in transaction mode): no named prepared statements
+    c = pg.pool(url_with(base, "application_name=tern_pool_e&statement_cache=off"), 1)
+    for i in 0..3:
+        c.query("SELECT $1::int + 1 AS n", [str(i)])
+    print("named statements, cache off:", c.query("SELECT count(*) AS n FROM pg_prepared_statements", [])[0]["n"])
+    d = pg.pool(url_with(base, "application_name=tern_pool_f"), 1)
+    for i in 0..3:
+        d.query("SELECT $1::int + 1 AS n", [str(i)])
+    print("named statements, cache on:", d.query("SELECT count(*) AS n FROM pg_prepared_statements", [])[0]["n"] != "0")
+
+    # close() closes the idle connections; the pool opens new ones when needed
+    d.close()
+    print("after close:", d.stats().open, d.query("SELECT 5 AS n", []), d.stats().open)
+    for x in [p, q, r, k, c, d]:
+        x.close()

@@ -1,0 +1,22 @@
+up ["0001_create_users", "0002_add_email"]
+again []
+  applied 1 create_users true
+  applied 2 add_email true
+["tern_migrations", "users"] [{"s": "IT'S; ME!", "email": ""}]
+Err("migrate: 0003_broken failed: ERROR 42P01: relation "nope" does not exist")
+["tern_migrations", "users"] [{"n": "2"}]
+up ["0003_index"]
+[{"indexname": "users_email"}, {"indexname": "users_name"}, {"indexname": "users_pkey"}]
+Err("migrate: 0002_add_email was changed after it was applied; undo the edit and put the change in a new migration")
+down ["0003_index"]
+[{"indexname": "users_pkey"}]
+down ["0002_add_email", "0001_create_users"]
+["tern_migrations"]
+  pending 1 create_users false
+  pending 2 add_email false
+  pending 3 index false
+tasks applied 3
+  applied 1 create_users true
+  applied 2 add_email true
+  applied 3 index true
+3 true

@@ -1,6 +1,7 @@
 // Tern runtime: program start-up and shutdown.
 static void tern_init(void) {
     tern_region_init();
+    tern_raise_nofile();
     tern_batch_init();
 #ifdef TERN_NO_THREADS
     long n = 1;
@@ -20,14 +21,28 @@ static void tern_init(void) {
     if (n > 256) n = 256;
     tern_nworkers = (int)n;
     tern_stacks_init(2 * tern_nworkers + 2);   // workers, server threads, and the program's own
-    tern_deqs = calloc((size_t)n, sizeof(tern_deque));
+    tern_deqs = tern_deqs_new((int)n);
 }
 
 static void tern_finish(void) {
     fflush(stdout);
+    if (tern_report_drain) tern_report_drain(true);
+    if (tern_stats_on) tern_tl_count_kept();       // (strings still in task-locals aren't leaks)
     if (tern_stats_on)
         fprintf(stderr, "-- memory: %lld allocations, %lld freed, %lld leaked, %lld copy-on-write copies; no GC\n",
                 (long long)tern_n_alloc, (long long)tern_n_free,
                 (long long)(tern_n_alloc - tern_n_free - tern_n_immortal), (long long)tern_n_cow);
     if (tern_exit_status) exit(tern_exit_status);
+}
+
+// The end of main: flush, report, and exit without freeing what main built. The OS takes
+// the memory back at once; releasing a big structure piece by piece only costs time (8ms
+// of 76 for 4M strings in bench/wasm_apps text). Builds with TERN_STATS free everything,
+// to count leaks. (Only the outermost main: a program may call main() itself.)
+static int tern_main_depth;
+static void tern_quick_exit(void) {
+#ifndef TERN_WITH_STATS
+    tern_finish();
+    exit(0);
+#endif
 }

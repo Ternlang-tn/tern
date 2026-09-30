@@ -1,0 +1,29 @@
+# Binary data from C: string_at(p, n) copies n bytes, NUL bytes included. And a File keeps
+# reading what another writer appends after it reached the end (tailing a log).
+import fs
+
+extern "blob.h" source "blob.c":
+    fn blob_make(n: int, len: mut int) ptr
+    fn blob_free(p: ptr)
+
+fn main():
+    n = 0
+    p = blob_make(300, &n)
+    s = string_at(p, n)
+    blob_free(p)
+    print(len(s), s.byte(0), s.byte(1), s.byte(255), s.byte(256), s.byte(299))
+    print(len(string_at(p, 0)), string_at(null, 0) == "")
+    q = blob_make(1, &n)
+    print(len(string_at(q, 1)), string_at(q, 1).byte(0))
+    blob_free(q)
+
+    path = fs.temp_dir("tern-tail") + "/log.txt"
+    fs.write(path, "one\n")
+    f = fs.open(path)
+    print(f.read_line().trim(), f.read_line() == "")
+    fs.append(path, "two\nthree")
+    print(f.read_line().trim(), f.read_some(100))
+    print(f.read_some(100) == "")
+    fs.append(path, "!")
+    print(f.read_some(100))
+    f.close()

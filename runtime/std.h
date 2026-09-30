@@ -13,8 +13,12 @@ static char *tern_cstr(const Str_t *s) {          // NUL-terminated copy (caller
 // the bytes (literals always do, most strings do), the NUL goes there and C reads the
 // string in place: no copy. Otherwise *copy gets a malloc'd copy (free it after the call).
 // Bytes past len are never read by Tern, so the NUL is invisible even if s is shared.
+// (A big block's bucket is up to a fifth bigger than its capacity, so an exactly-sized big
+// string, a request body or a join, almost always has that room too. Only this looks at
+// it: recording it as the capacity made growth compound the rounding, +6MB in json.tn.)
 static inline const char *tern_cstr_view(const Str_t *s, char **copy) {
-    if (s->rc == -1 || str_cap(s) > (int64_t)s->len) {
+    if (s->rc == -1 || str_cap(s) > (int64_t)s->len ||
+        (!tern_block_class(s) && (int64_t)tern_bucket_size(((const uint32_t *)s)[-1]) - 8 - (int64_t)sizeof(Str_t) > (int64_t)s->len)) {
         __atomic_store_n((char *)&s->data[s->len], 0, __ATOMIC_RELAXED);
         *copy = NULL;
         return s->data;
@@ -22,7 +26,7 @@ static inline const char *tern_cstr_view(const Str_t *s, char **copy) {
     return *copy = tern_cstr(s);
 }
 // fs.error(): why the last fs call on this thread failed ("" after a success)
-static __thread char tern_fs_err[300];
+TERN_TLS(char tern_fs_err[300];)
 static bool tern_fs_fail(const char *what, const char *path) {
     snprintf(tern_fs_err, sizeof tern_fs_err, "%s %s: %s", what, path, strerror(errno));
     return false;
@@ -187,75 +191,278 @@ static tern_fs_info tern_fs_stat(const Str_t *path) {
 }
 
 // fs.open / fs.create: files read a line at a time, or written piece by piece. A File is a
-// handle into this table; the program's end closes whatever is still open.
-typedef struct { FILE *f; bool writing; } tern_file;
+// handle into this table; the program's end writes out and closes whatever is still open.
+// Files are buffered here, over read(2) and write(2), not with stdio: fread keeps reading
+// until it has all it was asked for (so read_some on a pipe waited for max bytes), and
+// stdio's per-call locking made put and small reads 3-4x slower. The table's lock takes
+// stdio's place: tasks on several threads may share a File.
+#define TERN_FILE_BUF 65536
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+typedef struct {
+    int fd;
+    bool used, writing;
+    int lock;
+    char *buf;
+    int32_t pos, len;         // reading: the unread bytes are buf[pos..len]; writing: buf[..len] waits
+} tern_file;
 #define TERN_FILES 4096
 static tern_file tern_files[TERN_FILES];
 static int tern_files_lock;
+__attribute__((noinline, cold)) static void tern_spin_wait(int *l) {
+    for (int i = 0; __atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE); i++) {
+        if (i < 64) TERN_RELAX(); else sched_yield();
+    }
+}
+static inline void tern_spin_lock(int *l) {
+    if (TERN_UNLIKELY(__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE))) tern_spin_wait(l);
+}
+static inline void tern_spin_unlock(int *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+static bool tern_write_all(int fd, const char *p, size_t n) {
+    while (n > 0) {
+        ssize_t k = write(fd, p, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return false;
+        p += k; n -= (size_t)k;
+    }
+    return true;
+}
+static bool tern_file_drain(tern_file *f) {         // (writing, under its lock)
+    bool ok = tern_write_all(f->fd, f->buf, (size_t)f->len);
+    f->len = 0;
+    return ok;
+}
+static void tern_files_at_exit(void) {
+    for (int i = 0; i < TERN_FILES; i++)
+        if (tern_files[i].used && tern_files[i].writing && tern_files[i].len) tern_file_drain(&tern_files[i]);
+}
 static int64_t tern_fs_open(const Str_t *path, int64_t mode) {    // 0 read, 1 write (truncate), 2 append
+    static bool hooked;
     char *p = tern_cstr(path);
-    FILE *f = fopen(p, mode == 0 ? "rb" : mode == 1 ? "wb" : "ab");
-    if (!f) { tern_fs_fail(mode == 0 ? "can't open" : "can't create", p); free(p); return -1; }
+    int flags = mode == 0 ? O_RDONLY : O_WRONLY | O_CREAT | (mode == 1 ? O_TRUNC : O_APPEND);
+    int fd;
+    do fd = open(p, flags | O_CLOEXEC, 0666); while (fd < 0 && errno == EINTR);
+    if (fd < 0) { tern_fs_fail(mode == 0 ? "can't open" : "can't create", p); free(p); return -1; }
     free(p);
-    while (__atomic_exchange_n(&tern_files_lock, 1, __ATOMIC_ACQUIRE)) sched_yield();
+    tern_spin_lock(&tern_files_lock);
     int64_t id = -1;
-    for (int i = 0; i < TERN_FILES; i++) if (!tern_files[i].f) { tern_files[i].f = f; tern_files[i].writing = mode != 0; id = i; break; }
-    __atomic_store_n(&tern_files_lock, 0, __ATOMIC_RELEASE);
-    if (id < 0) { fclose(f); errno = EMFILE; tern_fs_fail("can't open", "(too many open files)"); return -1; }
+    for (int i = 0; i < TERN_FILES; i++)
+        if (!tern_files[i].used) { tern_files[i] = (tern_file){ fd, true, mode != 0, 0, NULL, 0, 0 }; id = i; break; }
+    if (mode != 0 && !hooked) { hooked = true; atexit(tern_files_at_exit); }
+    tern_spin_unlock(&tern_files_lock);
+    if (id < 0) { close(fd); errno = EMFILE; tern_fs_fail("can't open", "(too many open files)"); return -1; }
     tern_fs_err[0] = 0;
     return id;
 }
-static FILE *tern_file_get(int64_t id, int line) {
-    if (id < 0 || id >= TERN_FILES || !tern_files[id].f) tern_panic(line, "used a file that isn't open (check f.ok() after fs.open)");
-    return tern_files[id].f;
+// the file, locked
+static inline tern_file *tern_file_get(int64_t id, int line) {
+    if (id < 0 || id >= TERN_FILES || !tern_files[id].used) tern_panic(line, "used a file that isn't open (check f.ok() after fs.open)");
+    tern_file *f = &tern_files[id];
+    tern_spin_lock(&f->lock);
+    if (TERN_UNLIKELY(!f->used)) { tern_spin_unlock(&f->lock); tern_panic(line, "used a file that isn't open (it was closed)"); }
+    if (!f->buf && !(f->buf = (char *)malloc(TERN_FILE_BUF))) tern_oom();
+    return f;
+}
+// one read(2) into the empty buffer; false at the end (or on an error, or for a file opened
+// for writing). The end doesn't stick: a file another writer is appending to (a log being
+// tailed) yields the new data on the next read.
+static bool tern_file_fill(tern_file *f) {
+    if (f->writing) return false;
+    ssize_t n;
+    do n = read(f->fd, f->buf, TERN_FILE_BUF); while (n < 0 && errno == EINTR);
+    f->pos = 0;
+    f->len = n > 0 ? (int32_t)n : 0;
+    return n > 0;
 }
 // the next line with its "\n" ("" at the end of the file; the last line may lack "\n")
 static Str_t *tern_file_read_line(int64_t id, int line) {
-    FILE *f = tern_file_get(id, line);
+    tern_file *f = tern_file_get(id, line);
     Str_t *out = TERN_EMPTY_STR;
-    char buf[4096];
-    while (fgets(buf, sizeof buf, f)) {
-        size_t n = strlen(buf);
-        str_append_raw(&out, buf, (int64_t)n);
-        if (n && buf[n - 1] == '\n') break;
+    for (;;) {
+        if (f->pos == f->len && !tern_file_fill(f)) break;
+        char *s = f->buf + f->pos, *nl = (char *)memchr(s, '\n', (size_t)(f->len - f->pos));
+        int32_t n = nl ? (int32_t)(nl - s) + 1 : f->len - f->pos;
+        f->pos += n;
+        if (nl && !out->len) { out = str_from(s, n); break; }   // (the usual case: the whole line was buffered)
+        str_append_raw(&out, s, n);
+        if (nl) break;
     }
+    tern_spin_unlock(&f->lock);
     return out;
 }
-static Str_t *tern_file_read(int64_t id, int64_t max, int line) {       // up to max bytes ("" at the end)
-    FILE *f = tern_file_get(id, line);
-    if (max <= 0) return TERN_EMPTY_STR;
-    Str_t *s = str_new(max);
-    size_t n = fread(s->data, 1, (size_t)max, f);
-    if (n == 0) { rl_s(s); return TERN_EMPTY_STR; }
-    s->len = (uint32_t)n;
+// up to max bytes: what's buffered, else what one read(2) gets ("" at the end)
+static Str_t *tern_file_read(int64_t id, int64_t max, int line) {
+    tern_file *f = tern_file_get(id, line);
+    Str_t *s = TERN_EMPTY_STR;
+    if (max <= 0 || f->writing) {
+    } else if (f->pos == f->len && max >= TERN_FILE_BUF) {    // a big piece: read straight into the string
+        s = str_new(max);
+        ssize_t n;
+        do n = read(f->fd, s->data, (size_t)max); while (n < 0 && errno == EINTR);
+        if (n <= 0) {
+            rl_s(s);
+            s = TERN_EMPTY_STR;
+        } else if (n < max / 2) {                   // a short read: don't keep max bytes for it
+            Str_t *t = str_from(s->data, (int64_t)n);
+            rl_s(s);
+            s = t;
+        } else {
+            s->len = (uint32_t)n;
+        }
+    } else if (f->pos < f->len || tern_file_fill(f)) {
+        int32_t n = f->len - f->pos < max ? f->len - f->pos : (int32_t)max;
+        s = str_from(f->buf + f->pos, n);
+        f->pos += n;
+    }
+    tern_spin_unlock(&f->lock);
     return s;
 }
 static bool tern_file_write(int64_t id, const Str_t *data, int line) {
-    FILE *f = tern_file_get(id, line);
-    bool ok = fwrite(data->data, 1, data->len, f) == data->len;
+    tern_file *f = tern_file_get(id, line);
+    bool ok = f->writing;
+    int64_t n = data->len;
+    if (!ok) {
+        errno = EBADF;
+    } else if (n <= TERN_FILE_BUF - f->len) {
+        memcpy(f->buf + f->len, data->data, (size_t)n);
+        f->len += (int32_t)n;
+    } else {
+        ok = tern_file_drain(f);
+        if (ok && n >= TERN_FILE_BUF) ok = tern_write_all(f->fd, data->data, (size_t)n);
+        else if (ok) { memcpy(f->buf, data->data, (size_t)n); f->len = (int32_t)n; }
+    }
+    tern_spin_unlock(&f->lock);
+    if (!ok) snprintf(tern_fs_err, sizeof tern_fs_err, "can't write: %s", f->writing ? strerror(errno) : "the file was opened for reading");
+    else tern_fs_err[0] = 0;
+    return ok;
+}
+// what's been put so far reaches the file (a reader, or a crash, sees it)
+static bool tern_file_flush(int64_t id, int line) {
+    tern_file *f = tern_file_get(id, line);
+    bool ok = !f->writing || tern_file_drain(f);
+    tern_spin_unlock(&f->lock);
     if (!ok) snprintf(tern_fs_err, sizeof tern_fs_err, "can't write: %s", strerror(errno)); else tern_fs_err[0] = 0;
     return ok;
 }
 static bool tern_file_close(int64_t id) {
-    if (id < 0 || id >= TERN_FILES || !tern_files[id].f) return false;
-    FILE *f = tern_files[id].f;
-    tern_files[id].f = NULL;
-    bool ok = fclose(f) == 0;
+    if (id < 0 || id >= TERN_FILES || !tern_files[id].used) return false;
+    tern_file *f = &tern_files[id];
+    tern_spin_lock(&f->lock);
+    if (!f->used) { tern_spin_unlock(&f->lock); return false; }
+    bool ok = !f->writing || !f->len || tern_file_drain(f);
+    ok = close(f->fd) == 0 && ok;
+    free(f->buf);
+    f->buf = NULL;
+    f->used = false;
+    tern_spin_unlock(&f->lock);
     if (!ok) snprintf(tern_fs_err, sizeof tern_fs_err, "can't close: %s", strerror(errno)); else tern_fs_err[0] = 0;
     return ok;
 }
 
 // ---- os.run: a subprocess, its exit status and everything it printed. From a task it runs on
 // the blocking-thread pool, so only the task waits. PATH is searched for cmd.
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#define TERN_NO_SPAWN "process spawning isn't available on iOS"    // apps can't start processes
+#endif
+#endif
 #ifndef __wasm__
-#if defined(__ANDROID__) && __ANDROID_API__ < 28
-#define TERN_NO_POSIX_SPAWN 1         // bionic has posix_spawn from API 28: fork + exec instead
+#if defined(__ANDROID__) && __ANDROID_API__ < 34
+#define TERN_NO_POSIX_SPAWN 1         // bionic has posix_spawn from API 28, its addchdir from 34: fork + exec
 #else
 #include <spawn.h>
 #endif
 #include <poll.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 extern char **environ;
+
+// Open files: a program starts with the soft limit (256 on macOS), which a busy server runs
+// past; like Go, raise it to the hard limit. Children get the old one back (tern_vspawn on
+// Linux, fork on Android). On macOS, where posix_spawn can't set it, they inherit the raised
+// one: fork would cost ~50% more per spawn, and the limit there stops at
+// kern.maxfilesperproc (~90k), not Linux's 1M. Only for programs: a library leaves its
+// host's limit alone.
+static struct rlimit tern_nofile0;
+static bool tern_nofile_raised;
+static void tern_raise_nofile(void) {
+    struct rlimit r;
+    if (!tern_argv || getrlimit(RLIMIT_NOFILE, &r) != 0) return;
+    rlim_t want = r.rlim_max < (1 << 20) ? r.rlim_max : (1 << 20);   // the fd tables (async.h, web.h, tls.h) end there
+#ifdef __APPLE__
+    int n; size_t len = sizeof n;        // macOS refuses more than this (and RLIM_INFINITY)
+    if (sysctlbyname("kern.maxfilesperproc", &n, &len, NULL, 0) == 0 && n > 0 && want > (rlim_t)n) want = (rlim_t)n;
+#endif
+    if (r.rlim_cur >= want) return;
+    struct rlimit nr = { want, r.rlim_max };
+    if (setrlimit(RLIMIT_NOFILE, &nr) != 0) {
+#ifdef OPEN_MAX
+        nr.rlim_cur = OPEN_MAX;          // older macOS: no more than this
+        if (r.rlim_cur >= OPEN_MAX || setrlimit(RLIMIT_NOFILE, &nr) != 0) return;
+#else
+        return;
+#endif
+    }
+    tern_nofile0 = r;
+    tern_nofile_raised = true;
+}
+static inline void tern_child_nofile(void) {   // in a forked child: async-signal-safe
+    if (tern_nofile_raised) setrlimit(RLIMIT_NOFILE, &tern_nofile0);
+}
+#if defined(__linux__) && !defined(TERN_NO_POSIX_SPAWN)
+#define TERN_VSPAWN 1
+// Linux: start a child the way glibc's posix_spawn does (vfork: it borrows this process's
+// memory until it execs, so it costs the same however big the heap is), but give it back
+// the open-file limit the program started with, which posix_spawn has no attribute for.
+// Raised, it's 1M on Linux, and programs that close every possible fd when they start (or
+// size a table by it) slow down with it. Until the exec the child runs on this thread's
+// stack with every signal blocked; a handler of ours must never run there, so caught
+// signals go back to their defaults before the mask does. fd[i] becomes the child's fd i;
+// a failure's errno is returned (the child writes it into r, which it shares with us).
+typedef struct { int fd[3]; const char *dir; bool pgroup; char *const *argv; char *const *envp; volatile int err; } tern_vspawn_req;
+static int tern_vspawn(pid_t *pid, tern_vspawn_req *r) {
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old);
+    r->err = 0;
+    pid_t p = vfork();
+    if (p == 0) {
+        for (int s = 1; s < _NSIG; s++) {
+            struct sigaction sa;
+            if (sigaction(s, NULL, &sa) == 0 && sa.sa_handler != SIG_IGN && sa.sa_handler != SIG_DFL) {
+                sa.sa_handler = SIG_DFL;
+                sa.sa_flags = 0;
+                sigemptyset(&sa.sa_mask);
+                sigaction(s, &sa, NULL);
+            }
+        }
+        sigprocmask(SIG_SETMASK, &old, NULL);
+        tern_child_nofile();
+        if (r->pgroup) setpgid(0, 0);
+        for (int i = 0; i < 3; i++) {
+            if (r->fd[i] == i) fcntl(i, F_SETFD, 0);          // (keep it open across the exec)
+            else if (dup2(r->fd[i], i) < 0) goto fail;
+        }
+        if (r->dir && chdir(r->dir) != 0) goto fail;
+        execvpe(r->argv[0], r->argv, r->envp);
+    fail:
+        r->err = errno;
+        _exit(127);
+    }
+    int e = p < 0 ? errno : r->err;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    if (p > 0 && e) { int st; waitpid(p, &st, 0); }
+    else if (p > 0) *pid = p;
+    return e;
+}
+#endif
+#else
+static inline void tern_raise_nofile(void) {}
 #endif
 typedef struct { int64_t status; Str_t *out, *err; } tern_proc;
 typedef struct {
@@ -275,6 +482,9 @@ static void tern_run_do(tern_run_job *j) {
 #ifdef __wasm__
     j->status = -1;
     snprintf(j->why, sizeof j->why, "os.run: no subprocesses on wasm");
+#elif defined(TERN_NO_SPAWN)
+    j->status = -1;
+    snprintf(j->why, sizeof j->why, "os.run: %s", TERN_NO_SPAWN);
 #else
     // the pipes must not leak into other children started meanwhile (another task's os.run):
     // a leaked write end keeps a reader from ever seeing the end of its input
@@ -294,6 +504,7 @@ static void tern_run_do(tern_run_job *j) {
     fcntl(ep[0], F_SETFD, FD_CLOEXEC); fcntl(ep[1], F_SETFD, FD_CLOEXEC);
     pid_t pid = fork();
     if (pid == 0) {                   // the child: only async-signal-safe calls until exec
+        tern_child_nofile();
         dup2(in[0], 0); dup2(out[1], 1); dup2(err[1], 2);
         execvp(j->argv[0], j->argv);
         int e = errno;
@@ -306,6 +517,10 @@ static void tern_run_do(tern_run_job *j) {
     else if (read(ep[0], &rc, sizeof rc) != sizeof rc) rc = 0;
     close(ep[0]);
     if (rc && pid > 0) { int st; waitpid(pid, &st, 0); }
+#elif defined(TERN_VSPAWN)
+    tern_vspawn_req req = { { in[0], out[1], err[1] }, NULL, false, j->argv, environ, 0 };
+    pid_t pid = -1;
+    int rc = tern_vspawn(&pid, &req);                   // (the other pipe ends are close-on-exec)
 #else
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);

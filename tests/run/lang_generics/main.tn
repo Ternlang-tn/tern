@@ -1,0 +1,99 @@
+# generic functions, structs, and enums: inferred and explicit type arguments, constraints,
+# recursion, lambdas, JSON, maps, tasks, and a generic type from another module
+import box
+import json
+
+struct Pair[A, B]:
+    left: A
+    right: B
+
+struct P:
+    x: int
+
+enum Tree[T]:
+    Leaf
+    Node(l: Tree[T], v: T, r: Tree[T])
+
+enum Maybe[T]:
+    Just(v: T)
+    Nothing
+
+fn first[T](xs: [T]) T:
+    return xs[0]
+
+fn largest[T: Ord](xs: [T]) T:
+    best = xs[0]
+    for x in xs:
+        if x > best:
+            best = x
+    return best
+
+fn map_all[A, B](xs: [A], f: fn(A) B) [B]:
+    out: [B] = []
+    for x in xs:
+        out.push(f(x))
+    return out
+
+fn count_by[K: Hash, V](xs: [V], key: fn(V) K) {K: int}:
+    out: {K: int} = {}
+    for x in xs:
+        k = key(x)
+        out[k] = out.get(k, 0) + 1
+    return out
+
+fn insert[T: Ord](t: Tree[T], v: T) Tree[T]:
+    match t:
+        Leaf:
+            return Tree.Node(Tree[T].Leaf, v, Tree[T].Leaf)
+        Node(l, x, r):
+            if v < x:
+                return Tree.Node(insert(l, v), x, r)
+            return Tree.Node(l, x, insert(r, v))
+
+fn walk[T](t: Tree[T], out: mut [T]):
+    match t:
+        Leaf:
+            pass
+        Node(l, x, r):
+            walk(l, &out)
+            out.push(x)
+            walk(r, &out)
+
+fn get_or[T](m: Maybe[T], d: T) T:
+    match m:
+        Just(v):
+            return v
+        Nothing:
+            return d
+
+fn swap[A, B](p: Pair[A, B]) Pair[B, A]:
+    return Pair(p.right, p.left)
+
+fn main():
+    print(first([3, 1]), first(["a"]), largest([2.5, 9.0]), largest(["b", "zz", "a"]))
+    p = Pair(1, "one")
+    q: Pair[int, [str]] = Pair(2, [])
+    q.right.push("x")
+    print(p, q, p.left + q.left, swap(p))
+    print(map_all([1, 2, 3], fn(x) f"<{x}>"), first[str](["z"]), count_by(["aa", "b", "cc"], fn(s) len(s)))
+    t = Tree[int].Leaf
+    for v in [5, 2, 8, 1]:
+        t = insert(t, v)
+    got: [int] = []
+    walk(t, &got)
+    print(got)
+    bx = box.Box([Pair(1, "a")], 1)
+    back: box.Box[Pair[int, str]] = box.empty()
+    print(json.encode(bx), json.decode(json.encode(bx), &back), back)
+    m: {str: Maybe[int]} = {"x": Maybe.Just(3), "y": Maybe[int].Nothing}
+    print(get_or(m["x"], 0), get_or(m["y"], -1), m)
+    pts: box.Box[P] = box.empty()
+    pts.add(P(1))
+    box.add(&pts, P(2))
+    names = box.empty[str]()
+    names.add("s")
+    print(pts, pts.size(), box.size(names))
+    parallel:
+        a = get_or(Maybe.Just("p"), "")
+        c = map_all(["q"], fn(s) s + "!")
+    print(a, c)

@@ -1,0 +1,107 @@
+# Single writes from many tasks at once share transactions (group commit, runtime/db_writer.h):
+# every write lands exactly once, a failing one fails alone, explicit transactions still work
+# alongside, and connection settings (PRAGMA foreign_keys) hold on every thread's connection.
+import fs
+import sqlite
+import task
+import roost
+
+fn bump(d: sqlite.Db, n: int) int:
+    for i in 0..n:
+        d.exec("UPDATE hits SET n = n + 1 WHERE id = 1", [])
+    return n
+
+fn add(d: sqlite.Db, k: int) roost.Response:
+    d.exec("INSERT INTO uniq (k) VALUES (?)", [str(k % 50)])     # every other one collides
+    return roost.text("ok")
+
+fn post(url: str) int:
+    return roost.fetch(roost.request("POST", url)).status
+
+# read-modify-write in an explicit transaction, while batches commit around it
+fn counter(d: sqlite.Db, n: int) int:
+    for i in 0..n:
+        d.exec("BEGIN IMMEDIATE", [])
+        v = d.query("SELECT count(*) AS n FROM seq", [])[0]["n"]
+        task.sleep(0)
+        d.exec("INSERT INTO seq (v) VALUES (?)", [v])
+        d.exec("COMMIT", [])
+    return n
+
+# changes() and last_insert_rowid() report this task's own write, though it shared a batch
+fn own_counts(d: sqlite.Db, k: int) bool:
+    d.exec("UPDATE pick SET n = n + 1 WHERE k = ?", [str(k)])                # matches 1 row if k is even
+    changed = d.query("SELECT changes() AS c", [])[0]["c"].to_int(-1)
+    d.exec("INSERT INTO seen (k) VALUES (?)", [str(k)])
+    id = d.query("SELECT last_insert_rowid() AS id", [])[0]["id"]
+    return changed == (1 if k % 2 == 0 else 0) and d.query("SELECT k FROM seen WHERE rowid = ?", [id])[0]["k"] == str(k)
+
+fn drop_parent(d: sqlite.Db, id: int) int:
+    d.exec("DELETE FROM parent WHERE id = ?", [str(id)])
+    return id
+
+fn clean(path: str):
+    for suffix in ["", "-wal", "-shm"]:
+        fs.remove(path + suffix)
+
+fn main():
+    path = "/tmp/tern_std_sqlite_batch.db"
+    clean(path)
+    d = sqlite.open(path)
+    d.exec("CREATE TABLE hits (id INTEGER PRIMARY KEY, n INTEGER); INSERT INTO hits VALUES (1, 0)", [])
+    d.exec("CREATE TABLE uniq (k INTEGER PRIMARY KEY); CREATE TABLE seq (v INTEGER)", [])
+    d.exec("CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent (id) ON DELETE CASCADE)", [])
+    d.exec("CREATE TABLE pick (k INTEGER PRIMARY KEY, n INTEGER); CREATE TABLE seen (k INTEGER)", [])
+    d.exec("PRAGMA foreign_keys = ON", [])
+
+    hs: [task[int]] = []
+    for t in 0..200:
+        hs.push(task.spawn(fn() bump(d, 50)))
+    for t in 0..4:
+        hs.push(task.spawn(fn() counter(d, 25)))
+    done = 0
+    for h in hs:
+        done += h.join()
+    print("updates:", done - 100, "->", d.query("SELECT n FROM hits", [])[0]["n"])
+    print("explicit transactions:", d.query("SELECT count(*) AS n, count(DISTINCT v) AS d FROM seq", [])[0])
+
+    r = roost.router()
+    r.post("/add/{k}", fn(req) add(d, req.param_int("k", 0)))
+    srv = roost.start(r, 0)
+    base = f"http://127.0.0.1:{srv.port}/add/"
+    ps: [task[int]] = []
+    for k in 0..100:
+        u = base + str(k)
+        ps.push(task.spawn(fn() post(u)))
+    ok = 0
+    failed = 0
+    for p in ps:
+        if p.join() == 200:
+            ok += 1
+        else:
+            failed += 1
+    srv.stop()
+    print("inserts:", ok, "ok,", failed, "failed, rows:", d.query("SELECT count(*) AS n FROM uniq", [])[0]["n"])
+
+    for k in 0..100:
+        if k % 2 == 0:
+            d.exec("INSERT INTO pick VALUES (?, 0)", [str(k)])
+    cs: [task[bool]] = []
+    for k in 0..100:
+        cs.push(task.spawn(fn() own_counts(d, k)))
+    right = 0
+    for c in cs:
+        if c.join():
+            right += 1
+    print("changes() and last_insert_rowid() right in", right, "of 100 tasks")
+
+    for i in 1..21:
+        d.exec("INSERT INTO parent (id) VALUES (?)", [str(i)])
+        d.exec("INSERT INTO child (p) VALUES (?)", [str(i)])
+    ds: [task[int]] = []
+    for i in 1..21:
+        ds.push(task.spawn(fn() drop_parent(d, i)))
+    for x in ds:
+        x.join()
+    print("children left after cascading deletes:", d.query("SELECT count(*) AS n FROM child", [])[0]["n"])
+    clean(path)

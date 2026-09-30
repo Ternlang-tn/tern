@@ -8,16 +8,7 @@ import task
 import time
 import fs
 import net
-
-fn wipe(dir: str):
-    if not fs.exists(dir):
-        return
-    for q in fs.list(dir):
-        if fs.exists(dir + "/" + q + "/acks.log"):
-            for f in fs.list(dir + "/" + q):
-                fs.remove(dir + "/" + q + "/" + f)
-        fs.remove(dir + "/" + q)
-    fs.remove(dir)
+import os
 
 fn free_port() int:
     l = net.listen_on("127.0.0.1", 0)
@@ -51,10 +42,12 @@ fn grab(c: queue.Client, s: queue.Sub, n: int) [str]:
     return out
 
 fn main():
-    pdir = "/tmp/tern_queue_ha_primary"
-    fdir = "/tmp/tern_queue_ha_follower"
-    wipe(pdir)
-    wipe(fdir)
+    # private data directories (concurrent suite runs can't collide); relative names, so
+    # the broker's messages (which name the directory) are the same every run
+    base = fs.temp_dir("tern_queue_ha")
+    os.chdir(base)
+    pdir = "primary"
+    fdir = "follower"
     pp = free_port()
     fp = free_port()
     started: chan[int] = task.channel(0)
@@ -105,5 +98,4 @@ fn main():
 
     c.close()
     stop_broker(fp)
-    wipe(pdir)
-    wipe(fdir)
+    fs.remove_all(base)

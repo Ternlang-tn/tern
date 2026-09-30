@@ -9,17 +9,25 @@
 #include "std.h"
 #include "proc.h"                        // os.spawn, os.cwd / chdir / setenv, fs.temp_dir / copy / remove_all
 #include "db.h"
+#include "db_later.h"                    // import sqlite: exec_later / flush (write-behind)
 #include "random.h"
 #include "panic.h"
 #include "ops.h"
 #include "sched.h"
 #include "stacks.h"
+#include "report.h"                      // os.on_error: error reports
 #ifdef TERN_WITH_ASYNC
 #include "async.h"
 #else
 #define TERN_SCOPE_ENTER() ((void)0)     // (with tasks: code inside `parallel:` waits like a thread)
 #define TERN_SCOPE_EXIT() ((void)0)
+static inline uint64_t tern_cur_task_id(void) { return 0; }   // task.id() outside tasks
 #endif
+#ifdef TERN_WITH_SQLITE
+#include "db_writer.h"                   // import sqlite: write batches and group commit (after async.h)
+#endif
+#include "cells.h"                       // task.atomic, task.shared_map
+#include "locals.h"                      // task.local_set / local_get
 #if defined(TERN_STD_TLS) && defined(TERN_WITH_ASYNC)
 #include "tls.h"                         // import tls (OpenSSL)
 #endif
@@ -29,13 +37,19 @@
 #ifdef TERN_WITH_WEB
 #include "web.h"                         // import web (needs TERN_WITH_ASYNC)
 #endif
-#if defined(TERN_STD_CRYPTO) || defined(TERN_STD_PG)
-#include "crypto.h"                      // import crypto (pg's SCRAM login uses it too)
+#ifdef TERN_STD_CRYPTO
+#include "crypto.h"                      // import crypto
 #endif
 #if defined(TERN_STD_PG) && defined(TERN_WITH_ASYNC)
 #include "pg.h"                          // import pg
 #endif
 #if defined(TERN_STD_TIME) || defined(TERN_STD_LOG)
 #include "clock.h"                       // time formatting / parsing, log
+#endif
+#ifdef TERN_STD_HTML
+#include "html.h"                        // import html
+#endif
+#ifdef TERN_STD_RE
+#include "re.h"                          // import re
 #endif
 #include "init.h"

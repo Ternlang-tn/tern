@@ -1,0 +1,120 @@
+# TLS ALPN: a server's protocol list against clients offering various ones (the server's
+# preference wins; no overlap fails the handshake; no offer gets none), gRPC over TLS (ALPN
+# "h2") with the grpc package's server and client, and one TLS connection read and written by
+# two tasks at once. Paths are relative to tests/ (where the test runner runs programs).
+import grpc
+import net
+import task
+import tls
+
+fn hello(c: net.Conn, s: tls.Server):
+    if tls.accept(c, s):
+        c.write("server says " + tls.alpn(c) + "\n")
+    c.close()
+
+fn offer(port: int, protos: [str]):
+    c = tls.connect_alpn("localhost", port, protos)
+    if not c.ok():
+        print(protos, "refused:", tls.error().lower().contains("no application protocol") or tls.error().lower().contains("no_application_protocol"))
+        return
+    print(protos, "->", f"'{tls.alpn(c)}'", c.read_line().trim())
+    c.close()
+
+# the server echoes lines through a channel: one task reads the connection, another writes it
+fn duplex(c: net.Conn, s: tls.Server):
+    if not tls.accept(c, s):
+        c.close()
+        return
+    ch: chan[str] = task.channel(64)
+    fn writer():
+        line = ""
+        while ch.next(&line):
+            c.write(line)
+    w = task.spawn(writer)
+    line = c.read_line()
+    while line != "":
+        ch.send(line)
+        line = c.read_line()
+    ch.close()
+    w.join()
+    c.close()
+
+fn echo(call: grpc.Call) grpc.Reply:
+    if call.method == "/t.S/Fail":
+        return grpc.fail(grpc.NOT_FOUND, "no such thing")
+    if call.method == "/t.S/Size":
+        return grpc.ok(str(len(call.message)) + " " + str(call.message == "y".repeat(len(call.message))))
+    return grpc.ok(call.metadata.get("x", "") + ":" + call.message)
+
+fn main():
+    dir = "run/std_tls/"
+    tls.trust(dir + "ca.pem")
+    s = tls.server(dir + "cert.pem", dir + "key.pem")
+    tls.set_alpn(s, ["h2", "http/1.1"])
+    l = net.listen_on("127.0.0.1", 0)
+    fn serve():
+        hs: [task[void]] = []
+        for i in 0..6:                  # the six connections below
+            c = l.accept()
+            hs.push(task.spawn(fn() hello(c, s)))
+        for h in hs:
+            h.join()
+    server = task.spawn(serve)
+    offer(l.port(), ["h2"])
+    offer(l.port(), ["http/1.1", "h2"])
+    offer(l.port(), ["http/1.1"])
+    offer(l.port(), [])
+    offer(l.port(), ["spdy/3"])
+    plain = tls.connect("localhost", l.port())
+    print("plain tls.alpn:", f"'{tls.alpn(plain)}'", f"'{tls.alpn(net.Conn(-1))}'")
+    plain.close()
+    server.join()
+    l.stop()
+
+    # a connection used by two tasks at once, on both ends
+    s2 = tls.server(dir + "cert.pem", dir + "key.pem")
+    l2 = net.listen_on("127.0.0.1", 0)
+    fn serve2():
+        c = l2.accept()
+        duplex(c, s2)
+    h = task.spawn(serve2)
+    c = tls.connect("localhost", l2.port())
+    n = 20000
+    fn send():
+        for i in 0..n:
+            c.write(f"line {i} " + "x".repeat(i % 300) + "\n")
+    sender = task.spawn(send)
+    ok = 0
+    for i in 0..n:
+        if c.read_line() == f"line {i} " + "x".repeat(i % 300) + "\n":
+            ok += 1
+    sender.join()
+    c.close()
+    h.join()
+    print("duplex:", ok, "of", n)
+
+    # gRPC over TLS
+    g = grpc.start_tls("127.0.0.1", 0, echo, grpc.options(), dir + "cert.pem", dir + "key.pem")
+    p = grpc.port(g)
+    r = grpc.call_tls("localhost", p, "/t.S/Echo", {"x": "meta"}, "hello")
+    print(r.status, r.body)
+    r = grpc.call_tls("localhost", p, "/t.S/Fail", {}, "")
+    print(r.status, r.message)
+    r = grpc.call_tls("localhost", p, "/t.S/Size", {}, "y".repeat(3000000))    # over many frames
+    print(r.status, r.body)
+    hs: [task[grpc.Reply]] = []
+    for i in 0..20:
+        hs.push(task.spawn(fn() grpc.call_tls("localhost", p, "/t.S/Echo", {}, str(i))))
+    good = 0
+    for i, t in hs:
+        if t.join().body == ":" + str(i):
+            good += 1
+    print("20 at once:", good)
+    r = grpc.call("127.0.0.1", p, "/t.S/Echo", {}, "h2c")                 # cleartext to a TLS port
+    print("h2c to the TLS port:", r.status == grpc.UNAVAILABLE)
+    c1 = tls.connect_alpn("localhost", p, ["http/1.1"])
+    print("http/1.1 only:", c1.ok())
+    c2 = tls.connect("localhost", p)                                        # no ALPN: closed
+    print("no ALPN:", c2.ok(), c2.read_line() == "")
+    c2.close()
+    grpc.stop(g, 1000)

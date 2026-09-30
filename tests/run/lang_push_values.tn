@@ -1,0 +1,36 @@
+# push copies its value like `=` does (moving it at the variable's last use)
+struct Row:
+    cells: [int]
+
+fn main():
+    names: [str] = []
+    name = "ada"
+    names.push(name)               # name is still usable
+    name += "!"
+    names.push(name)
+    print(name, names)
+
+    row = [0, 0]
+    grid: [[int]] = []
+    for i in 0..3:
+        grid.push(row)             # each pass pushes an independent value
+        row[0] += 1
+    grid[0][1] = 9
+    print(row, grid)
+
+    xs = ["a", "b"]
+    xs.push(xs[0])                 # an element of the same array
+    xs[2] += "!"
+    print(xs)
+
+    rs: [Row] = []
+    r = Row([1])
+    rs.push(r)
+    r.cells.push(2)
+    print(r, rs)
+
+    m = {"k": [1]}
+    ms: [{str: [int]}] = []
+    ms.push(m)
+    m["k"].push(2)
+    print(m, ms)

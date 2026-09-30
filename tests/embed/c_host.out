@@ -5,4 +5,4 @@ thread: sum_csv("10,20,30") x 2000 = 120000
 nth(1) = 6, error: none
 nth(10) = 0, error: runtime error (line 40): index 10 out of bounds (length 3)
 still running: sum_csv = 42
-1 leaked
+0 leaked

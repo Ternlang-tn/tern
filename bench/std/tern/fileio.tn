@@ -1,0 +1,47 @@
+# file I/O throughput: the same work as bench/std/go/fileio.go and bench/std/rust/src/bin/fileio.rs
+# (MB/s through a buffered File: 2M lines written with put, read back with read_line, then in
+# 64 KB and 100-byte pieces with read_some; a byte count to show they did the same work)
+import fs
+import time
+
+fn mbps(bytes: int, dt: float) int:
+    return int(float(bytes) / dt / 1e6)
+
+fn read_pieces(path: str, n: int) int:
+    f = fs.open(path)
+    total = 0
+    s = f.read_some(n)
+    while s != "":
+        total += len(s)
+        s = f.read_some(n)
+    f.close()
+    return total
+
+fn main():
+    dir = fs.temp_dir("fileio")
+    path = dir + "/data.txt"
+    s = time.now()
+    f = fs.create(path)
+    written = 0
+    for i in 0..2_000_000:
+        line = f"line {i} the quick brown fox {i * 7 % 1000}\n"
+        f.put(line)
+        written += len(line)
+    f.close()
+    print(f"put_MBps {mbps(written, time.now() - s)} {written}")
+    s = time.now()
+    g = fs.open(path)
+    total = 0
+    line = g.read_line()
+    while line != "":
+        total += len(line)
+        line = g.read_line()
+    g.close()
+    print(f"read_line_MBps {mbps(total, time.now() - s)} {total}")
+    s = time.now()
+    total = read_pieces(path, 65536)
+    print(f"read_64k_MBps {mbps(total, time.now() - s)} {total}")
+    s = time.now()
+    total = read_pieces(path, 100)
+    print(f"read_100_MBps {mbps(total, time.now() - s)} {total}")
+    fs.remove_all(dir)

@@ -1,0 +1,22 @@
+users_db.tn is current: true
+ids 1 2
+true None
+Ada Some("ada@example.com") true None true
+1 0
+[users_db.ListUsersRow{id: 1, name: "Ada"}, users_db.ListUsersRow{id: 2, name: "Robert"}]
+[]
+Some(2)
+[users_db.UserPostsRow{name: "Ada", title: Some("hello"), post_id: Some(1)}, users_db.UserPostsRow{name: "Ada", title: Some("again"), post_id: Some(2)}]
+[users_db.UserPostsRow{name: "Robert", title: None, post_id: None}]
+[Some(2.5)] []
+1 None
+1 Some("new@example.com")
+1 Ada Some("new@example.com") true
+2 Robert None true
+true true
+q.sql:1: q: no such column: nope
+q.sql:1: q: returns no rows; use :exec
+q.sql:1: q: column `1 + 1` can't be a field name; name it with AS, like `count(*) AS n`
+q.sql:1: q: use @name parameters or numbered ones, not both
+q.sql:1: q: @id:long: the type is int, float, bool, or str
+q.sql:1: q: "n: number": the type after : is int, float, bool, or str

@@ -1,0 +1,14 @@
+["h2"] -> 'h2' server says h2
+["http/1.1", "h2"] -> 'h2' server says h2
+["http/1.1"] -> 'http/1.1' server says http/1.1
+[] -> '' server says
+["spdy/3"] refused: true
+plain tls.alpn: '' ''
+duplex: 20000 of 20000
+0 meta:hello
+5 no such thing
+0 3000000 true
+20 at once: 20
+h2c to the TLS port: true
+http/1.1 only: false
+no ALPN: true true

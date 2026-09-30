@@ -1,4 +1,4 @@
-import db
+import sqlite
 import json
 
 struct Todo:
@@ -8,7 +8,7 @@ struct Todo:
     score: float
 
 fn main():
-    d = db.open(":memory:")
+    d = sqlite.open(":memory:")
     d.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, title TEXT, done INTEGER, score REAL, extra TEXT)", [])
     for i in 1..6:
         d.exec("INSERT INTO t (title, done, score, extra) VALUES (?, ?, ?, ?)", [f"task {i}", str(i % 2), str(i) + ".5", "x"])

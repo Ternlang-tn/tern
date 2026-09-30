@@ -1,0 +1,44 @@
+# os.on_error: a report for every runtime error, caught ones too: a failed task, a web
+# handler's 500 (each delivered once, with where it happened)
+import os
+import task
+import roost
+
+fn average(xs: [int]) int:
+    total = 0
+    for x in xs:
+        total += x
+    return total / len(xs)
+
+fn handle(id: str) int:
+    task.local_set("request_id", id)
+    return average([])
+
+fn divide(req: roost.Request) roost.Response:
+    return roost.text(str(100 / req.param_int("n", 0)))
+
+fn show(r: os.ErrorReport):
+    print(r.message)
+    print("  at", r.file, r.line, r.function, "| frames:", len(r.frames) > 0, "| task:", r.task_id > 0,
+          "| build id:", len(r.build_id) > 0, "| time:", r.time > 0)
+
+fn main():
+    reports: chan[os.ErrorReport] = task.channel(0)
+    os.on_error(fn(r: os.ErrorReport) reports.send(r))
+    h = task.spawn(fn() handle("req-42"))
+    while not h.done():
+        task.sleep(1)
+    h.cancel()                               # (its error is expected)
+    rep = reports.recv()
+    show(rep)
+    print("  locals:", rep.locals)
+    print(os.last_error_report().line)
+
+    r = roost.router()
+    r.get("/divide/{n}", divide)
+    s = roost.start(r, 0)
+    base = f"http://127.0.0.1:{s.port}"
+    print(roost.get(base + "/divide/4").status, roost.get(base + "/divide/0").status)
+    show(reports.recv())
+    s.stop()
+    print(len(reports), "more")

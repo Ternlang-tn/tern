@@ -215,9 +215,9 @@ fn ok[T, E](r: Result[T, E]) Option[T]
 - Generics add no new runtime model. `Pair[int,[str]]` is a plain C struct, and
   `Option[[int]]` is a tagged union holding a compressed array reference. Copying one
   retains its heap parts, exactly like a hand-written struct or enum.
-- **Move checking must not depend on the instantiation.** Today `xs.push(x)` moves `x`
-  only when `x` owns heap data (`owns_heap`), so `push(x); print(x)` would compile for
-  `T = int` and fail for `T = str`. Rule: inside an instance, a variable whose declared type
+- **Move checking must not depend on the instantiation.** A `take` parameter moves
+  `x` only when `x` owns heap data (`owns_heap`), so `f(x); print(x)` would compile for
+  `T = int` and fail for `T = str`. (`push` no longer moves: it copies like `=`.) Rule: inside an instance, a variable whose declared type
   in the template mentions a type parameter counts as heap-owning for the move and `take`
   checks. The instance keeps a set of such "opaque" types. So the generic body is either
   valid for every `T` or for none. Code generation still uses the real type, so pushing an

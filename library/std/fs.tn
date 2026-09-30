@@ -7,6 +7,8 @@
 #                            1970, like time.now()); exists is false if it can't be read
 #   fs.walk(dir) [str]       every file below dir (not the directories), as dir/sub/name, sorted
 #   fs.copy(from, to) bool   a file's bytes and permissions
+#   fs.chmod(path, mode) bool   set permission bits: fs.chmod(p, 0o600) (only the owner can read or
+#                            write it: for keys and secrets); a no-op on WebAssembly
 #   fs.remove_all(path) bool a file, or a directory with everything in it (true if it's gone)
 #   fs.temp_dir(prefix) str  a new empty directory in $TMPDIR (or /tmp), e.g. /tmp/prefixA1b2C3
 #   fs.error() str           why the last fs call on this thread failed, e.g.
@@ -15,8 +17,9 @@
 #   f = fs.open(path) File   for reading       f = fs.create(path) File   for writing (emptied)
 #   f = fs.open_append(path) File              check f.ok(); fs.error() says why not
 #   f.read_line() str        the next line with its "\n" ("" at the end of the file)
-#   f.read_some(max) str     up to max bytes ("" at the end)
-#   f.put(text) bool         write text        f.close() bool   (the program's end closes the rest)
+#   f.read_some(max) str     up to max bytes: what has arrived, on a pipe ("" at the end)
+#   f.put(text) bool         write text (buffered)   f.flush() bool   write out what was put so far
+#   f.close() bool           (the program's end writes out and closes the rest)
 #
 #   f = fs.open("big.log")
 #   line = f.read_line()
@@ -58,6 +61,9 @@ fn read_some(f: File, max: int) str:
 fn put(f: File, text: str) bool:
     return _write(f.h, text)
 
+fn flush(f: File) bool:
+    return _flush(f.h)
+
 fn close(f: File) bool:
     return _close(f.h)
 
@@ -73,3 +79,42 @@ fn _walk(dir: str, out: mut [str]):
             _walk(p, &out)
         else:
             out.push(p)
+
+# ---------------------------------------------------------------- with Result
+# The same operations returning Result, the error saying what failed and why
+# ("fs: can't read notes.txt: No such file or directory"):
+#   text = fs.try_read(path)?      n = fs.try_write(path, text)?      names = fs.try_list(dir)?
+#   info = fs.try_stat(path)?      f = fs.try_open(path)?
+fn try_read(path: str) Result[str, str]:
+    s = read(path)
+    if error() != "":
+        return Err("fs: " + error())
+    return Ok(s)
+
+fn try_write(path: str, text: str) Result[int, str]:
+    if not write(path, text):
+        return Err("fs: " + error())
+    return Ok(len(text))
+
+fn try_append(path: str, text: str) Result[int, str]:
+    if not append(path, text):
+        return Err("fs: " + error())
+    return Ok(len(text))
+
+fn try_list(dir: str) Result[[str], str]:
+    names = list(dir)
+    if error() != "":
+        return Err("fs: " + error())
+    return Ok(names)
+
+fn try_stat(path: str) Result[Info, str]:
+    i = stat(path)
+    if not i.exists:
+        return Err("fs: " + error())
+    return Ok(i)
+
+fn try_open(path: str) Result[File, str]:
+    f = open(path)
+    if not f.ok():
+        return Err("fs: " + error())
+    return Ok(f)

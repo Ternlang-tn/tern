@@ -1,0 +1,189 @@
+# Agent-built apps: the same link shortener (SPEC.md), each written by a coding agent from
+# an empty directory in one language. For each build: does `./build.sh` work and how long
+# does it take, how much code, does it pass the acceptance test (accept.tn), how fast does it
+# start, how many redirects per second (the hot path) with how much memory, and are the
+# click counts exact under that load.
+#
+#   bin/tern run bench/agent_app/run.tn -- DIR [NAME=SUBDIR ...]
+#
+# DIR holds one directory per build (default names: tern, ts, go). Needs Go for the load
+# generator (bench/web/load). LOADPROCS (6) cores for it, DUR (5s), CONNS (128).
+import benchkit
+import fmt
+import fs
+import json
+import os
+import time
+import roost
+
+struct Build:
+    name: str
+    dir: str
+    exts: [str]                 # its source files
+
+struct Row:
+    name: str
+    built: bool
+    build_s: float
+    code: int                   # lines of source, tests apart
+    test_code: int
+    disk_kb: float              # the directory after building (sources, dependencies, output)
+    start_ms: float
+    accept: str                 # "35/35"
+    rps: float
+    p99: str
+    idle_mb: float
+    load_mb: float
+    clicks_ok: str
+    cpu_us: float               # server CPU time per redirect
+
+fn lines_of(dir: str, exts: [str], tests: bool) int:
+    n = 0
+    for f in fs.walk(dir):
+        if f.contains("/node_modules/") or f.contains("/deps/") or f.contains("/dist/") or f.contains("/build/") or f.contains("/.git/"):
+            continue
+        is_test = f.contains("_test.") or f.contains(".test.") or f.contains(".spec.") or f.contains("/test/") or f.contains("/tests/")
+        ok = false
+        for e in exts:
+            if f.ends_with(e) and not f.ends_with(".d.ts"):
+                ok = true
+        if ok and is_test == tests:
+            n += len(fs.read(f).trim().split("\n"))
+    return n
+
+# Resident memory of a process and everything it started (start.sh may run the server as a child).
+fn tree_mb(pid: int) float:
+    total = benchkit.rss_mb(pid)
+    for c in benchkit.words(benchkit.sh(f"pgrep -P {pid}").out):
+        total += tree_mb(c.to_int(0))
+    return total
+
+# CPU seconds used by a process and everything it started
+fn tree_cpu(pid: int) float:
+    total = benchkit.cpu_s(pid)
+    for c in benchkit.words(benchkit.sh(f"pgrep -P {pid}").out):
+        total += tree_cpu(c.to_int(0))
+    return total
+
+fn kill_tree(pid: int):
+    for c in benchkit.words(benchkit.sh(f"pgrep -P {pid}").out):
+        kill_tree(c.to_int(0))
+    benchkit.sh(f"kill {pid} 2>/dev/null")
+
+fn wait_up(base: str, ms: int) bool:
+    t0 = time.mono_ns()
+    while (time.mono_ns() - t0) / 1000000 < ms:
+        cr = roost.request("GET", base + "/healthz")
+        cr.timeout_ms = 200
+        if roost.fetch(cr).status == 200:
+            return true
+        time.sleep(20)
+    return false
+
+struct Token:
+    token: str
+
+struct Link:
+    slug: str
+    url: str
+    clicks: int
+
+fn post(url: str, body: str, token: str) roost.Response:
+    cr = roost.request("POST", url)
+    cr.headers = roost.header_line("Content-Type", "application/json")
+    if token != "":
+        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+    cr.body = body
+    return roost.fetch(cr)
+
+fn clicks(base: str, slug: str, token: str) int:
+    cr = roost.request("GET", base + "/api/links/" + slug)
+    cr.headers = roost.header_line("Authorization", "Bearer " + token)
+    l = Link("", "", -1)
+    json.decode(roost.fetch(cr).body, &l)
+    return l.clicks
+
+fn measure(b: Build, port: int, tern: str, here: str, load_bin: str) Row:
+    r = Row(b.name, false, 0.0, lines_of(b.dir, b.exts, false), lines_of(b.dir, b.exts, true), 0.0, 0.0, "-", 0.0, "-", 0.0, 0.0, "-", 0.0)
+    t0 = time.mono_ns()
+    out = benchkit.sh(f"cd {benchkit.q(b.dir)} && ./build.sh > build.log 2>&1")
+    r.build_s = float(time.mono_ns() - t0) / 1e9
+    r.built = out.status == 0
+    r.disk_kb = benchkit.sh(f"du -sk {benchkit.q(b.dir)}").out.split("\t")[0].to_float(0.0)
+    if not r.built:
+        print(f"{b.name}: ./build.sh failed (see {b.dir}/build.log)")
+        return r
+    dbdir = fs.temp_dir("agentapp")
+    base = f"http://127.0.0.1:{port}"
+    t0 = time.mono_ns()
+    p = benchkit.start(b.dir, [f"PORT={port}", f"DB_PATH={dbdir}/app.db", "APP_SECRET=bench-secret-0123456789"], "./start.sh", [])
+    if not wait_up(base, 30000):
+        print(f"{b.name}: didn't answer /healthz within 30 s")
+        kill_tree(p.pid())
+        return r
+    r.start_ms = float(time.mono_ns() - t0) / 1e6
+    time.sleep(500)
+    r.idle_mb = tree_mb(p.pid())
+    acc = benchkit.sh(f"{benchkit.q(tern)} run {benchkit.q(here + "/accept.tn")} -- {base}")
+    fs.write(f"{here}/accept_{b.dir.split("/")[len(b.dir.split("/")) - 1]}.log", acc.out + acc.err)
+    last = acc.out.trim().split("\n")
+    tail = last[len(last) - 1]
+    r.accept = tail.split(" ")[0] if tail.ends_with(" passed") else "crashed"
+    # the load: redirects to one link, from a fresh account
+    creds = "{\"email\":\"load@example.com\",\"password\":\"correct horse\"}"
+    post(base + "/api/signup", creds, "")
+    tok = Token("")
+    json.decode(post(base + "/api/login", creds, "").body, &tok)
+    post(base + "/api/links", "{\"url\":\"https://example.com/load\",\"slug\":\"load-test\"}", tok.token)
+    before = clicks(base, "load-test", tok.token)
+    dur = os.env("DUR", "5s")
+    a = ["-addr", f"127.0.0.1:{port}", "-paths", "/load-test", "-c", os.env("CONNS", "128"), "-d", dur]
+    cpu0 = tree_cpu(p.pid())
+    ld = benchkit.words(benchkit.output(here, ["GOMAXPROCS=" + os.env("LOADPROCS", "6")], load_bin, a, 120000))
+    r.load_mb = tree_mb(p.pid())
+    cpu = tree_cpu(p.pid()) - cpu0
+    if len(ld) > 7:
+        r.rps = ld[0].to_float(0.0)
+        r.p99 = ld[5]
+        r.cpu_us = cpu * 1e6 / (r.rps * benchkit.dur_us(dur) / 1e6)
+        served = r.rps * benchkit.dur_us(dur) / 1e6
+        got = float(clicks(base, "load-test", tok.token) - before)
+        r.clicks_ok = "exact" if abs(got - served) <= served * 0.002 + 2.0 else f"{fmt.fixed(got, 0)} of {fmt.fixed(served, 0)}"
+        if ld[7] != "0":
+            r.p99 += f" ({ld[7]} errors)"
+    kill_tree(p.pid())
+    fs.remove_all(dbdir)
+    return r
+
+fn main():
+    args = os.args()[1..]
+    if len(args) == 0:
+        print("usage: tern run bench/agent_app/run.tn -- DIR [NAME=SUBDIR ...]")
+        os.exit(2)
+    root = benchkit.root()
+    here = root + "/bench/agent_app"
+    load_bin = root + "/bench/web/bin_load"
+    if not fs.exists(load_bin):
+        benchkit.must(f"cd {benchkit.q(root + "/bench/web/load")} && go build -o ../bin_load .", "go build load")
+    dir = args[0]
+    builds = [Build("Tern", dir + "/tern", [".tn"]), Build("TypeScript", dir + "/ts", [".ts", ".mts"]),
+              Build("Go", dir + "/go", [".go"])]
+    if len(args) > 1:
+        builds = []
+        for a in args[1..]:
+            k = a.find("=")
+            exts = [".tn"]
+            if a[k + 1..].contains("ts"):
+                exts = [".ts", ".mts"]
+            elif a[k + 1..].contains("go"):
+                exts = [".go"]
+            builds.push(Build(a[..k], dir + "/" + a[k + 1..], exts))
+    rows: [Row] = []
+    for i, b in builds:
+        print(f"{b.name}...")
+        os.flush()
+        rows.push(measure(b, 18300 + i, benchkit.tern(root), here, load_bin))
+    print("\n| build | builds | build time | code (tests) | on disk | starts in | acceptance | redirects/s | CPU per redirect | p99 | idle RAM | RAM under load | clicks |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    for r in rows:
+        print(f"| {r.name} | {"yes" if r.built else "no"} | {fmt.fixed(r.build_s, 1)} s | {r.code} ({r.test_code}) | {benchkit.size(r.disk_kb)} | {fmt.fixed(r.start_ms, 0)} ms | {r.accept} | {benchkit.num(r.rps)} | {fmt.fixed(r.cpu_us, 1)} µs | {r.p99} | {fmt.fixed(r.idle_mb, 1)} MB | {fmt.fixed(r.load_mb, 1)} MB | {r.clicks_ok} |")

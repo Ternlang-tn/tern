@@ -31,3 +31,13 @@ fn main():
     k = crypto.pbkdf2_sha256("password", "somesalt", 600000, 32)
     dt = time.now() - t
     print(f"pbkdf2_600k_ms {int(dt * 1000.0 * 10.0)} {crypto.hex(k)[..8]}")
+
+    key32 = "k".repeat(32)
+    nonce = "n".repeat(12)
+    msg = "abcdefgh".repeat(131072)                    # 1 MiB
+    t = time.now()
+    sealed = ""
+    for i in 0..64:
+        sealed = crypto.chacha20_poly1305(key32, nonce, "", msg)
+    dt = time.now() - t
+    print(f"chacha20poly1305_MBps {int(64.0 / dt)} {crypto.hex(sealed[len(sealed) - 16..])[..8]}")

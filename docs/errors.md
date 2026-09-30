@@ -48,7 +48,6 @@ tern check --json prog.tn
 - [Functions and calls](#functions-and-calls)
 - [Structs](#structs)
 - [Enums](#enums)
-- [match](#match)
 - [Arrays, maps, and strings](#arrays-maps-and-strings)
 - [Mutation, `mut`, and `&`](#mutation-mut-and-)
 - [Aliasing](#aliasing)
@@ -67,7 +66,7 @@ Syntax errors come from reading the file, before any types are checked. Only the
 is reported. Many of them come with a hint when the line looks like another language; those
 are listed in [Habits from other languages](#habits-from-other-languages).
 
-### expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level
+### expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level
 
 The top level of a file may only hold `import`, `from ... import`, `struct`, `enum`, `const`,
 `fn`, `extern`, and `export fn`. Statements and variables live inside functions. There are no
@@ -81,7 +80,7 @@ fn main():
 ```
 
 ```error
-1: error: expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level
+1: error: expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level
 1: hint: there are no global variables; for a value that never changes, write `const LIMIT = 5` (a variable that changes belongs in a function, or in a struct you pass around)
 ```
 
@@ -704,7 +703,7 @@ fn main():
 ```
 
 ```error
-1: error: expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level
+1: error: expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level
 1: hint: functions are written `fn name(x: int, y: str) int:` (return type after the `)`)
 ```
 
@@ -731,7 +730,7 @@ fn main():
 ```
 
 ```error
-1: error: expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level
+1: error: expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level
 1: hint: there are no classes: declare data with `struct Name:` (fields only) and write functions that take it first; `p.f()` calls `f(p)`
 ```
 
@@ -901,7 +900,7 @@ fn main():
 1
 ```
 
-### strings use double quotes: "text"
+### strings use double quotes: "text" (or `text`, raw, when it holds double quotes)
 
 ```tern error
 fn main():
@@ -910,7 +909,7 @@ fn main():
 
 ```error
 2: error: unexpected character "'"
-2: hint: strings use double quotes: "text"
+2: hint: strings use double quotes: "text" (or `text`, raw, when it holds double quotes)
 ```
 
 ```tern
@@ -932,7 +931,7 @@ fn main():
 ```
 
 ```error
-3: error: unexpected character '?'
+3: error: expected end of line, found 'big'
 3: hint: there is no `c ? a : b`; write `a if c else b`
 ```
 
@@ -1298,6 +1297,7 @@ fn main():
     code = 200
     match code:
         200: print("ok")
+        _: pass
 ```
 
 ```output
@@ -1329,10 +1329,10 @@ fn main():
 4.0
 ```
 
-### array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types
+### array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`, and a generic type's arguments go in `[ ]` (`Pair[int, str]`); there are no set or Option types
 
 ```tern error
-fn total(xs: list[int]) int:
+fn total(xs: Vec<int>) int:
     return 0
 
 fn main():
@@ -1340,8 +1340,8 @@ fn main():
 ```
 
 ```error
-1: error: expected `,`, found '['
-1: hint: array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types
+1: error: expected `,`, found '<'
+1: hint: array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`, and a generic type's arguments go in `[ ]` (`Pair[int, str]`, `Option[int]`); there is no set type
 ```
 
 ```tern
@@ -1418,7 +1418,8 @@ fn main():
 6
 ```
 
-Booleans are lowercase, and there is no `None` or `null` for ordinary values:
+Booleans are lowercase. `None` exists, as the empty `Option`, but it needs to know what
+kind of Option it is:
 
 ```tern error
 fn main():
@@ -1426,22 +1427,17 @@ fn main():
 ```
 
 ```error
-2: error: unknown variable `None`
-2: hint: there is no None: use a sentinel (`-1`, `""`), a `found: bool`, or an enum with a `Nothing` variant
+2: error: can't tell what kind of `None` this is; give it a type, e.g. `x: Option[int] = ...`, or write `Option[int].None`
 ```
 
 ```tern
-enum Found:
-    Yes(index: int)
-    No
-
 fn main():
-    found = Found.No
-    print(found)
+    found: Option[int] = None
+    print(found, found.unwrap_or(-1))
 ```
 
 ```output
-Found.No
+None -1
 ```
 
 ### `NAME` is a module; add `import NAME` at the top of this file
@@ -1508,7 +1504,7 @@ ada
 ### unknown function `NAME`
 
 No function, builtin, or local function value has this name. The hint covers common names
-from other languages (`range`, `append`, `sort`, `sum`, `enumerate`, `strip`, ...) and close
+from other languages (`range`, `append`, `sort`, `input`, `enumerate`, `strip`, ...) and close
 spellings.
 
 ```tern error
@@ -1709,10 +1705,10 @@ fn main():
 hi
 ```
 
-### map keys must be int or str, not TYPE
+### map keys must be int, str, bool, or arrays, structs, enums, or tuples of those (no floats or functions), not TYPE
 
-Maps are keyed by `int` or `str` only. For a float key, scale it to an int or format it
-as a string; for a struct key, build a string from its fields.
+A map key must hash and compare exactly, so floats (where `0.1 + 0.2 != 0.3`) and
+functions can't be keys, nor structs that hold them. For a float key, scale it to an int.
 
 ```tern error
 fn main():
@@ -1720,7 +1716,7 @@ fn main():
 ```
 
 ```error
-2: error: map keys must be int or str, not float
+2: error: map keys must be int, str, bool, or arrays, structs, enums, or tuples of those (no floats or functions), not float
 ```
 
 ```tern
@@ -1734,48 +1730,42 @@ fn main():
 {150: "cheap"}
 ```
 
-### `NAME` is a builtin and can't be redefined
+### `NAME` is a builtin, so an extern or exported function can't have that name
 
-Builtin function names (`get`, `find`, `keys`, `map`, `filter`, `min`, `max`, `copy`, ...)
-can't be the names of your functions. They are fine as variable and field names. See the
-list in [the reference](reference.md#20-reserved-names).
+Your own functions may share a builtin's name ([builtin names](reference.md#20-builtin-names)),
+but a function in an `extern` block or an `export fn` can't: C sees its name. Rename an
+extern function with `= "c_name"`, and pick another name for an exported one.
 
 ```tern error
-fn find(xs: [str], want: str) int:
-    for i, x in xs:
-        if x == want:
-            return i
-    return -1
+extern "stdlib.h":
+    fn abs(n: int) int
 
 fn main():
-    pass
+    print(abs(-7))
 ```
 
 ```error
-1: error: `find` is a builtin and can't be redefined
-1: hint: `find` is a built-in function; rename yours (e.g. `find_item`, `my_find`)
+2: error: `abs` is a builtin, so an extern or exported function can't have that name
 ```
 
 ```tern
-fn find_name(xs: [str], want: str) int:
-    for i, x in xs:
-        if x == want:
-            return i
-    return -1
+extern "stdlib.h":
+    fn c_abs(n: int) int = "labs"
 
 fn main():
-    print(find_name(["a", "b"], "b"))
+    print(c_abs(-7))
 ```
 
 ```output
-1
+7
 ```
 
-### no `fn main()` found (building a library? use `ternc build --lib`)
+### no `fn main()` found (a test file? name it *_test.tn and run `tern test`; a library? `tern build --lib`)
 
 A program starts at `fn main():`. A file with only helper functions can be imported by
 another file, or built as a C library with `build --lib` (its `export fn` functions become
-the library's API).
+the library's API). Test files (`*_test.tn`) have no `main`: `tern test` runs them, and
+`tern check` checks them without one.
 
 ```tern error
 fn helper() int:
@@ -1783,7 +1773,7 @@ fn helper() int:
 ```
 
 ```error
-1: error: no `fn main()` found (building a library? use `ternc build --lib`)
+1: error: no `fn main()` found (a test file? name it *_test.tn and run `tern test`; a library? `tern build --lib`)
 ```
 
 ```tern
@@ -1799,6 +1789,62 @@ fn main():
 ```
 
 ## Operators and conversions
+
+### NUMBER doesn't fit in a byte (0 to 255); byte(NUMBER) keeps its low 8 bits
+
+A literal where a `byte` is expected must be from 0 to 255. To wrap a bigger number around
+on purpose, convert it with `byte(...)`.
+
+```tern error
+fn main():
+    level: byte = 300
+    print(level)
+```
+
+```error
+2: error: 300 doesn't fit in a byte (0 to 255); byte(300) keeps its low 8 bits
+```
+
+```tern
+fn main():
+    level: byte = 255
+    print(level, byte(300))
+```
+
+```output
+255 44
+```
+
+### can't assign int to `NAME` of type byte: convert with byte(...), which keeps the low 8 bits
+
+Arithmetic on bytes gives an int, so storing the result back into a byte takes `byte(...)`.
+(`b += n` and the other `op=` forms wrap on their own.)
+
+```tern error
+fn main():
+    b: byte = 200
+    n = 100
+    b = b + n
+    print(b)
+```
+
+```error
+4: error: can't assign int to `b` of type byte: convert with byte(...), which keeps the low 8 bits
+```
+
+```tern
+fn main():
+    b: byte = 200
+    n = 100
+    b = byte(b + n)
+    c: byte = 200
+    c += n
+    print(b, c)
+```
+
+```output
+44 44
+```
 
 ### `OP` with mismatched types TYPE and TYPE (use float()/int() to convert)
 
@@ -2012,37 +2058,38 @@ fn main():
 -5
 ```
 
-### `OP` only compares int, float, bool, or str (not TYPE)
+### `OP` can't compare TYPE: functions, channels, tasks, and shared cells have no equality
 
-`==` and `!=` don't work on structs, arrays, maps, or functions. Compare the fields, or
-elements in a loop, or write a function.
+`==` and `!=` compare any values field by field and element by element (structs, arrays,
+maps, tuples, enums), except those holding a function or a task handle. Compare the other
+fields yourself:
 
 ```tern error
-struct Point:
-    x, y: int
+struct Button:
+    label: str
+    on_click: fn(int) int
 
 fn main():
-    print(Point(1, 2) == Point(1, 2))
+    a = Button("ok", fn(x) x)
+    print(a == a)
 ```
 
 ```error
-5: error: `==` only compares int, float, bool, or str (not Point)
-5: hint: compare the fields (or elements, in a loop) one by one, or write an `fn same(a, b) bool`
+7: error: `==` can't compare Button: functions, channels, tasks, and shared cells have no equality
 ```
 
 ```tern
-struct Point:
-    x, y: int
-
-fn same(a: Point, b: Point) bool:
-    return a.x == b.x and a.y == b.y
+struct Button:
+    label: str
+    on_click: fn(int) int
 
 fn main():
-    print(same(Point(1, 2), Point(1, 2)))
+    a = Button("ok", fn(x) x)
+    print(a.label == "ok", [1, 2] == [1, 2])
 ```
 
 ```output
-true
+true true
 ```
 
 ### `OP` needs numbers or strings, not TYPE
@@ -3009,46 +3056,6 @@ fn main():
 2.0
 ```
 
-### `OP` compares enums whose variants carry no values; use `match` for ENUM
-
-`==` and `!=` work on enums only when no variant has values. Otherwise, use `match`.
-
-```tern error
-enum Shape:
-    Circle(radius: float)
-    Empty
-
-fn main():
-    s = Shape.Empty
-    print(s == Shape.Empty)
-```
-
-```error
-7: error: `==` compares enums whose variants carry no values; use `match` for Shape
-```
-
-```tern
-enum Shape:
-    Circle(radius: float)
-    Empty
-
-fn is_empty(s: Shape) bool:
-    match s:
-        Empty:
-            return true
-        _:
-            return false
-
-fn main():
-    print(is_empty(Shape.Empty))
-```
-
-```output
-true
-```
-
-## match
-
 ### match works on enums, int, str, and bool, not TYPE
 
 `match` can't compare floats, arrays, maps, or structs. Use `if`/`elif` for those.
@@ -3140,6 +3147,8 @@ fn main():
     match code:
         404:
             print("not found")
+        _:
+            print("something else")
 ```
 
 ```output
@@ -4382,35 +4391,6 @@ fn main():
 2
 ```
 
-### `NAME` was pushed into an array earlier and is gone (push `copy(NAME)` to keep it)
-
-The builtin `push` also takes its value: pushing a string, array, map, or function moves it
-into the array. Pushing numbers, bools, and structs of plain values copies them.
-
-```tern error
-fn main():
-    row = [1, 2]
-    grid: [[int]] = []
-    grid.push(row)
-    print(row)
-```
-
-```error
-5: error: `row` was pushed into an array earlier and is gone (push `copy(row)` to keep it)
-```
-
-```tern
-fn main():
-    row = [1, 2]
-    grid: [[int]] = []
-    grid.push(copy(row))
-    print(row, grid)
-```
-
-```output
-[1, 2] [[1, 2]]
-```
-
 ### `NAME` was handed to a `take` parameter earlier and is gone
 
 The same, when the moved variable is changed afterwards. Assigning a whole new value
@@ -4452,29 +4432,33 @@ A variable from outside a loop is moved inside it. The second pass would use it 
 the first moved it.
 
 ```tern error
+fn keep(row: take [int]) int:
+    return len(row)
+
 fn main():
     row = [0, 0]
-    grid: [[int]] = []
     for i in 0..3:
-        grid.push(row)
+        print(keep(row))
 ```
 
 ```error
-4: error: `row` is handed over inside this loop, so the next pass would use it after it's gone (pass `copy(row)`)
-4: hint: `push` moves a str, array, map, or function into the array (no copy), so `row` is gone afterwards; write `xs.push(copy(row))` to keep using it
+6: error: `row` is handed over inside this loop, so the next pass would use it after it's gone (pass `copy(row)`)
 ```
 
 ```tern
+fn keep(row: take [int]) int:
+    return len(row)
+
 fn main():
     row = [0, 0]
-    grid: [[int]] = []
     for i in 0..3:
-        grid.push(copy(row))
-    print(grid)
+        print(keep(copy(row)))
 ```
 
 ```output
-[[0, 0], [0, 0], [0, 0]]
+2
+2
+2
 ```
 
 ### can't give away `mut` parameter `NAME` (it belongs to the caller); pass `copy(NAME)`
@@ -5182,7 +5166,7 @@ lib.tn:1: error: only the main program can export functions (`lib.add`)
 These are about `extern` blocks (calling C) and `export fn` (being called from C or
 JavaScript). See [Calling C, and Tern as a library](guides/c-interop.md).
 
-### `TYPE` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values)
+### `TYPE` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], [byte], or a function of int/float/bool/ptr values)
 
 A C function's parameters must have a C form. Structs, maps, enums, and arrays of other
 types don't. Pass the fields one by one, or use `[int]` / `[float]`.
@@ -5199,7 +5183,7 @@ fn main():
 ```
 
 ```error
-5: error: `Point` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values)
+5: error: `Point` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], [byte], or a function of int/float/bool/ptr values)
 ```
 
 ```tern
@@ -5214,7 +5198,7 @@ fn main():
 5.0
 ```
 
-### `TYPE` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], or [float])
+### `TYPE` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte])
 
 C can write back into numbers and number arrays, not into a `str`. Have the C function
 return a string instead.
@@ -5228,7 +5212,7 @@ fn main():
 ```
 
 ```error
-2: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], or [float])
+2: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte])
 ```
 
 ```tern check
@@ -5522,7 +5506,7 @@ true
 
 ## Web, database, and JSON
 
-See [Building web apps](guides/web-apps.md), [json](std/json.md), and [db](std/db.md).
+See [Building web apps](guides/web-apps.md), [json](std/json.md), and [sqlite](std/sqlite.md).
 
 ### http.serve(port, handler) or http.serve(port, handler, app)
 
@@ -5742,44 +5726,40 @@ fn main():
 
 ### json.encode can't handle TYPE
 
-JSON holds numbers, bools, strings, arrays, maps, and structs made of those. Enums and
-functions have no JSON form; convert an enum to a string or a struct first.
+JSON holds numbers, bools, strings, arrays, maps, structs, and enums made of those
+(`Option[T]` is `null` or the value). Functions, tuples, `ptr` values, and recursive enums
+have no JSON form; encode the parts that do.
 
 ```tern error
 import json
 
-enum Status:
-    Active
-    Banned
+struct Button:
+    label: str
+    on_click: fn(int) str
 
 fn main():
-    print(json.encode(Status.Active))
+    b = Button("go", fn(n) "clicked")
+    print(json.encode(b))
 ```
 
 ```error
-8: error: json.encode can't handle Status
+9: error: json.encode can't handle Button
 ```
 
 ```tern
 import json
 
-enum Status:
-    Active
-    Banned
-
-fn status_name(s: Status) str:
-    match s:
-        Active:
-            return "active"
-        Banned:
-            return "banned"
+struct Button:
+    label: str
+    on_click: fn(int) str
 
 fn main():
-    print(json.encode(status_name(Status.Active)))
+    b = Button("go", fn(n) "clicked")
+    print(json.encode(b.label))
 ```
 
 ```output
-"active"
+"go"
 ```
 
 ### json.decode can't fill a TYPE
@@ -5790,30 +5770,30 @@ fn main():
 ```tern error
 import json
 
-enum Status:
-    Active
-    Banned
-
 fn main():
-    s = Status.Active
-    ok = json.decode("\"active\"", &s)
+    pair = (1, "a")
+    ok = json.decode(`[2, "b"]`, &pair)
 ```
 
 ```error
-9: error: json.decode can't fill a Status
+5: error: json.decode can't fill a (int,str)
 ```
 
 ```tern
 import json
 
+struct Pair:
+    n: int
+    s: str
+
 fn main():
-    s = ""
-    ok = json.decode("\"active\"", &s)
-    print(ok, s)
+    pair = Pair(1, "a")
+    ok = json.decode(`{"n": 2, "s": "b"}`, &pair)
+    print(ok, pair)
 ```
 
 ```output
-true active
+true Pair{n: 2, s: "b"}
 ```
 
 ### json.decode(text, &value): text must be a str
@@ -5843,31 +5823,31 @@ fn main():
 true 42
 ```
 
-### query_into fills a struct (or array of structs) whose fields are int, float, bool, or str; not TYPE
+### query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not TYPE
 
 Each row becomes one struct, with columns matched to fields by name.
 
 ```tern error
-import db
+import sqlite
 
 fn main():
-    d = db.open(":memory:")
+    d = sqlite.open(":memory:")
     rows: [[str]] = []
     d.query_into("SELECT 1 AS id", [], &rows)
 ```
 
 ```error
-6: error: query_into fills a struct (or array of structs) whose fields are int, float, bool, or str; not [[str]]
+6: error: query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not [[str]]
 ```
 
 ```tern
-import db
+import sqlite
 
 struct Row:
     id: int
 
 fn main():
-    d = db.open(":memory:")
+    d = sqlite.open(":memory:")
     rows: [Row] = []
     n = d.query_into("SELECT 1 AS id", [], &rows)
     print(n, rows)
@@ -5883,30 +5863,30 @@ SQL parameters are always strings, and are bound safely. Convert numbers with `s
 argument error is reported on the same line.)
 
 ```tern error
-import db
+import sqlite
 
 struct Row:
     id: int
 
 fn main():
-    d = db.open(":memory:")
+    d = sqlite.open(":memory:")
     rows: [Row] = []
     d.query_into("SELECT ? AS id", [7], &rows)
 ```
 
 ```error
-9: error: argument 3 of `db.query_into` should be [str], not [int]
+9: error: argument 3 of `sqlite.query_into` should be [str], not [int]
 9: error: d.query_into(sql, params, &out): sql is a str, params a [str]
 ```
 
 ```tern
-import db
+import sqlite
 
 struct Row:
     id: int
 
 fn main():
-    d = db.open(":memory:")
+    d = sqlite.open(":memory:")
     rows: [Row] = []
     d.query_into("SELECT ? AS id", [str(7)], &rows)
     print(rows)
@@ -5919,14 +5899,16 @@ fn main():
 ## Runtime errors
 
 A program that compiles can still fail while it runs. A runtime error prints
-`runtime error (line N): MESSAGE` to stderr and ends the program with exit status 2.
-(An error in an imported module says which file: `runtime error (util.tn, line 3): ...`,
-and a second line may show the Tern functions it came through: `  in parse <- load <- main`.)
+`runtime error in FUNCTION (FILE:LINE): MESSAGE` to stderr and ends the program with exit
+status 2, e.g. `runtime error in util.average (util.tn:5): division by zero`. When the
+function was called from others, a second line shows the way it came:
+`  called from report <- main`. (Errors raised inside a library call, like `sqlite`'s, say
+`runtime error: MESSAGE`.)
 There are no exceptions to catch; check before the operation instead, as in the fixes
 below. Inside a web request handler, a runtime error becomes a `500` response and the
 server keeps running (it logs `tern: METHOD PATH failed: ...`).
 
-### runtime error (line N): index N out of bounds (length N)
+### runtime error in F (FILE:N): index N out of bounds (length N)
 
 An array or string index is negative or not less than the length. There are no negative
 indexes: the last element is `xs[len(xs) - 1]`. This program:
@@ -5940,7 +5922,7 @@ fn main():
 stops with:
 
 ```text
-runtime error (line 3): index 3 out of bounds (length 3)
+runtime error in main (prog.tn:3): index 3 out of bounds (length 3)
 ```
 
 Check the index first, or loop over the array directly. (Slices don't fail: `xs[1..10]`
@@ -5962,7 +5944,7 @@ no element 3
 30 [20, 30]
 ```
 
-### runtime error (line N): key not found (use m.get(key, default) or `key in m`)
+### runtime error in F (FILE:N): key not found (use m.get(key, default) or `key in m`)
 
 `m[k]` reads a key that isn't in the map. This program:
 
@@ -5975,7 +5957,7 @@ fn main():
 stops with:
 
 ```text
-runtime error (line 3): key not found (use m.get(key, default) or `key in m`)
+runtime error in main (prog.tn:3): key not found (use m.get(key, default) or `key in m`)
 ```
 
 Use `get` with a default, or test with `in`:
@@ -5992,7 +5974,7 @@ fn main():
 -1
 ```
 
-### runtime error (line N): division by zero
+### runtime error in F (FILE:N): division by zero
 
 Integer `/` or `%` by zero. (Float division by `0.0` doesn't fail; it gives `inf` or
 `nan`.) This program:
@@ -6007,7 +5989,7 @@ fn main():
 stops with:
 
 ```text
-runtime error (line 4): division by zero
+runtime error in main (prog.tn:4): division by zero
 ```
 
 Check the divisor:
@@ -6026,7 +6008,7 @@ fn main():
 0
 ```
 
-### runtime error (line N): pop() from an empty array
+### runtime error in F (FILE:N): pop() from an empty array
 
 This program:
 
@@ -6039,7 +6021,7 @@ fn main():
 stops with:
 
 ```text
-runtime error (line 3): pop() from an empty array
+runtime error in main (prog.tn:3): pop() from an empty array
 ```
 
 Check the length first:
@@ -6100,18 +6082,18 @@ fn main():
 true
 ```
 
-### runtime error: db: MESSAGE
+### runtime error: sqlite: MESSAGE
 
 A SQL statement failed (a syntax error, a missing table, a constraint). The message comes
 from SQLite, and has no `runtime error` prefix; the program ends with status 2, or the
 request gets a `500`. For example, `d.exec("SELEC 1", [])` stops with:
 
 ```text
-runtime error: db: near "SELEC": syntax error
+runtime error: sqlite: near "SELEC": syntax error
 ```
 
-`db.open` on a path that can't be opened stops with
-`runtime error: db.open: can't open database`.
+`sqlite.open` on a path that can't be opened stops with
+`runtime error: sqlite.open: can't open database`.
 
 ### runtime error: stack overflow (recursion too deep)
 
@@ -6120,13 +6102,13 @@ inside `parallel:`, or in a task (`stack overflow in a task`). The program ends 
 Recursion a few hundred thousand calls deep is fine; unbounded recursion (a missing base
 case) is the usual cause. Turn deep recursion over long inputs into a loop.
 
-### runtime error (LOCATION): can't convert inf to int
+### runtime error in F (FILE:N): can't convert inf to int
 
 `int(x)` of a float with no integer value: `inf`, `-inf`, `nan`, or a value outside
 int's range (`can't convert 1e+20 to int (out of range)`). Check first with
 `x == x and x < 9_000_000_000_000_000_000.0 and x > -9_000_000_000_000_000_000.0`.
 
-### runtime error (LOCATION): chr(N): the byte value must be 0 to 255
+### runtime error in F (FILE:N): chr(N): the byte value must be 0 to 255
 
 `chr(n)` makes a one-byte string, so `n` must be a byte value.
 
@@ -6143,7 +6125,7 @@ Usually a value is never sent, or two tasks each wait for the other. Waits on so
 timers (`task.sleep`, `recv_timeout`), and `task.blocking` aren't counted, so a server waiting
 for connections is never reported.
 
-### runtime error (LOCATION): a shared value was used inside its own update
+### runtime error in F (FILE:N): a shared value was used inside its own update
 
 The function passed to `s.update(f)` called `s.get()`, `s.set(v)`, or `s.update(g)` on the
 same shared value. The update holds the value until `f` returns, so that would wait forever.
@@ -6164,4 +6146,4 @@ These are rare:
 | `array too large (over 4 billion elements)` | an array outgrew the size limit |
 | `string too long (over 4GB)` | a string outgrew the size limit |
 | `called a function value that was never set` | a function value was called before any function was stored in it |
-| `db.open: too many databases` | too many databases open at once |
+| `sqlite.open: too many databases` | too many databases open at once |

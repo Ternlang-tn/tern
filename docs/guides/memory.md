@@ -98,9 +98,14 @@ scheme used by Koka and Lean). You never write them, and there is no runtime tra
 - A variable's holdings are released when the block of code that created it ends.
 - Counts are updated atomically, so values can be shared between `parallel` tasks and
   server threads, and any thread may free any block.
+- When `main` returns, the program exits without releasing what `main` still holds: the
+  OS takes the whole heap back at once, and freeing a big structure piece by piece would only
+  cost time. A program built with `TERN_STATS` (below) does release everything, so the leak
+  count still covers every value.
 
 Recursive data needs no special handling. This tree is built by returning new nodes that
-share their unchanged subtrees with the old tree, and all of it is freed when `main` ends:
+share their unchanged subtrees with the old tree, and all of it is freed when `main` ends
+(under `TERN_STATS`, which the counts below come from):
 
 ```tern
 enum Tree:
@@ -255,28 +260,9 @@ fn main():
 8: error: `lines` was handed to a `take` parameter earlier and is gone (pass `copy(lines)` to keep it)
 ```
 
-`xs.push(v)` takes its value the same way when `v` is a variable holding heap data (a
-string, an array, a map, a closure, or a struct or enum containing one). The pushed value
-isn't copied; it moves into the array. Pushing the same variable on every pass of a loop
-is refused, because the second pass would use a variable that is already gone:
-
-```tern error
-fn main():
-    history: [[int]] = []
-    state = [0, 0, 0]
-    for step in 0..3:
-        state[step] = 1
-        history.push(state)
-    print(history)
-```
-
-```error
-4: error: `state` is handed over inside this loop, so the next pass would use it after it's gone (pass `copy(state)`)
-4: hint: `push` moves a str, array, map, or function into the array (no copy), so `state` is gone afterwards; write `xs.push(copy(state))` to keep using it
-```
-
-Here the program really does want a snapshot of `state` on each pass, so `copy` is the
-right fix. It shares the block until `state` is next written:
+`xs.push(v)` is not a `take`: it copies `v` the way `=` does, and moves it only when `v`
+isn't used afterwards. Pushing the same variable on every pass of a loop takes a snapshot
+each time, sharing the block until `state` is next written:
 
 ```tern
 fn main():
@@ -284,7 +270,7 @@ fn main():
     state = [0, 0, 0]
     for step in 0..3:
         state[step] = 1
-        history.push(copy(state))
+        history.push(state)
     print(history)
 ```
 
@@ -348,19 +334,24 @@ Immortal blocks aren't leaks, and `TERN_STATS` doesn't count them as leaked.
 
 ## Where memory lives, and its limits
 
-- **One heap region.** All heap blocks live in one reserved address range, up to 32GB. Inside
-  structs and arrays, a reference to another block is a 32-bit offset into the region, which
-  is why a tree node with two children is 16 bytes. The native runtime reserves the region at
-  a fixed address. The portable runtime (libraries, iOS, Android, `--portable`) reserves it
-  wherever the OS allows, halving the size until the reservation succeeds, down to 256MB. On
-  WebAssembly the region grows with linear memory, which is at most 4GB.
+- **One heap region, then arenas.** Heap blocks start out in one reserved 32GB address range.
+  Inside structs and arrays, a reference to another block is a 64-bit offset from the region's
+  start, so once the region is full, blocks go on in more address space the runtime maps as
+  needed: the heap can grow as far as the machine allows, as in Go and Rust. The native
+  runtime reserves the region at a fixed address. The portable runtime (libraries, iOS,
+  Android, `--portable`) reserves it wherever the OS allows, halving the size until the
+  reservation succeeds, down to 256MB. On WebAssembly, where memory is at most 4GB anyway,
+  references stay 32-bit (offsets in 8-byte units) and the region grows with linear memory.
 - **Small blocks** (up to 512 bytes) come from per-thread free lists in 8-byte size classes:
   no locks on the common path. Surplus freed memory moves between threads in batches, so
   memory freed on one thread is reused on others.
 - **Big blocks** (arrays and strings over 512 bytes) come from power-of-two buckets. An array
-  that is the last block in the region grows in place when you `push`, with no copy.
+  that is the last block in the region grows in place when you `push`, with no copy. Fresh
+  blocks of 4KB or more start a few cache lines apart, so that the headers of many
+  same-sized arrays (the rows of a grid) don't all compete for the same cache sets.
 - **Freed memory is reused, not returned to the OS**, except big blocks of 64KB or more: their
-  pages are given back when they are freed.
+  pages are given back once they leave a short list of recently freed blocks (the last 8, up
+  to 64MB), which a program reallocating the same size (a snapshot per step) reuses first.
 - **Sizes.** An array holds at most about 4 billion elements, and a string at most 4GB.
 - **Stacks.** Every thread that runs Tern code reserves a 64MB stack.
 - Running out of heap prints `out of memory` and exits with status 3.

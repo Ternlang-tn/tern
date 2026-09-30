@@ -1,0 +1,9 @@
+true false false true false
+true true false
+true false true false
+true true
+first true false 2
+x ? true
+{true: 1, false: 0} {Tag.A: 2, Tag.B(n: 3): 1} true true
+a true 2
+{("x", 1): [1, 2]}

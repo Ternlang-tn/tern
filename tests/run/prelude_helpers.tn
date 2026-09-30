@@ -1,0 +1,19 @@
+# find_from (an index), strip_prefix / strip_suffix, extend: prelude functions, called as methods
+fn main():
+    s = "key=value=more"
+    print(s.find_from("=", 0), s.find_from("=", 4), s.find_from("=", 10), s.find_from("x", 0), s.find_from("=", 99), s.find_from("=", -1))
+    print(s.find("="))
+    print(s.strip_prefix("key="), s.strip_prefix("nope"), s.strip_suffix("=more"), "".strip_prefix(""))
+    xs = [1, 2]
+    xs.extend([3, 4])
+    names = ["a"]
+    names.extend(["b", "c"])
+    names.extend([])
+    print(xs, names)
+    # every "=" in s
+    at: [int] = []
+    i = s.find_from("=", 0)
+    while i >= 0:
+        at.push(i)
+        i = s.find_from("=", i + 1)
+    print(at)

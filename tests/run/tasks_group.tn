@@ -1,0 +1,44 @@
+# task.all, task.try_all, task.try_all_limit (Go's errgroup): results in order, the first Err
+# cancels the rest, a limit caps how many run at once, and a runtime error in one is raised.
+import task
+import time
+
+fn slow(ms: int, v: int) Result[int, str]:
+    time.sleep(ms)
+    if v < 0:
+        return Err(f"bad {v}")
+    return Ok(v * 10)
+
+fn inc(x: mut int) int:
+    x += 1
+    return x
+
+fn dec(x: mut int) int:
+    x -= 1
+    return x
+
+fn raise_to(m: mut int, n: int) int:
+    m = max(m, n)
+    return m
+
+fn counted(running: shared[int], most: shared[int], v: int) Result[int, str]:
+    n = running.update(inc)
+    most.update(fn(m: mut int) raise_to(&m, n))
+    time.sleep(5)
+    running.update(dec)
+    return Ok(v)
+
+fn main():
+    print(task.all([fn() 1 + 1, fn() 2 * 3, fn() 7]))
+    fs: [fn() Result[int, str]] = [fn() slow(30, 1), fn() slow(10, 2), fn() slow(20, 3)]
+    print(task.try_all(fs))
+    t0 = time.mono_ns()
+    bad: [fn() Result[int, str]] = [fn() slow(2000, 1), fn() slow(10, -2), fn() slow(2000, 3)]
+    print(task.try_all(bad), "without waiting for the slow ones:", (time.mono_ns() - t0) / 1000000 < 1000)
+    running = task.shared(0)
+    most = task.shared(0)
+    many: [fn() Result[int, str]] = []
+    for v in 0..20:
+        many.push(fn() counted(running, most, v))
+    r = task.try_all_limit(many, 3)
+    print(len(r.unwrap()), "results; at most", most.get(), "at once")

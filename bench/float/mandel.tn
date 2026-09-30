@@ -1,0 +1,18 @@
+fn main():
+    n = 1600
+    count = 0
+    for py in 0..n:
+        for px in 0..n:
+            cr = 2.0 * float(px) / float(n) - 1.5
+            ci = 2.0 * float(py) / float(n) - 1.0
+            zr = 0.0
+            zi = 0.0
+            k = 0
+            while k < 50 and zr * zr + zi * zi <= 4.0:
+                t = zr * zr - zi * zi + cr
+                zi = 2.0 * zr * zi + ci
+                zr = t
+                k += 1
+            if k == 50:
+                count += 1
+    print(count)

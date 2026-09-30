@@ -1,0 +1,2 @@
+3: error: a `raw` string keeps `${...}` as written; to put a value in, use an f-string: f"total: {n}" (for the text ${...} itself, use """...""")
+1 error(s); not compiled.

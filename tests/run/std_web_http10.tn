@@ -1,0 +1,32 @@
+# HTTP/1.0 clients (ab -k, old proxies) keep a connection open only when the answer says
+# "Connection: keep-alive"; without that header they wait for the server to close.
+import net
+import roost
+
+# the head of one response (through the blank line) plus its body (Content-Length bytes)
+fn response(c: net.Conn) str:
+    head = ""
+    n = 0
+    for i in 0..20:
+        line = c.read_line()
+        head += line.trim() + "|"
+        if line.lower().starts_with("content-length:"):
+            n = line[15..].trim().to_int(0)
+        if line == "\r\n" or line == "":
+            break
+    return head + c.read_exact(n)
+
+fn main():
+    r = roost.router()
+    r.get("/", fn(req) roost.text("ok"))
+    srv = roost.start(r, 0)
+    c = net.connect("127.0.0.1", srv.port)
+    for i in 0..2:                                     # two requests on one connection
+        c.write("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+        res = response(c)
+        print(res.starts_with("HTTP/1.1 200"), res.contains("Connection: keep-alive"), res.ends_with("ok"))
+    c.write("GET / HTTP/1.0\r\n\r\n")                  # plain HTTP/1.0: answered, then closed
+    res = response(c)
+    print(res.contains("Connection: close"), c.read(10) == "")
+    c.close()
+    srv.stop()

@@ -1,0 +1,94 @@
+# sqlite: SQLite databases (the system SQLite; linked only when you import sqlite).
+#
+#   import sqlite
+#
+#   d = sqlite.open("app.db")
+#   d.exec("CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, title TEXT)", [])
+#   id = d.exec("INSERT INTO todos (title) VALUES (?)", [title])     # returns the new row id
+#   rows = d.query("SELECT id, title FROM todos WHERE id = ?", [str(id)])   # [{str: str}]
+#
+# Parameters are passed as strings and bound safely (no SQL injection); SQLite converts
+# them by column type. A Db can be shared read-only by every server thread: each thread
+# gets its own connection and prepared-statement cache, so queries run in parallel. A single
+# INSERT / UPDATE / DELETE from a task shares its commit with the thread's other writes at that
+# moment (it returns once committed; a write per web request stays fast). SQL errors are
+# runtime errors (inside a web request they become a 500).
+#   sqlite.open(path str) Db                 opens (creating) the database file
+#   d.exec(sql str, params [str]) int        runs one statement; the new row id for an INSERT
+#   d.query(sql str, params [str]) [{str: str}]   one map per row, column name -> text
+#   d.query_into(sql, params, &out) int      rows read into a struct or [struct] (below)
+#   d.run_script(sql) Result[int, str]   every statement in sql, errors returned (migrations)
+#   d.exec_later(sql, params)            queue a write and return at once: a background thread commits
+#                                        the queue in order every 50 ms (TERN_DB_LATER_MS) and at exit.
+#                                        For writes a crash may lose (clicks, view counts); errors go to
+#                                        stderr. The fastest way to write on a hot path.
+#   d.flush()                            commit what exec_later queued, now (before a read that must
+#                                        see it)
+#   d.describe(sql) Result[Statement, str]   its parameters and columns, without running it
+#   sqlite.NULL                              a parameter that is NULL (["x", sqlite.NULL])
+#
+# This was the standard library's `db` module; `import db` still works for now (with a
+# warning) and means `import sqlite`.
+
+import json
+
+struct Db:
+    handle: int
+
+# Typed queries read rows straight into your structs (columns matched to fields by name;
+# fields may be int, float, bool, or str). Returns the number of rows.
+#   worlds: [World] = []
+#   n = d.query_into("SELECT id, randomNumber FROM world", [], &worlds)
+#   w = World(0, 0)
+#   found = d.query_into("SELECT id, randomNumber FROM world WHERE id = ?", [str(id)], &w) > 0
+
+# Every statement in sql, in order, with the error returned instead of being a runtime error
+# (a migration, a schema file). The rows inserted, updated or deleted. No ? parameters.
+#   d.run_script("CREATE TABLE a (x INT); CREATE INDEX a_x ON a (x);")?
+fn run_script(d: Db, sql: str) Result[int, str]:
+    e = _script(d, sql)
+    if e != "":
+        return Err("sqlite: script failed: " + e)
+    return Ok(_script_rows())
+
+# A statement's parameters and result columns, without running it (what sqlgen reads).
+#   s = d.describe("SELECT id, email FROM users WHERE id = @id")?
+#   s.params        ["@id"]
+#   s.columns[1]    Column{name: "email", decl_type: "TEXT", table: "users", column: "email", not_null: false}
+struct Column:
+    name: str
+    decl_type: str              # the declared type ("INTEGER", "TEXT", ...); "" for an expression
+    table: str                  # the table the value comes from ("" for an expression)
+    column: str                 # ... and its column there
+    not_null: bool              # a table column declared NOT NULL (an outer join can still make it null)
+
+struct Statement:
+    params: [str]               # "@id", ":name", "$x", "?1"; "" for a plain ?
+    columns: [Column]
+
+struct _Described:
+    error: str
+    params: [str]
+    columns: [_RawColumn]
+
+struct _RawColumn:
+    name: str
+    decl: str
+    table: str
+    column: str
+    not_null: bool
+
+fn describe(d: Db, sql: str) Result[Statement, str]:
+    raw = _Described("", [], [])
+    if not json.decode(_describe(d, sql), &raw):
+        return Err("sqlite: describe failed: unexpected reply")
+    if raw.error != "":
+        return Err("sqlite: describe failed: " + raw.error)
+    out = Statement(raw.params, [])
+    for c in raw.columns:
+        out.columns.push(Column(c.name, c.decl, c.table, c.column, c.not_null))
+    return Ok(out)
+
+# A parameter that is SQL NULL: pass sqlite.NULL in params (["x", sqlite.NULL]). It is the one-byte
+# string "\x00" (so that exact string can't be passed as text).
+const NULL = "\x00"

@@ -1,0 +1,62 @@
+# What the API sends and receives (JSON field names are the struct field names).
+import roost
+
+struct Product:
+    id: int
+    name: str
+    description: str
+    price_cents: int
+    stock: int
+
+struct Order:
+    id: int
+    product_id: int
+    qty: int
+    total_cents: int
+    created_at: str
+
+struct SignupReq:
+    email: str
+    name: str
+    password: str
+
+struct LoginReq:
+    email: str
+    password: str
+
+struct OrderReq:
+    product_id: int
+    qty: int
+
+struct Created:
+    id: int
+
+struct TokenRes:
+    token: str
+
+struct UserRow:
+    id: int
+    password_hash: str
+
+fn check_signup(s: SignupReq) roost.Check:
+    v = roost.check()
+    v.email("email", s.email)
+    v.max_len("email", s.email, 200)
+    v.required("name", s.name)
+    v.max_len("name", s.name, 100)
+    v.min_len("password", s.password, 8)
+    v.max_len("password", s.password, 200)
+    return v
+
+fn check_order(o: OrderReq) roost.Check:
+    v = roost.check()
+    v.between("product_id", o.product_id, 1, 2000000000)
+    v.between("qty", o.qty, 1, 10)
+    return v
+
+# ?page=N (1..), 20 per page
+fn page_of(req: roost.Request) int:
+    p = req.query("page").to_int(1)
+    if p < 1:
+        return 1
+    return min(p, 100000)

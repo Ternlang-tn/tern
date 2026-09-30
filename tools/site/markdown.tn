@@ -306,7 +306,8 @@ fn label(info: str) str:
             return "Does not compile"
         "tern check":
             return "Compiles (not run here)"
-    return ""
+        _:
+            return ""
 
 fn block_class(info: str) str:
     match info:
@@ -316,7 +317,8 @@ fn block_class(info: str) str:
             return "err"
         "tern error":
             return "bad"
-    return "code"
+        _:
+            return "code"
 
 fn code_block(raw_info: str, code: str) str:
     info = strip(raw_info)
@@ -326,7 +328,7 @@ fn code_block(raw_info: str, code: str) str:
         k += 1
     lang = info[..k]
     body = ""
-    if lang == "tern":
+    if lang == "tern" or (lang == "text" and highlight.looks_like_tern(code)):
         body = highlight.tern(code)
     elif lang == "sh" or lang == "bash" or lang == "shell" or (lang == "text" and highlight.looks_like_shell(code)):
         body = highlight.shell(code)

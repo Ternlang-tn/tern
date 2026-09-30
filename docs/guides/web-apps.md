@@ -1,6 +1,6 @@
 # Building web apps
 
-This guide builds HTTP services with the `http`, `json`, and `db` modules, from the
+This guide builds HTTP services with the `http`, `json`, and `sqlite` modules, from the
 smallest server to a JSON API backed by SQLite. It covers the shape of a handler, routing,
 query parameters and headers, JSON in and out, status codes, shared state (read-only and
 changing), the database, what happens when a handler fails, the server's limits, deploying
@@ -57,7 +57,7 @@ A handler takes one of three forms, and the form decides how requests share data
 | `fn handle(req: http.Request, app: App) http.Response` | `http.serve(port, handle, app)` | in parallel; `app` is read-only |
 | `fn handle(req: http.Request, app: mut App) http.Response` | `http.serve(port, handle, &app)` | one at a time |
 
-`App` is any type you like: a struct of settings, a map, a `db.Db`. The last two forms
+`App` is any type you like: a struct of settings, a map, a `sqlite.Db`. The last two forms
 are covered in [App state](#app-state-read-only-or-mut) below.
 
 ## Test handlers without a server
@@ -209,7 +209,7 @@ fn signup(req: http.Request) http.Response:
         return http.status(405, "use POST")
     input = Signup("", "", false)
     if not json.decode(req.body, &input):
-        return http.status(400, "body must be JSON like {\"email\": \"...\", \"name\": \"...\"}")
+        return http.status(400, `body must be JSON like {"email": "...", "name": "..."}`)
     if not input.email.contains("@"):
         return http.status(422, "email is required")
     res = http.json(json.encode(Created(1001, input.email)))
@@ -221,7 +221,7 @@ fn post(body: str) http.Request:
     return http.Request("POST", "/signup", "", {"Content-Type": "application/json"}, body)
 
 fn main():
-    for body in ["{\"email\": \"ada@example.com\", \"name\": \"Ada\"}", "{\"name\": \"no email\"}", "email=ada"]:
+    for body in [`{"email": "ada@example.com", "name": "Ada"}`, `{"name": "no email"}`, "email=ada"]:
         res = signup(post(body))
         print(res.status, res.content_type, res.body)
 ```
@@ -326,9 +326,9 @@ The trade-off: with `mut` state, a slow request holds up every other request. Ke
 changing part small. Put read-mostly data in a read-only `App`, and put data that many
 requests write into the database, which handles concurrent writers itself.
 
-## SQLite with db
+## SQLite
 
-`import db` links the system SQLite. `db.open(path)` opens (or creates) a database file.
+`import sqlite` links the system SQLite. `sqlite.open(path)` opens (or creates) a database file.
 Then:
 
 - `d.exec(sql, params) int` runs a statement and returns the last inserted row id.
@@ -342,7 +342,7 @@ SQL, so user input can't inject SQL. SQLite converts them to the column's type, 
 `[str(id)]` works for an `INTEGER` column.
 
 ```tern
-import db
+import sqlite
 import os
 
 struct Note:
@@ -351,7 +351,7 @@ struct Note:
     pinned: bool
 
 fn main():
-    d = db.open(os.env("DBPATH", "notes.db"))
+    d = sqlite.open(os.env("DBPATH", "notes.db"))
     d.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, pinned INTEGER NOT NULL)", [])
     first = d.exec("INSERT INTO notes (title, pinned) VALUES (?, ?)", ["groceries", "0"])
     d.exec("INSERT INTO notes (title, pinned) VALUES (?, ?)", ["it's a trap'; DROP TABLE notes; --", "1"])
@@ -388,8 +388,8 @@ a server; see below.)
 
 ### The database in a server
 
-A `db.Db` is a small handle, so put it in your app state (or pass it as the app itself).
-A read-only `d: db.Db` parameter can still run `INSERT`s: the data lives in the database
+A `sqlite.Db` is a small handle, so put it in your app state (or pass it as the app itself).
+A read-only `d: sqlite.Db` parameter can still run `INSERT`s: the data lives in the database
 file, not in a Tern value, and "read-only" is about Tern values. So the usual shape is a
 read-only app, with requests running in parallel and SQLite coordinating the writes.
 
@@ -413,7 +413,7 @@ codes, and SQLite. It reads its port and database path from the environment.
 
 ```tern check
 import http
-import db
+import sqlite
 import json
 import os
 
@@ -426,21 +426,21 @@ struct NewNote:
     title: str
     body: str
 
-fn list_notes(d: db.Db) http.Response:
+fn list_notes(d: sqlite.Db) http.Response:
     notes: [Note] = []
     d.query_into("SELECT id, title, body FROM notes ORDER BY id", [], &notes)
     return http.json(json.encode(notes))
 
-fn show_note(d: db.Db, id: str) http.Response:
+fn show_note(d: sqlite.Db, id: str) http.Response:
     n = Note(0, "", "")
     if d.query_into("SELECT id, title, body FROM notes WHERE id = ?", [id], &n) == 0:
         return http.status(404, f"no note {id}")
     return http.json(json.encode(n))
 
-fn create_note(d: db.Db, req: http.Request) http.Response:
+fn create_note(d: sqlite.Db, req: http.Request) http.Response:
     input = NewNote("", "")
     if not json.decode(req.body, &input):
-        return http.status(400, "body must be JSON: {\"title\": ..., \"body\": ...}")
+        return http.status(400, `body must be JSON: {"title": ..., "body": ...}`)
     if input.title.trim() == "":
         return http.status(422, "title is required")
     id = d.exec("INSERT INTO notes (title, body) VALUES (?, ?)", [input.title, input.body])
@@ -449,7 +449,7 @@ fn create_note(d: db.Db, req: http.Request) http.Response:
     res.headers["Location"] = f"/notes/{id}"
     return res
 
-fn handle(req: http.Request, d: db.Db) http.Response:
+fn handle(req: http.Request, d: sqlite.Db) http.Response:
     params: {str: str} = {}
     if req.path == "/notes":
         if req.method == "GET":
@@ -472,7 +472,7 @@ fn handle(req: http.Request, d: db.Db) http.Response:
     return http.not_found()
 
 fn main():
-    d = db.open(os.env("DBPATH", "notes.db"))
+    d = sqlite.open(os.env("DBPATH", "notes.db"))
     d.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL)", [])
     port = os.env("PORT", "8080").to_int(8080)
     http.serve(port, handle, d)
@@ -543,7 +543,7 @@ the server. That request gets a `500` with the body `internal server error`, the
 logged to stderr, and the server keeps serving. The `/broken` route above logged:
 
 ```text
-tern: GET /broken failed: runtime error: db: no such column: no_such_column
+tern: GET /broken failed: runtime error: sqlite: no such column: no_such_column
 ```
 
 The failed request's open database snapshot is closed, and with `mut` state, the lock is
@@ -574,8 +574,10 @@ many connections, and a handler runs on that thread until it returns, so a handl
 takes two seconds delays the other connections on its thread for two seconds. Keep
 handlers fast; do slow work with a time budget of your own.
 
-Other gaps to know about: no TLS, no HTTP/2, no chunked request bodies (clients must send
+Other gaps in `http` to know about: no TLS, no HTTP/2, no chunked request bodies (clients must send
 `Content-Length`, which `curl` and browsers do for ordinary requests), and no WebSockets.
+The [roost](../std/roost.md) package has HTTPS (with [tls](../std/tls.md)), streamed and chunked
+bodies, and WebSockets.
 
 ## Building and deploying
 
@@ -585,7 +587,7 @@ A Tern web app builds to one native binary:
 tern build notes.tn -o notes
 ```
 
-It depends only on the C library and, if you import `db`, the system SQLite
+It depends only on the C library and, if you import `sqlite`, the system SQLite
 (`libsqlite3`). Copy it to a server built for the same OS and CPU (build on Linux for
 Linux) and run it. It binds to the port on all network interfaces, and it logs to stderr.
 
@@ -622,9 +624,59 @@ WantedBy=multi-user.target
 Back up the database with SQLite's own tools (`sqlite3 notes.db ".backup backup.db"`),
 which work while the server is running.
 
+## Errors with Result: web, pg and `?`
+
+The `roost` framework and the `pg`, `redis`, `fs`, `tls` and `auth` packages also return
+`Result` values (the `try_` functions, and `pg.fetch`), so a handler can write the happy path
+straight down and turn every failure into a response in one place. Errors are strings that
+say which module failed, what, and why: `"pg: query failed: ERROR 42P01: relation \"users\"
+does not exist"`.
+
+```tern check
+import json
+import log
+import pg
+import roost
+
+struct User:
+    id: int
+    name: str
+    email: str
+
+# a helper that returns Result: `?` hands an Err back to the caller as it is
+fn find_user(db: pg.Pool, id: int) Result[Option[User], str]:
+    return db.fetch_one[User]("SELECT id, name, email FROM users WHERE id = $1", [str(id)])
+
+fn team(db: pg.Pool, name: str) Result[[User], str]:
+    users: [User] = db.fetch("SELECT id, name, email FROM users WHERE team = $1 ORDER BY id", [name])?
+    return Ok(users)
+
+# the handler maps the outcomes to responses: 404 for "no such user", 500 for a failure
+fn show_user(db: pg.Pool, req: roost.Request) roost.Response:
+    match find_user(db, req.param_int("id", 0)):
+        Ok(found):
+            if found is Some(u):
+                return roost.json(json.encode(u))
+            return roost.status(404, "no such user")
+        Err(e):
+            log.error(e)                              # the details go to the log...
+            return roost.status(500, "internal error")  # ...not to the client
+
+fn main():
+    db = pg.pool("postgres://app:secret@localhost/app", 16)
+    r = roost.router()
+    r.get("/users/{id}", fn(req) show_user(db, req))
+    roost.serve(r, 8080)
+```
+
+`users: [User] = db.fetch(...)?` needs no type argument: `?` passes the type the result is
+assigned to into the call. Where there's nothing to infer from, write it:
+`db.fetch[User](sql, params)`. The functions without `try_` stay as they were (`fs.read`
+returns `""` and `fs.error()` says why), for scripts where that's all you need.
+
 ## Where to look next
 
 - `examples/web/`: `hello.tn`, `api.tn` (read-only shared data), `todo.tn` (changing state
   with `mut`), and `crash.tn` (runtime errors becoming 500s).
-- The [http](../std/http.md), [json](../std/json.md), and [db](../std/db.md) module pages.
+- The [http](../std/http.md), [json](../std/json.md), and [sqlite](../std/sqlite.md) module pages.
 - [Parallel programming](parallelism.md), for speeding up one slow request.

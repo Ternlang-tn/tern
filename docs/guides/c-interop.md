@@ -94,8 +94,8 @@ fn main():
 ### Renaming with `= "c_name"`
 
 Use a rename when the C name clashes with a Tern builtin or reads badly in Tern code.
-Builtin names such as `abs`, `min`, `max`, `find`, and `copy` can't be redefined, so
-`fn abs(n: int) int` in an `extern` block is an error; give it another name instead:
+An extern function can't take a builtin's name (`abs`, `min`, `max`, `find`, `copy`, ...),
+so `fn abs(n: int) int` in an `extern` block is an error; give it another name instead:
 
 ```tern
 extern "math.h":
@@ -143,9 +143,9 @@ catch it. When a header exists, name it.
 | `bool` | `bool` | |
 | `ptr` | `void*` | an opaque C pointer (below) |
 | `str` | `const char*` | valid only during the call; see "Strings" |
-| `[int]` / `[float]` | `const int64_t*` / `const double*` | a pointer to the elements; pass the length separately |
+| `[int]` / `[float]` / `[byte]` | `const int64_t*` / `const double*` / `const uint8_t*` | a pointer to the elements; pass the length separately |
 | `mut int` / `mut float` / `mut bool` / `mut ptr` | `int64_t*` / `double*` / `bool*` / `void**` | an out-parameter; the caller writes `&x` |
-| `mut [int]` / `mut [float]` | `int64_t*` / `double*` | C may write the elements |
+| `mut [int]` / `mut [float]` / `mut [byte]` | `int64_t*` / `double*` / `uint8_t*` | C may write the elements |
 | `fn(int) int` and similar | `int64_t (*)(void*, int64_t)` plus `void*` | a callback: two C arguments (below) |
 | an `extern` struct | the C struct (by value), or `T*` / `const T*` with `mut` | converted field by field (below) |
 
@@ -168,8 +168,8 @@ fn main():
 ```
 
 ```error
-5: error: `[Point]` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], or a function of int/float/bool/ptr values)
-6: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], or [float])
+5: error: `[Point]` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], [byte], or a function of int/float/bool/ptr values)
+6: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte])
 ```
 
 To pass a list of points, pass two `[float]` arrays (or one array of `x, y` pairs).
@@ -203,6 +203,29 @@ copy 1
 copy 2
 ```
 
+A `str` result stops at the first NUL byte, so binary data (compressed bytes, images,
+protobuf) comes back as a `ptr` and a length instead: `string_at(p, n)` copies the `n` bytes
+at `p` into a Tern string, NUL bytes included (like Python's `ctypes.string_at`). C still
+owns the memory; free it with the library's own function afterwards.
+
+```tern
+extern "stdlib.h":
+    fn calloc(n: int, size: int) ptr
+    fn free(p: ptr)
+
+fn main():
+    p = calloc(4, 1)                      # four zero bytes
+    s = string_at(p, 4)                   # a copy, NULs included
+    free(p)
+    print(len(s), s.byte(0), s.byte(3))
+```
+
+```output
+4 0 0
+```
+
+A negative `n`, or a null `p` with `n > 0`, is a runtime error; `string_at(p, 0)` is `""`.
+
 ### Out-parameters with `mut`
 
 A `mut` scalar parameter becomes a pointer to the caller's variable. `modf` splits a float
@@ -227,7 +250,7 @@ the same variable twice.
 
 ## Arrays
 
-`[int]` and `[float]` pass as a pointer to their first element. C doesn't get the length,
+`[int]`, `[float]`, and `[byte]` pass as a pointer to their first element. C doesn't get the length,
 so pass `len(xs)` as its own argument. Read-only arrays are passed as `const`, with no copy.
 
 With `mut`, C may write the elements. Arrays are copy-on-write values in Tern, so if the
@@ -283,6 +306,25 @@ fn main():
 
 It prints `[3.0, 4.0, 8.5] [1.5, 2.0, 4.25] 15.5` and `-2 9`: `before` is unchanged.
 A field or element works too: `scale(&shape.sizes, len(shape.sizes), 2.0)`.
+
+A `[byte]` is a C byte buffer (`uint8_t*`, one byte per element), the usual currency of
+compression, image, and crypto libraries:
+
+```tern
+extern "string.h":
+    fn memset(buf: mut [byte], c: int, n: int) ptr
+    fn memcmp(a: [byte], b: [byte], n: int) int
+
+fn main():
+    buf = [byte(0)] * 6
+    memset(&buf, 42, 4)
+    same = memcmp(buf, [42, 42, 42, 42, 0, 0], 6) == 0
+    print(buf, same, buf.to_str()[..4])
+```
+
+```output
+[42, 42, 42, 42, 0, 0] true ****
+```
 
 ## C structs
 
@@ -609,7 +651,7 @@ a C call.
 
 ## Limits
 
-- Only `int`, `float`, `bool`, `str`, `ptr`, `[int]`, `[float]`, `extern` structs of those, and
+- Only `int`, `float`, `bool`, `str`, `ptr`, `[int]`, `[float]`, `[byte]`, `extern` structs of those, and
   callbacks of scalar values cross the boundary. C unions, fixed-size arrays inside C structs,
   and arrays of structs don't: use a `ptr` to C-side data with accessor functions.
 - Exported functions take and return only `int`, `float`, `bool`, `str`, and `ptr`.

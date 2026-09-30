@@ -1,0 +1,3 @@
+[Row{id: 1, mood: Mood.Happy, prev: None}, Row{id: 2, mood: Mood.SoSo, prev: Some(Mood.Sad)}, Row{id: 3, mood: Mood.SoSo, prev: Some(Mood.Happy)}]
+Ok([Row{id: 1, mood: Mood.SoSo, prev: None}, Row{id: 2, mood: Mood.Sad, prev: Some(Mood.Happy)}])
+Err("pg: query failed: the value "grumpy" doesn't fit mood: Mood")

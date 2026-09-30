@@ -1,0 +1,38 @@
+# sum, min, max, reversed (builtins); sorted (a prelude function)
+struct Bag:
+    xs: [int]
+    names: [str]
+
+struct P:
+    name: str
+
+fn total(b: Bag) int:
+    return b.xs.sum()
+
+fn main():
+    xs = [3, 1, 2]
+    e: [int] = []
+    ef: [float] = []
+    print(sum(xs), xs.sum(), sum(e), sum(ef), sum([0.5, 0.25, 2.0]))
+    print(sum([9223372036854775807, 1]))              # wraps like +
+    b = Bag([5, 6], ["b", "c", "a"])
+    print(total(b), b.names.sorted(), b.names.reversed(), b.names)
+    print(xs.sorted(), xs.reversed(), xs.sorted().reversed(), xs)
+    print([2.5, -1.0].sorted(), e.sorted(), e.reversed())
+    ps = [P("x"), P("y")]
+    print(ps.reversed().map(fn(p) p.name))
+    grid = [[1, 2], [3]]
+    print(grid.reversed(), grid.map(fn(r) sum(r)))
+    xs = xs.sorted()                                  # in place
+    print(xs)
+    print(min(xs), max(xs), xs.max(), min([2.5, -0.5]), max([7]), max(3, 4), min(b.xs))
+    print(max(grid.map(fn(r) len(r))), min(xs.map(fn(x) x * -1)))
+    bs: [bool] = []
+    for i in 0..70:
+        bs.push(i % 3 == 0)
+    rb = bs.reversed()
+    print(rb[0], rb[1], rb[69], len(rb), [true, false, false].reversed())
+    names = ["ann", "bo"]
+    back = names.reversed()
+    names[0] = "changed"
+    print(back, names, [[1], [2, 3]].reversed(), max([1.0, -2.0]), min([1.0, -2.0]))

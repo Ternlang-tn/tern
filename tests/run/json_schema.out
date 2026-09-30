@@ -1,0 +1,3 @@
+{"$ref":"#/$defs/Node","$defs":{"Node":{"type":"object","properties":{"id":{"type":"integer","format":"int64"},"ok":{"type":"boolean"},"tags":{"type":"array","items":{"$ref":"#/$defs/Tag"}},"kids":{"type":"array","items":{"$ref":"#/$defs/Node"}},"meta":{"type":"object","additionalProperties":{"type":"string"}},"counts":{"type":"object","additionalProperties":{"type":"integer","format":"int64"}}},"required":["id","ok","tags","kids","meta","counts"]},"Tag":{"type":"object","properties":{"name":{"type":"string"},"weight":{"type":"number","format":"double"}},"required":["name","weight"]}}}
+{"type":"array","items":{"type":"integer","format":"int64"}}
+{"type":"string"}

@@ -59,6 +59,17 @@ fn main():
     for w in ws:
         wrong += w.join()
     print("calls whose error() wasn't their own:", wrong)
+    c.set_str("tern:r", "v")
+    got = c.try_get("tern:r")
+    if got is Ok(v):
+        print("try_get", v.unwrap_or("?"))
+    miss = c.try_get("tern:none")
+    if miss is Ok(v):
+        print("try_get missing", v.is_none())
+    nope = c.try_cmd(["NOPE"])
+    if nope is Err(e):
+        print(e.starts_with("redis: command failed: ERR"))
+    c.del("tern:r")
     sub = c.subscribe(["tern:news", "tern:ev.*"])
     l = task.spawn(fn() listener(sub))
     task.sleep(50)

@@ -1,0 +1,8 @@
+import geo
+
+type Point = geo.Pos             # another module's type, under this module's name
+type Path = [Point]              # built from an alias
+type Route = Path                # an alias of an alias
+
+fn length(p: Route) int:
+    return len(p)

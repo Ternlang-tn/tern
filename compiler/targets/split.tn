@@ -1,0 +1,377 @@
+# Splits generated C into two translation units for `tern run` / `tern test`: the runtime's
+# out-of-line code and globals (the same for every program with the same features, so its
+# object comes from the build cache), and the program, which sees the runtime as
+# declarations plus its `static inline` fast paths. A web program then compiles about 2.5x
+# faster. Release builds (`tern build`) stay one unit, so every runtime call can inline.
+#
+# The runtime region ends at the generated "// ---- C libraries (extern)" line. Runtime
+# functions (and the ones the runtime declares for generated code to define) become
+# hidden-visibility externs shared by both units; mutable globals are defined in the
+# runtime unit and declared `extern` in the program's. Constant tables and `static inline`
+# functions are simply in both. Anything the splitter doesn't recognize gives ok = false,
+# and the caller builds one unit as before.
+
+const HIDDEN = "__attribute__((visibility(\"hidden\"))) "
+const RT_END = "// ---- C libraries (extern)"
+
+struct CSplit:
+    ok: bool
+    rt: str
+    prog: str
+
+struct FnHead:
+    name: str                  # "" when the line isn't a function
+    head: str                  # up to the parameters' closing parenthesis
+    rest: str                  # after it: "{", ";", or a one-line body
+    lines: int                 # source lines the head spans
+
+fn no_split() CSplit:
+    return CSplit(false, "", "")
+
+fn is_ident_byte(c: int) bool:
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+# the line without a trailing // comment (outside string and char literals)
+fn code_of(l: str) str:
+    q = 0
+    i = 0
+    while i < len(l):
+        c = l.byte(i)
+        if q != 0:
+            if c == 92:
+                i += 1
+            elif c == q:
+                q = 0
+        elif c == 34 or c == 39:
+            q = c
+        elif c == 47 and i + 1 < len(l) and l.byte(i + 1) == 47:
+            return l[..i].trim()
+        i += 1
+    return l.trim()
+
+# the length of a leading `__attribute__((...)) ` (0 if none)
+fn attr_len(l: str) int:
+    if not l.starts_with("__attribute__(("):
+        return 0
+    depth = 0
+    for i in 0..len(l):
+        b = l.byte(i)
+        if b == 40:
+            depth += 1
+        elif b == 41:
+            depth -= 1
+            if depth == 0:
+                k = i + 1
+                while k < len(l) and l.byte(k) == 32:
+                    k += 1
+                return k
+    return 0
+
+fn storage(l: str) str:        # from `static` on
+    return l[attr_len(l)..]
+
+fn is_static(l: str) bool:     # a top-level `static` declaration that isn't `static inline`
+    s = storage(l)
+    return s.starts_with("static ") and not s.starts_with("static inline")
+
+fn after_static(l: str) str:   # without its `static`
+    a = attr_len(l)
+    return l[..a] + l[a + len("static ")..]
+
+# a `static` (not `static inline`) function declaration or definition starting at line i
+fn fn_head(src: [str], i: int) FnHead:
+    none = FnHead("", "", "", 1)
+    c = code_of(src[i])
+    if not is_static(src[i]):
+        return none
+    a = attr_len(c)
+    p = c[a..].find("(")
+    if p < 0 or c[a..a + p].contains("=") or c[a..a + p].contains(";"):
+        return none
+    p += a
+    e = p
+    while e > 0 and c.byte(e - 1) == 32:
+        e -= 1
+    s = e
+    while s > 0 and is_ident_byte(c.byte(s - 1)):
+        s -= 1
+    if s == e:                 # `static int (*f)(...)`: a function pointer variable
+        return none
+    text = c
+    n = 1
+    depth = 0
+    j = p
+    while true:
+        while j < len(text):
+            b = text.byte(j)
+            if b == 40:
+                depth += 1
+            elif b == 41:
+                depth -= 1
+                if depth == 0:
+                    rest = text[j + 1..].trim()
+                    if rest.starts_with("("):
+                        return none
+                    return FnHead(c[s..e], text[..j + 1], rest, n)
+            j += 1
+        if i + n >= len(src) or n >= 8:
+            return none
+        text += "\n" + code_of(src[i + n])
+        n += 1
+    return none
+
+# `int a = 1, *b = f(2)` -> `int a, *b` (declarators split at top-level commas)
+fn strip_inits(d: str) str:
+    parts: [str] = []
+    depth = 0
+    start = 0
+    q = 0
+    for i in 0..len(d):
+        c = d.byte(i)
+        if q != 0:
+            if c == q:
+                q = 0
+        elif c == 34 or c == 39:
+            q = c
+        elif c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+        elif c == 44 and depth == 0:
+            parts.push(d[start..i])
+            start = i + 1
+    parts.push(d[start..])
+    out: [str] = []
+    for p in parts:
+        k = p.find("=")
+        if k >= 0:
+            out.push(p[..k].trim())
+        else:
+            out.push(p.trim())
+    return ", ".join(out)
+
+fn body_end(src: [str], i: int) int:     # the line of the closing `}` at column 0, or -1
+    j = i
+    while j < len(src):
+        if src[j].starts_with("}") and code_of(src[j]) == "}":
+            return j
+        j += 1
+    return -1
+
+fn split_c(csrc: str) CSplit:
+    src = csrc.split("\n")
+    end = -1
+    for n, l in src:
+        if l == RT_END:
+            end = n
+            break
+    if end < 0:
+        return no_split()
+    inline_names: {str: bool} = {}
+    for l in src:
+        if storage(l).starts_with("static inline"):
+            a = attr_len(l)
+            p = l[a..].find("(") + a
+            if p > a:
+                e = p
+                while e > 0 and l.byte(e - 1) == 32:
+                    e -= 1
+                s = e
+                while s > 0 and is_ident_byte(l.byte(s - 1)):
+                    s -= 1
+                inline_names[l[s..e]] = true
+    defined: {str: bool} = {}
+    declared: {str: bool} = {}
+    i = 0
+    while i < end:
+        h = fn_head(src, i)
+        if h.name != "":
+            if h.rest == ";":
+                declared[h.name] = true
+            else:
+                defined[h.name] = true
+        i += h.lines
+    shared = defined
+    for n in declared.keys():              # declared for the generated code to define
+        if not (n in defined) and not (n in inline_names):
+            shared[n] = true
+    rt: [str] = []
+    prog: [str] = []
+    i = 0
+    while i < end:
+        l = src[i]
+        if l.starts_with("__asm__("):      # file-scope assembly: the runtime unit only
+            j = i
+            while j < end and not code_of(src[j]).ends_with(");"):
+                j += 1
+            if j >= end:
+                return no_split()
+            for k in i..j + 1:
+                rt.push(src[k])
+            i = j + 1
+            continue
+        h = fn_head(src, i)
+        if h.name != "" and h.name in shared:
+            proto = HIDDEN + after_static(h.head) + ";"
+            if h.rest == ";":
+                rt.push(copy(proto))
+                prog.push(copy(proto))
+                i += h.lines
+                continue
+            if h.rest.starts_with("{") and h.rest.ends_with("}") and h.lines == 1:
+                rt.push(HIDDEN + after_static(l))
+                prog.push(copy(proto))
+                i += 1
+                continue
+            if h.rest != "{":
+                return no_split()
+            j = body_end(src, i + h.lines)
+            if j < 0:
+                return no_split()
+            rt.push(HIDDEN + after_static(l))
+            for k in i + 1..j + 1:
+                rt.push(src[k])
+            prog.push(copy(proto))
+            i = j + 1
+            continue
+        c = code_of(l)
+        if h.name == "" and is_static(l):
+            if not c.ends_with(";"):
+                if not storage(c).starts_with("static const"):
+                    return no_split()      # a mutable global over several lines
+            elif not (storage(c).starts_with("static const") and c.contains("=")):
+                d = after_static(c)
+                rt.push(HIDDEN + after_static(l))
+                prog.push("extern " + HIDDEN + strip_inits(d[..len(d) - 1]) + ";")
+                i += 1
+                continue
+        rt.push(copy(l))
+        prog.push(copy(l))
+        i += 1
+    for k in end..len(src):                # generated code: shared names lose `static`
+        h = fn_head(src, k)
+        if h.name != "" and h.name in shared:
+            prog.push(HIDDEN + after_static(src[k]))
+        else:
+            prog.push(src[k])
+    return CSplit(true, "\n".join(rt), "\n".join(prog))
+
+# Splits the program part of a split_c result (runtime as declarations, then the generated
+# code) into k units that compile in parallel, for programs so big that one unit would take
+# clang a long while. Every unit gets everything but the bodies of the functions that move:
+# types, `static inline` helpers, one-line `static` helpers (small: each unit keeps its own
+# copy), constant tables, and a prototype for each moving function (hidden, no longer
+# `static`); mutable globals become `extern` there and are defined in unit 0, with main().
+# The moving bodies (the multi-line ones, and the ones the runtime calls) are shared out by
+# size. [] when something isn't understood (the caller builds one unit).
+struct Body:
+    at: int                    # its position in the source (units keep source order)
+    text: str
+    unit: int
+
+fn split_units(prog: str, k: int) [str]:
+    src = prog.split("\n")
+    end = -1
+    for n, l in src:
+        if l == RT_END:
+            end = n
+            break
+    if end < 0 or k < 2:
+        return []
+    # (split_c already made the functions the runtime calls `hidden`, not `static`: they
+    # must stay defined once, so they move whatever their size)
+    moved: {str: bool} = {}
+    for n in end..len(src):
+        if src[n].starts_with(HIDDEN) and not src[n].starts_with(HIDDEN + "static"):
+            src[n] = "static " + src[n][len(HIDDEN)..]
+            h = fn_head(src, n)
+            if h.name != "":
+                moved[h.name] = true
+    i = end
+    while i < len(src):
+        h = fn_head(src, i)
+        if h.name != "" and h.rest == "{":
+            moved[h.name] = true
+        i += h.lines if h.name != "" else 1
+    head: [str] = []
+    for n in 0..end:
+        head.push(src[n])
+    bodies: [Body] = []
+    unit0: [str] = []
+    i = end
+    while i < len(src):
+        l = src[i]
+        if l.starts_with("int main("):
+            j = i if l.ends_with("}") else body_end(src, i)
+            if j < 0:
+                return []
+            for m in i..j + 1:
+                unit0.push(src[m])
+            i = j + 1
+            continue
+        h = fn_head(src, i)
+        if h.name != "" and h.name in moved:
+            head.push(HIDDEN + after_static(h.head) + ";")
+            if h.rest == ";":
+                i += h.lines
+                continue
+            j = i + h.lines - 1
+            if h.rest == "{":
+                j = body_end(src, i + h.lines)
+                if j < 0:
+                    return []
+            elif not (h.rest.starts_with("{") and h.rest.ends_with("}")) or h.rest.contains("} static "):
+                return []
+            text = HIDDEN + after_static(l)
+            for m in i + 1..j + 1:
+                text += "\n" + src[m]
+            bodies.push(Body(i, text, 0))
+            i = j + 1
+            continue
+        if h.name != "":                       # a one-line helper, or a prototype of one: as it is
+            for m in i..i + h.lines:
+                head.push(src[m])
+            i += h.lines
+            continue
+        c = code_of(l)
+        if is_static(l):
+            if not c.ends_with(";"):
+                if not storage(c).starts_with("static const"):
+                    return []                  # a mutable global over several lines
+            elif not (storage(c).starts_with("static const") and c.contains("=")):
+                d = after_static(c)
+                head.push("extern " + HIDDEN + strip_inits(d[..len(d) - 1]) + ";")
+                unit0.push(HIDDEN + after_static(l))
+                i += 1
+                continue
+        head.push(l)
+        i += 1
+    if len(bodies) < k:
+        return []
+    # biggest first, each to the unit with the least so far
+    order: [int] = []
+    for n in 0..len(bodies):
+        order.push(n)
+    order = order.sort_by(fn(n) -len(bodies[n].text))
+    load: [int] = [0] * k
+    for l in unit0:
+        load[0] += len(l)
+    for n in order:
+        best = 0
+        for u in 1..k:
+            if load[u] < load[best]:
+                best = u
+        bodies[n].unit = best
+        load[best] += len(bodies[n].text)
+    hs = "\n".join(head)
+    units: [str] = []
+    for u in 0..k:
+        parts: [str] = [hs]
+        for b in bodies:
+            if b.unit == u:
+                parts.push(b.text)
+        if u == 0:
+            for l in unit0:
+                parts.push(l)
+        units.push("\n".join(parts) + "\n")
+    return units

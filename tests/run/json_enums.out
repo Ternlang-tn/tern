@@ -1,0 +1,19 @@
+{"name":"ada","status":"InProgress","last":null,"shapes":[{"Circle":1.5},{"Rect":{"w":2.0,"h":3.0}},{"Labeled":{"name":"x","tags":["a","b"],"note":null}},"Empty"]}
+true true
+"Banned" true Status.Banned
+"in_progress" true Status.InProgress
+"ACTIVE" true Status.Active
+"in progress" true Status.InProgress
+"nope" false Status.Active
+3 false Status.Active
+{"Banned": 1} false Status.Active
+{"circle": 2} true Shape.Circle(radius: 2.0)
+{"Rect": {"h": 1, "w": 2, "extra": true}} true Shape.Rect(w: 2.0, h: 1.0)
+{"Labeled": {"name": "n"}} true Shape.Labeled(name: "n", tags: [], note: None)
+{"Rect": 5} false Shape.Empty
+{"Circle": "x"} false Shape.Empty
+"Circle" false Shape.Empty
+{"Nope": 1} false Shape.Empty
+{"Circle": 1, "more": 2} false Shape.Empty
+{"Err":"bad"} ["Active","Banned"]
+{"$ref":"#/$defs/Account","$defs":{"Account":{"type":"object","properties":{"name":{"type":"string"},"status":{"$ref":"#/$defs/Status"},"last":{"anyOf":[{"$ref":"#/$defs/Status"},{"type":"null"}]},"shapes":{"type":"array","items":{"$ref":"#/$defs/Shape"}}},"required":["name","status","last","shapes"]},"Status":{"type":"string","enum":["Active","InProgress","Banned"]},"Shape":{"oneOf":[{"type":"object","properties":{"Circle":{"type":"number","format":"double"}},"required":["Circle"],"additionalProperties":false},{"type":"object","properties":{"Rect":{"type":"object","properties":{"w":{"type":"number","format":"double"},"h":{"type":"number","format":"double"}},"required":["w","h"]}},"required":["Rect"],"additionalProperties":false},{"type":"object","properties":{"Labeled":{"type":"object","properties":{"name":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"note":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["name","tags","note"]}},"required":["Labeled"],"additionalProperties":false},{"const":"Empty"}]}}}

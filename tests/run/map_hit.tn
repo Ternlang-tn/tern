@@ -1,0 +1,56 @@
+# `if k in m:` bodies that use m[k] read and write it through the `in` test's lookup;
+# anything else that could change m or k, or reach m[k] another way, takes the plain path.
+
+fn lookup(cache: {str: str}, k: str) str:
+    if k in cache:
+        return cache[k] + "!"
+    return "none"
+
+fn main():
+    counts = {"a": 1, "b": 2}
+    for w in ["a", "c", "a", "b", "c"]:
+        if w in counts:
+            counts[w] += 10
+            counts[w] *= 2
+        else:
+            counts[w] = 1
+    print(counts)
+
+    snap = counts                    # shared: the write inside must copy first
+    k = "a"
+    if k in counts:
+        counts[k] = counts[k] + 1
+    print(counts["a"], snap["a"])
+
+    names = {1: "one", 2: "two"}
+    j = 2
+    if j in names:
+        print(names[j], len(names[j]))
+
+    print(lookup({"x": "hi"}, "x"), lookup({"x": "hi"}, "y"))
+
+    k = "b"
+    if k in counts:                  # k changes inside: plain path
+        k = "zz"
+        print(counts.get(k, -1))
+
+    lists = {"p": [1, 2]}
+    q = "p"
+    if q in lists:                   # m[k].push: plain path (copy on write)
+        lists[q].push(3)
+    print(lists)
+
+    total = 0
+    for w in ["a", "b", "nope"]:
+        if w in counts:
+            if counts[w] > 40:
+                break
+            total += counts[w]
+    print(total)
+
+    fm = {1: 1.5}
+    i = 1
+    if i in fm:
+        fm[i] -= 0.25
+        fm[i] /= 2.0
+    print(fm)

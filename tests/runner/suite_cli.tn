@@ -59,8 +59,7 @@ fn unit_tests(c: Ctx, k: mut Check):
         got.push(untime(l))
     want = ["PASS  test_add (T)", "PASS  test_print_passes (T)", "FAIL  test_wrong (T)",
             "    before the check", "    FAIL: eq_int: got 4, want 5", "FAIL  test_runtime_error (T)",
-            "    runtime error (line 20): index 3 out of bounds (length 1)",
-            "      in test_runtime_error <- main",
+            "    runtime error in test_runtime_error (failing.tn:20): index 3 out of bounds (length 1)",
             "FAIL  test/failing.tn: 2 passed, 2 failed (T)"]
     check(&k, "test reports failures", r.status == 1 and "\n".join(got) == "\n".join(want), "\n".join(got))
     r = tern_in(c, here, [], ["test", "-v", "--filter", "print", "test/failing.tn"], "")
@@ -104,6 +103,12 @@ fn cache_and_debug(c: Ctx, k: mut Check):
     check(&k, "build cache stores and reuses", r1.status == 0 and r2.status == 0 and len(entries) == 1 and len(fs.list(cache)) == 1 and ran == "49\n", r1.err + r2.err)
     r = tern_in(c, c.tmp, ["TERN_CACHE=" + c.tmp + "/unused"], ["build", "--no-cache", prog, "-o", out], "")
     check(&k, "--no-cache", r.status == 0 and not fs.exists(c.tmp + "/unused"), r.err)
+    split = c.tmp + "/split_cache"         # tern run: one runtime object, shared by both programs
+    other = c.tmp + "/other.tn"
+    fs.write(other, "fn main():\n    print(\"other\")\n")
+    ra = tern_in(c, c.tmp, ["TERN_CACHE=" + split], ["run", prog], "")
+    rb = tern_in(c, c.tmp, ["TERN_CACHE=" + split], ["run", other], "")
+    check(&k, "tern run shares the runtime object", ra.out == "49\n" and rb.out == "other\n" and len(fs.list(split)) == 3, ra.err + rb.err)
     r = run(c, ["build", "-g", prog, "-o", out + "_g"])
     cs = fs.read(out + "_g.tern.c")
     check(&k, "-g keeps the C with #line directives", r.status == 0 and cs.contains(f"#line 2 \"{prog}\""), r.err)
@@ -119,6 +124,7 @@ fn packages(c: Ctx, k: mut Check):
     pkg = c.tmp + "/pkg"
     fs.mkdir(pkg)
     fs.write(pkg + "/greet.tn", "fn hello(name: str) str:\n    return \"hello \" + name\n")
+    fs.write(pkg + "/greet_test.tn", "import greet\nimport testing\n\nfn test_hello():\n    testing.eq_str(greet.hello(\"x\"), \"hello x\")\n")   # not part of the package
     g = sh(f"cd {q(pkg)} && git init -q && git add . && git -c user.email=t@example.com -c user.name=t commit -qm v1 && git tag v1")
     check(&k, "git available for the package tests", g.status == 0, g.err)
     app = c.tmp + "/app"
@@ -127,7 +133,7 @@ fn packages(c: Ctx, k: mut Check):
     r = tern_in(c, app, [], ["get", "greet", f"file://{pkg}@v1"], "")
     lock = fs.read(app + "/tern.lock")
     w = lock.trim().split(" ")
-    lock_ok = len(w) == 4 and w[0] == "greet" and w[1].starts_with("file://") and w[2] == "v1" and len(w[3]) == 40 and is_hex(w[3]) and lock.ends_with("\n") and len(lines(lock)) == 1
+    lock_ok = len(w) == 6 and w[0] == "greet" and w[1].starts_with("file://") and w[2] == "v1" and len(w[3]) == 40 and is_hex(w[3]) and w[4].starts_with("h1:") and len(w[4]) == 67 and w[5] == "caps=" and lock.ends_with("\n") and len(lines(lock)) == 1
     check(&k, "get fetches and locks", r.status == 0 and lock_ok and fs.exists(app + "/deps/greet/greet.tn") and not fs.exists(app + "/deps/greet/.git"), r.out + r.err + lock)
     r = tern_in(c, app, [], ["run", "main.tn"], "")
     check(&k, "import from deps/", r.out == "hello deps\n", r.out + r.err)
@@ -136,6 +142,87 @@ fn packages(c: Ctx, k: mut Check):
     fs.append(app + "/tern.mod", "broken line\n")
     r = tern_in(c, app, [], ["get"], "")
     check(&k, "bad tern.mod line", r.status == 1 and r.err.contains("tern.mod:2: expected `name = url@version`"), r.err)
+    index_commands(c, &k, pkg, app)
+
+# `tern search`, `tern add`, `tern remove`, with an index of one package (greet, tagged v1).
+fn index_commands(c: Ctx, k: mut Check, pkg: str, app: str):
+    idx = c.tmp + "/index"
+    sh(f"mkdir -p {q(idx)}/packages")
+    fs.write(idx + "/packages/greet.txt", f"url: file://{pkg}\ndescription: Greetings for people\nkeywords: hello\n")
+    sh(f"cd {q(pkg)} && git tag v0.9.0 HEAD && git tag v1.0.0-rc1 HEAD")
+    env = ["TERN_INDEX=" + idx]
+    fs.write(app + "/tern.mod", "")
+    fs.remove_all(app + "/deps")
+    r = tern_in(c, app, env, ["search", "hello"], "")
+    check(&k, "search finds an indexed package", r.status == 0 and r.out.contains("greet") and r.out.contains("tern add greet"), r.out + r.err)
+    r = tern_in(c, app, env, ["search", "postgresql"], "")
+    check(&k, "search shows first-party packages as built in", r.out.contains("pg ") and r.out.contains("built in"), r.out + r.err)
+    r = tern_in(c, app, env, ["add", "roost"], "")
+    check(&k, "add of a built-in package says so", r.status == 0 and r.out.contains("built in") and fs.read(app + "/tern.mod") == "", r.out + r.err)
+    r = tern_in(c, app, env, ["add", "web"], "")
+    check(&k, "add of a renamed built-in package names the new one", r.status == 0 and r.out.contains("`roost`") and fs.read(app + "/tern.mod") == "", r.out + r.err)
+    r = tern_in(c, app, env, ["add", "greet"], "")
+    check(&k, "add picks the newest release tag", r.status == 0 and fs.read(app + "/tern.mod").contains("@v1\n"), r.out + r.err + fs.read(app + "/tern.mod"))
+    r = tern_in(c, app, [], ["run", "main.tn"], "")
+    check(&k, "an added package's tests aren't part of it", r.out == "hello deps\n", r.out + r.err)
+    r = tern_in(c, app, env, ["add", "nope"], "")
+    check(&k, "add of an unknown package", r.status == 1 and r.err.contains("no package `nope`"), r.err)
+    r = tern_in(c, app, env, ["remove", "greet"], "")
+    check(&k, "remove", r.status == 0 and not fs.exists(app + "/deps/greet") and not fs.read(app + "/tern.mod").contains("greet") and not fs.read(app + "/tern.lock").contains("greet"), r.out + r.err)
+    supply_chain(c, &k, pkg, app, idx)
+
+# The lock's hashes and capabilities, and what they refuse: a changed deps/ copy, a moved tag,
+# an update that can suddenly reach the network, a symlink; and tern audit.
+fn supply_chain(c: Ctx, k: mut Check, pkg: str, app: str, idx: str):
+    git = "git -c user.email=t@example.com -c user.name=t"
+    spec = f"file://{pkg}@v1"
+    r = tern_in(c, app, [], ["get", "greet", spec], "")
+    check(&k, "get again after remove", r.status == 0, r.out + r.err)
+    fs.append(app + "/deps/greet/greet.tn", "# changed\n")
+    r = tern_in(c, app, [], ["get"], "")
+    check(&k, "a changed deps/ copy is refused", r.status == 1 and r.err.contains("was changed after it was fetched"), r.out + r.err)
+    fs.remove_all(app + "/deps")
+    r = tern_in(c, app, [], ["get"], "")
+    check(&k, "fetched again, it matches the lock", r.status == 0 and fs.exists(app + "/deps/greet/greet.tn"), r.out + r.err)
+    sh(f"cd {q(pkg)} && echo '# moved' >> greet.tn && {git} commit -qam moved && git tag -f v1 >/dev/null")
+    fs.remove_all(app + "/deps")
+    r = tern_in(c, app, [], ["get"], "")
+    check(&k, "a moved tag changes nothing: the locked commit is fetched", r.status == 0 and not fs.read(app + "/deps/greet/greet.tn").contains("# moved"), r.out + r.err)
+    sh(f"cd {q(pkg)} && git tag -f v1 v0.9.0 >/dev/null")
+    fs.write(pkg + "/ping.tn", "import roost\n\nfn ping() int:\n    return 1\n")
+    sh(f"cd {q(pkg)} && git add ping.tn && {git} commit -qm net && git tag v2")
+    r = tern_in(c, app, [], ["get", "greet", f"file://{pkg}@v2"], "")
+    check(&k, "an update that adds net access is refused", r.status == 1 and r.err.contains("can use net"), r.out + r.err)
+    r = tern_in(c, app, [], ["get", "--accept", "greet"], "")
+    check(&k, "... until accepted", r.status == 0 and fs.read(app + "/tern.lock").contains("caps=net"), r.out + r.err + fs.read(app + "/tern.lock"))
+    evil = c.tmp + "/evil"
+    fs.mkdir(evil)
+    sh(f"cd {q(evil)} && ln -s /etc/passwd leak.tn && git init -q && git add . && {git} commit -qm v1 && git tag v1")
+    r = tern_in(c, app, [], ["get", "evil", f"file://{evil}@v1"], "")
+    check(&k, "a package with a symlink is refused", r.status == 1 and r.err.contains("symlink"), r.out + r.err)
+    sh(f"mkdir -p {q(idx)}/advisories")
+    fs.write(idx + "/advisories/TERN-2026-1.txt", "package: greet\nversions: < v3.0.0\nfixed: v3.0.0\nsummary: greets too loudly\n")
+    fs.write(app + "/tern.mod", f"greet = file://{pkg}@v2\n")
+    r = tern_in(c, app, ["TERN_INDEX=" + idx], ["audit"], "")
+    check(&k, "audit finds an advisory", r.status == 1 and r.out.contains("TERN-2026-1") and r.out.contains("greets too loudly"), r.out + r.err)
+
+# `tern new`: each template makes a project whose tests pass and whose code is formatted.
+fn new_projects(c: Ctx, k: mut Check):
+    for t in ["cli", "web", "lib"]:
+        name = "new_" + t
+        r = tern_in(c, c.tmp, [], ["new", name, "--template", t, "--no-git"], "")
+        dir = c.tmp + "/" + name
+        check(&k, f"new --template {t}", r.status == 0 and fs.exists(dir + "/AGENTS.md") and fs.exists(dir + "/tern.mod"), r.out + r.err)
+        r = tern_in(c, dir, [], ["test"], "")
+        check(&k, f"new --template {t}: tern test passes", r.status == 0, r.out + r.err)
+        r = tern_in(c, dir, [], ["fmt", "--check"], "")
+        check(&k, f"new --template {t}: formatted", r.status == 0, r.out + r.err)
+    r = tern_in(c, c.tmp, [], ["new", "new_cli"], "")
+    check(&k, "new refuses a directory that isn't empty", r.status == 1 and r.err.contains("isn't empty"), r.err)
+    r = tern_in(c, c.root, [], ["test", "tests/openapi_client"], "")
+    check(&k, "openapi-client: generated client matches its golden file and round-trips", r.status == 0, r.out + r.err)
+    r = run(c, ["guide", "json"])
+    check(&k, "guide MODULE prints its API", r.status == 0 and r.out.contains("json.encode") and r.out.contains("the API of `import json`"), r.out + r.err)
 
 # The link line for `import tls`: OpenSSL linked statically, or with TERN_OPENSSL_DYNAMIC=1 as -lssl.
 fn tls_link(c: Ctx, k: mut Check):
@@ -165,6 +252,7 @@ fn cli_suite(c: Ctx) int:
     formatter(c, &k)
     cache_and_debug(c, &k)
     packages(c, &k)
+    new_projects(c, &k)
     tls_link(c, &k)
     k.failed += lsp_suite(c)
     status = "ok"

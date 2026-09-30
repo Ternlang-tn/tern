@@ -4,6 +4,4 @@
 13: error: can't modify loop variable `i`
 17: error: can't modify `names` while looping over it; loop over indices instead: `for i in 0..len(names):`
 17: hint: or build a new array: `out: [T] = []`, push into `out` in the loop, then `names = out`
-21: error: `item` is handed over inside this loop, so the next pass would use it after it's gone (pass `copy(item)`)
-21: hint: `push` moves a str, array, map, or function into the array (no copy), so `item` is gone afterwards; write `xs.push(copy(item))` to keep using it
-5 error(s); not compiled.
+4 error(s); not compiled.

@@ -1,0 +1,38 @@
+# `for w in s.split(sep)` takes the pieces one at a time (no array of all of them); the
+# pieces, their order, and empty pieces are the same as s.split(sep)'s.
+
+fn pieces(s: str, sep: str) [str]:
+    out: [str] = []
+    for w in s.split(sep):
+        out.push(w)
+    return out
+
+fn first_long(s: str) str:
+    for w in s.split(" "):
+        if len(w) > 3:
+            return w              # the loop's references are released on the way out
+    return ""
+
+fn main():
+    for case in [("a,b,,c", ","), (",x,", ","), ("", ","), ("abc", ""), ("", ""), ("one", ","), ("a::b::", "::"), ("héllo wörld", " ")]:
+        s, sep = case
+        a = pieces(s, sep)
+        print(a, a == s.split(sep))
+    text = "the quick brown fox"
+    n = 0
+    for w in text.split(" "):
+        text = "gone"             # reassigning the string being split is fine
+        if w == "quick":
+            continue
+        n += len(w)
+    print(n, text)
+    kept: {str: int} = {}
+    for w in "x y x z".split(" "):
+        kept[w] = kept.get(w, 0) + 1
+    print(kept, first_long("a bb cccc dd"))
+    total = 0
+    for w in f"{1},{22},{333}".split(","):
+        total += w.to_int(0)
+        if total > 20:
+            break
+    print(total)

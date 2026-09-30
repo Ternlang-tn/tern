@@ -1,0 +1,13 @@
+# byte mistakes: values that do not fit, int stored into a byte, [byte] is not [int]
+fn main():
+    a: byte = 300
+    b: byte = 7
+    n = 5
+    b = n
+    b = b + 1
+    c = byte("x")
+    xs: [byte] = [1, 2, 256]
+    xs.push(n)
+    ys: [int] = xs
+    d = byte(1, 2)
+    print(a, b, c, xs, ys, d)

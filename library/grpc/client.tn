@@ -1,0 +1,169 @@
+# Part of the grpc package (see grpc.tn): a small unary client, one connection per call
+# (tests, tools, health checks; not a pooled, multiplexing client).
+
+fn _read_frame(c: net.Conn, buf: mut str, at: mut int, typ: mut int, flags: mut int, sid: mut int, payload: mut str) bool:
+    while len(buf) - at < 9:
+        if c.refill(&buf, at, 65536) <= 0:
+            return false
+        at = 0
+    n = (buf.byte(at) << 16) | (buf.byte(at + 1) << 8) | buf.byte(at + 2)
+    while len(buf) - at < 9 + n:
+        if c.refill(&buf, at, 65536 + n) <= 0:
+            return false
+        at = 0
+    typ = buf.byte(at + 3)
+    flags = buf.byte(at + 4)
+    sid = _be32(buf, at + 5) & 0x7fffffff
+    payload = buf[at + 9..at + 9 + n]
+    at += 9 + n
+    return true
+
+# Calls method ("/pkg.Service/Method") on host:port (h2c) with one request message; the reply's
+# status is UNAVAILABLE when the server can't be reached or the connection breaks.
+fn call(host: str, port: int, method: str, metadata: {str: str}, message: str) Reply:
+    c = net.connect(host, port)
+    if not c.ok():
+        return fail(UNAVAILABLE, net.error())
+    r = _call(c, host, port, method, metadata, message, "\x86")
+    c.close()
+    return r
+
+# The same over TLS (ALPN "h2"), checking the server's certificate against host.
+fn call_tls(host: str, port: int, method: str, metadata: {str: str}, message: str) Reply:
+    c = tls.connect_alpn(host, port, ["h2"])
+    if not c.ok():
+        return fail(UNAVAILABLE, tls.error())
+    if tls.alpn(c) != "h2":
+        c.close()
+        return fail(UNAVAILABLE, "the server didn't agree to HTTP/2 (ALPN h2)")
+    r = _call(c, host, port, method, metadata, message, "\x87")
+    c.close()
+    return r
+
+fn _call(c: net.Conn, host: str, port: int, method: str, metadata: {str: str}, message: str, scheme: str) Reply:
+    big = 1 << 30
+    hello = PREFACE + frame(F_SETTINGS, 0, 0, _setting(2, 0) + _setting(4, big)) + _window(0, big)
+    head = "\x83" + scheme + hpack_literal_idx(4, method) + hpack_literal_idx(1, host + ":" + str(port))
+    head += hpack_literal_idx(31, "application/grpc") + hpack_literal("te", "trailers")
+    for k, v in metadata:
+        head += hpack_literal(k, v)
+    if not c.write(hello + frame(F_HEADERS, END_HEADERS, 1, head)):
+        return fail(UNAVAILABLE, net.error())
+    body = "\x00" + _u32(len(message)) + message
+    sent = 0
+    conn_win = 65535
+    win = 65535
+    max_frame = 16384
+    hp = hpack_decoder(hpack_tables(), 4096)
+    buf = ""
+    at = 0
+    typ = 0
+    flags = 0
+    sid = 0
+    p = ""
+    data = ""
+    status = -1
+    msg = ""
+    http = ""
+    while true:
+        # send what the windows allow
+        out = ""
+        while sent < len(body):
+            n = min(min(len(body) - sent, max_frame), min(conn_win, win))
+            if n <= 0:
+                break
+            out += frame(F_DATA, END_STREAM if sent + n == len(body) else 0, 1, body[sent..sent + n])
+            sent += n
+            conn_win -= n
+            win -= n
+        if out != "" and not c.write(out):
+            return fail(UNAVAILABLE, net.error())
+        if not _read_frame(c, &buf, &at, &typ, &flags, &sid, &p):
+            return fail(UNAVAILABLE, "the connection closed before the answer")
+        match typ:
+            4:
+                if flags & ACK == 0:
+                    for k in 0..len(p) / 6:
+                        id = (p.byte(k * 6) << 8) | p.byte(k * 6 + 1)
+                        v = _be32(p, k * 6 + 2)
+                        if id == 4:
+                            win += v - 65535
+                        elif id == 5:
+                            max_frame = v
+                    c.write(frame(F_SETTINGS, ACK, 0, ""))
+            8:
+                inc = _be32(p, 0) & 0x7fffffff
+                if sid == 0:
+                    conn_win += inc
+                elif sid == 1:
+                    win += inc
+            6:
+                if flags & ACK == 0:
+                    c.write(frame(F_PING, ACK, 0, p))
+            7:
+                if len(p) >= 8 and _be32(p, 4) != 0:
+                    return fail(UNAVAILABLE, "GOAWAY: " + p[8..])
+            3:
+                if sid == 1:
+                    return fail(UNAVAILABLE, "stream reset: code " + str(_be32(p, 0)))
+            0:
+                if sid == 1:
+                    a = 0
+                    b = len(p)
+                    if flags & PADDED != 0:
+                        a = 1
+                        b -= p.byte(0)
+                    data += p[a..b]
+                    if len(p) > 0:
+                        c.write(_window(0, len(p)) + _window(1, len(p)))
+            1 | 9:
+                blk = p
+                if typ == 1 and flags & PADDED != 0:
+                    blk = p[1..len(p) - p.byte(0)]
+                if typ == 1 and flags & PRIORITY_FLAG != 0:
+                    blk = blk[5..]
+                hdrs: [str] = []
+                size = 0
+                if not hpack_decode(&hp, blk, &hdrs, &size):
+                    return fail(INTERNAL, "hpack: " + hp.err)
+                i = 0
+                while i < len(hdrs):
+                    if hdrs[i] == "grpc-status":
+                        status = hdrs[i + 1].to_int(UNKNOWN)
+                    elif hdrs[i] == "grpc-message":
+                        msg = _unpct(hdrs[i + 1])
+                    elif hdrs[i] == ":status":
+                        http = hdrs[i + 1]
+                    i += 2
+            _:
+                pass
+        if (typ == 0 or typ == 1) and sid == 1 and flags & END_STREAM != 0:
+            break
+    if status < 0:
+        return fail(UNKNOWN if http == "200" else INTERNAL, "no grpc-status (HTTP " + http + ")")
+    if status != OK:
+        return fail(status, msg)
+    if len(data) < 5 or _be32(data, 1) != len(data) - 5:
+        return fail(INTERNAL, "bad response framing")
+    return ok(data[5..])
+
+fn _unhex(b: int) int:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 65 and b <= 70:
+        return b - 55
+    if b >= 97 and b <= 102:
+        return b - 87
+    return -1
+
+fn _unpct(s: str) str:
+    out = ""
+    i = 0
+    while i < len(s):
+        if s[i] == "%" and i + 2 < len(s) and _unhex(s.byte(i + 1)) >= 0 and _unhex(s.byte(i + 2)) >= 0:
+            out += chr(_unhex(s.byte(i + 1)) * 16 + _unhex(s.byte(i + 2)))
+            i += 3
+        else:
+            out += s[i]
+            i += 1
+    return out

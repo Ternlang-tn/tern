@@ -1,0 +1,62 @@
+# The tool's logic, kept out of main.tn so the tests can call it.
+
+struct Options:
+    top: int
+    min_len: int
+    files: [str]
+    help: bool
+
+struct WordCount:
+    word: str
+    count: int
+
+fn usage() str:
+    return "usage: __NAME__ [--top N] [--min-len N] [FILE...]   (no FILE: read stdin)"
+
+fn parse_args(args: [str]) Result[Options, str]:
+    o = Options(10, 1, [], false)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-h" or a == "--help":
+            o.help = true
+        elif a == "--top" or a == "--min-len":
+            if i + 1 >= len(args):
+                return Err(f"{a} needs a number\n{usage()}")
+            n = args[i + 1].to_int(-1)
+            if n < 1:
+                return Err(f"{a}: expected a positive number, got `{args[i + 1]}`")
+            if a == "--top":
+                o.top = n
+            else:
+                o.min_len = n
+            i += 1
+        elif a.starts_with("-"):
+            return Err(f"unknown flag `{a}`\n{usage()}")
+        else:
+            o.files.push(a)
+        i += 1
+    return Ok(o)
+
+# Adds text's words (letters, digits, and ', lowercased) of at least min_len characters.
+fn count_words(text: str, min_len: int, counts: mut {str: int}):
+    t = text.lower()
+    start = 0
+    for i in 0..len(t) + 1:
+        if i < len(t) and in_word(t.byte(i)):
+            continue
+        if i - start >= min_len:
+            w = t[start..i]
+            counts[w] = counts.get(w, 0) + 1
+        start = i + 1
+
+fn in_word(b: int) bool:        # a-z, 0-9, ', or any byte of a non-ASCII letter
+    return (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 39 or b >= 128
+
+# The n most common words, most common first (ties alphabetical).
+fn top(counts: {str: int}, n: int) [WordCount]:
+    all: [WordCount] = []
+    for w, c in counts:
+        all.push(WordCount(w, c))
+    all = all.sort_by(fn(x) x.word).sort_by(fn(x) -x.count)
+    return all[..min(n, len(all))]

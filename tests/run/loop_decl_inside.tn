@@ -1,0 +1,19 @@
+# an array declared inside a loop body and pushed to in a nested loop (nothing to hoist
+# before the outer loop; this used to print "unknown variable" while compiling)
+fn f(ts: [str]) int:
+    i = 0
+    total = 0
+    while i < len(ts):
+        if ts[i] == "INSERT":
+            names: [str] = []
+            k = i + 1
+            while k < len(ts) and ts[k] != ")":
+                names.push(copy(ts[k]))
+                k += 1
+            total += len(names)
+            i = k
+        else:
+            i += 1
+    return total
+fn main():
+    print(f(["INSERT", "a", "b", ")"]))

@@ -18,12 +18,12 @@ nothing is shared, the compiler can check `parallel` code for data races before 
 | You are used to | In Tern |
 |---|---|
 | classes and methods | a `struct` plus functions that take it first; `p.area()` calls `area(p)` |
-| `None`, `nil`, `null`, `Option` | a sentinel (`-1`, `""`), a `found` flag, or an enum with a `Nothing` variant |
-| exceptions, `error`, `Result` | return a `bool`, a struct with an `ok` field, or an enum |
+| `None`, `nil`, `null`, `Option` | `Option[T]`: `Some(x)` or `None`; test with `if o is Some(x):` |
+| exceptions, `error`, `Result` | return a `Result[T, E]` (`Ok(v)` / `Err(e)`); `r?` passes an Err up |
 | iterators, comprehensions, streams | `xs.map(...)`, `xs.filter(...)`, `xs.sort_by(...)`, and loops |
 | references, pointers, borrowing | values, plus `mut` parameters and `&` at the call site |
 | threads, goroutines, async, `Promise.all` | `parallel:` blocks and `parallel for` |
-| generics, templates, `any` | write the function for each type (or pass a closure) |
+| generics, templates, `any` | `fn first[T](xs: [T]) T`, `struct Pair[A, B]`, constraints `T: Ord` |
 | `"%.2f"`, `{:.2}`, `toFixed(2)` | `f"{fmt.fixed(x, 2)}"` and the rest of the `fmt` module |
 
 ## Coming from Python
@@ -125,7 +125,8 @@ error: not a positive number: lots
 ```
 
 Comprehensions become `map` and `filter`, which take a lambda written `fn(x) expression`.
-`sorted(key=...)` becomes `sort_by`, which returns a new array. `sum` is a loop.
+`sorted(key=...)` becomes `sort_by`, which returns a new array (plain `sorted(xs)` is `xs.sorted()`).
+`sum` takes an array, not a generator: map first.
 
 ```python
 words = ["pear", "fig", "banana", "kiwi"]
@@ -139,9 +140,7 @@ fn main():
     words = ["pear", "fig", "banana", "kiwi"]
     long_upper = words.filter(fn(w) len(w) > 3).map(fn(w) w.upper())
     by_length = words.sort_by(fn(w) len(w))
-    total = 0
-    for w in words:
-        total += len(w)
+    total = sum(words.map(fn(w) len(w)))
     print(long_upper, by_length, total)
 ```
 
@@ -224,8 +223,8 @@ price 3.14, item #007, 1,234,567 sold
 - Negative indexes like `xs[-1]` compile but fail at run time: write `xs[len(xs) - 1]`.
 - There are no global variables. Put settings in a struct and pass it, or write a function
   that returns the constant.
-- No generics are needed for Python-style code as long as each function works on one type.
-  Duck typing doesn't exist: a function takes one specific type.
+- Duck typing doesn't exist: a function takes specific types. For code that works on many
+  types, write a generic function: `fn first[T](xs: [T]) T`.
 
 ### Common mistakes
 
@@ -257,8 +256,24 @@ fn main():
 ```
 
 ```error
-5: error: unknown variable `None`
-5: hint: there is no None: use a sentinel (`-1`, `""`), a `found: bool`, or an enum with a `Nothing` variant
+5: error: `None` makes an Option, but int is expected here
+```
+
+Say that the result may be missing: return an `Option[int]`, and the caller unwraps it.
+
+```tern
+fn find_user(names: [str], want: str) Option[int]:
+    for i, n in names:
+        if n == want:
+            return Some(i)
+    return None
+
+fn main():
+    print(find_user(["ada"], "ada"), find_user(["ada"], "bob").unwrap_or(-1))
+```
+
+```output
+Some(0) -1
 ```
 
 Writing a class:
@@ -273,7 +288,7 @@ fn main():
 ```
 
 ```error
-1: error: expected `fn`, `struct`, `enum`, `const`, or `extern` at the top level
+1: error: expected `fn`, `struct`, `enum`, `type`, `const`, or `extern` at the top level
 1: hint: there are no classes: declare data with `struct Name:` (fields only) and write functions that take it first; `p.f()` calls `f(p)`
 ```
 
@@ -483,9 +498,12 @@ fn main():
   In Tern, every slice and assignment is a copy (made lazily, so it's cheap).
 - **No zero values by default.** A struct is built with all its fields, and a missing map
   key is a runtime error unless you use `m.get(k, default)` or check `k in m`.
-- No goroutines that outlive their block, and no channels. `parallel` is fork-join.
+- Goroutines are tasks: `h = task.spawn(fn() work(x))`, then `h.join()` (`import task`);
+  channels are `ch: chan[int] = task.channel(8)`. `errgroup` is `task.try_all(fs)` (the first
+  `Err` cancels the rest) and its `SetLimit` is `task.try_all_limit(fs, n)`; a `WaitGroup`
+  over plain results is `task.all(fs)`. `parallel:` blocks are fork-join for computation.
 - No `interface`. For behavior that varies, pass a function value: `fn(int) str`.
-- Generics: none. Go before 1.18 is the right mental model, minus `interface{}`.
+- Generics are type parameters, as in Go 1.18+: `fn first[T](xs: [T]) T`, `struct Pair[A, B]`.
 - `x++` is `x += 1`, `&&` is `and`, `:=` is `=`.
 
 ### Common mistakes
@@ -584,7 +602,7 @@ fn main():
 
 ```error
 2: error: unknown variable `nil`
-2: hint: there is no nil: use a sentinel (`-1`, `""`), a `found: bool`, or an enum with a `Nothing` variant
+2: hint: there is no nil: a value that may be missing is an Option (`Some(x)` or `None`)
 ```
 
 ## Coming from Rust
@@ -608,8 +626,8 @@ impl Stack {
 struct Stack:
     items: [int]
 
-fn push_item(s: mut Stack, x: int):
-    s.items.push(x)
+fn push(s: mut Stack, x: int):
+    s.items.push(x)                        # the builtin push: s.items is an array
 
 fn peek(s: Stack, out: mut int) bool:
     if len(s.items) == 0:
@@ -619,8 +637,8 @@ fn peek(s: Stack, out: mut int) bool:
 
 fn main():
     s = Stack([])
-    s.push_item(4)
-    s.push_item(9)
+    s.push(4)
+    s.push(9)
     top = 0
     if s.peek(&top):
         print("top", top)
@@ -630,12 +648,12 @@ fn main():
 top 9
 ```
 
-(`push` is a builtin name, so the function is `push_item`; see the
-[reserved names](../reference.md#20-reserved-names).)
+(`push` is also a builtin; a call picks yours when its first argument is a `Stack`. See
+[builtin names](../reference.md#20-builtin-names).)
 
-`Option` and `Result` become enums you declare. `match` works as in Rust: it must cover
-every variant, and it binds payloads by position. There is no `?`, so propagate by returning
-early.
+`Option[T]` and `Result[T, E]` are built in (`Some`, `None`, `Ok`, `Err`), and `?` returns
+early as in Rust. `if let Some(v) = x` is written `if x is Some(v):`. `match` works as in
+Rust: it must cover every variant, and it binds payloads by position.
 
 ```rust
 enum Shape { Circle(f64), Rect(f64, f64) }
@@ -759,8 +777,9 @@ fn main():
   side is later changed. There is no `clone()` to call.
 - **No traits or generics.** Builtins like `map`, `sort_by`, and `json.encode` work on
   every type, but your own functions take one concrete type each.
-- **No `?` or `panic!` for control flow.** Runtime errors (an index out of range, a missing
-  map key) end the program, or answer 500 inside a web handler. They can't be caught.
+- **`?` works as in Rust** on `Option` and `Result` (no `From` conversion of error types).
+  There's no `panic!` to call: runtime errors (an index out of range, a missing map key,
+  `unwrap()` on None) end the program, or answer 500 inside a web handler, and can't be caught.
 - One integer type (`int`, 64-bit, wrapping) and one float type (`float`, 64-bit).
 
 ### Common mistakes
@@ -790,7 +809,7 @@ fn main():
 
 ```error
 1: error: expected `,`, found '<'
-1: hint: array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`; there are no set, Option, or generic types
+1: hint: array types are `[int]`, map types `{str: int}`, tuple types `(int, str)`, and a generic type's arguments go in `[ ]` (`Pair[int, str]`, `Option[int]`); there is no set type
 ```
 
 Writing `&mut` in the parameter type:
@@ -973,7 +992,7 @@ struct Settings:
 
 fn main():
     settings = Settings("light", 14)
-    if not json.decode("{\"theme\": \"dark\"}", &settings):
+    if not json.decode(`{"theme": "dark"}`, &settings):
         print("bad settings, using defaults")
     print(settings)
     other = Settings("light", 14)
@@ -1059,7 +1078,7 @@ Template literals become f-strings: `` `${a} + ${b}` `` is `f"{a} + {b}"`. `toFi
   must be given when the struct is built.
 - **No event loop or `async`.** Code runs top to bottom; a `parallel` block runs tasks on
   multiple cores and waits for all of them.
-- **No generics** (as in TypeScript). Each function takes concrete types.
+- **Generics** use square brackets: `fn first[T](xs: [T]) T` instead of `function first<T>(xs: T[]): T`.
 - Double-quoted strings only. `len(xs)` instead of `xs.length`.
 
 ### Common mistakes
@@ -1099,7 +1118,7 @@ fn main():
 
 ```error
 2: error: unexpected character "'"
-2: hint: strings use double quotes: "text"
+2: hint: strings use double quotes: "text" (or `text`, raw, when it holds double quotes)
 ```
 
 Arrow functions:
@@ -1140,22 +1159,22 @@ fn main():
 ```
 
 ```error
-3: error: unexpected character '?'
+3: error: expected end of line, found 'big'
 3: hint: there is no `c ? a : b`; write `a if c else b`
 ```
 
-Comparing arrays with `==`:
+Comparing arrays with `==` compares their elements (JavaScript's `===` would compare
+identities; Tern has none):
 
-```tern error
+```tern
 fn main():
     a = [1, 2]
     b = [1, 2]
-    print(a == b)
+    print(a == b, {"k": a} == {"k": [1, 3]})
 ```
 
-```error
-4: error: `==` only compares int, float, bool, or str (not [int])
-4: hint: compare the fields (or elements, in a loop) one by one, or write an `fn same(a, b) bool`
+```output
+true false
 ```
 
 Leaving out a field, as you might with an object literal:

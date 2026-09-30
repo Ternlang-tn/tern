@@ -1,0 +1,2 @@
+9: error: `A(...)` binds names, so it can't share an arm with `|`; give it an arm of its own
+1 error(s); not compiled.

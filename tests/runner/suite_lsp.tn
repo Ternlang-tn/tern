@@ -81,6 +81,10 @@ struct WsSymbol:
 
 struct Err:
     code: int
+    message: str
+
+struct WsEdit:
+    changes: {str: [Edit]}
 
 struct Reply:                  # every reply's id, and its error if it failed
     id: int
@@ -121,7 +125,7 @@ fn request(c: mut Client, method: str, params: str) str:
         m = read(&c)
         if m == "":
             return ""
-        r = Reply(-1, Err(0))
+        r = Reply(-1, Err(0, ""))
         json.decode(m, &r)
         if r.id == c.next_id:
             return m
@@ -249,6 +253,67 @@ fn more_features(c: mut Client, uri: str, good: str):
     notify(&c, "textDocument/didChange", change(uri, 5, good))
     diagnostics(&c)
 
+fn hover_text(c: mut Client, uri: str, line: int, ch: int) str:
+    m = request(&c, "textDocument/hover", at(uri, line, ch))
+    h = Hover(Markup(""))
+    json.decode(unwrap(m), &h)
+    return h.contents.value
+
+fn col_of(src: str, line: int, s: str) int:
+    return src.split("\n")[line].find(s)
+
+# Definition, hover, references, rename, and member completion from the checker's symbols,
+# on an unsaved buffer (checked through its hidden temp file).
+fn symbol_features(c: mut Client, work: str):
+    src = "".join(["struct Point:\n    x: int\n    y: int\n\n# The squared length.\n",
+                   "fn norm(p: Point) int:\n    return p.x * p.x + p.y * p.y\n\n",
+                   "fn main():\n    q = Point(3, 4)\n    print(q.norm())\n    print(q.x)\n"])
+    uri = "file://" + work.replace(" ", "%20") + "/pts.tn"
+    notify(&c, "textDocument/didOpen", open_doc(uri, src))
+    d = diagnostics(&c)
+    ok(&c, "symbols: the buffer checks", len(d.params.diagnostics) == 0, json.encode(d))
+
+    fx = col_of(src, 11, "x)")
+    l = result_loc(request(&c, "textDocument/definition", at(uri, 11, fx)))
+    ok(&c, "definition of a field", l.uri == uri and l.range.start.line == 1 and l.range.start.character == 4, json.encode(l))
+    h = hover_text(&c, uri, 11, fx)
+    ok(&c, "hover on a field", h.contains("struct Point:") and h.contains("x: int"), h)
+    mn = col_of(src, 10, "norm") + 2
+    l = result_loc(request(&c, "textDocument/definition", at(uri, 10, mn)))
+    ok(&c, "definition of a method-sugar call", l.uri == uri and l.range.start.line == 5 and l.range.start.character == 3, json.encode(l))
+    h = hover_text(&c, uri, 10, mn)
+    ok(&c, "hover on a method-sugar call", h.contains("fn norm(p: Point) int") and h.contains("The squared length."), h)
+    h = hover_text(&c, uri, 11, col_of(src, 11, "q"))
+    ok(&c, "hover on a local shows its type", h.contains("q: Point"), h)
+
+    m = request(&c, "textDocument/references", f"{{\"textDocument\": {doc(uri)}, \"position\": {{\"line\": 1, \"character\": 4}}, \"context\": {{\"includeDeclaration\": true}}}}")
+    locs: [Loc] = []
+    json.decode(unwrap(m), &locs)
+    lines: [int] = []
+    for x in locs:
+        lines.push(x.range.start.line)
+    ok(&c, "references to a field", len(locs) == 4 and lines == [1, 6, 6, 11], m)
+
+    m = request(&c, "textDocument/rename", f"{{\"textDocument\": {doc(uri)}, \"position\": {{\"line\": 9, \"character\": 4}}, \"newName\": \"pt\"}}")
+    we = WsEdit({})
+    json.decode(unwrap(m), &we)
+    none: [Edit] = []
+    es = we.changes.get(uri, none)
+    ok(&c, "rename a local", len(we.changes) == 1 and len(es) == 3 and es[0].newText == "pt" and es[2].range.start.line == 11 and es[2].range.start.character == 10, m)
+    m = request(&c, "textDocument/rename", f"{{\"textDocument\": {doc(uri)}, \"position\": {{\"line\": 9, \"character\": 4}}, \"newName\": \"while\"}}")
+    r = Reply(-1, Err(0, ""))
+    json.decode(m, &r)
+    ok(&c, "rename to a keyword fails", r.error.code == -32602 and r.error.message.contains("isn't a name"), m)
+
+    notify(&c, "textDocument/didChange", change(uri, 2, src + "    q.\n"))
+    diagnostics(&c)
+    m = request(&c, "textDocument/completion", at(uri, 12, 6))
+    cs = Completions([])
+    json.decode(unwrap(m), &cs)
+    ok(&c, "completion of fields and methods by type", has_all(cs.items, ["x", "y", "norm"]) and not has_all(cs.items, ["main"]), labels(cs.items))
+    notify(&c, "textDocument/didClose", f"{{\"textDocument\": {doc(uri)}}}")
+    diagnostics(&c)
+
 fn lsp_suite(ctx: Ctx) int:
     work = fs.temp_dir("ternlsp")
     helper = work + "/shapes.tn"
@@ -286,7 +351,7 @@ fn lsp_suite(ctx: Ctx) int:
     m = request(&c, "textDocument/hover", at(uri, 4, line4.find("area") + 1))
     h = Hover(Markup(""))
     json.decode(unwrap(m), &h)
-    ok(&c, "hover shows signature and comment", h.contents.value.contains("fn area(w: int, h: int) int:") and h.contents.value.contains("The area of"), m)
+    ok(&c, "hover shows signature and comment", h.contents.value.contains("fn area(w: int, h: int) int") and h.contents.value.contains("The area of"), m)
     enc = at(uri, 4, line4.find("encode"))
     m = request(&c, "textDocument/definition", enc)
     ok(&c, "definition in std", result_loc(m).uri.ends_with("/std/json.tn"), m)
@@ -295,12 +360,13 @@ fn lsp_suite(ctx: Ctx) int:
     ok(&c, "definition in the same file", l.uri == uri and l.range.start.line == 3, m)
     m = request(&c, "textDocument/definition", at(uri, 2, 0))
     ok(&c, "nothing under the cursor: null", m != "" and unwrap(m) == "null" and m.contains("\"result\""), m)
-    m = request(&c, "textDocument/references", enc)
-    r = Reply(-1, Err(0))
+    m = request(&c, "textDocument/codeLens", f"{{\"textDocument\": {doc(uri)}}}")
+    r = Reply(-1, Err(0, ""))
     json.decode(m, &r)
     ok(&c, "unknown request: MethodNotFound", r.error.code == -32601, m)
 
     more_features(&c, uri, good)
+    symbol_features(&c, work)
 
     notify(&c, "textDocument/didClose", f"{{\"textDocument\": {doc(uri)}}}")
     d = diagnostics(&c)

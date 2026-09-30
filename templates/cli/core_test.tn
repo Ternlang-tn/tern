@@ -1,0 +1,19 @@
+# tern test: the argument parser and the counting.
+import core
+import testing
+
+fn test_parse_args():
+    o = core.parse_args(["--top", "3", "a.txt", "b.txt"]).unwrap()
+    testing.eq_int(o.top, 3)
+    testing.eq_strs(o.files, ["a.txt", "b.txt"])
+    testing.is_true(core.parse_args(["--top"]).is_err(), "--top without a number")
+    testing.is_true(core.parse_args(["--bogus"]).is_err(), "an unknown flag")
+
+fn test_count_and_top():
+    counts: {str: int} = {}
+    core.count_words("The cat and the hat. THE end!", 1, &counts)
+    testing.eq_int(counts["the"], 3)
+    best = core.top(counts, 2)
+    testing.eq_str(best[0].word, "the")
+    testing.eq_str(best[1].word, "and")                 # ties: alphabetical
+    testing.eq_int(len(core.top(counts, 100)), 5)

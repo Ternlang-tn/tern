@@ -1,3 +1,0 @@
-1: error: `join` is a builtin and can't be redefined
-1: hint: `join` is a built-in function; rename yours (e.g. `join_item`, `my_join`)
-1 error(s); not compiled.

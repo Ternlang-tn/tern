@@ -1,0 +1,8 @@
+Ok([R{ids: [1, -2, 3], names: ["a", "b c", "d"e", "f\g", "", "NULL"], xs: [1.5, 2.0], bs: [true, false], none: None, j: [4, 5], empty: []}])
+Err("pg: query failed: the value "{1,NULL}" doesn't fit ids: [int]")
+Err("pg: query failed: the value "{{1,2},{3,4}}" doesn't fit ids: [int]")
+Err("pg: query failed: the value "{x}" doesn't fit ids: [int]")
+[{"n": "3", "s": "6"}]
+[{"a": "{a,"b\"c","d\\e,f","NULL"}", "third": "d\e,f"}]
+{t,f} {1.5} {}
+[{"a": "t"}]

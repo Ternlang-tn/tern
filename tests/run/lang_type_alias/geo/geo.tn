@@ -1,0 +1,6 @@
+struct Pos:
+    x: int
+    y: int
+
+fn norm1(p: Pos) int:
+    return abs(p.x) + abs(p.y)

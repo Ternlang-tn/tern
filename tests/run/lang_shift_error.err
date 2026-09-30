@@ -1,1 +1,1 @@
-runtime error (line 2): can't shift by 64: the count must be 0 to 63
+runtime error in shift (lang_shift_error.tn:2): can't shift by 64: the count must be 0 to 63

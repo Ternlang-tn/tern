@@ -1,0 +1,53 @@
+# values move instead of being copied at a variable's last use; these check that a move
+# never happens while the variable is still needed
+struct Bag:
+    items: [int]
+
+fn add(xs: [int], v: int) [int]:
+    ys = xs
+    ys.push(v)
+    return ys
+
+fn wrap(xs: [int]) Bag:
+    return Bag(xs)
+
+fn main():
+    xs: [int] = []
+    for i in 0..5:
+        xs = add(xs, i)                  # xs moves in and back out: no copies
+    kept = [9]
+    other = add(kept, 1)                 # kept is used below: copied
+    print(xs, kept, other)
+    a = [1, 2]
+    b = a
+    b.push(3)
+    print(a, b)                          # a is still needed after `b = a`
+    c = [7]
+    d = c
+    d.push(8)
+    print(d)
+    w = wrap(d)
+    w.items.push(0)
+    print(w)
+    seen: [[int]] = []
+    row = [0]
+    for i in 0..3:
+        snap = row                       # in a loop: row is needed again
+        seen.push(snap)
+        row[0] = i + 1
+    print(seen, row)
+    m: {str: [int]} = {"a": []}
+    for i in 0..3:
+        inner = m["a"]                   # copy in, change, copy back: changed in place
+        inner.push(i)
+        m["a"] = inner
+    print(m)
+    grid = [[0, 0], [0, 0]]
+    for i in 0..2:
+        r = grid[i]
+        r[i] = 5
+        print(grid[0])                   # reads grid in between: no rewrite, same result
+        grid[i] = r
+    print(grid)
+    f = fn(x: int) x + len(c)
+    print(f(1), c)

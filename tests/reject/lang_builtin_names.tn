@@ -1,0 +1,23 @@
+# a function named like a builtin: its own errors when the call doesn't fit it (and the
+# builtin couldn't take the first argument either); extern and exported names stay reserved
+extern "stdlib.h":
+    fn abs(x: int) int
+
+export fn find(s: str) int:
+    return len(s)
+
+struct Store:
+    names: [str]
+
+struct Other:
+    n: int
+
+fn get(s: Store, i: int) str:
+    return s.names[i]
+
+fn main():
+    st = Store(["a"])
+    print(get(st))
+    print(get(st, "x"))
+    print(get(Other(1), 0))
+    print(st.get())

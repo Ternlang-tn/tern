@@ -1,0 +1,8 @@
+worker 0: r=183 sum=156 first=d12 last=d1 n=12 chars=27
+worker 1: r=183 sum=156 first=d12 last=d1 n=12 chars=27
+worker 2: r=183 sum=156 first=d12 last=d1 n=12 chars=27
+worker 3: r=183 sum=156 first=d12 last=d1 n=12 chars=27
+worker 4: r=183 sum=156 first=d12 last=d1 n=12 chars=27
+worker 5: r=183 sum=156 first=d12 last=d1 n=12 chars=27
+failed task done: true relay done: true
+sum 799980000

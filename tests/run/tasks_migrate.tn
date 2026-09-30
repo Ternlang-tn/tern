@@ -1,0 +1,102 @@
+# Tasks that wait on channels may move to another worker thread (their frames are rebased).
+# Everything a task holds across such a wait must survive the move: deep frames, locals
+# passed by reference, strings and arrays, task-locals, a later `parallel:` block, and a
+# runtime error that unwinds through moved frames. (TERN_MIGRATE_STRESS=1 moves every
+# task at every wait; the test suite's output doesn't depend on it.)
+import task
+
+struct Acc:
+    sum: int
+    names: [str]
+
+fn add(a: mut Acc, n: int, name: str):
+    a.sum += n
+    a.names.push(name)
+
+# recursion with a channel round trip at every level: frames stack up across moves
+fn descend(depth: int, ping: chan[int], pong: chan[int], a: mut Acc) int:
+    if depth == 0:
+        return 0
+    label = f"d{depth}"
+    ping.send(depth)
+    got = pong.recv()
+    add(&a, got, label)
+    below = descend(depth - 1, ping, pong, &a)
+    return below + got + len(label)
+
+fn echo(ping: chan[int], pong: chan[int]):
+    for v in ping:
+        pong.send(v * 2)
+    pong.close()
+
+fn deep(id: int) str:
+    ping: chan[int] = task.channel(0)
+    pong: chan[int] = task.channel(0)
+    e = task.spawn(fn() echo(ping, pong))
+    a = Acc(0, [])
+    task.local_set("who", f"worker {id}")
+    r = descend(12, ping, pong, &a)
+    ping.close()
+    e.join()
+    lens: [int] = []
+    for n in a.names:
+        lens.push(0)
+    parallel for i in 0..len(a.names):             # after moves: a parallel block still works
+        lens[i] = len(a.names[i])
+    total = 0
+    for n in lens:
+        total += n
+    return f"{task.local_get("who")}: r={r} sum={a.sum} first={a.names[0]} last={a.names[len(a.names) - 1]} n={len(a.names)} chars={total}"
+
+# a runtime error after moves unwinds through the moved frames (owned locals are released)
+fn fail_deep(depth: int, gate: chan[int]) int:
+    s = f"level {depth}"
+    xs = [depth, depth + 1]
+    v = gate.recv()
+    if depth == 0:
+        return v / (v - v)
+    return fail_deep(depth - 1, gate) + len(s) + xs[1]
+
+fn feed(gate: chan[int], n: int):
+    for i in 0..n:
+        gate.send(i + 1)
+
+fn guarded(h: task[int]) int:
+    return h.join()
+
+fn main():
+    hs: [task[str]] = []
+    for id in 0..6:
+        hs.push(task.spawn(fn() deep(id)))
+    for h in hs:
+        print(h.join())
+
+    gate: chan[int] = task.channel(0)
+    bad = task.spawn(fn() fail_deep(8, gate))
+    task.spawn(fn() feed(gate, 9))
+    relay = task.spawn(fn() guarded(bad))
+    task.sleep(50)
+    print("failed task done:", bad.done(), "relay done:", relay.done())
+    relay.cancel()
+    bad.cancel()
+
+    # many producers into one consumer: the case migration speeds up
+    ch: chan[int] = task.channel(64)
+    ps: [task[void]] = []
+    for p in 0..8:
+        ps.push(task.spawn(fn() produce(ch, p, 5000)))
+    closer = task.spawn(fn() close_after(ps, ch))
+    sum = 0
+    for x in ch:
+        sum += x
+    closer.join()
+    print("sum", sum)
+
+fn produce(ch: chan[int], p: int, n: int):
+    for i in 0..n:
+        ch.send(p * n + i)
+
+fn close_after(ps: [task[void]], ch: chan[int]):
+    for p in ps:
+        p.join()
+    ch.close()

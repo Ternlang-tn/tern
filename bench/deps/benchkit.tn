@@ -5,7 +5,8 @@
 #   sh(cmd) os.Output               sh -c cmd          must(cmd, what)  sh, or exit with its output
 #   q(s) str                        a shell word       env_int(name, default) int
 #   is_linux() bool   cores() int   load() float (1-minute load average)
-#   timed(dir, env, cmd, args) Run  wall time, stdout, and peak RSS of one run (/usr/bin/time)
+#   timed(dir, env, cmd, args) Run  wall time, stdout, peak RSS, and (macOS) instructions and
+#                                   cycles of one run (/usr/bin/time)
 #   best(xs) float (the least)   most(xs) float   median(xs) float
 #   start(dir, env, cmd, args) os.Process   a server with its output thrown away
 #   rss_mb(pid) float   cpu_s(pid) float   file_kb(path) float
@@ -24,6 +25,8 @@ struct Run:
     status: int
     rss: int                   # peak resident set, bytes
     cpu: float                 # user + system CPU seconds
+    instr: int                 # instructions retired (macOS only; 0 elsewhere)
+    cycles: int                # cycles elapsed (macOS only; 0 elsewhere)
 
 fn root() str:
     r = os.env("TERN_ROOT", "")
@@ -91,6 +94,8 @@ fn timed(dir: str, env: [str], cmd: str, args: [str]) Run:
     fs.remove_all(parent(errf))
     rss = 0
     cpu = 0.0
+    instr = 0
+    cycles = 0
     for line in err.split("\n"):
         ws = words(line)
         if len(ws) == 0:
@@ -102,9 +107,13 @@ fn timed(dir: str, env: [str], cmd: str, args: [str]) Run:
                 rss = ws[0].to_int(0)
         elif linux and (line.contains("User time (seconds)") or line.contains("System time (seconds)")):
             cpu += ws[len(ws) - 1].to_float(0.0)
+        elif not linux and line.contains("instructions retired"):
+            instr = ws[0].to_int(0)
+        elif not linux and line.contains("cycles elapsed"):
+            cycles = ws[0].to_int(0)
         elif not linux and len(ws) >= 6 and ws[1] == "real" and ws[3] == "user":
             cpu = ws[2].to_float(0.0) + ws[4].to_float(0.0)
-    return Run(secs, out, err, status, rss, cpu)
+    return Run(secs, out, err, status, rss, cpu, instr, cycles)
 
 fn words(s: str) [str]:
     out: [str] = []
@@ -208,3 +217,44 @@ fn size(kb: float) str:
     if kb < 1024.0:
         return f"{fmt.fixed(kb, 0)} KB"
     return f"{fmt.fixed(kb / 1024.0, 1)} MB"
+
+# ---- bench/web and bench/app: each server in turn, one load-generator run per route
+struct Server:
+    name: str
+    cmd: str                   # relative to the benchmark's directory
+    env: [str]
+    port: int
+
+struct Route:
+    label: str
+    paths: str                 # comma-separated, cycled by the load generator
+
+# Prints "| server | route... | idle RAM | RAM under load | binary |": req/s and p99 for each
+# route (a 1s warm-up, then a dur run), with LOADPROCS (default 6) load-generator threads.
+fn route_table(dir: str, load_bin: str, servers: [Server], routes: [Route], dur: str):
+    procs = os.env("LOADPROCS", "6")
+    rows: [str] = []
+    for s in servers:
+        p = start(dir, s.env, "./" + s.cmd, [])
+        time.sleep(700)
+        idle = rss_mb(p.pid())
+        peak = idle
+        cells: [str] = []
+        for r in routes:
+            a = ["-addr", f"127.0.0.1:{s.port}", "-paths", r.paths, "-c", "128", "-d"]
+            warm = copy(a)
+            warm.push("1s")
+            output(dir, ["GOMAXPROCS=" + procs], load_bin, warm, 120000)
+            a.push(dur)
+            ws = words(output(dir, ["GOMAXPROCS=" + procs], load_bin, a, 120000))
+            peak = max(peak, rss_mb(p.pid()))
+            cells.push(f"{num(ws[0].to_float(0.0))} req/s (p99 {ws[5]})" if len(ws) > 5 else "failed")
+        stop(p)
+        rows.push(f"| {s.name} | " + " | ".join(cells) + f" | {fmt.fixed(idle, 1)} MB | {fmt.fixed(peak, 1)} MB | {size(file_kb(dir + "/" + s.cmd))} |")
+    labels: [str] = []
+    for r in routes:
+        labels.push(r.label)
+    print(f"\n| server | {" | ".join(labels)} | idle RAM | RAM under load | binary |")
+    print("|---|" + "---:|" * (len(routes) + 3))
+    for row in rows:
+        print(row)

@@ -1,0 +1,46 @@
+# PostgreSQL rows into structs, through code sqlgen generated (people_db.tn from people.sql):
+# 256 tasks share 16 connections on one client thread; each request reads a page of 100 rows
+# of `people` (pg_setup.sql) with nullable text and float columns into structs.
+import os
+import pg
+import random
+import task
+import time
+import people_db
+
+fn one_request(db: pg.Pool) int:
+    rows = people_db.people_after(db, random.int(0, 9900), 100).unwrap()
+    t = 0
+    for r in rows:
+        t += len(r.name)
+        if r.email is Some(e):
+            t += len(e)
+        if r.score is Some(s):
+            t += int(s)
+        if r.active:
+            t += 1
+    return t
+
+fn worker(db: pg.Pool, n: int) int:
+    t = 0
+    for i in 0..n:
+        t += one_request(db)
+    return t
+
+fn run(db: pg.Pool, per_task: int) int:
+    hs: [task[int]] = []
+    t0 = time.now()
+    for i in 0..256:
+        hs.push(task.spawn(fn() worker(db, per_task)))
+    for h in hs:
+        h.join()
+    return int(float(256 * per_task) / (time.now() - t0))
+
+fn main():
+    db = pg.pool(os.args()[1], 16)
+    if not db.ok():
+        print("FAIL", pg.error())
+        os.exit(1)
+    run(db, 4)                                       # warm up: every connection prepares its statement
+    per = os.env("PER", "40").to_int(40)            # (PER: a longer run, for profiling)
+    print(f"rows100_rps {run(db, per)}")

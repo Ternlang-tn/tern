@@ -1,0 +1,37 @@
+users_db.tn is current: true
+ids 1 2
+true None
+Ada Some("ada@example.com") None true true
+1 0
+[users_db.ListUsersRow{id: 1, name: "Ada"}, users_db.ListUsersRow{id: 2, name: "Robert"}]
+Some(2)
+[users_db.UserPostsRow{name: Some("Ada"), title: Some("hello"), post_id: Some(1)}, users_db.UserPostsRow{name: Some("Ada"), title: Some("again"), post_id: Some(2)}]
+[users_db.UserPostsRow{name: Some("Robert"), title: None, post_id: None}]
+[Some(2.5)] []
+1 None
+1 Some("new@example.com")
+1 Ada Some("new@example.com") true
+2 Robert None true
+true true
+[users_db.UsersWithIdsRow{id: 1, name: "Ada", tags: ["admin", "has, comma", "q"uote"]}, users_db.UsersWithIdsRow{id: 2, name: "Robert", tags: []}]
+[1] [] Some(users_db.Mood.SoSo) so_so
+[1, 2] [] [1, 2]
+created within a minute: true
+in progress Ok("InProgress")
+In-Progress Ok("InProgress")
+so_so Ok("SoSo")
+a.b Err("the label 'a.b' can't be a variant name (use letters, digits, _, - and spaces)")
+2x Err("the label '2x' can't be a variant name (it starts with a digit)")
+ Err("the label '' can't be a variant name (use letters, digits, _, - and spaces)")
+q.sql:1: q: ERROR 42703: column "nope" does not exist hint: Perhaps you meant to reference the column "users.name".
+ok
+q.sql:1: q: returns no rows; use :exec
+q.sql:3: a query named q is already on line 1
+q.sql:1: `get` can't name a function; use a name like get_user
+q.sql:1: q: `:some` should be :one (at most one row), :many (every row), or :exec (no rows)
+q.sql:1: q: use @name parameters or numbered ones, not both
+q.sql:1: q has more than one statement; give each its own `-- name:`
+q.sql:1: SQL before the first `-- name: NAME :one|:many|:exec` line
+q.sql:1: q: column `?column?` can't be a field name; name it with AS, like `count(*) AS n`
+q.sql:1: q: column `my col` can't be a field name; name it with AS, like `count(*) AS n`
+q.sql:1: q: two columns are named x; rename one with AS

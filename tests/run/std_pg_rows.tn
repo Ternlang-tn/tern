@@ -1,0 +1,53 @@
+# pg.fetch reads rows straight into structs: every field type, NULLs, Options, a jsonb
+# column into a struct field, missing / extra / repeated columns, and rows that don't fit.
+# $TERN_PG_URL, or the scratch cluster the stdlib tests use; skipped without a server.
+import os
+import pg
+
+struct Inner:
+    k: int
+    tags: [str]
+
+struct Row:
+    id: int
+    name: str
+    score: float
+    ok: bool
+    note: Option[str]
+    rank: Option[int]
+    ratio: Option[float]
+    flag: Option[bool]
+    doc: Option[Inner]
+    missing: Option[str]
+    zero: int
+
+struct Camel:
+    randomNumber: int
+
+struct Just:
+    n: int
+
+fn main():
+    url = os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres")
+    p = pg.pool(url, 2)
+    if not p.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    q = "SELECT * FROM (VALUES (1::int8, 'ada', 2.5::float8, true, 'hi'::text, 3::int4, 0.5::numeric, false, '{\"k\": 7, \"tags\": [\"x\", \"y\"]}'::jsonb, 'extra'), (-9223372036854775807, 'é \"quoted\"\n', 'NaN'::float8, false, NULL, NULL, NULL, NULL, NULL, 'extra')) AS t(id, name, score, ok, note, rank, ratio, flag, doc, unused) ORDER BY id DESC"
+    rows = p.fetch[Row](q, []).unwrap()
+    for r in rows:
+        print(r)
+    print(p.fetch[Row]("SELECT 1::int8 AS id WHERE false", []))
+    print(p.fetch[Camel](`SELECT 42 AS "randomNumber", 1 AS other`, []))
+    print(p.fetch[Just]("SELECT 1 AS n, 2 AS n", []))                     # the first of two
+    print(p.fetch[Just]("SELECT NULL::int AS n", []))                       # NULL into an int: 0
+    print(p.fetch[Just]("SELECT 'seven' AS n", []))                         # doesn't fit
+    print(p.fetch[Just]("SELECT 2.5 AS n", []))
+    print(p.fetch[Row]("SELECT 1 AS id, '{bad json' AS doc", []))
+    print(p.fetch_one[Just]("SELECT n FROM generate_series(5, 7) n", []))
+    big = p.fetch[Just]("SELECT n FROM generate_series(1, 5000) n", []).unwrap()
+    t = 0
+    for b in big:
+        t += b.n
+    print(len(big), t)
+    print(p.fetch[Just]("SELECT nope", []))

@@ -1,0 +1,2 @@
+{ "private": true, "type": "module",
+  "dependencies": { "acorn": "*", "esbuild": "*", "@swc/core": "*", "terser": "*", "three": "*", "react-dom": "*", "lodash": "*", "prettier": "*" } }

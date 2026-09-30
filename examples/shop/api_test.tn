@@ -1,0 +1,82 @@
+# tern test examples/shop: the validation rules, and (when PostgreSQL and Redis are running,
+# see README.md) the whole flow through a real server: sign up, log in, browse, order.
+import api
+import crypto
+import json
+import testing
+import roost
+
+fn test_signup_validation():
+    ok = api.check_signup(api.SignupReq("ada@example.com", "Ada", "correct horse"))
+    testing.is_true(ok.valid(), "a good signup")
+    bad = api.check_signup(api.SignupReq("ada.example.com", "", "short"))
+    testing.is_false(bad.valid(), "a bad signup")
+    testing.eq_str(bad.errors["email"], "must be an email address")
+    testing.eq_str(bad.errors["name"], "is required")
+    testing.eq_str(bad.errors["password"], "must be at least 8 characters")
+
+fn test_order_validation():
+    testing.is_true(api.check_order(api.OrderReq(5, 3)).valid(), "a good order")
+    v = api.check_order(api.OrderReq(0, 11))
+    testing.eq_str(v.errors["product_id"], "must be between 1 and 2000000000")
+    testing.eq_str(v.errors["qty"], "must be between 1 and 10")
+
+fn req_with_query(q: str) roost.Request:
+    return roost.Request("GET", "/api/products", q, "", "", "", {}, 0)
+
+fn test_page_of():
+    testing.eq_int(api.page_of(req_with_query("")), 1)
+    testing.eq_int(api.page_of(req_with_query("page=7")), 7)
+    testing.eq_int(api.page_of(req_with_query("page=-3")), 1)
+    testing.eq_int(api.page_of(req_with_query("page=abc")), 1)
+
+fn post_json(url: str, body: str, token: str) roost.Response:
+    cr = roost.request("POST", url)
+    cr.headers = roost.header_line("Content-Type", "application/json")
+    if token != "":
+        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+    cr.body = body
+    return roost.fetch(cr)
+
+fn test_flow():
+    c = api.config()
+    app = api.open(c)
+    if not app.db.ok() or not app.cache.ok():
+        print("skipped: no PostgreSQL / Redis (see README.md)")
+        return
+    testing.is_true(api.ready(app), "migrations")
+    srv = roost.start(api.routes(app, "public"), 0)
+    base = f"http://127.0.0.1:{srv.port}"
+    email = "test-" + crypto.hex(crypto.random_bytes(6)) + "@example.com"
+    su = post_json(base + "/api/signup", "{\"email\":" + email.json_quote() + ",\"name\":\"T\",\"password\":\"password123\"}", "")
+    testing.eq_int(su.status, 201)
+    dup = post_json(base + "/api/signup", "{\"email\":" + email.json_quote() + ",\"name\":\"T\",\"password\":\"password123\"}", "")
+    testing.eq_int(dup.status, 409)
+    bad = post_json(base + "/api/login", "{\"email\":" + email.json_quote() + ",\"password\":\"nope-nope\"}", "")
+    testing.eq_int(bad.status, 401)
+    li = post_json(base + "/api/login", "{\"email\":" + email.json_quote() + ",\"password\":\"password123\"}", "")
+    testing.eq_int(li.status, 200)
+    tok = api.TokenRes("")
+    testing.is_true(json.decode(li.body, &tok), "a token")
+    ps: [api.Product] = []
+    testing.is_true(json.decode(roost.get(base + "/api/products?page=2").body, &ps), "a page of products")
+    testing.eq_int(len(ps), 20)
+    testing.eq_int(ps[0].id, 21)
+    p = api.Product(0, "", "", 0, 0)
+    testing.is_true(json.decode(roost.get(base + "/api/products/5").body, &p), "one product")
+    testing.eq_int(p.id, 5)
+    testing.eq_int(roost.get(base + "/api/products/999999").status, 404)
+    testing.eq_int(post_json(base + "/api/orders", "{\"product_id\":5,\"qty\":1}", "").status, 401)
+    o = post_json(base + "/api/orders", "{\"product_id\":5,\"qty\":2}", tok.token)
+    testing.eq_int(o.status, 201)
+    ord = api.Order(0, 0, 0, 0, "")
+    json.decode(o.body, &ord)
+    testing.eq_int(ord.total_cents, 2 * p.price_cents)
+    testing.eq_int(post_json(base + "/api/orders", "{\"product_id\":5,\"qty\":50}", tok.token).status, 422)
+    mine: [api.Order] = []
+    cr = roost.request("GET", base + "/api/orders")
+    cr.headers = roost.header_line("Authorization", "Bearer " + tok.token)
+    json.decode(roost.fetch(cr).body, &mine)
+    testing.eq_int(len(mine), 1)
+    testing.includes(roost.get(base + "/metrics").body, "tern_http_requests_total{route=\"/api/products/{id}\"")
+    srv.stop()

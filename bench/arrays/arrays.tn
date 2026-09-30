@@ -1,0 +1,52 @@
+# sum, min/max, sorted, reversed on 10M elements; one workload per run (argument 1)
+import os
+
+const N = 10000000
+
+fn ints() [int]:
+    xs: [int] = []
+    s = 12345
+    for i in 0..N:
+        s = (s * 6364136223846793005 + 1442695040888963407)
+        xs.push(((s >> 33) & 2147483647) % 1000000)
+    return xs
+
+fn main():
+    mode = os.args()[1]
+    xs = ints()
+    fs = xs.map(fn(x) float(x) * 0.5)
+    t = 0
+    tf = 0.0
+    if mode == "sumi":
+        for r in 0..200:
+            xs[r] = r
+            t += sum(xs)
+    elif mode == "sumf":
+        for r in 0..200:
+            fs[r] = float(r)
+            tf += sum(fs)
+    elif mode == "maxi":
+        for r in 0..200:
+            xs[r] = 2000000 + r
+            t += max(xs) + min(xs)
+    elif mode == "maxf":
+        for r in 0..200:
+            fs[r] = 2000000.0 + float(r)
+            tf += max(fs) + min(fs)
+    elif mode == "sorted":
+        for r in 0..5:
+            xs[r] = r
+            ys = xs.sorted()
+            t += ys[N / 2] + ys[r]
+    elif mode == "reversed":
+        for r in 0..20:
+            xs[r] = r
+            ys = xs.reversed()
+            t += ys[r] + ys[N - 1 - r]
+    elif mode == "reversed_small":
+        small = xs[..1000]
+        for r in 0..200000:
+            small[r % 1000] = r
+            ys = small.reversed()
+            t += ys[r % 1000]
+    print(t, tf)

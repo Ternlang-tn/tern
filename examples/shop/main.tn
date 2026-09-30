@@ -1,0 +1,18 @@
+# shop: a JSON API for a small store: sign up and log in (Argon2 password hashes, JWTs),
+# browse products (PostgreSQL, cached in Redis), place orders (a transaction per order),
+# plus rate-limited logins, input validation, Prometheus metrics, static files, structured
+# logs and graceful shutdown. See README.md.
+import api
+import log
+import roost
+
+fn main():
+    c = api.config()
+    app = api.open(c)
+    if not api.ready(app):
+        return
+    log.info_with("starting", {"port": str(c.port)})
+    roost.serve(api.routes(app, c.public_dir), c.port)      # until SIGINT / SIGTERM, then drains
+    app.db.close()
+    app.cache.close()
+    log.info("stopped")

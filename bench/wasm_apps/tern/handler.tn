@@ -1,0 +1,33 @@
+# A request handler, as an edge function runs it: parse one HTTP request with a JSON body,
+# route it, and answer with JSON. What matters here is module size, start-up, and memory.
+import json
+
+struct Order:
+    item: str
+    qty: int
+    note: str
+
+struct Reply:
+    ok: bool
+    route: str
+    total: int
+    items: [str]
+
+fn main():
+    req = "POST /api/orders/42 HTTP/1.1\r\nHost: shop.example\r\nContent-Type: application/json\r\nX-Request-Id: abc123\r\n\r\n{\"item\":\"widget\",\"qty\":3,\"note\":\"gift wrap\"}"
+    head_body = req.split("\r\n\r\n")
+    lines = head_body[0].split("\r\n")
+    first = lines[0].split(" ")
+    headers: {str: str} = {}
+    for i in 1..len(lines):
+        kv = lines[i].split(": ")
+        headers[kv[0].lower()] = kv[1]
+    path = first[1].split("/")
+    route = "not_found"
+    if first[0] == "POST" and len(path) == 4 and path[2] == "orders":
+        route = "create_order"
+    o = Order("", 0, "")
+    if not json.decode(head_body[1], &o):
+        route = "bad_request"
+    r = Reply(true, route, o.qty * 1250 + path[3].to_int(0), [o.item, headers.get("x-request-id", "")])
+    print(json.encode(r))

@@ -1,0 +1,29 @@
+# openapi: enums in the schema (a string enum, oneOf for payloads) and in the TypeScript
+# client (string unions, tagged objects), Options as T | null
+import openapi
+import roost
+
+enum Status:
+    Active
+    Banned
+
+enum Shape:
+    Circle(radius: float)
+    Rect(w: float, h: float)
+    Empty
+
+struct User:
+    id: int
+    status: Status
+    shape: Shape
+    prev: Option[Status]
+
+fn main():
+    api = openapi.new("users", "1.0.0", "x")
+    r = roost.router()
+    o = openapi.op("GET", "/users/{id}", "Get a user").returns[User]()
+    openapi.add(&api, &r, o, fn(req) roost.text("x"))
+    ts = openapi.typescript(api)
+    for line in ts.split("\n"):
+        if line.starts_with("export type"):
+            print(line)

@@ -1,0 +1,23 @@
+# Eight tasks hammering one shared value: every update hands the lock to the next waiter.
+# Under load this used to be reported as a deadlock (two blocked checks microseconds apart,
+# with the task that handed the lock over preempted before it queued the new holder).
+import task
+
+fn inc(x: mut int) int:
+    x += 1
+    return x
+
+fn with_shared(s: shared[int], n: int) int:
+    for i in 0..n:
+        s.update(inc)
+    return n
+
+fn main():
+    s = task.shared(0)
+    hs: [task[int]] = []
+    for t in 0..8:
+        hs.push(task.spawn(fn() with_shared(s, 50000)))
+    total = 0
+    for h in hs:
+        total += h.join()
+    print(s.get(), total)

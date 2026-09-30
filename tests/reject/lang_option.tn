@@ -1,0 +1,27 @@
+# mistakes with Option, Result, `is`, and `?`
+fn count(xs: [int]) int:
+    n = xs[0]?
+    return n
+
+fn first(xs: [int]) Option[int]:
+    r: Result[int, str] = Ok(1)
+    v = r?
+    return Some(xs[0] + v)
+
+fn parse(s: str) Result[int, int]:
+    e: Result[int, str] = Err("x")
+    return Ok(e?)
+
+fn main():
+    o: Option[int] = Some(1)
+    b = o is Some(v)
+    if o is Nothing:
+        pass
+    if 5 is Some(x):
+        pass
+    if o is Some(a, b):
+        pass
+    x = None
+    y: Option[int] = Some("s")
+    if not (o is Some(q)):
+        pass

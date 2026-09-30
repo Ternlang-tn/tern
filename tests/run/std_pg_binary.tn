@@ -1,0 +1,59 @@
+# pg.fetch asks for numbers and booleans in binary once a statement is prepared (its second
+# run on a connection): every result must be the same as the first, text, run.
+# $TERN_PG_URL, or the scratch cluster the stdlib tests use; skipped without a server.
+import json
+import os
+import pg
+
+struct Nums:
+    i2: int
+    i4: int
+    i8: int
+    o: int
+    f4: float
+    f8: float
+    b: bool
+    n: Option[int]
+    big: int
+    neg: float
+
+struct AsText:
+    i8: str
+    f8: str
+    b: str
+    nan: str
+    inf: str
+    tiny: str
+
+struct Cross:
+    i4_as_float: float
+    bool_as_int: int
+    int_as_bool: bool
+
+struct Just:
+    n: int
+
+fn twice[T](p: pg.Pool, sql: str) str:
+    a = p.fetch[T](sql, [])
+    b = p.fetch[T](sql, [])
+    if json_of(a) != json_of(b):
+        return f"DIFFERENT: {json_of(a)} vs {json_of(b)}"
+    return json_of(b)
+
+fn json_of[T](r: Result[[T], str]) str:
+    match r:
+        Ok(rows):
+            return f"{len(rows)} rows: {json.encode(rows)}"
+        Err(e):
+            return "Err: " + e
+
+fn main():
+    p = pg.connect(os.env("TERN_PG_URL", "postgres://postgres:tern@127.0.0.1:55432/postgres"))
+    if not p.ok():
+        os.eprint("error: pg: a PostgreSQL server is not available on this machine (" + pg.error() + ")")
+        os.exit(1)
+    print(twice[Nums](p, "SELECT (-32768)::int2 AS i2, 2147483647::int4 AS i4, (-9223372036854775807)::int8 AS i8, 4000000000::oid AS o, 1.5::float4 AS f4, 0.1::float8 AS f8, true AS b, NULL::int AS n, 9007199254740993::int8 AS big, -2.5e-310::float8 AS neg"))
+    print(twice[AsText](p, "SELECT 42::int8 AS i8, 0.1::float8 AS f8, false AS b, 'NaN'::float8 AS nan, '-Infinity'::float8 AS inf, 1e-300::float8 AS tiny"))
+    print(twice[Cross](p, "SELECT 7::int4 AS i4_as_float, true AS bool_as_int, 3::int8 AS int_as_bool"))
+    print(twice[Just](p, "SELECT 2.5::float8 AS n"))
+    print(twice[Just](p, "SELECT n::int2 AS n FROM generate_series(1, 3) n"))

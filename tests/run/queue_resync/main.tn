@@ -1,0 +1,76 @@
+# ternq replication, a follower that reconnects: each session starts with the primary
+# sending everything again. If the primary dies right after a reconnect, before the new
+# copy is complete, the follower must still promote with the last complete copy (a
+# regression test: it used to delete its copy when a session started). The primary here
+# is played by the test, speaking the replication protocol, so the timing is exact.
+import broker
+import queue
+import task
+import time
+import fs
+import net
+
+fn config(dir: str) broker.Config:
+    cfg = broker.defaults(dir)
+    cfg.port = 0
+    cfg.promote_ms = 1000                          # (it reconnects every 200 ms meanwhile)
+    return cfg
+
+fn stop_broker(port: int):
+    c = net.connect("127.0.0.1", port)
+    c.write("X\n")
+    time.sleep(200)
+    c.close()
+
+# a real broker's files for queue `orders` holding m0, m1, m2: (groups.ckpt, segment name, segment)
+fn make_log(dir: str) (str, str, str):
+    started: chan[int] = task.channel(0)
+    task.spawn(fn() broker.serve(config(dir), started))
+    port = started.recv()
+    c = queue.connect("127.0.0.1", port)
+    for i in 0..3:
+        c.publish("orders", f"m{i}")
+    c.close()
+    stop_broker(port)
+    seg = fs.list(dir + "/orders").filter(fn(n) n.ends_with(".log") and n != "acks.log")[0]
+    return fs.read(dir + "/orders/groups.ckpt"), seg, fs.read(dir + "/orders/" + seg)
+
+# one replication session from the follower's side: its hello, then our frames
+fn session(l: net.Listener, frames: str) net.Conn:
+    c = l.accept()
+    c.read_line()                                  # I <epoch> <token>
+    c.read_line()                                  # R
+    c.write("V 1\n" + frames)
+    return c
+
+fn main():
+    base = fs.temp_dir("tern_queue_resync")
+    ckpt, seg, data = make_log(base + "/source")
+    segbase = seg[..len(seg) - 4].to_int(0)
+    l = net.listen_on("127.0.0.1", 0)
+    fstarted: chan[int] = task.channel(0)
+    task.spawn(fn() broker.follow(config(base + "/follower"), "127.0.0.1", l.port(), fstarted))
+    # session 1: the whole log; the follower confirms it has everything below seq 3
+    c1 = session(l, f"C orders {len(ckpt)}\n{ckpt}W orders {segbase} 3 {len(data)}\n{data}")
+    print("confirmed", c1.read_line().trim())
+    c1.close()
+    # session 2: the follower reconnects, and the primary dies before sending anything
+    c2 = session(l, "")
+    time.sleep(300)                                # (it has read our hello by now)
+    c2.close()
+    l.stop()
+    fport = fstarted.recv()                        # the follower promotes itself
+    c = queue.connect("127.0.0.1", fport)
+    s = c.subscribe("orders", "g", 10)
+    got: [str] = []
+    m = queue.empty_msg()
+    for i in 0..3:
+        if not s.next_timeout(&m, 3000):
+            print("timed out after", len(got))
+            break
+        c.ack(m)
+        got.push(m.body)
+    print("after promotion", got)
+    c.close()
+    stop_broker(fport)
+    fs.remove_all(base)

@@ -1,0 +1,28 @@
+# `tern migrate`: apply the .sql files in migrations/ (library/migrate; docs/std/migrate.md).
+#
+#   tern migrate [--db URL] [--dir DIR] up | down [N] | status | new NAME
+#
+# The database: --db, else $DATABASE_URL (postgres://..., or sqlite:PATH). The migrations:
+# --dir, else ./migrations.
+import os
+import migrate
+
+fn main() Result[int, str]:
+    args = os.args()[1..]
+    url = os.env("DATABASE_URL", "")
+    dir = "migrations"
+    rest: [str] = []
+    i = 0
+    while i < len(args):
+        if (args[i] == "--db" or args[i] == "--dir") and i + 1 < len(args):
+            if args[i] == "--db":
+                url = args[i + 1]
+            else:
+                dir = args[i + 1]
+            i += 2
+            continue
+        rest.push(copy(args[i]))
+        i += 1
+    if url == "" and not (len(rest) > 0 and rest[0] == "new"):
+        return Err("migrate: which database? --db postgres://user@host/db or --db sqlite:app.db (or set DATABASE_URL)")
+    return migrate.command(dir, url, rest)
