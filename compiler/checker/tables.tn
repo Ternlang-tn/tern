@@ -273,69 +273,69 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "net.peer":
         return ["let"]
-    if name == "roost._server_new":
+    if name == "http._server_new":
         return []
-    if name == "roost._server_route":
+    if name == "http._server_route":
         return ["let", "let", "let", "let", "let", "let"]
-    if name == "roost._server_listen":
+    if name == "http._server_listen":
         return ["let", "let", "let", "let"]
-    if name == "roost._server_wait":
+    if name == "http._server_wait":
         return ["let"]
-    if name == "roost._server_stop":
+    if name == "http._server_stop":
         return ["let"]
-    if name == "roost._header":
+    if name == "http._header":
         return ["let", "let"]
-    if name == "roost._param":
+    if name == "http._param":
         return ["let", "let"]
-    if name == "roost._param_count":
+    if name == "http._param_count":
         return ["let"]
-    if name == "roost._param_at":
+    if name == "http._param_at":
         return ["let", "let", "let"]
-    if name == "roost._form":
+    if name == "http._form":
         return ["let", "let"]
-    if name == "roost._form_count":
+    if name == "http._form_count":
         return ["let"]
-    if name == "roost._form_at":
+    if name == "http._form_at":
         return ["let", "let", "let"]
-    if name == "roost._cookie":
+    if name == "http._cookie":
         return ["let", "let"]
-    if name == "roost._ct_eq":
+    if name == "http._ct_eq":
         return ["let", "let"]
-    if name == "roost._ws_accept":
+    if name == "http._ws_accept":
         return ["let"]
-    if name == "roost._ws_recv":
+    if name == "http._ws_recv":
         return ["let", "let"]
-    if name == "roost._ws_closed":
+    if name == "http._ws_closed":
         return ["let", "let"]
-    if name == "roost._ws_binary":
+    if name == "http._ws_binary":
         return ["let", "let"]
-    if name == "roost._ws_send":
+    if name == "http._ws_send":
         return ["let", "let", "let", "let"]
-    if name == "roost._ws_close":
+    if name == "http._ws_close":
         return ["let", "let"]
-    if name == "roost._ws_connect":
+    if name == "http._ws_connect":
         return ["let", "let"]
-    if name == "roost._sse_send":
+    if name == "http._sse_send":
         return ["let", "let", "let", "let", "let"]
-    if name == "roost._sse_queue":
+    if name == "http._sse_queue":
         return ["let", "let", "let"]
-    if name == "roost._sse_flush":
+    if name == "http._sse_flush":
         return ["let", "let"]
-    if name == "roost._sse_forward":
-        return ["let", "let", "let"]
-    if name == "roost._fetch":
+    if name == "http.forward":
+        return ["let", "let"]
+    if name == "http._fetch":
         return ["let", "let", "let", "let", "let"]
-    if name == "roost._gzip":
+    if name == "http._gzip":
         return ["let"]
-    if name == "roost._log":
+    if name == "http._log":
         return ["let"]
-    if name == "roost._request_id":
+    if name == "http._request_id":
         return []
-    if name == "roost._now_us":
+    if name == "http._now_us":
         return []
-    if name == "roost.url_encode":
+    if name == "http.url_encode":
         return ["let"]
-    if name == "roost.error":
+    if name == "http.error":
         return []
     if name == "crypto.sha256":
         return ["let"]
@@ -575,45 +575,45 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "fs._close":
         return ["let"]
-    if name == "roost._find_from":
+    if name == "http._find_from":
         return ["let", "let", "let"]
-    if name == "roost._route_stream":
+    if name == "http._route_stream":
         return ["let"]
-    if name == "roost._server_limit":
+    if name == "http._server_limit":
         return ["let", "let"]
-    if name == "roost._peer":
+    if name == "http._peer":
         return ["let"]
-    if name == "roost._client_ip":
+    if name == "http._client_ip":
         return ["let", "let"]
-    if name == "roost._track_routes":
+    if name == "http._track_routes":
         return []
-    if name == "roost._route":
+    if name == "http._route":
         return ["let"]
-    if name == "roost.trust_proxies":
+    if name == "http.trust_proxies":
         return ["let"]
-    if name == "roost._rl_new":
+    if name == "http._rl_new":
         return ["let", "let"]
-    if name == "roost._rl_take":
+    if name == "http._rl_take":
         return ["let", "let"]
-    if name == "roost._metrics_enable":
+    if name == "http._metrics_enable":
         return []
-    if name == "roost._metrics_text":
+    if name == "http._metrics_text":
         return []
-    if name == "roost.metric_add":
+    if name == "http.metric_add":
         return ["let", "let", "let"]
-    if name == "roost.metric_set":
+    if name == "http.metric_set":
         return ["let", "let", "let"]
-    if name == "roost._body_read":
+    if name == "http._body_read":
         return ["let"]
-    if name == "roost._body_save":
+    if name == "http._body_save":
         return ["let", "let"]
-    if name == "roost._part_next":
+    if name == "http._part_next":
         return []
-    if name == "roost._part_read":
+    if name == "http._part_read":
         return ["let"]
-    if name == "roost._static":
+    if name == "http._static":
         return ["let", "let", "let"]
-    if name == "roost._server_listen_tls":
+    if name == "http._server_listen_tls":
         return ["let", "let", "let", "let", "let", "let"]
     return []
 
@@ -879,69 +879,69 @@ fn is_builtin(name: str) bool:
         return true
     if name == "net.peer":
         return true
-    if name == "roost._server_new":
+    if name == "http._server_new":
         return true
-    if name == "roost._server_route":
+    if name == "http._server_route":
         return true
-    if name == "roost._server_listen":
+    if name == "http._server_listen":
         return true
-    if name == "roost._server_wait":
+    if name == "http._server_wait":
         return true
-    if name == "roost._server_stop":
+    if name == "http._server_stop":
         return true
-    if name == "roost._header":
+    if name == "http._header":
         return true
-    if name == "roost._param":
+    if name == "http._param":
         return true
-    if name == "roost._param_count":
+    if name == "http._param_count":
         return true
-    if name == "roost._param_at":
+    if name == "http._param_at":
         return true
-    if name == "roost._form":
+    if name == "http._form":
         return true
-    if name == "roost._form_count":
+    if name == "http._form_count":
         return true
-    if name == "roost._form_at":
+    if name == "http._form_at":
         return true
-    if name == "roost._cookie":
+    if name == "http._cookie":
         return true
-    if name == "roost._ct_eq":
+    if name == "http._ct_eq":
         return true
-    if name == "roost._ws_accept":
+    if name == "http._ws_accept":
         return true
-    if name == "roost._ws_recv":
+    if name == "http._ws_recv":
         return true
-    if name == "roost._ws_closed":
+    if name == "http._ws_closed":
         return true
-    if name == "roost._ws_binary":
+    if name == "http._ws_binary":
         return true
-    if name == "roost._ws_send":
+    if name == "http._ws_send":
         return true
-    if name == "roost._ws_close":
+    if name == "http._ws_close":
         return true
-    if name == "roost._ws_connect":
+    if name == "http._ws_connect":
         return true
-    if name == "roost._sse_send":
+    if name == "http._sse_send":
         return true
-    if name == "roost._sse_queue":
+    if name == "http._sse_queue":
         return true
-    if name == "roost._sse_flush":
+    if name == "http._sse_flush":
         return true
-    if name == "roost._sse_forward":
+    if name == "http.forward":
         return true
-    if name == "roost._fetch":
+    if name == "http._fetch":
         return true
-    if name == "roost._gzip":
+    if name == "http._gzip":
         return true
-    if name == "roost._log":
+    if name == "http._log":
         return true
-    if name == "roost._request_id":
+    if name == "http._request_id":
         return true
-    if name == "roost._now_us":
+    if name == "http._now_us":
         return true
-    if name == "roost.url_encode":
+    if name == "http.url_encode":
         return true
-    if name == "roost.error":
+    if name == "http.error":
         return true
     if name == "crypto.sha256":
         return true
@@ -1181,45 +1181,45 @@ fn is_builtin(name: str) bool:
         return true
     if name == "fs._close":
         return true
-    if name == "roost._find_from":
+    if name == "http._find_from":
         return true
-    if name == "roost._route_stream":
+    if name == "http._route_stream":
         return true
-    if name == "roost._server_limit":
+    if name == "http._server_limit":
         return true
-    if name == "roost._peer":
+    if name == "http._peer":
         return true
-    if name == "roost._client_ip":
+    if name == "http._client_ip":
         return true
-    if name == "roost._track_routes":
+    if name == "http._track_routes":
         return true
-    if name == "roost._route":
+    if name == "http._route":
         return true
-    if name == "roost.trust_proxies":
+    if name == "http.trust_proxies":
         return true
-    if name == "roost._rl_new":
+    if name == "http._rl_new":
         return true
-    if name == "roost._rl_take":
+    if name == "http._rl_take":
         return true
-    if name == "roost._metrics_enable":
+    if name == "http._metrics_enable":
         return true
-    if name == "roost._metrics_text":
+    if name == "http._metrics_text":
         return true
-    if name == "roost.metric_add":
+    if name == "http.metric_add":
         return true
-    if name == "roost.metric_set":
+    if name == "http.metric_set":
         return true
-    if name == "roost._body_read":
+    if name == "http._body_read":
         return true
-    if name == "roost._body_save":
+    if name == "http._body_save":
         return true
-    if name == "roost._part_next":
+    if name == "http._part_next":
         return true
-    if name == "roost._part_read":
+    if name == "http._part_read":
         return true
-    if name == "roost._static":
+    if name == "http._static":
         return true
-    if name == "roost._server_listen_tls":
+    if name == "http._server_listen_tls":
         return true
     return false
 
@@ -1360,69 +1360,69 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["net.Conn"], "void")]
     if name == "net.peer":
         return [Spec(["net.Conn"], "str")]
-    if name == "roost._server_new":
+    if name == "http._server_new":
         return [Spec([], "int")]
-    if name == "roost._server_route":
-        return [Spec(["int", "str", "str", "fn(roost.Request)roost.Response", "fn(roost.Request,roost.Socket)", "fn(roost.Request,roost.Stream)"], "void")]
-    if name == "roost._server_listen":
-        return [Spec(["int", "str", "int", "fn(roost.Request)roost.Response"], "int")]
-    if name == "roost._server_wait":
+    if name == "http._server_route":
+        return [Spec(["int", "str", "str", "fn(http.Request)http.Response", "fn(http.Request,http.Socket)", "fn(http.Request,http.Stream)"], "void")]
+    if name == "http._server_listen":
+        return [Spec(["int", "str", "int", "fn(http.Request)http.Response"], "int")]
+    if name == "http._server_wait":
         return [Spec(["int"], "void")]
-    if name == "roost._server_stop":
+    if name == "http._server_stop":
         return [Spec(["int"], "void")]
-    if name == "roost._header":
+    if name == "http._header":
         return [Spec(["str", "str"], "str")]
-    if name == "roost._param":
+    if name == "http._param":
         return [Spec(["str", "str"], "str")]
-    if name == "roost._param_count":
+    if name == "http._param_count":
         return [Spec(["str"], "int")]
-    if name == "roost._param_at":
+    if name == "http._param_at":
         return [Spec(["str", "int", "bool"], "str")]
-    if name == "roost._form":
+    if name == "http._form":
         return [Spec(["str", "str"], "str")]
-    if name == "roost._form_count":
+    if name == "http._form_count":
         return [Spec(["str"], "int")]
-    if name == "roost._form_at":
+    if name == "http._form_at":
         return [Spec(["str", "int", "bool"], "str")]
-    if name == "roost._cookie":
+    if name == "http._cookie":
         return [Spec(["str", "str"], "str")]
-    if name == "roost._ct_eq":
+    if name == "http._ct_eq":
         return [Spec(["str", "str"], "bool")]
-    if name == "roost._ws_accept":
+    if name == "http._ws_accept":
         return [Spec(["str"], "str")]
-    if name == "roost._ws_recv":
+    if name == "http._ws_recv":
         return [Spec(["int", "int"], "str")]
-    if name == "roost._ws_closed":
+    if name == "http._ws_closed":
         return [Spec(["int", "int"], "bool")]
-    if name == "roost._ws_binary":
+    if name == "http._ws_binary":
         return [Spec(["int", "int"], "bool")]
-    if name == "roost._ws_send":
+    if name == "http._ws_send":
         return [Spec(["int", "int", "str", "int"], "bool")]
-    if name == "roost._ws_close":
+    if name == "http._ws_close":
         return [Spec(["int", "int"], "void")]
-    if name == "roost._ws_connect":
-        return [Spec(["str", "str"], "roost.Socket")]
-    if name == "roost._sse_send":
+    if name == "http._ws_connect":
+        return [Spec(["str", "str"], "http.Socket")]
+    if name == "http._sse_send":
         return [Spec(["int", "int", "str", "str", "bool"], "bool")]
-    if name == "roost._sse_queue":
+    if name == "http._sse_queue":
         return [Spec(["int", "int", "str"], "bool")]
-    if name == "roost._sse_flush":
+    if name == "http._sse_flush":
         return [Spec(["int", "int"], "bool")]
-    if name == "roost._sse_forward":
-        return [Spec(["int", "int", "chan[str]"], "bool")]
-    if name == "roost._fetch":
-        return [Spec(["str", "str", "str", "str", "int"], "roost.Response")]
-    if name == "roost._gzip":
+    if name == "http.forward":
+        return [Spec(["http.Stream", "chan[str]"], "bool")]
+    if name == "http._fetch":
+        return [Spec(["str", "str", "str", "str", "int"], "http.Response")]
+    if name == "http._gzip":
         return [Spec(["str"], "str")]
-    if name == "roost._log":
+    if name == "http._log":
         return [Spec(["str"], "void")]
-    if name == "roost._request_id":
+    if name == "http._request_id":
         return [Spec([], "str")]
-    if name == "roost._now_us":
+    if name == "http._now_us":
         return [Spec([], "int")]
-    if name == "roost.url_encode":
+    if name == "http.url_encode":
         return [Spec(["str"], "str")]
-    if name == "roost.error":
+    if name == "http.error":
         return [Spec([], "str")]
     if name == "crypto.sha256":
         return [Spec(["str"], "str")]
@@ -1660,46 +1660,46 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "bool")]
     if name == "fs._close":
         return [Spec(["int"], "bool")]
-    if name == "roost._find_from":
+    if name == "http._find_from":
         return [Spec(["str", "str", "int"], "int")]
-    if name == "roost._route_stream":
+    if name == "http._route_stream":
         return [Spec(["int"], "void")]
-    if name == "roost._server_limit":
+    if name == "http._server_limit":
         return [Spec(["int", "int"], "void")]
-    if name == "roost._peer":
+    if name == "http._peer":
         return [Spec(["int"], "str")]
-    if name == "roost._client_ip":
+    if name == "http._client_ip":
         return [Spec(["int", "str"], "str")]
-    if name == "roost._track_routes":
+    if name == "http._track_routes":
         return [Spec([], "void")]
-    if name == "roost._route":
+    if name == "http._route":
         return [Spec(["int"], "str")]
-    if name == "roost.trust_proxies":
+    if name == "http.trust_proxies":
         return [Spec(["int"], "void")]
-    if name == "roost._rl_new":
+    if name == "http._rl_new":
         return [Spec(["float", "float"], "int")]
-    if name == "roost._rl_take":
+    if name == "http._rl_take":
         return [Spec(["int", "str"], "float")]
-    if name == "roost._metrics_enable":
+    if name == "http._metrics_enable":
         return [Spec([], "void")]
-    if name == "roost._metrics_text":
+    if name == "http._metrics_text":
         return [Spec([], "str")]
-    if name == "roost.metric_add":
+    if name == "http.metric_add":
         return [Spec(["str", "str", "float"], "void")]
-    if name == "roost.metric_set":
+    if name == "http.metric_set":
         return [Spec(["str", "str", "float"], "void")]
-    if name == "roost._body_read":
+    if name == "http._body_read":
         return [Spec(["int"], "str")]
-    if name == "roost._body_save":
+    if name == "http._body_save":
         return [Spec(["str", "bool"], "int")]
-    if name == "roost._part_next":
-        return [Spec([], "roost.Part")]
-    if name == "roost._part_read":
+    if name == "http._part_next":
+        return [Spec([], "http.Part")]
+    if name == "http._part_read":
         return [Spec(["int"], "str")]
-    if name == "roost._static":
-        return [Spec(["str", "str", "str"], "roost.Response")]
-    if name == "roost._server_listen_tls":
-        return [Spec(["int", "str", "int", "fn(roost.Request)roost.Response", "str", "str"], "int")]
+    if name == "http._static":
+        return [Spec(["str", "str", "str"], "http.Response")]
+    if name == "http._server_listen_tls":
+        return [Spec(["int", "str", "int", "fn(http.Request)http.Response", "str", "str"], "int")]
     return []
 
 # the C call ({0}, {1}, ... are the arguments, {line} the source line; `{{` / `}}` are braces)
@@ -1837,69 +1837,69 @@ fn std_template(name: str) str:
         return "tern_net_close(({0}).fd)"
     if name == "net.peer":
         return "tern_net_peer(({0}).fd)"
-    if name == "roost._server_new":
+    if name == "http._server_new":
         return "web_server_new()"
-    if name == "roost._server_route":
+    if name == "http._server_route":
         return "web_server_route({0}, {1}, {2}, {3}, {4}, {5}, {line})"
-    if name == "roost._server_listen":
+    if name == "http._server_listen":
         return "web_server_listen({0}, {1}, {2}, {3}, {line})"
-    if name == "roost._server_wait":
+    if name == "http._server_wait":
         return "web_server_wait({0}, {line})"
-    if name == "roost._server_stop":
+    if name == "http._server_stop":
         return "web_server_stop({0}, {line})"
-    if name == "roost._header":
+    if name == "http._header":
         return "web_header_get({0}, {1})"
-    if name == "roost._param":
+    if name == "http._param":
         return "web_param_get({0}, {1})"
-    if name == "roost._param_count":
+    if name == "http._param_count":
         return "web_param_count({0})"
-    if name == "roost._param_at":
+    if name == "http._param_at":
         return "web_param_at({0}, {1}, {2})"
-    if name == "roost._form":
+    if name == "http._form":
         return "web_form_get({0}, {1})"
-    if name == "roost._form_count":
+    if name == "http._form_count":
         return "web_form_count({0})"
-    if name == "roost._form_at":
+    if name == "http._form_at":
         return "web_form_part({0}, {1}, {2})"
-    if name == "roost._cookie":
+    if name == "http._cookie":
         return "web_cookie_get({0}, {1})"
-    if name == "roost._ct_eq":
+    if name == "http._ct_eq":
         return "web_ct_eq({0}, {1})"
-    if name == "roost._ws_accept":
+    if name == "http._ws_accept":
         return "web_ws_accept({0})"
-    if name == "roost._ws_recv":
+    if name == "http._ws_recv":
         return "web_ws_recv({0}, {1})"
-    if name == "roost._ws_closed":
+    if name == "http._ws_closed":
         return "web_ws_is_closed({0}, {1})"
-    if name == "roost._ws_binary":
+    if name == "http._ws_binary":
         return "web_ws_binary({0}, {1})"
-    if name == "roost._ws_send":
+    if name == "http._ws_send":
         return "web_ws_send({0}, {1}, {2}, {3})"
-    if name == "roost._ws_close":
+    if name == "http._ws_close":
         return "web_ws_close_any({0}, {1})"
-    if name == "roost._ws_connect":
-        return "({{ int64_t _g; int64_t _fd = web_ws_connect({0}, {1}, &_g); (Sroost__Socket_t){{ .fd = _fd, .gen = _g }}; }})"
-    if name == "roost._sse_send":
+    if name == "http._ws_connect":
+        return "({{ int64_t _g; int64_t _fd = web_ws_connect({0}, {1}, &_g); (Shttp__Socket_t){{ .fd = _fd, .gen = _g }}; }})"
+    if name == "http._sse_send":
         return "web_sse_send({0}, {1}, {2}, {3}, {4})"
-    if name == "roost._sse_queue":
+    if name == "http._sse_queue":
         return "web_sse_queue({0}, {1}, {2})"
-    if name == "roost._sse_flush":
+    if name == "http._sse_flush":
         return "web_sse_flush({0}, {1})"
-    if name == "roost._sse_forward":
-        return "web_sse_forward({0}, {1}, {2}, {line})"
-    if name == "roost._fetch":
-        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}); (Sroost__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
-    if name == "roost._gzip":
+    if name == "http.forward":                # a builtin, so only programs that call it declare chan[str] (and turn on tasks)
+        return "({{ Shttp__Stream_t _s = {0}; web_sse_forward(_s.fd, _s.gen, {1}, {line}); }})"
+    if name == "http._fetch":
+        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}); (Shttp__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
+    if name == "http._gzip":
         return "web_gzip({0})"
-    if name == "roost._log":
+    if name == "http._log":
         return "web_log({0})"
-    if name == "roost._request_id":
+    if name == "http._request_id":
         return "web_request_id()"
-    if name == "roost._now_us":
+    if name == "http._now_us":
         return "web_now_us()"
-    if name == "roost.url_encode":
+    if name == "http.url_encode":
         return "web_url_encode({0})"
-    if name == "roost.error":
+    if name == "http.error":
         return "web_error()"
     if name == "crypto.sha256":
         return "tern_sha256_s({0})"
@@ -2135,45 +2135,45 @@ fn std_template(name: str) str:
         return "tern_file_flush({0}, {line})"
     if name == "fs._close":
         return "tern_file_close({0})"
-    if name == "roost._find_from":
+    if name == "http._find_from":
         return "web_find_from({0}, {1}, {2})"
-    if name == "roost._route_stream":
+    if name == "http._route_stream":
         return "web_route_stream({0}, {line})"
-    if name == "roost._server_limit":
+    if name == "http._server_limit":
         return "web_server_limit({0}, {1}, {line})"
-    if name == "roost._peer":
+    if name == "http._peer":
         return "web_peer({0})"
-    if name == "roost._client_ip":
+    if name == "http._client_ip":
         return "web_client_ip({0}, {1})"
-    if name == "roost._track_routes":
+    if name == "http._track_routes":
         return "web_track_routes()"
-    if name == "roost._route":
+    if name == "http._route":
         return "web_route_of({0})"
-    if name == "roost.trust_proxies":
+    if name == "http.trust_proxies":
         return "web_trust_proxies({0})"
-    if name == "roost._rl_new":
+    if name == "http._rl_new":
         return "web_rl_new({0}, {1})"
-    if name == "roost._rl_take":
+    if name == "http._rl_take":
         return "web_rl_take({0}, {1})"
-    if name == "roost._metrics_enable":
+    if name == "http._metrics_enable":
         return "web_metrics_enable()"
-    if name == "roost._metrics_text":
+    if name == "http._metrics_text":
         return "web_metrics_text()"
-    if name == "roost.metric_add":
+    if name == "http.metric_add":
         return "web_metric_put({0}, {1}, {2}, false)"
-    if name == "roost.metric_set":
+    if name == "http.metric_set":
         return "web_metric_put({0}, {1}, {2}, true)"
-    if name == "roost._body_read":
+    if name == "http._body_read":
         return "web_body_read({0}, {line})"
-    if name == "roost._body_save":
+    if name == "http._body_save":
         return "web_body_save({0}, {1}, {line})"
-    if name == "roost._part_next":
-        return "({{ web_part _p = web_part_next({line}); (Sroost__Part_t){{ .name = tern_enc(_p.name), .filename = tern_enc(_p.filename), .content_type = tern_enc(_p.ct), .data = tern_enc(TERN_EMPTY_STR) }}; }})"
-    if name == "roost._part_read":
+    if name == "http._part_next":
+        return "({{ web_part _p = web_part_next({line}); (Shttp__Part_t){{ .name = tern_enc(_p.name), .filename = tern_enc(_p.filename), .content_type = tern_enc(_p.ct), .data = tern_enc(TERN_EMPTY_STR) }}; }})"
+    if name == "http._part_read":
         return "web_part_read({0}, {line})"
-    if name == "roost._static":
-        return "({{ web_sres _s = web_static({0}, {1}, {2}); (Sroost__Response_t){{ .status = _s.status, .content_type = tern_enc(_s.ct), .body = tern_enc(_s.body), .headers = tern_enc(_s.headers), .upgrade = _s.up }}; }})"
-    if name == "roost._server_listen_tls":
+    if name == "http._static":
+        return "({{ web_sres _s = web_static({0}, {1}, {2}); (Shttp__Response_t){{ .status = _s.status, .content_type = tern_enc(_s.ct), .body = tern_enc(_s.body), .headers = tern_enc(_s.headers), .upgrade = _s.up }}; }})"
+    if name == "http._server_listen_tls":
         return "web_server_listen_tls({0}, {1}, {2}, {3}, {4}, {5}, {line})"
     return ""
 
@@ -2229,8 +2229,8 @@ fn method_alias(recv: str, name: str) str:      # METHOD_ALIASES; "" if none
         return "roost.route_delete"
     if recv == "roost.Router" and name == "patch":
         return "roost.route_patch"
-    if recv == "roost.Stream" and name == "send":
-        return "roost.sse_send"
-    if recv == "roost.Request" and name == "json":
+    if recv == "http.Stream" and name == "send":
+        return "http.sse_send"
+    if recv == "http.Request" and name == "json":
         return "json.decode"
     return ""

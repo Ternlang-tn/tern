@@ -1,5 +1,7 @@
-# roost: an axum-style web framework on the task runtime: routing with path parameters,
-# extractors, middleware, WebSockets, server-sent events, and an HTTP client.
+# roost: an axum-style web framework on the standard library's http engine: routing with path
+# parameters, extractors, middleware, WebSockets, server-sent events, and an HTTP client.
+# roost.Request, Response, Socket, Stream, Part, Server and ClientRequest are http's types
+# (aliases), so their functions (req.param, res.set_header, ws.send, ...) are http's.
 #
 #   import roost
 #   import json
@@ -133,32 +135,16 @@
 # TERN_WEB_HEADER_SEC (10), TERN_WEB_MAX_BODY_MB (16), TERN_WEB_WS_MAX_MB (16).
 # Not available on wasm (no sockets or threads there).
 
+import http
 import task
 
-struct Request:
-    method: str                 # "GET", "POST", ...
-    path: str                   # "/users/42" (without the query string)
-    raw_query: str              # "page=2&sort=name" (see query)
-    head: str                   # header lines as received, "Name: value\r\n" each (see header)
-    body: str
-    params: str                 # path parameters, packed (see param)
-    ctx: {str: str}             # values middleware passes to inner handlers (see set_ctx)
-    conn: int                   # the connection's socket (see peer and client_ip)
-
-struct Response:
-    status: int
-    content_type: str
-    body: str
-    headers: str                # extra header lines, "Name: value\r\n" each (see set_header)
-    upgrade: int                # 1: WebSocket, 2: event stream (set by ws / sse routes)
-
-struct Socket:
-    fd: int
-    gen: int
-
-struct Stream:
-    fd: int
-    gen: int
+type Request = http.Request
+type Response = http.Response
+type Socket = http.Socket
+type Stream = http.Stream
+type Part = http.Part
+type Server = http.Server
+type ClientRequest = http.ClientRequest
 
 struct Route:
     method: str
@@ -177,15 +163,3 @@ struct Router:
     fallback_layers: int
     has_fallback: bool
     max_conns: int              # 0: no limit (see max_connections)
-
-struct Server:
-    id: int
-    port: int
-
-struct ClientRequest:
-    method: str
-    url: str
-    headers: str                # "Name: value\r\n" lines (see header_line)
-    body: str
-    timeout_ms: int
-    redirects: int              # how many redirects to follow

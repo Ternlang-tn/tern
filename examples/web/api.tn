@@ -23,7 +23,7 @@ fn handle(req: http.Request, app: App) http.Response:
     if req.path == "/":
         return http.html("<h1>Tern API</h1><p>Try <a href=\"/users\">/users</a> or /users/2</p>")
     if req.path == "/hello":
-        name = http.query_param(req, "name")
+        name = req.query("name")
         if name == "":
             name = "world"
         return http.text(f"{app.greeting}, {name}!")

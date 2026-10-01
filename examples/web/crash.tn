@@ -12,7 +12,7 @@ fn handle(req: http.Request, app: mut {str: int}) http.Response:
         xs = [1, 2, 3]
         return http.text(str(xs[10]))                  # runtime error: index out of bounds
     if req.path == "/div":
-        return http.text(str(10 / (len(req.query) - len(req.query))))   # division by zero
+        return http.text(str(10 / (len(req.raw_query) - len(req.raw_query))))   # division by zero
     if req.path == "/tasks":
         out = [0] * 1000
         parallel for i in 0..1000:

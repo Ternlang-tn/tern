@@ -296,7 +296,7 @@ Names starting with `_` are private to their module. See `tests/run/packages/`.
 | `net` | TCP for tasks: `listen listen_on accept port stop connect ok error read read_line read_exact write close peer` |
 | `roost` | axum-style: `router` with `get post put delete patch route any nest fallback ws sse layer wrap`, `serve start`, extractors, middleware (`logger cors request_id timeout bearer_auth auth gzip`), WebSockets, SSE, and an HTTP client (`get post fetch ws_connect`) |
 | `queue` | client for the `ternq` broker: `connect connect_many connect_auth publish publish_batch publish_delayed publish_async subscribe next fetch fetch_wait ack nack stats` |
-| `http` | `serve(port, handler[, app])`, `Request`, `Response`, `text html json status not_found redirect`, `query_param`, `header`, `match(path, "/users/{id}", &params)` |
+| `http` | `serve(port, handler[, app])`, `Request`, `Response`, `text html json status not_found redirect`, `req.query`, `req.header`, `match(path, "/users/{id}", &params)`; the server engine roost is built on (`new_server`, WebSockets, SSE, HTTPS) and a client (`get`, `fetch`) |
 | `json` | `encode(any value)` and `decode(text, &value)`: generated per type, no reflection; decode is all-or-nothing |
 | `sqlite` | SQLite (package): `open`, `exec`, `query` (rows as `{str: str}`), `query_into(sql, params, &structs)`; parameters are always bound (no SQL injection) |
 | `fs` | `read write append exists remove list mkdir` |

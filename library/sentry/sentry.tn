@@ -43,12 +43,12 @@
 
 import crypto
 import fs
+import http
 import json
 import log
 import os
 import task
 import time
-import roost
 
 const SDK_VERSION = "0.1.0"
 const FILTERED = "[Filtered]"
@@ -398,11 +398,11 @@ fn _send_loop(c: Client):
         _deliver(c, env)
 
 fn _deliver(c: Client, env: str):
-    headers = roost.header_line("Content-Type", "application/x-sentry-envelope") + roost.header_line("X-Sentry-Auth", c.auth)
+    headers = http.header_line("Content-Type", "application/x-sentry-envelope") + http.header_line("X-Sentry-Auth", c.auth)
     delays = [1000, 2000, 4000]
     sent = false
     for attempt in 0..4:
-        res = roost.fetch(roost.ClientRequest("POST", c.endpoint, headers, env, c.opts.timeout_ms, 0))
+        res = http.fetch(http.ClientRequest("POST", c.endpoint, headers, env, c.opts.timeout_ms, 0))
         hold = _retry_after(res)
         if hold > 0.0:
             _hold(c, hold)
@@ -422,7 +422,7 @@ fn _deliver(c: Client, env: str):
     c.stats.update(done)
 
 # how long Sentry asks us to stop sending error events (seconds; 0: it doesn't)
-fn _retry_after(res: roost.Response) float:
+fn _retry_after(res: http.Response) float:
     h = res.get_header("x-sentry-rate-limits")
     if h != "":
         best = 0.0
@@ -469,12 +469,12 @@ fn _report(c: Client, r: os.ErrorReport):
     if capture_error(c, r) != "":
         flush(c, c.opts.timeout_ms)
 
-fn middleware(c: Client) fn(roost.Request, fn(roost.Request) roost.Response) roost.Response:
-    roost.track_routes()
+fn middleware(c: Client) fn(http.Request, fn(http.Request) http.Response) http.Response:
+    http.track_routes()
     scrub = c.opts.scrub
-    return fn(req: roost.Request, next: fn(roost.Request) roost.Response) _around(req, next, scrub)
+    return fn(req: http.Request, next: fn(http.Request) http.Response) _around(req, next, scrub)
 
-fn _around(req: roost.Request, next: fn(roost.Request) roost.Response, scrub: [str]) roost.Response:
+fn _around(req: http.Request, next: fn(http.Request) http.Response, scrub: [str]) http.Response:
     s = _scope()
     host = req.header("host")
     proto = req.header("x-forwarded-proto")

@@ -3,8 +3,11 @@
 The `roost` module is an axum-style web framework on Tern's tasks: a router with path
 parameters, middleware, WebSockets, server-sent events, an HTTP client, and (covered on this
 page) static files, file uploads, streamed request bodies, HTTPS, connection limits and
-graceful shutdown. Every function is listed at the top of `library/roost/roost.tn`; the
-[reference](../reference.md) has the one-line summary.
+graceful shutdown. It is plain Tern on the server engine in [http](http.md):
+`roost.Request` and `roost.Response` are `http.Request` and `http.Response` under another
+name, so the request and response functions on that page work on them too. Every function
+is listed at the top of `library/roost/roost.tn`; the [reference](../reference.md) has the
+one-line summary.
 
 ```tern check
 import roost

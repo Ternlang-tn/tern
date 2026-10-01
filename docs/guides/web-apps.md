@@ -31,16 +31,20 @@ ordinary function: it gets a `Request` value and returns a `Response` value.
 struct Request:
     method: str                 # "GET", "POST", ...
     path: str                   # "/users/42" (without the query string)
-    query: str                  # "page=2&sort=name" (raw; read it with http.query_param)
-    headers: {str: str}         # names as the client sent them
+    raw_query: str              # "page=2&sort=name" (read values with req.query(name))
+    head: str                   # header lines as received (read them with req.header(name))
     body: str
+    ...                         # route parameters, middleware values, the connection
 
 struct Response:
     status: int
     content_type: str
     body: str
-    headers: {str: str}         # extra response headers
+    headers: str                # extra header lines (add them with res.set_header)
+    upgrade: int
 ```
+
+[http](../std/http.md) lists every field and function.
 
 The `http` module has helpers that build common responses: `http.text(s)`, `http.html(s)`,
 `http.json(s)` (all status 200), `http.status(code, s)` (plain text with any status),
@@ -62,9 +66,10 @@ are covered in [App state](#app-state-read-only-or-mut) below.
 
 ## Test handlers without a server
 
-A handler is a plain function, so you can call it with a `Request` you build yourself.
-This is the quickest way to test routing and responses: no port, no `curl`, and the
-output is exact.
+A handler is a plain function, so you can call it with a request you build yourself with
+`http.new_request(method, target, body)`, where `target` is the path with its query
+string. This is the quickest way to test routing and responses: no port, no `curl`, and
+the output is exact.
 
 ```tern
 import http
@@ -76,12 +81,9 @@ fn handle(req: http.Request) http.Response:
         return http.text("ok")
     return http.not_found()
 
-fn request(method: str, path: str) http.Request:
-    return http.Request(method, path, "", {}, "")
-
 fn main():
     for path in ["/", "/health", "/nope"]:
-        res = handle(request("GET", path))
+        res = handle(http.new_request("GET", path, ""))
         print(res.status, res.content_type, res.body)
 ```
 
@@ -125,9 +127,9 @@ fn handle(req: http.Request) http.Response:
 
 fn main():
     for p in ["/users", "/users/42", "/users/abc", "/users/7/posts/hello%20world", "/users/7/likes"]:
-        res = handle(http.Request("GET", p, "", {}, ""))
+        res = handle(http.new_request("GET", p, ""))
         print(res.status, res.body)
-    print(handle(http.Request("DELETE", "/users/42", "", {}, "")).status)
+    print(handle(http.new_request("DELETE", "/users/42", "")).status)
 ```
 
 ```output
@@ -145,43 +147,43 @@ trailing slash makes a different path. Parameters are always strings; convert th
 
 ## Query parameters and headers
 
-`http.query_param(req, name)` returns the decoded value of one query parameter, or `""`
-when it is missing. `http.header(req, name)` looks up a request header, ignoring case, and
-also returns `""` when it is missing. To add response headers, set them on the response's
-`headers` map.
+`req.query(name)` returns the decoded value of one query parameter, or `""` when it is
+missing. `req.header(name)` looks up a request header, ignoring case, and also returns
+`""` when it is missing; `req.cookie(name)` reads one cookie. To add a response header,
+call `res.set_header(name, value)`; `res.get_header(name)` reads one back.
 
 ```tern
 import http
 
 fn search(req: http.Request) http.Response:
-    q = http.query_param(req, "q")
+    q = req.query("q")
     if q == "":
         return http.status(400, "missing ?q=")
-    page = http.query_param(req, "page").to_int(1)
-    lang = http.header(req, "accept-language")
+    page = req.query("page").to_int(1)
+    lang = req.header("accept-language")
     res = http.text(f"searching for [{q}], page {page}, language [{lang}]")
-    res.headers["Cache-Control"] = "no-store"
+    res.set_header("Cache-Control", "no-store")
     return res
 
 fn main():
-    req = http.Request("GET", "/search", "q=tern+lang%21&page=3", {"Accept-Language": "en-US"}, "")
+    req = http.new_request("GET", "/search?q=tern+lang%21&page=3", "")
+    req.add_header("Accept-Language", "en-US")
     res = search(req)
-    print(res.status, res.body, res.headers)
-    print(search(http.Request("GET", "/search", "", {}, "")).body)
+    print(res.status, res.body, res.get_header("cache-control"))
+    print(search(http.new_request("GET", "/search", "")).body)
     old = http.redirect("/new-home")
-    print(old.status, old.headers)
+    print(old.status, old.get_header("location"))
 ```
 
 ```output
-200 searching for [tern lang!], page 3, language [en-US] {"Cache-Control": "no-store"}
+200 searching for [tern lang!], page 3, language [en-US] no-store
 missing ?q=
-302 {"Location": "/new-home"}
+302 /new-home
 ```
 
-`+` and `%21` in the query are decoded. The raw query string is in `req.query` if you need
-to handle repeated parameters yourself. Header names in `req.headers` keep the case the
-client sent, which is why `http.header` is the reliable way to read them. The same goes
-for cookies: read `http.header(req, "cookie")` and split it on `"; "`.
+`+` and `%21` in the query are decoded. The raw query string is in `req.raw_query` if you
+need to handle repeated parameters yourself, and `req.queries()` and `req.headers()` return
+them all as maps.
 
 ## JSON in and out
 
@@ -214,15 +216,12 @@ fn signup(req: http.Request) http.Response:
         return http.status(422, "email is required")
     res = http.json(json.encode(Created(1001, input.email)))
     res.status = 201
-    res.headers["Location"] = "/users/1001"
+    res.set_header("Location", "/users/1001")
     return res
-
-fn post(body: str) http.Request:
-    return http.Request("POST", "/signup", "", {"Content-Type": "application/json"}, body)
 
 fn main():
     for body in [`{"email": "ada@example.com", "name": "Ada"}`, `{"name": "no email"}`, "email=ada"]:
-        res = signup(post(body))
+        res = signup(http.new_request("POST", "/signup", body))
         print(res.status, res.content_type, res.body)
 ```
 
@@ -275,7 +274,7 @@ struct App:
     motd: {str: str}
 
 fn handle(req: http.Request, app: App) http.Response:
-    lang = http.query_param(req, "lang")
+    lang = req.query("lang")
     return http.text(app.greeting + " " + app.motd.get(lang, "(no message)"))
 
 fn main():
@@ -308,8 +307,8 @@ fn handle(req: http.Request, app: mut App) http.Response:
 fn main():
     app = App({}, 0)
     for page in ["home", "docs", "home"]:
-        handle(http.Request("POST", "/visit/" + page, "", {}, ""), &app)
-    print(handle(http.Request("GET", "/stats", "", {}, ""), &app).body)
+        handle(http.new_request("POST", "/visit/" + page, ""), &app)
+    print(handle(http.new_request("GET", "/stats", ""), &app).body)
     # a real server: http.serve(8080, handle, &app)
 ```
 
@@ -446,7 +445,7 @@ fn create_note(d: sqlite.Db, req: http.Request) http.Response:
     id = d.exec("INSERT INTO notes (title, body) VALUES (?, ?)", [input.title, input.body])
     res = http.json(json.encode(Note(id, input.title, input.body)))
     res.status = 201
-    res.headers["Location"] = f"/notes/{id}"
+    res.set_header("Location", f"/notes/{id}")
     return res
 
 fn handle(req: http.Request, d: sqlite.Db) http.Response:
@@ -463,7 +462,7 @@ fn handle(req: http.Request, d: sqlite.Db) http.Response:
             return http.status(204, "")
         return show_note(d, params["id"])
     if req.path == "/search":
-        q = http.query_param(req, "q")
+        q = req.query("q")
         rows = d.query("SELECT id, title FROM notes WHERE title LIKE ?", ["%" + q + "%"])
         return http.json(json.encode(rows))
     if req.path == "/broken":
@@ -574,10 +573,11 @@ many connections, and a handler runs on that thread until it returns, so a handl
 takes two seconds delays the other connections on its thread for two seconds. Keep
 handlers fast; do slow work with a time budget of your own.
 
-Other gaps in `http` to know about: no TLS, no HTTP/2, no chunked request bodies (clients must send
-`Content-Length`, which `curl` and browsers do for ordinary requests), and no WebSockets.
-The [roost](../std/roost.md) package has HTTPS (with [tls](../std/tls.md)), streamed and chunked
-bodies, and WebSockets.
+Other gaps in `http.serve` to know about: no TLS, no HTTP/2, no chunked request bodies (clients
+must send `Content-Length`, which `curl` and browsers do for ordinary requests), and no
+WebSockets. The [engine](../std/http.md#the-engine) (`http.new_server`), and
+[roost](../std/roost.md) on top of it, have HTTPS (with [tls](../std/tls.md)), streamed and
+chunked bodies, WebSockets and server-sent events.
 
 ## Building and deploying
 

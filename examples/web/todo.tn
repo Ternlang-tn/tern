@@ -28,7 +28,7 @@ fn handle(req: http.Request, app: mut App) http.Response:
         id = app.next_id
         app.next_id += 1
         app.todos[id] = Todo(id, title, false)
-        return http.Response(201, "application/json", todo_json(app.todos[id]), {"Location": f"/todos/{id}"})
+        return http.Response(201, "application/json", todo_json(app.todos[id]), http.header_line("Location", f"/todos/{id}"), 0)
     if req.path.starts_with("/todos/"):
         id = req.path[len("/todos/")..].to_int(-1)
         if not (id in app.todos):

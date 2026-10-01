@@ -230,7 +230,7 @@ fn qualify_name(r: Resolver, name: str, line: int) str:
         q = fn_key(r.m, name)
     if q in r.types or q in r.fns or q in r.cvals or name in r.m.type_aliases:
         return q
-    if r.m.prefix != "" and is_builtin(q):   # a std module calling its own runtime functions (roost._header)
+    if r.m.prefix != "" and is_builtin(q):   # a std module calling its own runtime functions (http._header)
         return q
     if name in r.m.from_names:
         return r.m.from_names[name]

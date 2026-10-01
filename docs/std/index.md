@@ -28,11 +28,13 @@ can mix both forms:
 ```tern
 import json
 from fmt import thousands, pad_left
-from http import Request, query_param
+from http import Request, new_request
+
+fn page_of(req: Request) int:
+    return req.query("page").to_int(1)
 
 fn main():
-    req = Request("GET", "/search", "q=tern&page=2", {}, "")
-    page = query_param(req, "page").to_int(1)
+    page = page_of(new_request("GET", "/search?q=tern&page=2", ""))
     print(pad_left(thousands(page * 1500), 8, " "), json.encode([page]))
 ```
 
@@ -142,8 +144,8 @@ app.tn:1: error: `import sqlite` is not available on wasm
 1 error(s); not compiled.
 ```
 
-On wasm, the `http` module's plain functions (`http.text`, `http.query_param`,
-`http.match`, ...) still work, so request-handling code can be shared and tested; only the
+On wasm, the `http` module's plain functions (`http.text`, `http.match`,
+`req.query`, ...) still work, so request-handling code can be shared and tested; only the
 server itself is missing. A wasm program can only reach the directories its host
 grants: `tern run --target wasm` grants the current directory and `/tmp`; with
 `wasmtime`, pass `--dir`. See the

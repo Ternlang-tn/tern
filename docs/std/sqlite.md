@@ -445,7 +445,10 @@ fn create(d: sqlite.Db, body: str) http.Response:
     d.exec("INSERT INTO bookmarks (url, title) VALUES (?, ?) ON CONFLICT(url) DO NOTHING", [nb.url, nb.title])
     b = Bookmark(0, "", "", 0)
     d.query_into("SELECT id, url, title, visits FROM bookmarks WHERE url = ?", [nb.url], &b)
-    return http.Response(201, "application/json", json.encode(b), {"Location": f"/bookmarks/{b.id}"})
+    res = http.json(json.encode(b))
+    res.status = 201
+    res.set_header("Location", f"/bookmarks/{b.id}")
+    return res
 
 fn visit(d: sqlite.Db, id: str) http.Response:
     b = Bookmark(0, "", "", 0)

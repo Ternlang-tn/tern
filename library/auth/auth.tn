@@ -25,17 +25,18 @@
 #   auth.require_jwt(secret str) middleware               sets ctx "jwt.sub" and "jwt" (the payload)
 # Sessions: the data is in the cookie itself (JSON, base64url, HMAC-SHA256 signed; readable by
 # the user but not changeable), so keep it small (cookies hold ~4 KB) and never put secrets in it.
-#   auth.session(req roost.Request, secret str) {str: str}
-#   auth.set_session(res mut roost.Response, secret str, data {str: str})      30 days
-#   auth.set_session_for(res mut roost.Response, secret str, data {str: str}, max_age_seconds int, attrs str)
+#   auth.session(req http.Request, secret str) {str: str}
+#   auth.set_session(res mut http.Response, secret str, data {str: str})      30 days
+#   auth.set_session_for(res mut http.Response, secret str, data {str: str}, max_age_seconds int, attrs str)
 #       attrs: extra cookie attributes, e.g. "Secure" behind HTTPS
-#   auth.clear_session(res mut roost.Response)
+#   auth.clear_session(res mut http.Response)
+# (http.Request and http.Response are roost.Request and roost.Response: the same types.)
 # Use a long random secret (crypto.base64url(crypto.random_bytes(32))), kept out of the code.
 
 import crypto
+import http
 import json
 import time
-import roost
 
 struct Token:
     ok: bool
@@ -84,7 +85,7 @@ fn jwt_verify(token: str, secret: str) Token:
         return Token(false, payload, c.sub, "not valid yet")
     return Token(true, payload, c.sub, "")
 
-fn _require(req: roost.Request, inner: fn(roost.Request) roost.Response, secret: str) roost.Response:
+fn _require(req: http.Request, inner: fn(http.Request) http.Response, secret: str) http.Response:
     h = req.header("authorization")
     if not h.starts_with("Bearer "):
         return _unauthorized("missing bearer token")
@@ -96,15 +97,15 @@ fn _require(req: roost.Request, inner: fn(roost.Request) roost.Response, secret:
     r2.set_ctx("jwt", t.payload)
     return inner(r2)
 
-fn _unauthorized(why: str) roost.Response:              # JSON, like the rest of an API
-    res = roost.with_status(roost.json("{\"error\":" + ("unauthorized: " + why).json_quote() + "}"), 401)
+fn _unauthorized(why: str) http.Response:              # JSON, like the rest of an API
+    res = http.with_status(http.json("{\"error\":" + ("unauthorized: " + why).json_quote() + "}"), 401)
     res.set_header("WWW-Authenticate", "Bearer")
     return res
 
-fn require_jwt(secret: str) fn(roost.Request, fn(roost.Request) roost.Response) roost.Response:
-    return fn(req: roost.Request, inner: fn(roost.Request) roost.Response) _require(req, inner, secret)
+fn require_jwt(secret: str) fn(http.Request, fn(http.Request) http.Response) http.Response:
+    return fn(req: http.Request, inner: fn(http.Request) http.Response) _require(req, inner, secret)
 
-fn session(req: roost.Request, secret: str) {str: str}:
+fn session(req: http.Request, secret: str) {str: str}:
     out: {str: str} = {}
     raw = req.cookie("session")
     dot = raw.find(".")
@@ -122,7 +123,7 @@ fn session(req: roost.Request, secret: str) {str: str}:
         data.remove("_exp")
     return data
 
-fn set_session_for(res: mut roost.Response, secret: str, data: {str: str}, max_age_seconds: int, attrs: str):
+fn set_session_for(res: mut http.Response, secret: str, data: {str: str}, max_age_seconds: int, attrs: str):
     d = data
     d["_exp"] = str(int(time.now()) + max_age_seconds)
     body = crypto.base64url(json.encode(d))
@@ -131,10 +132,10 @@ fn set_session_for(res: mut roost.Response, secret: str, data: {str: str}, max_a
         extra += "; " + attrs
     res.set_cookie_with("session", body + "." + _sign("session." + body, secret), extra)
 
-fn set_session(res: mut roost.Response, secret: str, data: {str: str}):
+fn set_session(res: mut http.Response, secret: str, data: {str: str}):
     set_session_for(&res, secret, data, 30 * 86400, "")
 
-fn clear_session(res: mut roost.Response):
+fn clear_session(res: mut http.Response):
     res.set_cookie_with("session", "", "Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
 
 # with Result: user = auth.verify(token, secret)?   the subject ("sub");

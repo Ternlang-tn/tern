@@ -36,14 +36,19 @@ take a Request, no scheduler internals). The Tern part of roost is ~940 lines.
    the alias and its target are the same type (fields, functions found through `x.f()`,
    equality), and `roost.Request(...)` constructs one. Grammar, reference, a run test, a reject
    test (an alias of an unknown type, alias cycles), `tern x llms`.
-2. **The engine into stdlib `http`**. Request, Response, Socket, Stream, Part, Server,
+2. **The engine into stdlib `http`**. **Done 2026-10-01** (with stage 3): every `roost._*` builtin is
+   `http.*`; request-text lookups are in `runtime/http_text.h` so reading a request doesn't pull
+   in the engine. `http.serve` stays on its own small server rather than the engine (hello
+   71,288 to 70,728 bytes, no web.h, no task runtime). Breaking: the old `http` Request/Response
+   fields changed and `http.query_param` is gone (`req.query(name)`). Request, Response, Socket, Stream, Part, Server,
    ClientRequest, the C-backed functions (serve/start/stop, route registration, headers, body
    streaming, WebSockets, SSE, the HTTP client), and the glue move from roost to `http`:
    `tables.tn` entries become `http._*`, `web_glue` keys on `http.Request`. The old `http`
    server (`runtime/http.h`: `http.serve(port, handler[, app])`, its own Request/Response) is
    folded in: `http.serve(port, handler)` stays as the one-line server, on the engine. Check
    bench/web and bench/web2 before and after (the old server's numbers are on the home page).
-3. **roost on top of `http`**, still in `library/roost/` so everything keeps building: the
+3. **roost on top of `http`**. **Done 2026-10-01**: `type Request = http.Request` and so on,
+   forwarders keep the public API; auth and sentry import only `http`. Still in `library/roost/` so everything keeps building: the
    router DSL, middleware, extractors, validation, the client helpers, and aliases for the
    engine types. No `_` builtins left in roost.
 4. **Out of the tree**. `Ternlang-tn/roost` with its tern.mod, tests (the web_* and std_web_*

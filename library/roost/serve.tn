@@ -1,17 +1,17 @@
-# Part of the roost package (see roost.tn for the overview): serving.
+# Part of the roost package (see roost.tn for the overview): serving, on http's engine.
 
 fn _start(r: Router, host: str, port: int, cert: str, key: str) Server:
-    id = _server_new()
+    s = http.new_server()
     for rt in _finished_routes(r):
-        _server_route(id, rt.method, rt.pattern, rt.handler, rt.ws, rt.sse)
-        if rt.stream:
-            _route_stream(id)
+        s.add_route(rt.method, rt.pattern, rt.handler, rt.ws, rt.sse, rt.stream)
     fb = _compose(_compose(r.fallback_handler, r.layers, r.fallback_layers), r.wraps, 0)
     if r.max_conns > 0:
-        _server_limit(id, r.max_conns)
+        s.limit_connections(r.max_conns)
     if cert != "":
-        return Server(id, _server_listen_tls(id, host, port, fb, cert, key))
-    return Server(id, _server_listen(id, host, port, fb))
+        s.listen_tls(host, port, fb, cert, key)
+    else:
+        s.listen(host, port, fb)
+    return s
 
 fn start_on(r: Router, host: str, port: int) Server:
     return _start(r, host, port, "", "")
@@ -20,15 +20,13 @@ fn start_tls(r: Router, host: str, port: int, cert: str, key: str) Server:
     return _start(r, host, port, cert, key)
 
 fn serve_tls(r: Router, port: int, cert: str, key: str):
-    s = _start(r, "", port, cert, key)
-    _server_wait(s.id)
+    _start(r, "", port, cert, key).wait()
 
 fn start(r: Router, port: int) Server:
     return start_on(r, "", port)
 
 fn serve(r: Router, port: int):
-    s = start_on(r, "", port)
-    _server_wait(s.id)
+    start_on(r, "", port).wait()
 
 fn stop(s: Server):
-    _server_stop(s.id)
+    s.stop()

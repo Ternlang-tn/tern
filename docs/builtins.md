@@ -746,7 +746,7 @@ fn url_decode(s: str) str
 ```
 
 `s` with URL encoding undone: `+` becomes a space and `%XX` (two hex digits) becomes that
-byte. A `%` not followed by two hex digits is kept as it is. `http.query_param` and
+byte. A `%` not followed by two hex digits is kept as it is. `req.query`, `req.form` and
 `http.match` call it for you.
 
 ```tern

@@ -34,8 +34,11 @@ static inline uint64_t tern_cur_task_id(void) { return 0; }   // task.id() outsi
 #ifdef TERN_WITH_HTTP
 #include "http.h"
 #endif
+#if defined(TERN_STD_HTTP) || defined(TERN_WITH_WEB)
+#include "http_text.h"                   // import http: request / response text lookups
+#endif
 #ifdef TERN_WITH_WEB
-#include "web.h"                         // import web (needs TERN_WITH_ASYNC)
+#include "web.h"                         // http's engine (needs TERN_WITH_ASYNC)
 #endif
 #ifdef TERN_STD_CRYPTO
 #include "crypto.h"                      // import crypto

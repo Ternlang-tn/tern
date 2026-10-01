@@ -8,6 +8,7 @@ typedef struct { const char *p; uint32_t n; } tern_slice;
 #define TERN_MAX_HEADERS 64
 typedef struct {
     tern_slice method, path, query, body;
+    tern_slice head;                          // the header lines, "Name: value\r\n" each
     int nh;
     tern_slice hname[TERN_MAX_HEADERS], hval[TERN_MAX_HEADERS];
     bool close;
@@ -96,6 +97,7 @@ static int tern_http_parse(const char *buf, size_t len, tern_http_req *r, size_t
     r->query = q ? (tern_slice){ q + 1, (uint32_t)(sp2 - q - 1) } : (tern_slice){ "", 0 };
     bool http10 = (size_t)(eol - sp2 - 1) >= 8 && memcmp(sp2 + 1, "HTTP/1.0", 8) == 0;
     r->close = http10;
+    r->head = eol + 2 <= end + 2 ? (tern_slice){ eol + 2, (uint32_t)(end + 2 - (eol + 2)) } : (tern_slice){ "", 0 };
     r->nh = 0;
     size_t clen = 0;
     p = eol + 2;

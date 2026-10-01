@@ -22,7 +22,7 @@ fn handle(req: http.Request, d: sqlite.Db) http.Response:
     if req.path == "/db":
         return http.json(json.encode(fetch(d, random.int(1, 10000))))
     if req.path == "/queries":
-        n = max(1, min(500, http.query_param(req, "n").to_int(1)))
+        n = max(1, min(500, req.query("n").to_int(1)))
         worlds = []
         for i in 0..n:
             worlds.push(fetch(d, random.int(1, 10000)))

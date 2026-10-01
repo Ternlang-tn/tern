@@ -8,46 +8,28 @@ fn _fmt_us(us: int) str:
     return str(us / 1_000_000) + "." + str(us / 100_000 % 10) + "s"
 
 fn _log_mw(req: Request, inner: fn(Request) Response) Response:
-    t0 = _now_us()
+    t0 = http.now_us()
     res = inner(req)
-    _log(req.method + " " + req.path + " " + str(res.status) + " " + _fmt_us(_now_us() - t0))
+    http.log(req.method + " " + req.path + " " + str(res.status) + " " + _fmt_us(http.now_us() - t0))
     return res
 
 fn logger() fn(Request, fn(Request) Response) Response:
     return _log_mw
 
-# the address the request came from, "1.2.3.4:5678" ("" if unknown)
-fn peer(req: Request) str:
-    return _peer(req.conn)
-
-# the client's IP address: the connection's, or behind roost.trust_proxies(n) proxies, the
-# X-Forwarded-For entry those proxies vouch for (counting from the right: the entries left of
-# it were written by the client and can say anything)
-fn client_ip(req: Request) str:
-    return _client_ip(req.conn, req.head)
-
-# the pattern of the route that matched ("/users/{id}"; "" if none), for error trackers and
-# logs; recorded once roost.track_routes() was called (so servers that don't ask pay nothing)
-fn matched_route(req: Request) str:
-    return _route(req.conn)
-
-fn track_routes():
-    _track_routes()
-
 # Rate limiting: a token bucket per client IP (client_ip), refilled at per_second tokens a
 # second up to burst. A request that finds its bucket empty gets 429 Too Many Requests with
 # Retry-After. Buckets are shared by every thread; idle ones are forgotten.
 fn rate_limit(per_second: float, burst: int) fn(Request, fn(Request) Response) Response:
-    id = _rl_new(per_second, float(burst))
-    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, id, client_ip(req))
+    lim = http.limiter(per_second, burst)
+    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, lim, req.client_ip())
 
 # the same, with your own key (an API key, a user id from the session, ...)
 fn rate_limit_by(per_second: float, burst: int, key: fn(Request) str) fn(Request, fn(Request) Response) Response:
-    id = _rl_new(per_second, float(burst))
-    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, id, key(req))
+    lim = http.limiter(per_second, burst)
+    return fn(req: Request, inner: fn(Request) Response) _limited(req, inner, lim, key(req))
 
-fn _limited(req: Request, inner: fn(Request) Response, id: int, key: str) Response:
-    wait = _rl_take(id, key)
+fn _limited(req: Request, inner: fn(Request) Response, lim: http.Limiter, key: str) Response:
+    wait = lim.consume(key)
     if wait <= 0.0:
         return inner(req)
     secs = int(wait) + 1
@@ -60,16 +42,16 @@ fn _list_has(list: str, item: str) bool:
     return false
 
 fn _cors(req: Request, inner: fn(Request) Response, origins: str) Response:
-    origin = _header(req.head, "origin")
+    origin = req.header("origin")
     allow = ""
     if origins == "*":
         allow = "*"
     elif origin != "" and _list_has(origins, origin):
         allow = origin
-    if req.method == "OPTIONS" and _header(req.head, "access-control-request-method") != "":
+    if req.method == "OPTIONS" and req.header("access-control-request-method") != "":
         pre = Response(204, "", "", "", 0)
         if allow != "":
-            asked = _header(req.head, "access-control-request-headers")
+            asked = req.header("access-control-request-headers")
             pre.headers = "Access-Control-Allow-Origin: " + allow + "\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\nAccess-Control-Max-Age: 86400\r\n"
             if asked != "":
                 pre.headers += "Access-Control-Allow-Headers: " + asked + "\r\n"
@@ -87,9 +69,9 @@ fn cors(origins: str) fn(Request, fn(Request) Response) Response:
     return fn(req: Request, inner: fn(Request) Response) _cors(req, inner, origins)
 
 fn _request_id_mw(req: Request, inner: fn(Request) Response) Response:
-    id = _header(req.head, "x-request-id")
+    id = req.header("x-request-id")
     if id == "":
-        id = _request_id()
+        id = http.request_id()
         r2 = req
         r2.head += "x-request-id: " + id + "\r\n"
         res = inner(r2)
@@ -130,7 +112,7 @@ fn _unauthorized() Response:
     return Response(401, "text/plain; charset=utf-8", "unauthorized", "WWW-Authenticate: Bearer\r\n", 0)
 
 fn _bearer(req: Request, inner: fn(Request) Response, want: str) Response:
-    if _ct_eq(_header(req.head, "authorization"), want):
+    if http.secure_equal(req.header("authorization"), want):
         return inner(req)
     return _unauthorized()
 
@@ -153,9 +135,9 @@ fn _gzip_mw(req: Request, inner: fn(Request) Response) Response:
     res = inner(req)
     if res.upgrade != 0 or len(res.body) < 860 or not _compressible(res.content_type):
         return res
-    if not _header(req.head, "accept-encoding").contains("gzip") or _header(res.headers, "content-encoding") != "":
+    if not req.header("accept-encoding").contains("gzip") or res.get_header("content-encoding") != "":
         return res
-    z = _gzip(res.body)
+    z = http.gzip(res.body)
     if len(z) == 0 or len(z) >= len(res.body):
         return res
     res.body = z
