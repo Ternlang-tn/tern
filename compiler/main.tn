@@ -746,12 +746,20 @@ fn prog_bytes(csrc: str) int:           # the generated code, after the runtime
     k = csrc.find("// ---- C libraries (extern)")
     return len(csrc) - k if k >= 0 else 0
 
-# where ld64 keeps each unit's ThinLTO code between links (native macOS builds with a cache):
+# where the linker keeps each unit's ThinLTO code between links (native builds with a cache):
 # a rebuild reuses the code of units whose imports didn't change
 fn lto_cache_dir(t: Target, dir: str) str:
-    if dir == "" or t.kind != "native" or not is_mac():
+    if dir == "" or t.kind != "native":
         return ""
     return dir + "/lto"
+
+# the link flags that keep ThinLTO code in that directory: ld64's, or (Linux) the LLVM gold
+# plugin's, which clang loads for the system linker when the link says -flto (a build that
+# isn't LTO links its runtime parts' bitcode too), and tells to use every core
+fn lto_cache_flags(d: str) [str]:
+    if is_mac():
+        return ["-Wl,-cache_path_lto," + d]
+    return ["-flto=thin", "-Wl,-plugin-opt,cache-dir=" + d, "-Wl,-plugin-opt,jobs=" + str(os.cpu_count())]
 
 # dev: a `tern run` / `tern test` build, which links its units without ThinLTO (the link would
 # otherwise redo most units' code generation after any edit, cache or not)
@@ -773,7 +781,8 @@ fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cfla
     if cc.contains("clang") and os.env("TERN_UNIT_LTO", "1") != "0" and not dev:
         lf = ldflags
         if lto_cache != "":
-            lf.push("-Wl,-cache_path_lto," + lto_cache)
+            for f in lto_cache_flags(lto_cache):
+                lf.push(f)
         if compile_units(sp, units, head, pch, pch, lto_cache, " -flto=thin", sources, dir, ccw, cc, cflags, lf, tmp, out):
             return true
     return compile_units(sp, units, head, pch, pch, lto_cache, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
@@ -896,7 +905,8 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
         cache_store(dir, s[..sp2], s[sp2 + 1..])
     lf = ldflags
     if lto == "" and rt_objs[0] != rt_o:   # (the runtime's parts are bitcode: their code from the cache)
-        lf.push("-Wl,-cache_path_lto," + rt_lto_cache)
+        for f in lto_cache_flags(rt_lto_cache):
+            lf.push(f)
     link = f"{cc}{cfl}{words(objs)}{words(rt_objs)}{words(sources)} -o {quote(out)}{words(lf)}"
     if lto != "":
         return sh(f"{{ {link}; }} 2>/dev/null")
