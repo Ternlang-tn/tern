@@ -1893,6 +1893,8 @@ fn cents(n: int) str:
 #   fs.chmod(path, mode) bool   set permission bits: fs.chmod(p, 0o600) (only the owner can read or
 #                            write it: for keys and secrets); a no-op on WebAssembly
 #   fs.remove_all(path) bool a file, or a directory with everything in it (true if it's gone)
+#   fs.realpath(path) str    the absolute path with symlinks, "." and ".." resolved ("" if it
+#                            doesn't exist)
 #   fs.temp_dir(prefix) str  a new empty directory in $TMPDIR (or /tmp), e.g. /tmp/prefixA1b2C3
 #   fs.error() str           why the last fs call on this thread failed, e.g.
 #                            "can't read notes.txt: No such file or directory" ("" after a success)

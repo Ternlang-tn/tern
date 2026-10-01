@@ -49,6 +49,8 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "fs.chmod":
         return ["let", "let"]
+    if name == "fs.realpath":
+        return ["let"]
     if name == "fs.remove_all":
         return ["let"]
     if name == "print":
@@ -652,6 +654,8 @@ fn is_builtin(name: str) bool:
     if name == "fs.copy":
         return true
     if name == "fs.chmod":
+        return true
+    if name == "fs.realpath":
         return true
     if name == "fs.remove_all":
         return true
@@ -1262,6 +1266,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "str"], "bool")]
     if name == "fs.chmod":
         return [Spec(["str", "int"], "bool")]
+    if name == "fs.realpath":
+        return [Spec(["str"], "str")]
     if name == "fs.remove_all":
         return [Spec(["str"], "bool")]
     if name == "fs.read":
@@ -1739,6 +1745,8 @@ fn std_template(name: str) str:
         return "tern_fs_copy({0}, {1})"
     if name == "fs.chmod":
         return "tern_fs_chmod({0}, {1})"
+    if name == "fs.realpath":
+        return "tern_fs_realpath({0})"
     if name == "fs.remove_all":
         return "tern_fs_remove_all({0})"
     if name == "fs.read":

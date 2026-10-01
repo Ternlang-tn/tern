@@ -1,0 +1,11 @@
+# fs.realpath: "." and ".." resolved to one absolute path, and a missing path
+import fs
+
+fn main():
+    d = fs.temp_dir("realpath")
+    fs.mkdir(d + "/a")
+    fs.write(d + "/a/f.txt", "x")
+    r = fs.realpath(d + "/a/../a/./f.txt")
+    print(r.starts_with("/"), r == fs.realpath(d + "/a/f.txt"), r.ends_with("/a/f.txt"))
+    print(fs.realpath(d + "/missing") == "", fs.error() != "")
+    fs.remove_all(d)

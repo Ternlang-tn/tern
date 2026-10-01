@@ -445,6 +445,18 @@ static bool tern_fs_chmod(const Str_t *path, int64_t mode) {
     return ok;
 }
 
+// the absolute path with every symlink, "." and ".." resolved (as tsc and Node resolve a
+// pnpm package); "" if it doesn't exist
+static Str_t *tern_fs_realpath(const Str_t *path) {
+    char *p = tern_cstr(path);
+    char *r = realpath(p, NULL);
+    if (!r) { tern_fs_fail("can't resolve", p); free(p); return TERN_EMPTY_STR; }
+    tern_fs_err[0] = 0;
+    Str_t *s = str_from(r, (int64_t)strlen(r));
+    free(r); free(p);
+    return s;
+}
+
 static bool tern_remove_tree(const char *path) {
     struct stat st;
     if (lstat(path, &st) != 0) return errno == ENOENT;
