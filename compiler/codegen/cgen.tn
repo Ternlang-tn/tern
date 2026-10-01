@@ -2137,9 +2137,10 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
             return f"(!str_eq({a}, {b}))"
         return f"(str_cmp({a}, {b}) {op} 0)"
     a = expr(&g, l, &cx).code
-    if len(a) > 3000 and (lt == "int" or lt == "float"):
+    if (lt == "int" or lt == "float") and (len(a) > 3000 or (len(a) > 200 and paren_depth(a) > 100)):
         # a long chain (a + b + c ...) nests one level per term: clang overflows its
-        # stack past a few hundred, so the left side goes into a variable first
+        # stack past a few hundred, and Linux clang stops at 256 brackets
+        # (-fbracket-depth), so the left side goes into a variable first
         t = tmp(&g, "_t")
         cx.pre.push(f"{ctype(lt)} {t} = {a};")
         a = t
@@ -3717,6 +3718,21 @@ fn web_glue(g: Gen) str:
     t.push("}")
     t.push("")
     return "\n".join(t)
+
+# the deepest nesting of ( in C code (string and char literals aside, which is close enough
+# for deciding when to spill)
+fn paren_depth(c: str) int:
+    d = 0
+    m = 0
+    for i in 0..len(c):
+        b = c.byte(i)
+        if b == 40:
+            d += 1
+            if d > m:
+                m = d
+        elif b == 41:
+            d -= 1
+    return m
 
 # a + b + c on strings, as its pieces in order (a string that isn't a `+` is one piece)
 fn plus_chain(e: Expr) [Expr]:
