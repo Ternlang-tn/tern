@@ -8,15 +8,21 @@ import time
 import fs
 import net
 
-fn start(cfg: broker.Config) int:
+fn start(cfg: broker.Config) (int, chan[int]):
     started: chan[int] = task.channel(0)
-    task.spawn(fn() broker.serve(cfg, started))
-    return started.recv()
+    stopped: chan[int] = task.channel(1)
+    task.spawn(fn() serve_until_stopped(cfg, started, stopped))
+    return started.recv(), stopped
 
-fn stop_broker(port: int):
+fn serve_until_stopped(cfg: broker.Config, started: chan[int], stopped: chan[int]):
+    broker.serve(cfg, started)
+    stopped.send(1)
+
+fn stop_broker(port: int, stopped: chan[int]):
     c = net.connect("127.0.0.1", port)
     c.write("X\n")
-    time.sleep(200)
+    stopped.recv()                                 # (serve returned: its queues and connections are done)
+    time.sleep(20)
     c.close()
 
 fn bodies(ms: [queue.Msg]) str:
@@ -39,7 +45,7 @@ fn main():
     cfg.port = 0
     cfg.sync = 0
     cfg.max_queues = 4
-    port = start(cfg)
+    port, stopped = start(cfg)
     c = queue.connect("127.0.0.1", port)
 
     # --sync none: a lone publish reaches a waiting consumer with no other traffic
@@ -86,7 +92,7 @@ fn main():
     print("existing queue", c.publish("q4", "y"))
     print(c.queues())
     c.close()
-    stop_broker(port)
+    stop_broker(port, stopped)
     fs.remove_all(base)
 
 fn pull_waiter(c: queue.Client, s: queue.Sub, got: shared[int]) int:

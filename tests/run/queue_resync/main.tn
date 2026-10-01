@@ -16,22 +16,29 @@ fn config(dir: str) broker.Config:
     cfg.promote_ms = 1000                          # (it reconnects every 200 ms meanwhile)
     return cfg
 
-fn stop_broker(port: int):
+fn stop_broker(port: int, stopped: chan[int]):
     c = net.connect("127.0.0.1", port)
     c.write("X\n")
-    time.sleep(200)
+    stopped.recv()                                 # (serve returned: its queues and connections are done)
+    time.sleep(20)
     c.close()
+
+# runs a broker (serve or follow) and signals once it has returned
+fn then_signal(run: fn(), stopped: chan[int]):
+    run()
+    stopped.send(1)
 
 # a real broker's files for queue `orders` holding m0, m1, m2: (groups.ckpt, segment name, segment)
 fn make_log(dir: str) (str, str, str):
     started: chan[int] = task.channel(0)
-    task.spawn(fn() broker.serve(config(dir), started))
+    stopped: chan[int] = task.channel(1)
+    task.spawn(fn() then_signal(fn() broker.serve(config(dir), started), stopped))
     port = started.recv()
     c = queue.connect("127.0.0.1", port)
     for i in 0..3:
         c.publish("orders", f"m{i}")
     c.close()
-    stop_broker(port)
+    stop_broker(port, stopped)
     seg = fs.list(dir + "/orders").filter(fn(n) n.ends_with(".log") and n != "acks.log")[0]
     return fs.read(dir + "/orders/groups.ckpt"), seg, fs.read(dir + "/orders/" + seg)
 
@@ -49,7 +56,8 @@ fn main():
     segbase = seg[..len(seg) - 4].to_int(0)
     l = net.listen_on("127.0.0.1", 0)
     fstarted: chan[int] = task.channel(0)
-    task.spawn(fn() broker.follow(config(base + "/follower"), "127.0.0.1", l.port(), fstarted))
+    fstopped: chan[int] = task.channel(1)
+    task.spawn(fn() then_signal(fn() broker.follow(config(base + "/follower"), "127.0.0.1", l.port(), fstarted), fstopped))
     # session 1: the whole log; the follower confirms it has everything below seq 3
     c1 = session(l, f"C orders {len(ckpt)}\n{ckpt}W orders {segbase} 3 {len(data)}\n{data}")
     print("confirmed", c1.read_line().trim())
@@ -72,5 +80,5 @@ fn main():
         got.push(m.body)
     print("after promotion", got)
     c.close()
-    stop_broker(fport)
+    stop_broker(fport, fstopped)
     fs.remove_all(base)

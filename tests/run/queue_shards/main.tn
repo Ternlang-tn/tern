@@ -8,25 +8,31 @@ import time
 import fs
 import net
 
-fn start(dir: str) int:
+fn start(dir: str) (int, chan[int]):
     cfg = broker.defaults(dir)
     cfg.port = 0
     cfg.segment_bytes = 1024 * 1024
     cfg.ckpt_bytes = 1024 * 1024
     started: chan[int] = task.channel(0)
-    task.spawn(fn() broker.serve(cfg, started))
-    return started.recv()
+    stopped: chan[int] = task.channel(1)
+    task.spawn(fn() serve_until_stopped(cfg, started, stopped))
+    return started.recv(), stopped
 
-fn stop_broker(port: int):
+fn serve_until_stopped(cfg: broker.Config, started: chan[int], stopped: chan[int]):
+    broker.serve(cfg, started)
+    stopped.send(1)
+
+fn stop_broker(port: int, stopped: chan[int]):
     c = net.connect("127.0.0.1", port)
     c.write("X\n")
-    time.sleep(200)
+    stopped.recv()                                 # (serve returned: its queues and connections are done)
+    time.sleep(20)
     c.close()
 
 fn main():
     base = fs.temp_dir("tern_queue_shards")  # private: concurrent suite runs can't collide
-    pa = start(base + "/a")
-    pb = start(base + "/b")
+    pa, sa = start(base + "/a")
+    pb, sb = start(base + "/b")
     c = queue.connect_many([f"127.0.0.1:{pa}", f"127.0.0.1:{pb}"])
     print("connected", c.ok)
     names = ["orders", "emails", "logs", "jobs", "events", "audit"]
@@ -51,6 +57,6 @@ fn main():
     a.close()
     b.close()
     c.close()
-    stop_broker(pa)
-    stop_broker(pb)
+    stop_broker(pa, sa)
+    stop_broker(pb, sb)
     fs.remove_all(base)

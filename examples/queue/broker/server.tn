@@ -503,9 +503,10 @@ fn follow(cfg: Config, host: str, port: int, started: chan[int]):
     if cfg.verbose:
         say(f"ternq: the primary is gone; promoting this follower (epoch {mine})")
     quit = task.shared(false)
-    task.spawn(fn() fence_old(host, port, mine, cfg.token, quit))     # (not joined: a connect
-    serve(cfg, started)                                                # can take long to fail)
+    fence = task.spawn(fn() fence_old(host, port, mine, cfg.token, quit))     # (not waited for: a
+    serve(cfg, started)                                                        # connect can take long to fail)
     quit.set(true)
+    fence.cancel()                         # (ends it at its current wait, so nothing outlives the broker)
 
 # tell the old primary about our epoch whenever it can be reached (it then stops). A
 # frozen primary accepts but doesn't answer: give up after 2s and knock again later

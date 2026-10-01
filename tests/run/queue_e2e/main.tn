@@ -9,16 +9,22 @@ import time
 import fs
 import net
 
-fn start(cfg: broker.Config) int:
+fn start(cfg: broker.Config) (int, chan[int]):
     started: chan[int] = task.channel(0)
-    task.spawn(fn() broker.serve(cfg, started))
-    return started.recv()
+    stopped: chan[int] = task.channel(1)
+    task.spawn(fn() serve_until_stopped(cfg, started, stopped))
+    return started.recv(), stopped
+
+fn serve_until_stopped(cfg: broker.Config, started: chan[int], stopped: chan[int]):
+    broker.serve(cfg, started)
+    stopped.send(1)
 
 # ask the broker to shut down (after the clients closed, so they don't try to reconnect)
-fn stop_broker(port: int):
+fn stop_broker(port: int, stopped: chan[int]):
     c = net.connect("127.0.0.1", port)
     c.write("X\n")
-    time.sleep(200)
+    stopped.recv()                                 # (serve returned: its queues and connections are done)
+    time.sleep(20)
     c.close()
 
 fn grab(s: queue.Sub, n: int) [queue.Msg]:
@@ -58,7 +64,7 @@ fn main():
     cfg.visibility_ms = 300
     cfg.max_attempts = 3
     cfg.ckpt_bytes = 1024 * 1024
-    port = start(cfg)
+    port, stopped = start(cfg)
     c = queue.connect("127.0.0.1", port)
     print("connected", c.ok)
 
@@ -162,8 +168,8 @@ fn main():
 
     # unacked messages survive a restart: "p2" was fetched but not acked
     c.close()
-    stop_broker(port)
-    port2 = start(cfg)
+    stop_broker(port, stopped)
+    port2, stopped2 = start(cfg)
     c2 = queue.connect("127.0.0.1", port2)
     ps2 = c2.subscribe("pull", "g", 10)
     back = grab(ps2, 1)
@@ -174,5 +180,5 @@ fn main():
     ad = c2.subscribe("att.dlq", "ops", 1)
     print("dead-lettered after restart", bodies(grab(ad, 1)))
     c2.close()
-    stop_broker(port2)
+    stop_broker(port2, stopped2)
     fs.remove_all(base)
