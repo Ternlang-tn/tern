@@ -93,7 +93,7 @@ typedef struct { uint32_t size; void (*rt)(void *slot); void (*rl)(void *slot); 
 // descheduled; then waiters sleep in short naps (growing to 50 us) rather than call
 // sched_yield in a loop, which with 14 workers on one channel burned a queue broker's CPU
 // (and on macOS also lowers the caller's priority). Unlocking stays a plain store.
-static __attribute__((noinline)) void tern_alock_slow(int *l) {
+__attribute__((noinline)) static void tern_alock_slow(int *l) {   // (this order: targets/split.tn parses it)
     for (int waits = 1;; waits++) {
         if (waits <= 10) {
             for (int i = 0; i < (waits < 6 ? 1 << waits : 64); i++) TERN_RELAX();
