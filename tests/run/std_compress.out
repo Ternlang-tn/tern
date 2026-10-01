@@ -1,0 +1,24 @@
+7200 true true
+true
+-5 true
+1 true
+3 true
+19 true
+22 true
+1000 true
+-1000000 true
+true Ok("")
+Ok("x")
+Err("compress: unzstd: not zstd data")
+Err("compress: unzstd: not zstd data (empty)")
+Err("compress: unzstd: truncated zstd data")
+true
+true
+Err("compress: unzstd: too large")
+Err("compress: unzstd: too large")
+Ok("")
+Err("compress: unzstd: max_out is negative")
+106 true
+Err("compress: unzstd: too large")
+true
+true

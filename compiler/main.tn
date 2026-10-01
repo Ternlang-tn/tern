@@ -470,6 +470,42 @@ fn std_build_flags(mods: {str: bool}, t: Target, root: str, cflags: mut [str], l
             for l in libs:
                 ldflags.push(l)
 
+# zstd (runtime/vendor/zstd/zstd.c, for `import compress`): compiled once per target and
+# flag set into the build cache (it takes a few seconds), then linked from there; without
+# a cache, into this build's temporary directory. Returns the object, or "" (said why).
+fn compress_object(t: Target, o: Options, root: str, cc: str, tmp: str) str:
+    flags = ["-O3", "-w", "-std=gnu11"]
+    if t.name == "native":
+        flags.push(arch_flag(o))
+    else:
+        for f in target_cflags(t, o.kind):  # the compile flags, not the link ones
+            if not f.starts_with("-Wl,") and f != "-static" and f != "-s" and not f.starts_with("-mexec-model"):
+                flags.push(f)
+    if o.kind != "exe" and not is_wasm(t):
+        flags.push("-fPIC")
+    src = join_path(root, "runtime/vendor/zstd/zstd.c")
+    if not fs.exists(src):
+        eprint(f"tern: {src} is missing (import compress needs it)")
+        return ""
+    obj = tmp + "/zstd.o"
+    dir = cache_dir()
+    if dir != "":
+        kf = ["zstd object", cc]
+        for f in flags:
+            kf.push(f)
+        obj = dir + "/" + cache_key("", kf, [src], [], []) + ".o"
+        if fs.exists(obj):
+            return obj
+        sh(f"mkdir -p {quote(dir)}")
+    tparts = tmp.split("/")
+    part = obj + "." + tparts[len(tparts) - 1] + ".part"   # (builds run at once: each its own)
+    if not run_cc(f"{cc}{words(flags)} -c {quote(src)} -o {quote(part)}", tmp + "/zstd.c"):
+        sh(f"rm -f {quote(part)}")
+        return ""
+    if not sh(f"mv -f {quote(part)} {quote(obj)}"):
+        return ""
+    return obj
+
 fn cache_dir() str:
     v = os.env("TERN_CACHE", "")
     if v == "0" or v == "off":
@@ -609,6 +645,12 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         cflags.push("-fexceptions")
         cflags.push("-DTERN_UNWIND")
     std_build_flags(g.std_mods, t, root, &cflags, &ldflags)
+    if "compress" in g.std_mods:          # zstd: a cached object, linked as it is
+        zo = compress_object(t, o, root, cc, tmp)
+        if zo == "":
+            return false
+        cflags.push("-I" + join_path(root, "runtime/vendor/zstd"))
+        ldflags.push(zo)
     dir = cache_dir()
     key = ""
     if o.cache and not o.debug and dir != "":
@@ -810,8 +852,11 @@ fn shared_pch(head: str, hkey: str, dir: str, tmp: str, cc: str) str:
         sh(f"mv -f {quote(tmp + "/head.h")} {quote(h)}")
     if not sh(f"{{ {cc} -x c-header {quote(h)} -o {quote(p)}.$$ && mv -f {quote(p)}.$$ {quote(p)}; }} 2>/dev/null"):
         return ""
-    if dir != "":                          # the newest 8 (a few programs, a few versions each)
-        sh(f"cd {quote(base)} && ls -t *.pch | tail -n +9 | sed 's/\\.pch$//' | while read k; do rm -f \"$k.pch\" \"$k.h\"; done")
+    # the newest 8 (a few programs, a few versions each), and any used within the hour: builds
+    # run at once (a test suite, other sessions) may each be using one, and a pruned PCH (or its
+    # .h) fails the build reading it; every use touches the .pch, so an in-use one is recent
+    if dir != "":
+        sh(f"cd {quote(base)} && ls -t *.pch | tail -n +9 | sed 's/\\.pch$//' | while read k; do [ -n \"$(find \"$k.pch\" -mmin +60 2>/dev/null)\" ] && rm -f \"$k.pch\" \"$k.h\"; done")
     return flag
 
 # shell commands run as many at a time as there are cores (all at once when they're no more);
@@ -849,6 +894,9 @@ fn compile_c(sources: [str], o: Options, t: Target, ar: str, cc: str, cflags: [s
             if not run_cc(f"{cc}{words(cflags)} -fvisibility=hidden -c {quote(src)} -o {quote(obj)}", cfile):
                 return false
             objs.push(obj)
+        for f in ldflags:                  # objects tern built (zstd for compress) go in too
+            if f.ends_with(".o"):
+                objs.push(f)
         if fs.exists(out):
             fs.remove(out)
         return sh(f"{ar} rcs {quote(out)}{words(objs)}")
@@ -859,10 +907,11 @@ fn compile_c(sources: [str], o: Options, t: Target, ar: str, cc: str, cflags: [s
 fn write_header(g: Gen, out: str, ldflags: [str]):
     h = g
     text = c_header(&h, lib_name(out))
-    if len(ldflags) > 0:
+    libs = ldflags.filter(fn(f) not f.ends_with(".o"))   # (objects are in the library already)
+    if len(libs) > 0:
         k = text.find("#ifndef")
         if k >= 0:
-            text = text[..k] + "// link with: " + " ".join(ldflags) + "\n" + text[k..]
+            text = text[..k] + "// link with: " + " ".join(libs) + "\n" + text[k..]
     d = dirname(out)
     fs.write(d + "/" + lib_name(out) + ".h", text)
 

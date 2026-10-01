@@ -1,0 +1,46 @@
+# compress: zstd compression of bytes (in a str: any bytes, NULs included).
+# Built in: zstd (runtime/vendor/zstd) is linked in only when you import compress.
+#
+#   import compress
+#   packed = compress.zstd(text, 3)                       # one zstd frame
+#   text = compress.unzstd(packed)?                       # Result[str, str]
+#   body = compress.unzstd_max(req.body, 10_000_000)?     # untrusted input: a size limit
+#
+#   compress.zstd(data str, level int) str       a zstd frame holding data, its size in the
+#                                                header. Levels 1..19 (higher: smaller, slower;
+#                                                3 is zstd's default), up to 22, or negative for
+#                                                faster and bigger; out of range is clamped
+#   compress.unzstd(data str) Result[str, str]   the bytes of every zstd frame in data, in
+#                                                order (frames with or without their size, e.g.
+#                                                from `zstd` streaming or another library);
+#                                                Err when data isn't whole zstd frames
+#   compress.unzstd_max(data str, max_out int) Result[str, str]
+#                                                the same, Err("compress: unzstd: too large")
+#                                                once the output passes max_out bytes, before
+#                                                it is all in memory (for untrusted input: a
+#                                                small frame can hold gigabytes)
+#   compress.zstd_bound(n int) int               the most bytes zstd of n bytes can take
+#
+# A str holds up to 4GB, so that is the most either side can be. In a task, a call runs on
+# the task's thread (a big input holds up that core's other tasks briefly; use task.blocking
+# for very large ones).
+
+fn _err() str:
+    e = error()
+    if e.starts_with("compress."):
+        return "compress: " + e[9..]
+    return "compress: " + e
+
+fn unzstd(data: str) Result[str, str]:
+    out = _unzstd(data, -1)
+    if error() != "":
+        return Err(_err())
+    return Ok(out)
+
+fn unzstd_max(data: str, max_out: int) Result[str, str]:
+    if max_out < 0:
+        return Err("compress: unzstd: max_out is negative")
+    out = _unzstd(data, max_out)
+    if error() != "":
+        return Err(_err())
+    return Ok(out)

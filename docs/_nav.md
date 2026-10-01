@@ -41,6 +41,7 @@
 - [re](std/re.md)
 - [http](std/http.md)
 - [crypto](std/crypto.md)
+- [compress](std/compress.md)
 - [tls](std/tls.md)
 - [log](std/log.md)
 - [html](std/html.md)
