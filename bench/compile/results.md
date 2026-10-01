@@ -7,21 +7,21 @@ build caches (Go's `GOCACHE`, cargo's target directory, Tern's `TERN_CACHE`; dep
 sources already downloaded), then EDITS builds, each after changing one string in a request
 handler: the loop a developer (or an agent) runs.
 
-2026-10-01, Apple M4 Pro (14 cores), macOS, load average 8-14 during the run; Tern at
-9887e02.
+2026-10-01, Apple M4 Pro (14 cores), macOS, load average 13-20 during the run; Tern at
+ade8e10 (the runtime compiles in 8 parts at once).
 
 | build | cold (empty build caches) | after an edit: wall, median of 5 | CPU per edit |
 |---|---:|---:|---:|
-| Tern  `tern build` | **2.35 s** | **0.87 s** | 3.07 s |
-| Go    `go build` | 12.62 s | 2.65 s | 3.49 s |
-| Rust  `cargo build --release` | 41.12 s | 24.70 s | 23.53 s |
-| Rust  `cargo build` (debug) | 13.63 s | 0.92 s | **2.05 s** |
+| Tern  `tern build` | **1.67 s** | **0.67 s** | 2.78 s |
+| Go    `go build` | 9.69 s | 2.54 s | 3.29 s |
+| Rust  `cargo build --release` | 44.92 s | 26.36 s | 24.79 s |
+| Rust  `cargo build` (debug) | 16.90 s | 0.94 s | **1.90 s** |
 
 - `tern build` is a release build (`-O3`, ThinLTO across units). After an edit it recompiles
   the ~100 KB unit holding the changed function; the declarations every unit shares come
   from a precompiled header, and every other unit's object (and its ThinLTO code) from the
-  build cache. Cold, it compiles the runtime (2.3 s, the critical path; cached per feature
-  set for every later program) while the program's units compile beside it.
+  build cache. Cold, it compiles the runtime in 8 parts at once (it was 2.3 s on one core; the
+  parts are cached per feature set for every later program) beside the program's units.
 - Go compiles its standard library and dependencies cold (12.6 s), then relinks its 24 MB
   binary on every edit. Rust's debug build is quick to rebuild because it doesn't optimize
   (it uses the least CPU per edit); its release build recompiles the whole crate.
