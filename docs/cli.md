@@ -250,7 +250,8 @@ through clang. A web server's rebuild takes about 0.55 s instead of 1.2 s. The f
 program runs just as fast: the runtime's hot paths are inline functions that every
 program still compiles in. `tern build` compiles everything as one unit.
 
-A big program (over 1 MB of generated C) is compiled as units of about 100 KB, as many at
+A program over 200 KB of generated C (a web app; not a small script or a benchmark) is
+compiled as units of about 100 KB, as many at
 once as there are cores, and each unit is cached by its contents. The declarations every unit
 shares are compiled once, as a precompiled header (kept in the cache too). A function goes to
 the unit its name picks, and generated names are numbered within each function, so an edit
@@ -462,7 +463,7 @@ the number of cores).
 | `TERN_ROOT` | The Tern checkout holding `runtime/`, `library/`, and `docs/` (default: found by walking up from the `tern` executable). |
 | `TERN_CACHE` | `off` turns the [build cache](#build-cache) off; a directory moves it. |
 | `TERN_SPLIT` | `0` compiles `tern run` / `tern test` programs as one unit; `1` uses the separate runtime object for `tern build` too (see [build cache](#build-cache)). |
-| `TERN_UNIT_BYTES` | A program whose generated C is over twice this (default 100000 bytes; programs over 1 MB) compiles as units of about this size (at most 128), cached one by one, linked with ThinLTO by `tern build` when the C compiler is clang (see [build cache](#build-cache)). `TERN_SPLIT=0` turns it off; `TERN_UNIT_LTO=0` links without ThinLTO. |
+| `TERN_UNIT_BYTES` | A program whose generated C is over twice this (default 100000 bytes; programs over 200 KB) compiles as units of about this size (at most 128), cached one by one, linked with ThinLTO by `tern build` when the C compiler is clang (see [build cache](#build-cache)). `TERN_SPLIT=0` turns it off; `TERN_UNIT_LTO=0` links without ThinLTO. |
 | `TERN_PCH` | `0` compiles a split program's units without the precompiled header of what they share. |
 | `TERN_DCE` | `0` generates every function of every imported module; by default only the functions the program can reach (from `main`, a library's `export fn`s, or the tests) are compiled. |
 | `WASI_SDK_PATH` | A wasi-sdk install to use for `wasm` (otherwise `/opt/wasi-sdk`, then Homebrew's packages). |
