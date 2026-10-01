@@ -2,25 +2,28 @@
 
 `bin/tern run bench/compile/run.tn [-- EDITS]` builds the same web service in each language
 (`examples/shop`, and its ports `bench/shop/go` and `bench/shop/rust`: a JSON API on
-PostgreSQL and Redis, ~250-450 lines each) from a fresh copy, with dependencies already
-built (Go's build cache, cargo's `target/`): one first build, then EDITS builds, each after
-changing one string in a request handler. That is the loop a developer (or an agent) runs.
+PostgreSQL and Redis, ~250-450 lines each) from a fresh copy: first a cold build with empty
+build caches (Go's `GOCACHE`, cargo's target directory, Tern's `TERN_CACHE`; dependency
+sources already downloaded), then EDITS builds, each after changing one string in a request
+handler: the loop a developer (or an agent) runs.
 
-2026-10-01, Apple M4 Pro (14 cores), macOS, load average ~11 at the end; Tern at 9887e02.
+2026-10-01, Apple M4 Pro (14 cores), macOS, load average 8-14 during the run; Tern at
+9887e02.
 
-| build | first build (dependencies built) | after an edit: wall, median of 5 | CPU per edit |
+| build | cold (empty build caches) | after an edit: wall, median of 5 | CPU per edit |
 |---|---:|---:|---:|
-| Tern  `tern build` | 4.25 s | **0.72 s** | 2.77 s |
-| Go    `go build` | **3.71 s** | 2.48 s | 3.20 s |
-| Rust  `cargo build --release` | 28.35 s | 25.39 s | 24.25 s |
-| Rust  `cargo build` (debug) | 16.41 s | 0.81 s | 1.82 s |
+| Tern  `tern build` | **2.35 s** | **0.87 s** | 3.07 s |
+| Go    `go build` | 12.62 s | 2.65 s | 3.49 s |
+| Rust  `cargo build --release` | 41.12 s | 24.70 s | 23.53 s |
+| Rust  `cargo build` (debug) | 13.63 s | 0.92 s | **2.05 s** |
 
-- `tern build` is a release build (`-O3`, ThinLTO across units): an edit recompiles the
-  ~100 KB unit holding the changed function, the shared declarations come from a
-  precompiled header, and every other unit's object (and its ThinLTO code) from the build
-  cache. Go relinks its 24 MB binary every time; Rust's debug build is fast because it
-  doesn't optimize, its release build recompiles the whole crate.
-- The first build is ~0.5 s slower than Go's: it compiles the runtime object, the
-  precompiled header and every unit once (they are cached for later builds).
-- On a bigger program (strata, ~7 MB of generated C), a one-line edit then `tern build`
-  takes ~3.5 s and `tern run`'s build ~1.1 s (no ThinLTO for run / test).
+- `tern build` is a release build (`-O3`, ThinLTO across units). After an edit it recompiles
+  the ~100 KB unit holding the changed function; the declarations every unit shares come
+  from a precompiled header, and every other unit's object (and its ThinLTO code) from the
+  build cache. Cold, it compiles the runtime (2.3 s, the critical path; cached per feature
+  set for every later program) while the program's units compile beside it.
+- Go compiles its standard library and dependencies cold (12.6 s), then relinks its 24 MB
+  binary on every edit. Rust's debug build is quick to rebuild because it doesn't optimize
+  (it uses the least CPU per edit); its release build recompiles the whole crate.
+- A bigger program (strata, ~7 MB of generated C): a one-line edit then `tern build` takes
+  ~3.5 s, and `tern run`'s build ~1.1 s (run and test link without ThinLTO).

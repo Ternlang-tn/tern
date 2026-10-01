@@ -1,8 +1,9 @@
 # Compile speed: the same web service (examples/shop and its ports bench/shop/go,
-# bench/shop/rust) built by Tern, Go and Rust, from a copy of each, dependencies already
-# built (Go's build cache, cargo's target directory). For each: one build to warm up, then
-# EDITS builds each after changing one string in a request handler, the edit-to-binary loop.
-# Reports wall time and CPU (all processes) per build.
+# bench/shop/rust) built by Tern, Go and Rust from a copy of each. For each: a cold build
+# (empty build caches: Go's GOCACHE, cargo's target directory, Tern's TERN_CACHE; sources
+# of dependencies already downloaded), then EDITS builds each after changing one string in a
+# request handler, the edit-to-binary loop. Reports wall time and CPU (all processes).
+
 #
 #   bin/tern run bench/compile/run.tn [-- EDITS]
 import benchkit
@@ -33,12 +34,12 @@ fn main():
     benchkit.must(f"cp -R {benchkit.q(root + "/bench/shop/go")} {benchkit.q(tmp + "/go")}", "copy")
     benchkit.must(f"mkdir -p {benchkit.q(tmp + "/rust")} && cp -R {benchkit.q(root + "/bench/shop/rust/src")} {benchkit.q(root + "/bench/shop/rust/Cargo.toml")} {benchkit.q(root + "/bench/shop/rust/Cargo.lock")} {benchkit.q(tmp + "/rust")}", "copy")
     tern = benchkit.tern(root)
-    target = "CARGO_TARGET_DIR=" + root + "/bench/shop/rust/target"
+    target = "CARGO_TARGET_DIR=" + tmp + "/rust-target"
     tools = [Tool("Tern  tern build", tmp + "/tern", "api/handlers.tn", ["TERN_CACHE=" + tmp + "/cache"], tern, ["build", "main.tn", "-o", tmp + "/tern.bin"]),
-             Tool("Go    go build", tmp + "/go", "main.go", [], "go", ["build", "-o", tmp + "/go.bin", "."]),
+             Tool("Go    go build", tmp + "/go", "main.go", ["GOCACHE=" + tmp + "/gocache", "GOFLAGS=-mod=mod", "GOPROXY=off"], "go", ["build", "-o", tmp + "/go.bin", "."]),
              Tool("Rust  cargo build --release", tmp + "/rust", "src/main.rs", [target], "cargo", ["build", "--release", "--offline", "-q"]),
-             Tool("Rust  cargo build (debug)", tmp + "/rust", "src/main.rs", [target], "cargo", ["build", "--offline", "-q"])]
-    print(f"| build | first build (dependencies built) | after an edit: wall, median of {edits} | CPU per edit |")
+             Tool("Rust  cargo build (debug)", tmp + "/rust", "src/main.rs", [target + "-debug"], "cargo", ["build", "--offline", "-q"])]
+    print(f"| build | cold (empty build caches) | after an edit: wall, median of {edits} | CPU per edit |")
     print("|---|---:|---:|---:|")
     n = 0
     for t in tools:
