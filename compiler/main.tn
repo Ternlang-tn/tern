@@ -68,6 +68,10 @@ fn usage() str:
         "    -g, --debug     debug build (-g -O0, #line directives); keeps the C next to the output",
         "    --native        tune for this machine's CPU (default: a portable baseline)",
         "    --no-cache      don't use the build cache (~/.cache/tern)",
+        "    --profile-generate  an instrumented build: running it writes default.profraw",
+        "                    (LLVM_PROFILE_FILE=x.profraw picks the name)",
+        "    --profile-use F profile-guided optimization with F, made by",
+        "                    `llvm-profdata merge -o F *.profraw` (Xcode: xcrun llvm-profdata)",
         "    --portable      heap found through thread-local storage (any thread can run Tern code)",
         "    --lib           build a static library (libx.a) and a C header (x.h) of its `export fn`s",
         "    --shared        build a shared library (.dylib / .so) and a C header",
@@ -81,10 +85,10 @@ fn commands() [str]:
     return ["run", "build", "check", "emit", "test", "fmt", "get", "lsp", "guide", "version", "help", "x", "sqlgen", "migrate", "new", "add", "remove", "search", "openapi-client", "audit"]
 
 fn value_flags() [str]:
-    return ["-o", "-l", "-L", "-I", "--target", "--filter"]
+    return ["-o", "-l", "-L", "-I", "--target", "--filter", "--profile-use"]
 
 fn bool_flags() [str]:
-    return ["--json", "--symbols", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache",
+    return ["--json", "--symbols", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache", "--profile-generate",
             "-v", "--help", "--version"]
 
 struct Options:
@@ -105,6 +109,8 @@ struct Options:
     verbose: bool              # test -v
     target: str                # --target (targets.tn)
     symbols: bool              # check --json --symbols: every definition and reference, for editors
+    profile_gen: bool          # --profile-generate: an instrumented build that writes a profile
+    profile_use: str           # --profile-use FILE: optimize with that (merged) profile
 
 fn quote(s: str) str:          # a shell word
     return "'" + s.replace("'", "'\\''") + "'"
@@ -151,7 +157,7 @@ fn all_flags() [str]:
     return xs
 
 fn parse_args(args: [str]) Options:
-    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native", false)
+    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native", false, false, "")
     o.cmd = args[1]
     i = 2
     while i < len(args):
@@ -169,7 +175,7 @@ fn parse_args(args: [str]) Options:
             name = a[..k]
             val = a[k + 1..]
             has_val = true
-        if name == "--target" or name == "--filter" or a == "-o" or a == "-l" or a == "-L" or a == "-I":
+        if name == "--target" or name == "--filter" or name == "--profile-use" or a == "-o" or a == "-l" or a == "-L" or a == "-I":
             if not has_val:
                 if i >= len(args):
                     usage_error(f"{a} needs a value")
@@ -216,6 +222,14 @@ fn set_flag(o: mut Options, name: str, v: str):
         o.native = true
     elif name == "--no-cache":
         o.cache = false
+    elif name == "--profile-generate":
+        o.profile_gen = true
+        o.cache = false
+    elif name == "--profile-use":
+        if not fs.exists(v):
+            usage_error(f"--profile-use {v}: no such file (merge the .profraw files with llvm-profdata merge -o {v})")
+        o.profile_use = fs.realpath(v)
+        o.cache = false                  # (the key doesn't cover the profile's contents)
     elif name == "-v":
         o.verbose = true
 
@@ -559,6 +573,16 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
     cflags: [str] = ["-O3", "-ffp-contract=fast"]
     if o.debug:
         cflags = ["-g", "-O0"]
+    if o.profile_gen or o.profile_use != "":
+        if is_wasm(t):
+            eprint("tern: profile-guided builds aren't available for WebAssembly")
+            return false
+        if o.profile_gen:
+            cflags.push("-fprofile-instr-generate")
+        else:
+            cflags.push("-fprofile-instr-use=" + o.profile_use)
+            cflags.push("-Wno-profile-instr-out-of-date")
+            cflags.push("-Wno-profile-instr-unprofiled")
     if t.name == "native":
         cflags.push(arch_flag(o))
     else:
@@ -577,6 +601,8 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         ldflags.push(l)
     for l in o.libs:
         ldflags.push("-l" + l)
+    if o.profile_gen:
+        ldflags.push("-fprofile-instr-generate")
     for l in target_libs(t, g.uses_sqlite, o.kind):
         ldflags.push(l)
     if unwind() and not is_wasm(t):    # runtime errors unwind through cleanups
