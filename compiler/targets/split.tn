@@ -264,7 +264,8 @@ fn split_c(csrc: str) CSplit:
 # `static`) it uses; mutable globals become `extern` there (in the units that use them) and
 # are defined in unit 0, with main(). The moving bodies (the multi-line ones, and the ones the
 # runtime calls) go to a unit chosen by their name, so an edit recompiles few units. [] when
-# something isn't understood (the caller builds one unit).
+# something isn't understood (the caller builds one unit). The result is the shared head (the
+# same for every unit: it can be a precompiled header), then what each unit adds to it.
 struct Body:
     at: int                    # its position in the source (units keep source order)
     text: str
@@ -371,7 +372,12 @@ fn split_units(prog: str, k: int) [str]:
     for n, l in head:
         if decl_of[n] == "":
             uses(l, names, &always)
-    units: [str] = []
+    # the shared head (what every unit starts with, in order): a precompiled header
+    shared: [str] = []
+    for n, l in head:
+        if decl_of[n] == "" or decl_of[n] in always:
+            shared.push(l)
+    units: [str] = ["\n".join(shared) + "\n"]
     for u in 0..k:
         own: [str] = []
         for b in bodies:
@@ -380,12 +386,12 @@ fn split_units(prog: str, k: int) [str]:
         if u == 0:
             for l in unit0:
                 own.push(l)
-        need = always
+        need: {str: bool} = {}
         for t in own:
             uses(t, names, &need)
         parts: [str] = []
-        for n, l in head:
-            if decl_of[n] == "" or decl_of[n] in need:
+        for n, l in head:                  # (after the shared head: only this unit's bodies use them)
+            if decl_of[n] != "" and decl_of[n] in need and not (decl_of[n] in always):
                 parts.push(l)
         for t in own:
             parts.push(t)

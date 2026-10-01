@@ -524,7 +524,7 @@ fn cache_store(dir: str, key: str, out: str):
     # shared one made one of them print a failed mv into the program's output)
     tmp = quote(dir + "/" + key) + ".$$.tmp"          # ($$: the shell's pid)
     sh(f"mkdir -p {quote(dir)} && cp -p {quote(out)} {tmp} && mv -f {tmp} {quote(dir + "/" + key)} 2>/dev/null")
-    sh(f"cd {quote(dir)} && ls -t | grep -v '\\.' | tail -n +1001 | xargs rm -f")
+    sh(f"cd {quote(dir)} && ls -tp | grep -v '[./]' | tail -n +1001 | xargs rm -f")
 
 # Repeat each #line directive before every C line of its statement (a statement can be
 # several C lines, and each would otherwise count as the next .tn line), and point the
@@ -670,19 +670,25 @@ fn use_split(o: Options, t: Target, dir: str) bool:
         return false
     return v == "1" or o.cmd == "run" or o.cmd == "test"
 
-# A program whose C is over twice this big is compiled in units of about this size
-# (targets/split.tn split_units), at most MAX_UNITS, as many at once as there are cores: clang
-# takes a long while over one huge unit (22 s for 100k lines), mostly on one core, and small
-# units come from the build cache when an edit didn't change them. Smaller programs,
-# benchmarks among them, stay one unit (a release build then inlines across all of it).
-const UNIT_BYTES = 500_000
-const MAX_UNITS = 64
+# A program whose C is over SPLIT_BYTES is compiled in units of about UNIT_BYTES
+# (targets/split.tn split_units), at most MAX_UNITS, as many at once as there are cores, each
+# reading the shared head as a precompiled header: clang takes a long while over one huge
+# unit (22 s for 100k lines), mostly on one core, and small units come from the build cache
+# when an edit didn't change them (an edit recompiles ~100 KB). Smaller programs, benchmarks
+# among them, stay one unit (a release build then inlines across all of it).
+const SPLIT_BYTES = 1_000_000
+const UNIT_BYTES = 100_000
+const MAX_UNITS = 128
 
 fn unit_bytes() int:              # (TERN_UNIT_BYTES: smaller, to test the splitting on small programs)
     return os.env("TERN_UNIT_BYTES", "").to_int(UNIT_BYTES)
 
+fn split_bytes() int:
+    v = os.env("TERN_UNIT_BYTES", "")
+    return 2 * v.to_int(0) if v != "" else SPLIT_BYTES
+
 fn huge(o: Options, t: Target, dir: str, csrc: str) bool:
-    return os.env("TERN_SPLIT", "") != "0" and dir != "" and not o.debug and o.kind == "exe" and not is_wasm(t) and prog_bytes(csrc) > 2 * unit_bytes()
+    return os.env("TERN_SPLIT", "") != "0" and dir != "" and not o.debug and o.kind == "exe" and not is_wasm(t) and prog_bytes(csrc) > split_bytes()
 
 fn prog_bytes(csrc: str) int:           # the generated code, after the runtime
     k = csrc.find("// ---- C libraries (extern)")
@@ -700,11 +706,14 @@ fn lto_cache_dir(t: Target, dir: str) str:
 fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str, dev: bool, lto_cache: str, native: bool) bool:
     units: [str] = []
     ub = unit_bytes()
-    if len(sp.prog) > 2 * ub:
+    if len(sp.prog) > split_bytes():
         k = min((len(sp.prog) + ub - 1) / ub, MAX_UNITS if native else os.cpu_count())
         units = split_units(sp.prog, k)
     if len(units) == 0:
-        return compile_units(sp, [sp.prog], "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+        return compile_units(sp, [sp.prog], "", false, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+    head = units[0]                        # (what every unit starts with: see split_units)
+    units = units[1..]
+    pch = native and cc.contains("clang") and os.env("TERN_PCH", "1") != "0"
     # Units are compiled for ThinLTO (clang): the link still inlines across them, runtime
     # included, and makes their functions local again, as in one unit (the compiler built
     # this way runs 1% fewer instructions than built as one unit), and it runs its code
@@ -713,13 +722,13 @@ fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cfla
         lf = ldflags
         if lto_cache != "":
             lf.push("-Wl,-cache_path_lto," + lto_cache)
-        if compile_units(sp, units, " -flto=thin", sources, dir, ccw, cc, cflags, lf, tmp, out):
+        if compile_units(sp, units, head, pch, " -flto=thin", sources, dir, ccw, cc, cflags, lf, tmp, out):
             return true
-    return compile_units(sp, units, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+    return compile_units(sp, units, head, pch, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
 
 # The runtime object (from the build cache when it can) and the program's units, compiled at
 # once, then linked. With lto != "", a failed link is quiet (the caller tries without it).
-fn compile_units(sp: CSplit, units: [str], lto: str, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
+fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
     rt_c = tmp + "/rt.c"
     rt_o = tmp + "/rt.o"
     flags = ["runtime object", lto]
@@ -732,22 +741,37 @@ fn compile_units(sp: CSplit, units: [str], lto: str, sources: [str], dir: str, c
     jobs: [str] = []
     objs: [str] = []
     stores: [str] = []                     # "key obj" of units compiled now, for the cache
+    reused: [str] = []                     # cached unit objects linked as they are
     uflags = flags
     uflags[0] = "program unit"
+    hflag = ""                             # how a unit reads the shared head (a precompiled one)
+    if head != "":
+        hflags = flags
+        hflags[0] = "shared head"
+        hkey = cache_key(head, hflags, [], [], [])
+        uflags.push(hkey)
+        if pch:
+            hflag = shared_pch(head, hkey, dir, tmp, cc + cfl)
     for n, u in units:
         c = tmp + (f"/prog{n}.c" if n > 0 else "/prog.c")
         obj = tmp + (f"/prog{n}.o" if n > 0 else "/prog.o")
-        objs.push(obj)
-        # (a big program's units are cached one by one: an edit recompiles the units it changed)
+        # (a big program's units are cached one by one: an edit recompiles the units it changed;
+        # the link reads a cached object where it is: entries never change, being named by
+        # their contents' hash)
         ukey = ""
         if len(units) > 1 and dir != "":
             ukey = cache_key(u, uflags, [], [], [])
-            if cache_fetch(dir, ukey, obj, false):
+            if fs.exists(dir + "/" + ukey):
+                objs.push(dir + "/" + ukey)
+                reused.push(dir + "/" + ukey)
                 continue
-        fs.write(c, u)
-        jobs.push(f"{cc}{cfl} -c {quote(c)} -o {quote(obj)}")
+        objs.push(obj)
+        fs.write(c, u if head == "" or hflag != "" else head + u)
+        jobs.push(f"{cc}{cfl}{hflag} -c {quote(c)} -o {quote(obj)}")
         if ukey != "":
             stores.push(ukey + " " + obj)
+    if len(reused) > 0:                    # (now the newest: pruning takes the oldest)
+        sh("touch" + words(reused))
     cached = cache_fetch(dir, key, rt_o, false)
     if not cached:
         fs.write(rt_c, sp.rt)
@@ -763,6 +787,31 @@ fn compile_units(sp: CSplit, units: [str], lto: str, sources: [str], dir: str, c
     if lto != "":
         return sh(f"{{ {link}; }} 2>/dev/null")
     return run_cc(link, tmp + "/prog.c")
+
+# The units' shared head as a precompiled header (clang): parsed once, not once per unit (half
+# a small unit's compile time). It lives in the cache's pch/ directory beside the header it
+# was made from (clang needs that file to stay where it was), named by the head's key, the
+# newest few kept. Returns the flags that make a unit read it, or "" (each unit then starts
+# with the head's text).
+fn shared_pch(head: str, hkey: str, dir: str, tmp: str, cc: str) str:
+    base = tmp
+    if dir != "":
+        base = dir + "/pch"
+        sh(f"mkdir -p {quote(base)}")
+    h = base + "/" + hkey + ".h"
+    p = base + "/" + hkey + ".pch"
+    flag = " -Xclang -fno-validate-pch -include-pch " + quote(p)
+    if fs.exists(p) and fs.exists(h):
+        sh(f"touch {quote(p)}")
+        return flag
+    if not fs.exists(h):                   # (written whole, then renamed: builds run at once)
+        fs.write(tmp + "/head.h", head)
+        sh(f"mv -f {quote(tmp + "/head.h")} {quote(h)}")
+    if not sh(f"{{ {cc} -x c-header {quote(h)} -o {quote(p)}.$$ && mv -f {quote(p)}.$$ {quote(p)}; }} 2>/dev/null"):
+        return ""
+    if dir != "":                          # the newest 8 (a few programs, a few versions each)
+        sh(f"cd {quote(base)} && ls -t *.pch | tail -n +9 | sed 's/\\.pch$//' | while read k; do rm -f \"$k.pch\" \"$k.h\"; done")
+    return flag
 
 # shell commands run as many at a time as there are cores (all at once when they're no more);
 # it fails if any of them does
