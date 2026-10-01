@@ -1,0 +1,60 @@
+# Compile speed: the same web service (examples/shop and its ports bench/shop/go,
+# bench/shop/rust) built by Tern, Go and Rust, from a copy of each, dependencies already
+# built (Go's build cache, cargo's target directory). For each: one build to warm up, then
+# EDITS builds each after changing one string in a request handler, the edit-to-binary loop.
+# Reports wall time and CPU (all processes) per build.
+#
+#   bin/tern run bench/compile/run.tn [-- EDITS]
+import benchkit
+import fmt
+import fs
+import os
+
+struct Tool:
+    name: str
+    dir: str                   # the copy it builds in
+    file: str                  # the file edited (relative to dir)
+    env: [str]
+    cmd: str
+    args: [str]
+
+fn edit(path: str, n: int):
+    s = fs.read(path)
+    k = s.find("\"no such product")
+    e = s.find_from("\"", k + 1)
+    fs.write(path, s[..k] + f"\"no such product {n}" + s[e..])
+
+fn main():
+    a = os.args()
+    edits = a[len(a) - 1].to_int(5) if len(a) > 1 else 5
+    root = benchkit.root()
+    tmp = fs.temp_dir("compilebench")
+    benchkit.must(f"cp -R {benchkit.q(root + "/examples/shop")} {benchkit.q(tmp + "/tern")}", "copy")
+    benchkit.must(f"cp -R {benchkit.q(root + "/bench/shop/go")} {benchkit.q(tmp + "/go")}", "copy")
+    benchkit.must(f"mkdir -p {benchkit.q(tmp + "/rust")} && cp -R {benchkit.q(root + "/bench/shop/rust/src")} {benchkit.q(root + "/bench/shop/rust/Cargo.toml")} {benchkit.q(root + "/bench/shop/rust/Cargo.lock")} {benchkit.q(tmp + "/rust")}", "copy")
+    tern = benchkit.tern(root)
+    target = "CARGO_TARGET_DIR=" + root + "/bench/shop/rust/target"
+    tools = [Tool("Tern  tern build", tmp + "/tern", "api/handlers.tn", ["TERN_CACHE=" + tmp + "/cache"], tern, ["build", "main.tn", "-o", tmp + "/tern.bin"]),
+             Tool("Go    go build", tmp + "/go", "main.go", [], "go", ["build", "-o", tmp + "/go.bin", "."]),
+             Tool("Rust  cargo build --release", tmp + "/rust", "src/main.rs", [target], "cargo", ["build", "--release", "--offline", "-q"]),
+             Tool("Rust  cargo build (debug)", tmp + "/rust", "src/main.rs", [target], "cargo", ["build", "--offline", "-q"])]
+    print(f"| build | first build (dependencies built) | after an edit: wall, median of {edits} | CPU per edit |")
+    print("|---|---:|---:|---:|")
+    n = 0
+    for t in tools:
+        first = benchkit.timed(t.dir, t.env, t.cmd, t.args)
+        if first.status != 0:
+            print(f"| {t.name} | failed: {first.err[..300]} | | |")
+            continue
+        walls: [float] = []
+        cpus: [float] = []
+        for i in 0..edits:
+            n += 1
+            edit(t.dir + "/" + t.file, n)
+            r = benchkit.timed(t.dir, t.env, t.cmd, t.args)
+            walls.push(r.secs)
+            cpus.push(r.cpu)
+        print(f"| {t.name} | {fmt.fixed(first.secs, 2)} s | {fmt.fixed(benchkit.median(walls), 2)} s | {fmt.fixed(benchkit.median(cpus), 2)} s |")
+        os.flush()
+    print(f"\nload average at the end: {fmt.fixed(benchkit.load(), 1)}")
+    fs.remove_all(tmp)
