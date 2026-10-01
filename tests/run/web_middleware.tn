@@ -1,5 +1,6 @@
 # web: middleware (layer / wrap order, CORS, request ids, timeouts, auth, gzip) and
 # runtime errors in handlers becoming 500s while the server keeps running
+import http
 import roost
 import task
 
@@ -57,59 +58,59 @@ fn main():
     s = roost.start(r, 0)
     base = f"http://127.0.0.1:{s.port}"
 
-    show("early", roost.get(base + "/early"))
-    show("late", roost.get(base + "/late"))
+    show("early", http.get(base + "/early"))
+    show("late", http.get(base + "/late"))
 
     # runtime errors: 500, and the server keeps going
-    show("divide 4", roost.get(base + "/divide/4"))
-    show("divide 0", roost.get(base + "/divide/0"))
-    show("divide 5", roost.get(base + "/divide/5"))
-    show("crash 0", roost.get(base + "/crash/0"))
-    show("crash 2", roost.get(base + "/crash/2"))
+    show("divide 4", http.get(base + "/divide/4"))
+    show("divide 0", http.get(base + "/divide/0"))
+    show("divide 5", http.get(base + "/divide/5"))
+    show("crash 0", http.get(base + "/crash/0"))
+    show("crash 2", http.get(base + "/crash/2"))
 
     # timeout
-    show("slow 10", roost.get(base + "/slow/10"))
-    show("slow 400", roost.get(base + "/slow/400"))
+    show("slow 10", http.get(base + "/slow/10"))
+    show("slow 400", http.get(base + "/slow/400"))
 
     # request ids: made up when missing, passed through when given
-    res = roost.get(base + "/id")
+    res = http.get(base + "/id")
     print("id", len(res.body), res.body == res.get_header("x-request-id"), res.body[14] == "4", res.body[8] == "-")
-    given = roost.request("GET", base + "/id")
-    given.headers = roost.header_line("X-Request-Id", "abc-123")
-    res = roost.fetch(given)
+    given = http.request("GET", base + "/id")
+    given.headers = http.header_line("X-Request-Id", "abc-123")
+    res = http.fetch(given)
     print("id given", res.body, res.get_header("x-request-id"))
 
     # gzip: only for clients that ask
-    res = roost.get(base + "/big")
+    res = http.get(base + "/big")
     print("plain", len(res.body), res.get_header("content-encoding"))
-    zipped = roost.request("GET", base + "/big")
-    zipped.headers = roost.header_line("Accept-Encoding", "gzip, deflate")
-    res = roost.fetch(zipped)
+    zipped = http.request("GET", base + "/big")
+    zipped.headers = http.header_line("Accept-Encoding", "gzip, deflate")
+    res = http.fetch(zipped)
     print("gzip", len(res.body) < 200, res.get_header("content-encoding"), res.get_header("vary"), res.body.byte(0), res.body.byte(1))
 
     # CORS (a wrap: it also answers for 404s and preflights of any path)
-    pre = roost.request("OPTIONS", base + "/late")
-    pre.headers = roost.header_line("Origin", "https://app.example") + roost.header_line("Access-Control-Request-Method", "POST") + roost.header_line("Access-Control-Request-Headers", "content-type")
-    res = roost.fetch(pre)
+    pre = http.request("OPTIONS", base + "/late")
+    pre.headers = http.header_line("Origin", "https://app.example") + http.header_line("Access-Control-Request-Method", "POST") + http.header_line("Access-Control-Request-Headers", "content-type")
+    res = http.fetch(pre)
     print("preflight", res.status, res.get_header("access-control-allow-origin"), res.get_header("access-control-allow-headers"), res.get_header("vary"))
-    other = roost.request("GET", base + "/nowhere")
-    other.headers = roost.header_line("Origin", "https://evil.example")
-    res = roost.fetch(other)
+    other = http.request("GET", base + "/nowhere")
+    other.headers = http.header_line("Origin", "https://evil.example")
+    res = http.fetch(other)
     print("other origin", res.status, "[" + res.get_header("access-control-allow-origin") + "]")
-    other.headers = roost.header_line("Origin", "https://app.example")
-    res = roost.fetch(other)
+    other.headers = http.header_line("Origin", "https://app.example")
+    res = http.fetch(other)
     print("our origin", res.status, res.get_header("access-control-allow-origin"))
 
     # auth
-    show("admin anon", roost.get(base + "/admin/stats"))
-    as_admin = roost.request("GET", base + "/admin/stats")
-    as_admin.headers = roost.header_line("X-Role", "admin")
-    show("admin", roost.fetch(as_admin))
-    res = roost.get(base + "/locked")
+    show("admin anon", http.get(base + "/admin/stats"))
+    as_admin = http.request("GET", base + "/admin/stats")
+    as_admin.headers = http.header_line("X-Role", "admin")
+    show("admin", http.fetch(as_admin))
+    res = http.get(base + "/locked")
     print("locked", res.status, res.get_header("www-authenticate"))
-    tok = roost.request("GET", base + "/locked")
-    tok.headers = roost.header_line("Authorization", "Bearer s3cret")
-    show("token", roost.fetch(tok))
-    tok.headers = roost.header_line("Authorization", "Bearer nope")
-    show("bad token", roost.fetch(tok))
+    tok = http.request("GET", base + "/locked")
+    tok.headers = http.header_line("Authorization", "Bearer s3cret")
+    show("token", http.fetch(tok))
+    tok.headers = http.header_line("Authorization", "Bearer nope")
+    show("bad token", http.fetch(tok))
     s.stop()

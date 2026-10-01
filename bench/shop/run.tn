@@ -15,6 +15,7 @@ import fmt
 import os
 import task
 import time
+import http
 import roost
 
 struct Impl:
@@ -58,7 +59,7 @@ fn one(root: str, bin: str, im: Impl, port: int, secs: str, rate: str) Result:
         env.push(e)
     srv = benchkit.start(root + "/examples/shop", env, bin + "/" + im.name, [])
     for i in 0..200:
-        if roost.get(f"http://127.0.0.1:{port}/healthz").status == 200:
+        if http.get(f"http://127.0.0.1:{port}/healthz").status == 200:
             break
         time.sleep(50)
     args = [f"http://127.0.0.1:{port}", "200", "64", secs]

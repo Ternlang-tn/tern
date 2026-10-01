@@ -21,7 +21,7 @@ Err: crypto: base64_decode: not base64
 <b>&amp;</b>
 Err: html: render failed: line 1: {{#...}} is never closed
 Err: html: render failed: can't read the template /nonexistent.html
-Err: roost: request failed: connect: Connection refused
+Err: http: request failed: connect: Connection refused
 Ok 404
 user-1
 Err: auth: invalid token: bad signature

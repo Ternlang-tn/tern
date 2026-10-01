@@ -4,6 +4,7 @@ import api
 import crypto
 import json
 import testing
+import http
 import roost
 
 fn test_signup_validation():
@@ -31,12 +32,12 @@ fn test_page_of():
     testing.eq_int(api.page_of(req_with_query("page=abc")), 1)
 
 fn post_json(url: str, body: str, token: str) roost.Response:
-    cr = roost.request("POST", url)
-    cr.headers = roost.header_line("Content-Type", "application/json")
+    cr = http.request("POST", url)
+    cr.headers = http.header_line("Content-Type", "application/json")
     if token != "":
-        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+        cr.headers += http.header_line("Authorization", "Bearer " + token)
     cr.body = body
-    return roost.fetch(cr)
+    return http.fetch(cr)
 
 fn test_flow():
     c = api.config()
@@ -59,13 +60,13 @@ fn test_flow():
     tok = api.TokenRes("")
     testing.is_true(json.decode(li.body, &tok), "a token")
     ps: [api.Product] = []
-    testing.is_true(json.decode(roost.get(base + "/api/products?page=2").body, &ps), "a page of products")
+    testing.is_true(json.decode(http.get(base + "/api/products?page=2").body, &ps), "a page of products")
     testing.eq_int(len(ps), 20)
     testing.eq_int(ps[0].id, 21)
     p = api.Product(0, "", "", 0, 0)
-    testing.is_true(json.decode(roost.get(base + "/api/products/5").body, &p), "one product")
+    testing.is_true(json.decode(http.get(base + "/api/products/5").body, &p), "one product")
     testing.eq_int(p.id, 5)
-    testing.eq_int(roost.get(base + "/api/products/999999").status, 404)
+    testing.eq_int(http.get(base + "/api/products/999999").status, 404)
     testing.eq_int(post_json(base + "/api/orders", "{\"product_id\":5,\"qty\":1}", "").status, 401)
     o = post_json(base + "/api/orders", "{\"product_id\":5,\"qty\":2}", tok.token)
     testing.eq_int(o.status, 201)
@@ -74,9 +75,9 @@ fn test_flow():
     testing.eq_int(ord.total_cents, 2 * p.price_cents)
     testing.eq_int(post_json(base + "/api/orders", "{\"product_id\":5,\"qty\":50}", tok.token).status, 422)
     mine: [api.Order] = []
-    cr = roost.request("GET", base + "/api/orders")
-    cr.headers = roost.header_line("Authorization", "Bearer " + tok.token)
-    json.decode(roost.fetch(cr).body, &mine)
+    cr = http.request("GET", base + "/api/orders")
+    cr.headers = http.header_line("Authorization", "Bearer " + tok.token)
+    json.decode(http.fetch(cr).body, &mine)
     testing.eq_int(len(mine), 1)
-    testing.includes(roost.get(base + "/metrics").body, "tern_http_requests_total{route=\"/api/products/{id}\"")
+    testing.includes(http.get(base + "/metrics").body, "tern_http_requests_total{route=\"/api/products/{id}\"")
     srv.stop()

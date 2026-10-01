@@ -429,7 +429,7 @@ fn main():
 - Middleware is `fn(req, next) Response`, applied with `r.layer(mw)` (the routes so far) or
   `r.wrap(mw)` (everything). Built in: `logger cors request_id timeout bearer_auth auth gzip`.
   A runtime error in any handler answers 500 and the server keeps running.
-- Client: `roost.get(url)`, `roost.post(url, body, type)`, `roost.fetch(roost.ClientRequest(...))`,
+- Client: `http.get(url)`, `http.post(url, body, type)`, `http.fetch(http.request(method, url))` (the `http` module's client; roost has none of its own),
   with pooled keep-alive connections, timeouts, and redirects (`https://` with `import tls`).
 - HTTP parsing, the route trie, WebSocket framing, and response writing are C
   (`runtime/web.h`); routing, middleware composition, and the extractors are Tern.

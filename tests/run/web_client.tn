@@ -1,5 +1,6 @@
 # web: the HTTP client: keep-alive pooling under many tasks, timeouts, redirects, and
 # chunked / close-delimited bodies from a hand-written server
+import http
 import roost
 import net
 import task
@@ -26,7 +27,7 @@ fn raw_server(l: net.Listener):
 fn hammer(base: str, id: int, n: int) int:
     ok = 0
     for i in 0..n:
-        res = roost.get(f"{base}/add/{id}/{i}")
+        res = http.get(f"{base}/add/{id}/{i}")
         if res.status == 200 and res.body == str(id + i):
             ok += 1
     return ok
@@ -48,30 +49,30 @@ fn main():
         total += h.join()
     print("ok responses", total)
 
-    quick = roost.request("GET", base + "/slow")
+    quick = http.request("GET", base + "/slow")
     quick.timeout_ms = 50
-    res = roost.fetch(quick)
-    print("timeout", roost.failed(res), res.body)
-    print("after timeout", roost.get(base + "/add/1/2").body)
+    res = http.fetch(quick)
+    print("timeout", http.failed(res), res.body)
+    print("after timeout", http.get(base + "/add/1/2").body)
 
-    res = roost.get(base + "/hop/3")
+    res = http.get(base + "/hop/3")
     print("redirects", res.status, res.body)
-    few = roost.request("GET", base + "/hop/9")
+    few = http.request("GET", base + "/hop/9")
     few.redirects = 2
-    res = roost.fetch(few)
+    res = http.fetch(few)
     print("too many", res.status, res.get_header("location"))
 
     big = "z" * 3_000_000
-    print("big post", roost.post(base + "/len", big, "text/plain").body)
+    print("big post", http.post(base + "/len", big, "text/plain").body)
 
     l = net.listen_on("127.0.0.1", 0)
     raw = f"http://127.0.0.1:{l.port()}"
     srv = task.spawn(fn() raw_server(l))
-    res = roost.get(raw + "/chunked")
+    res = http.get(raw + "/chunked")
     print("chunked", res.status, res.body, res.content_type)
-    res = roost.get(raw + "/close")
+    res = http.get(raw + "/close")
     print("close-delimited", res.status, res.body)
-    print(roost.get(raw + "/quit").body)
+    print(http.get(raw + "/quit").body)
     srv.join()
     l.stop()
     s.stop()

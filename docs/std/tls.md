@@ -2,7 +2,7 @@
 
 The `tls` module encrypts connections with TLS 1.2 and 1.3. Importing it does three things:
 `tls.connect` opens verified TLS connections as ordinary `net.Conn` values, the HTTP clients
-(`http.get`, `http.fetch`, and `roost.get` and `roost.fetch` on top of them) accept
+(`http.get`, `http.fetch`) accept
 `https://` URLs, and `http.listen_tls` (or `roost.serve_tls`) serves HTTPS. It uses
 [aws-lc](https://github.com/aws/aws-lc) (the library under rustls), which `tern` builds and
 links statically into programs that import `tls`, and only those, so the program runs on
@@ -10,11 +10,12 @@ machines without OpenSSL installed. See [Where TLS comes from](#where-tls-comes-
 
 ```tern check
 import tls
+import http
 import roost
 
 fn main():
-    res = roost.get("https://example.com/")
-    if roost.failed(res):
+    res = http.get("https://example.com/")
+    if http.failed(res):
         print("request failed:", res.body)      # e.g. "tls handshake: certificate verify failed: ..."
     else:
         print(res.status, len(res.body))

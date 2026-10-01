@@ -4,6 +4,7 @@
 import net
 import tls
 import task
+import http
 import roost
 
 fn echo(c: net.Conn, s: tls.Server):
@@ -32,22 +33,22 @@ fn main():
     r.post("/echo", fn(req) roost.text(req.body))
     srv = roost.start_tls(r, "127.0.0.1", 0, dir + "cert.pem", dir + "key.pem")
     base = f"https://localhost:{srv.port}"
-    res = roost.get(base + "/hello/ada")
+    res = http.get(base + "/hello/ada")
     print(res.status, res.body.contains("certificate verify failed"))
 
     print(tls.trust(dir + "ca.pem"))
-    res = roost.get(base + "/hello/ada")
+    res = http.get(base + "/hello/ada")
     print(res.status, res.body)
     big = "x".repeat(300000)
-    res = roost.post(base + "/echo", big, "text/plain")
+    res = http.post(base + "/echo", big, "text/plain")
     print(res.status, len(res.body), res.body == big)
     for i in 0..20:                                   # pooled keep-alive TLS connections
-        res = roost.get(base + f"/hello/{i}")
+        res = http.get(base + f"/hello/{i}")
         if res.body != f"hello {i} over TLS":
             print("FAIL", i, res.body)
-    ip = roost.get(f"https://127.0.0.1:{srv.port}/hello/ip")
+    ip = http.get(f"https://127.0.0.1:{srv.port}/hello/ip")
     print(ip.body)
-    plain = roost.get(f"http://localhost:{srv.port}/hello/plain")   # plain HTTP to a TLS port
+    plain = http.get(f"http://localhost:{srv.port}/hello/plain")   # plain HTTP to a TLS port
     print(plain.status)
     srv.stop()
 

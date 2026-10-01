@@ -4,6 +4,7 @@
 import fs
 import sqlite
 import task
+import http
 import roost
 
 fn bump(d: sqlite.Db, n: int) int:
@@ -16,7 +17,7 @@ fn add(d: sqlite.Db, k: int) roost.Response:
     return roost.text("ok")
 
 fn post(url: str) int:
-    return roost.fetch(roost.request("POST", url)).status
+    return http.fetch(http.request("POST", url)).status
 
 # read-modify-write in an explicit transaction, while batches commit around it
 fn counter(d: sqlite.Db, n: int) int:

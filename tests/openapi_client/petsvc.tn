@@ -34,7 +34,7 @@
 
 import json
 import tls
-import roost
+import http
 
 struct Error:
     status: int                 # the HTTP status; 0 when no response came (message says why)
@@ -76,7 +76,7 @@ fn with_api_key(c: Client, header: str, key: str) Client:
 
 fn with_query_key(c: Client, name: str, key: str) Client:
     out = c
-    out.auth_query = roost.url_encode(name) + "=" + roost.url_encode(key)
+    out.auth_query = http.url_encode(name) + "=" + http.url_encode(key)
     return out
 
 fn with_basic(c: Client, user: str, password: str) Client:
@@ -87,7 +87,7 @@ fn with_basic(c: Client, user: str, password: str) Client:
 
 fn with_header(c: Client, name: str, value: str) Client:
     out = c
-    out.headers += roost.header_line(name, value)
+    out.headers += http.header_line(name, value)
     return out
 
 fn with_timeout(c: Client, ms: int) Client:
@@ -110,7 +110,7 @@ fn list_owner_pets(c: Client, owner_id: int, status: str, limit: Option[int], ta
         for e in v:
             _q = _qp(_q, "tags", e)
     if x_trace_id is Some(v):
-        _h += roost.header_line("X-Trace-Id", v)
+        _h += http.header_line("X-Trace-Id", v)
     _r = _send(c, "GET", _path, _q, _h, "", "")?
     return Ok(_d_arr_Pet(_json(_r)?))
 
@@ -362,7 +362,7 @@ fn _e_map_str(x: {str: str}) str:
 
 # ---------------------------------------------------------------- internals
 
-fn _send(c: Client, method: str, path: str, query: str, headers: str, body: str, content_type: str) Result[roost.Response, Error]:
+fn _send(c: Client, method: str, path: str, query: str, headers: str, body: str, content_type: str) Result[http.Response, Error]:
     url = c.base_url + path
     q = query
     if c.auth_query != "":
@@ -371,11 +371,11 @@ fn _send(c: Client, method: str, path: str, query: str, headers: str, body: str,
         url += "?" + q
     h = "Accept: application/json\r\n" + c.headers + headers
     if c.auth_value != "":
-        h += roost.header_line(c.auth_header, c.auth_value)
+        h += http.header_line(c.auth_header, c.auth_value)
     if content_type != "":
-        h += roost.header_line("Content-Type", content_type)
-    res = roost.fetch(roost.ClientRequest(method, url, h, body, c.timeout_ms, 5))
-    if roost.failed(res):
+        h += http.header_line("Content-Type", content_type)
+    res = http.fetch(http.ClientRequest(method, url, h, body, c.timeout_ms, 5))
+    if http.failed(res):
         return Err(Error(0, res.body, "request failed: " + res.body))
     if res.status < 200 or res.status > 299:
         return Err(Error(res.status, res.body, _message(res.status, res.body)))
@@ -394,7 +394,7 @@ fn _message(status: int, body: str) str:
                     return s
     return "HTTP " + str(status)
 
-fn _json(r: roost.Response) Result[json.Value, Error]:
+fn _json(r: http.Response) Result[json.Value, Error]:
     if r.body.trim() == "":
         return Ok(json.Value.Null)
     p = json.parse(r.body)
@@ -403,10 +403,10 @@ fn _json(r: roost.Response) Result[json.Value, Error]:
     return Err(Error(r.status, r.body, "the response is not JSON"))
 
 fn _seg(s: str) str:
-    return roost.url_encode(s)
+    return http.url_encode(s)
 
 fn _qp(q: str, key: str, value: str) str:
-    kv = roost.url_encode(key) + "=" + roost.url_encode(value)
+    kv = http.url_encode(key) + "=" + http.url_encode(value)
     return kv if q == "" else q + "&" + kv
 
 # a JSON object or array as key[a][0]=... (deepObject / Stripe style); anything else as it is
@@ -438,11 +438,11 @@ fn _flat(out: mut [str], prefix: str, v: json.Value):
             for i, x in items:
                 _flat(&out, prefix + "[" + str(i) + "]", x)
         Str(s):
-            out.push(roost.url_encode(prefix) + "=" + roost.url_encode(s))
+            out.push(http.url_encode(prefix) + "=" + http.url_encode(s))
         Num(_, t):
-            out.push(roost.url_encode(prefix) + "=" + t)
+            out.push(http.url_encode(prefix) + "=" + t)
         Bool(b):
-            out.push(roost.url_encode(prefix) + "=" + str(b))
+            out.push(http.url_encode(prefix) + "=" + str(b))
         Null:
             pass
 

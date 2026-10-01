@@ -5,6 +5,7 @@
 import crypto
 import fs
 import net
+import http
 import roost
 
 fn form_body(b: str, big: str) str:
@@ -56,12 +57,12 @@ fn main():
     base = f"http://127.0.0.1:{srv.port}"
     big = "line\n".repeat(50000)
     ct = "multipart/form-data; boundary=zzBOUNDzz"
-    print(roost.post(base + "/buffered", form_body("zzBOUNDzz", "small text"), ct).body)
-    print(roost.post(base + "/count", "x".repeat(1234567), "application/octet-stream").body)
-    print(roost.post(base + "/save", big, "text/plain").body, crypto.hex(crypto.sha256(big))[..16])
-    print(roost.post(base + "/parts", form_body("zzBOUNDzz", big), ct).body)
-    print(roost.fetch(roost.ClientRequest("PUT", base + "/ignore", "", "y".repeat(500000), 10000, 0)).body)
-    print(roost.get(base + "/hello").body)
+    print(http.post(base + "/buffered", form_body("zzBOUNDzz", "small text"), ct).body)
+    print(http.post(base + "/count", "x".repeat(1234567), "application/octet-stream").body)
+    print(http.post(base + "/save", big, "text/plain").body, crypto.hex(crypto.sha256(big))[..16])
+    print(http.post(base + "/parts", form_body("zzBOUNDzz", big), ct).body)
+    print(http.fetch(http.ClientRequest("PUT", base + "/ignore", "", "y".repeat(500000), 10000, 0)).body)
+    print(http.get(base + "/hello").body)
 
     # chunked, then another request on the same connection
     c = net.connect("127.0.0.1", srv.port)

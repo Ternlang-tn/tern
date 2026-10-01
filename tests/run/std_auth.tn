@@ -2,6 +2,7 @@
 # require_jwt middleware, and signed-cookie sessions.
 import auth
 import crypto
+import http
 import roost
 
 fn whoami(req: roost.Request) roost.Response:
@@ -45,22 +46,22 @@ fn main():
     r.get("/me", me)
     srv = roost.start(r, 0)
     base = f"http://127.0.0.1:{srv.port}"
-    print(roost.get(base + "/api/whoami").status)
-    cr = roost.request("GET", base + "/api/whoami")
-    cr.headers = roost.header_line("Authorization", "Bearer " + tok)
-    print(roost.fetch(cr).body)
-    cr.headers = roost.header_line("Authorization", "Bearer " + forged)
-    res = roost.fetch(cr)
+    print(http.get(base + "/api/whoami").status)
+    cr = http.request("GET", base + "/api/whoami")
+    cr.headers = http.header_line("Authorization", "Bearer " + tok)
+    print(http.fetch(cr).body)
+    cr.headers = http.header_line("Authorization", "Bearer " + forged)
+    res = http.fetch(cr)
     print(res.status, res.body)
 
-    li = roost.get(base + "/login?user=ada")
+    li = http.get(base + "/login?user=ada")
     cookie = li.get_header("set-cookie")
     print(cookie.contains("HttpOnly"), cookie.contains("Max-Age=2592000"))
     value = cookie[..cookie.find(";")]
-    m = roost.request("GET", base + "/me")
-    m.headers = roost.header_line("Cookie", value)
-    print(roost.fetch(m).body)
+    m = http.request("GET", base + "/me")
+    m.headers = http.header_line("Cookie", value)
+    print(http.fetch(m).body)
     tampered = value.replace(".", "x.")
-    m.headers = roost.header_line("Cookie", tampered)
-    print(roost.fetch(m).status)
+    m.headers = http.header_line("Cookie", tampered)
+    print(http.fetch(m).status)
     srv.stop()

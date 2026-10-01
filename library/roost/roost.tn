@@ -1,6 +1,6 @@
 # roost: an axum-style web framework on the standard library's http engine: routing with path
-# parameters, extractors, middleware, WebSockets, server-sent events, and an HTTP client.
-# roost.Request, Response, Socket, Stream, Part, Server and ClientRequest are http's types
+# parameters, extractors, middleware, WebSockets, server-sent events and static files.
+# roost.Request, Response, Socket, Stream, Part and Server are http's types
 # (aliases), so their functions (req.param, res.set_header, ws.send, ...) are http's.
 #
 #   import roost
@@ -33,7 +33,7 @@
 # Handlers are closures `fn(roost.Request) roost.Response`; state they need is captured (a
 # `shared[T]` for state that changes). A runtime error in a handler answers 500 and the
 # server keeps running. Each connection runs as a task, so handlers may wait (sleep,
-# channels, the client below) without holding up other requests.
+# channels, http.get) without holding up other requests.
 #
 # Router (r.get(...) changes r in place):
 #   roost.router() Router
@@ -112,8 +112,7 @@
 #   ws.is_binary() bool             whether the last message received was binary
 #   ws.send(text) bool  ws.send_binary(data) bool  ws.ping(data) bool   (false: gone)
 #   ws.close()                      ws.is_open() bool
-#   roost.ws_connect(url) Socket      a client ("ws://host:port/path"); check ws.ok(), roost.error()
-#   roost.ws_connect_with(url, headers) Socket    (extra "Name: value\r\n" lines for the handshake)
+#   (a WebSocket client is http.ws_connect(url))
 #   Pings are answered automatically; fragmented messages are put together.
 #
 # Server-sent events (roost.Stream):
@@ -122,14 +121,8 @@
 #   out.forward(ch) bool            every message from a chan[str] as an event, until ch closes
 #                                   (false: client gone, noticed within 1s); waiting messages share a write
 #
-# HTTP client (https:// URLs need `import tls`, which links aws-lc; certificates are verified):
-#   roost.get(url) Response           roost.post(url, body, content_type) Response
-#   roost.fetch(roost.ClientRequest(method, url, headers, body, timeout_ms, redirects)) Response
-#   roost.request(method, url) ClientRequest   (30s timeout, follows 5 redirects)
-#   roost.header_line(name, value) str         ("Name: value\r\n", for ClientRequest.headers)
-#   roost.failed(res) bool            the request didn't complete (status 0; body says why)
-#   roost.url_encode(s) str
-#   Keep-alive connections are pooled per host and shared by all tasks.
+# HTTP client: http.get, http.post, http.fetch(http.request(method, url)) (see `tern guide http`);
+# roost has none of its own, as axum leaves the client to reqwest.
 #
 # Environment: TERN_ASYNC_THREADS (worker threads), TERN_WEB_IDLE_SEC (60),
 # TERN_WEB_HEADER_SEC (10), TERN_WEB_MAX_BODY_MB (16), TERN_WEB_WS_MAX_MB (16).
@@ -144,7 +137,6 @@ type Socket = http.Socket
 type Stream = http.Stream
 type Part = http.Part
 type Server = http.Server
-type ClientRequest = http.ClientRequest
 
 struct Route:
     method: str

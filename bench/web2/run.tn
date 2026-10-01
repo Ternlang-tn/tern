@@ -101,7 +101,7 @@ fn main():
     servers = [Server("Tern web", "./bin_tern_server", 8093, ["TERN_ASYNC_THREADS=" + threads]),
                Server("Rust axum", "./rust/target/release/server", 8094, ["THREADS=" + threads]),
                Server("Go net/http", "./bin_go_server", 8095, ["GOMAXPROCS=" + threads])]
-    clients = [Client("Tern roost.get", "./bin_tern_client", ["TERN_ASYNC_THREADS=" + threads]),
+    clients = [Client("Tern http.get", "./bin_tern_client", ["TERN_ASYNC_THREADS=" + threads]),
                Client("Rust reqwest", "./rust/target/release/client", ["THREADS=" + threads]),
                Client("Go net/http", "./bin_go_client", ["GOMAXPROCS=" + threads])]
     scs = scenarios()

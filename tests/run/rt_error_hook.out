@@ -1,8 +1,8 @@
-runtime error in average (rt_error_hook.tn:11): division by zero
-  at rt_error_hook.tn 11 average | frames: true | task: true | build id: true | time: true
+runtime error in average (rt_error_hook.tn:12): division by zero
+  at rt_error_hook.tn 12 average | frames: true | task: true | build id: true | time: true
   locals: {"request_id": "req-42"}
-11
+12
 200 500
-runtime error in divide (rt_error_hook.tn:18): division by zero
-  at rt_error_hook.tn 18 divide | frames: true | task: true | build id: true | time: true
+runtime error in divide (rt_error_hook.tn:19): division by zero
+  at rt_error_hook.tn 19 divide | frames: true | task: true | build id: true | time: true
 0 more

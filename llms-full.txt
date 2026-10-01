@@ -1311,7 +1311,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `crypto` | `sha256(s) str`, `sha512(s) str` (raw bytes), `hmac_sha256(key, msg) str`, `hmac_sha512`, `sha1`, `hmac_sha1` (for TOTP); `hash_password(pw) str` (Argon2id PHC string), `verify_password(pw, hash) bool`; `argon2id(pw, salt, t, m_kib, p, len) str`, `pbkdf2_sha256(pw, salt, iters, len) str`; `random_bytes(n) str`, `random_int(lo, hi) int` (OS secure random); `equal(a, b) bool` (constant time); `hex(s)`, `unhex(s)`, `base64(s)`, `base64_decode(s)`, `base64url(s)`, `base64url_decode(s)`; `uuid4() str`, `uuid7() str`; `error() str` (why a decode failed); Result forms: `try_unhex(s)`, `try_base64_decode(s)`, `try_base64url_decode(s)`; `seal(key, plaintext) str` / `unseal(key, sealed) str` / `try_unseal` (ChaCha20-Poly1305, 32-byte key), `chacha20_poly1305(key, nonce, aad, pt)` / `chacha20_poly1305_open(...)` |
 | `re` | regular expressions, linear time (RE2 syntax: no backreferences or lookaround). `compile(pattern) Result[Regex, str]`, `must(pattern) Regex`; `r.test(s) bool`, `r.full(s) bool`, `r.search(s) Option[Match]`, `r.search_at(s, at)`, `r.find_all(s) [Match]`, `r.count(s) int`, `r.replace_all(s, repl) str` (`$1` `${name}` `$0` `$$`), `r.replace_first(s, repl)`, `r.replace_with(s, fn(Match) str)`, `r.split_all(s) [str]`, `r.names() [str]`; `escape(s) str`, `error() str`. `Match`: `start end text groups starts named`, `m.group(name) str`. Patterns are strings: `"\\d+"` |
 | `html` | escaping and templates that escape by default. `escape(s) str`; `render(template, data_json) str`, `render_file(path, data_json) str` (parsed once, reloaded on change; `{{> file}}` includes); `error() str`; Result forms `try_render(template, data_json)`, `try_render_file(path, data_json)` (`Result[str, str]`). Tags: `{{x}}` `{{a.b}}` `{{.}}` escaped, `{{{x}}}` raw, `{{json x}}`, `{{#each xs}}..{{/each}}` with `{{@index}}`, `{{#if x}}..{{else}}..{{/if}}`, `{{#unless x}}`, `{{! comment}}`; data is `json.encode(value)` |
-| `tls` | TLS (aws-lc, which `tern` builds once per target and links only when imported; `TERN_TLS=system` uses the system's OpenSSL); importing it also enables `https://` in `roost.get/fetch` and `roost.serve_tls(r, port, cert, key)` / `roost.start_tls(r, host, port, cert, key) Server`. `connect(host, port) net.Conn` (verified; `c.ok()`, else `tls.error()`), `connect_insecure(host, port)`, `upgrade(c, host) bool` (STARTTLS), `server(cert, key) Server`, `accept(c, s) bool`, `version(c) str`, `trust(ca_file) bool`; `dial(host, port) Result[net.Conn, str]`; ALPN: `set_alpn(s, protocols: [str])` (server, preferred first), `connect_alpn(host, port, protocols) net.Conn`, `alpn(c) str` (the protocol agreed, e.g. `"h2"`) |
+| `tls` | TLS (aws-lc, which `tern` builds once per target and links only when imported; `TERN_TLS=system` uses the system's OpenSSL); importing it also enables `https://` in `http.get/fetch` and `s.listen_tls(...)` / `roost.serve_tls(r, port, cert, key)` / `roost.start_tls(r, host, port, cert, key) Server`. `connect(host, port) net.Conn` (verified; `c.ok()`, else `tls.error()`), `connect_insecure(host, port)`, `upgrade(c, host) bool` (STARTTLS), `server(cert, key) Server`, `accept(c, s) bool`, `version(c) str`, `trust(ca_file) bool`; `dial(host, port) Result[net.Conn, str]`; ALPN: `set_alpn(s, protocols: [str])` (server, preferred first), `connect_alpn(host, port, protocols) net.Conn`, `alpn(c) str` (the protocol agreed, e.g. `"h2"`) |
 | `testing` | `eq_int eq_float eq_str eq_bool (got, want)`, `eq_ints eq_strs`, `near(got, want, tol)`, `is_true(cond, what)`, `is_false`, `includes(s, sub)`, `fail(msg)`: checks for `tern test` ([cli.md](cli.md#testing)) |
 | `queue` | client for the `ternq` broker (`examples/queue/`): `connect(host, port) Client`, `connect_many(["h1:7070,h2:7071"])` (shards; each with failover addresses), `connect_auth(addrs, token)`, `c.publish(q, body) bool`, `c.publish_batch`, `c.subscribe(q, group, prefetch) Sub`, `s.next(&m) bool`, `c.ack(m)`, `c.nack(m)`, `c.fetch(s, max)`, `c.fetch_wait(s, max, ms)`, `c.stats(q)`. See `library/queue/queue.tn` |
 | `openapi` | OpenAPI 3.1 from web routes (package). `new(title, version, description) Spec`, `bearer(&s, desc)`, `server(&s, url)`; `op(method, path, summary) Op` then `o.returns[T]()`, `o.accepts[T]()`, `o.returns_text()`, `o.status(n)`, `o.query(name, type, desc)`, `o.describe(t)`, `o.tag(t)`, `o.id(t)`, `o.fails(code, desc)`, `o.public()`; `add(&s, &r, o, handler)` registers the route too, `record(&s, o)` only documents; `document(s) str`, `typescript(s) str` (types + `createClient`), `serve(s, &r)` (`/openapi.json`, `/docs`) |
@@ -4000,7 +4000,7 @@ fn try_parse_duration(s: str) Result[float, str]:
 # tls: encrypted connections (TLS 1.2 / 1.3, aws-lc linked statically into programs that
 # import tls, built once per target by tern; nothing is linked otherwise; TERN_TLS=system
 # uses the system's OpenSSL). Importing tls also turns on https:// in
-# roost.get / roost.fetch and HTTPS serving with roost.serve_tls.
+# http.get / http.fetch and HTTPS serving (http.listen_tls, roost.serve_tls).
 #
 #   import net
 #   import tls
@@ -8824,53 +8824,6 @@ fn problems(v: Check) Response:
     return Response(422, "application/json", body + "}}", "", 0)
 ```
 
-## library/roost/client.tn
-
-```tern
-# Part of the roost package (see roost.tn for the overview): the HTTP client (http's).
-
-fn request(method: str, url: str) ClientRequest:
-    return http.request(method, url)
-
-fn get(url: str) Response:
-    return http.get(url)
-
-fn post(url: str, body: str, content_type: str) Response:
-    return http.post(url, body, content_type)
-
-fn fetch(cr: ClientRequest) Response:
-    return http.fetch(cr)
-
-# with Result: res = roost.try_get(url)?   Err only when there's no response at all ("roost:
-# request failed: connect: Connection refused"); 4xx / 5xx responses are Ok
-fn try_fetch(cr: ClientRequest) Result[Response, str]:
-    res = http.fetch(cr)
-    if res.status == 0:
-        return Err("roost: request failed: " + res.body)
-    return Ok(res)
-
-fn try_get(url: str) Result[Response, str]:
-    return try_fetch(http.request("GET", url))
-
-fn header_line(name: str, value: str) str:
-    return http.header_line(name, value)
-
-fn failed(res: Response) bool:
-    return http.failed(res)
-
-fn url_encode(s: str) str:
-    return http.url_encode(s)
-
-fn error() str:
-    return http.error()
-
-fn ws_connect(url: str) Socket:
-    return http.ws_connect(url)
-
-fn ws_connect_with(url: str, headers: str) Socket:
-    return http.ws_connect_with(url, headers)
-```
-
 ## library/roost/middleware.tn
 
 ```tern
@@ -9078,8 +9031,8 @@ fn track_routes():
 
 ```tern
 # roost: an axum-style web framework on the standard library's http engine: routing with path
-# parameters, extractors, middleware, WebSockets, server-sent events, and an HTTP client.
-# roost.Request, Response, Socket, Stream, Part, Server and ClientRequest are http's types
+# parameters, extractors, middleware, WebSockets, server-sent events and static files.
+# roost.Request, Response, Socket, Stream, Part and Server are http's types
 # (aliases), so their functions (req.param, res.set_header, ws.send, ...) are http's.
 #
 #   import roost
@@ -9112,7 +9065,7 @@ fn track_routes():
 # Handlers are closures `fn(roost.Request) roost.Response`; state they need is captured (a
 # `shared[T]` for state that changes). A runtime error in a handler answers 500 and the
 # server keeps running. Each connection runs as a task, so handlers may wait (sleep,
-# channels, the client below) without holding up other requests.
+# channels, http.get) without holding up other requests.
 #
 # Router (r.get(...) changes r in place):
 #   roost.router() Router
@@ -9191,8 +9144,7 @@ fn track_routes():
 #   ws.is_binary() bool             whether the last message received was binary
 #   ws.send(text) bool  ws.send_binary(data) bool  ws.ping(data) bool   (false: gone)
 #   ws.close()                      ws.is_open() bool
-#   roost.ws_connect(url) Socket      a client ("ws://host:port/path"); check ws.ok(), roost.error()
-#   roost.ws_connect_with(url, headers) Socket    (extra "Name: value\r\n" lines for the handshake)
+#   (a WebSocket client is http.ws_connect(url))
 #   Pings are answered automatically; fragmented messages are put together.
 #
 # Server-sent events (roost.Stream):
@@ -9201,14 +9153,8 @@ fn track_routes():
 #   out.forward(ch) bool            every message from a chan[str] as an event, until ch closes
 #                                   (false: client gone, noticed within 1s); waiting messages share a write
 #
-# HTTP client (https:// URLs need `import tls`, which links aws-lc; certificates are verified):
-#   roost.get(url) Response           roost.post(url, body, content_type) Response
-#   roost.fetch(roost.ClientRequest(method, url, headers, body, timeout_ms, redirects)) Response
-#   roost.request(method, url) ClientRequest   (30s timeout, follows 5 redirects)
-#   roost.header_line(name, value) str         ("Name: value\r\n", for ClientRequest.headers)
-#   roost.failed(res) bool            the request didn't complete (status 0; body says why)
-#   roost.url_encode(s) str
-#   Keep-alive connections are pooled per host and shared by all tasks.
+# HTTP client: http.get, http.post, http.fetch(http.request(method, url)) (see `tern guide http`);
+# roost has none of its own, as axum leaves the client to reqwest.
 #
 # Environment: TERN_ASYNC_THREADS (worker threads), TERN_WEB_IDLE_SEC (60),
 # TERN_WEB_HEADER_SEC (10), TERN_WEB_MAX_BODY_MB (16), TERN_WEB_WS_MAX_MB (16).
@@ -9223,7 +9169,6 @@ type Socket = http.Socket
 type Stream = http.Stream
 type Part = http.Part
 type Server = http.Server
-type ClientRequest = http.ClientRequest
 
 struct Route:
     method: str
@@ -9275,21 +9220,20 @@ fn max_connections(r: mut Router, n: int):
 fn route(r: mut Router, method: str, path: str, h: fn(Request) Response):
     r.routes.push(Route(method.upper(), path, h, http.no_ws, http.no_sse, len(r.layers), false))
 
-# r.get / r.post / ... (the compiler maps these method names on a Router to route_*,
-# since roost.get and roost.post are the HTTP client's)
-fn route_get(r: mut Router, path: str, h: fn(Request) Response):
+# r.get(path, h), r.post, r.put, r.delete, r.patch
+fn get(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "GET", path, h)
 
-fn route_post(r: mut Router, path: str, h: fn(Request) Response):
+fn post(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "POST", path, h)
 
-fn route_put(r: mut Router, path: str, h: fn(Request) Response):
+fn put(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "PUT", path, h)
 
-fn route_delete(r: mut Router, path: str, h: fn(Request) Response):
+fn delete(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "DELETE", path, h)
 
-fn route_patch(r: mut Router, path: str, h: fn(Request) Response):
+fn patch(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "PATCH", path, h)
 
 fn any(r: mut Router, path: str, h: fn(Request) Response):

@@ -1,5 +1,6 @@
 # web: routing, extractors, responses, 404 / 405 / HEAD, nest, fallback (client and
 # server in one program, on a free port)
+import http
 import roost
 import json
 
@@ -52,50 +53,50 @@ fn main():
 
     s = roost.start(r, 0)
     base = f"http://127.0.0.1:{s.port}"
-    show(roost.get(base + "/"))
-    show(roost.get(base + "/users/me"))
-    show(roost.get(base + "/users/7"))
-    show(roost.get(base + "/users/a%20b"))
-    show(roost.get(base + "/users/7/posts/99"))
-    show(roost.get(base + "/files/a/b/c.txt"))
-    show(roost.get(base + "/search?q=tern+lang&page=2"))
-    show(roost.post(base + "/form", "name=Ada%20L&city=London", "application/x-www-form-urlencoded"))
-    show(roost.get(base + "/params/x/y"))
-    show(roost.get(base + "/nope"))
-    show(roost.get(base + "/users"))
+    show(http.get(base + "/"))
+    show(http.get(base + "/users/me"))
+    show(http.get(base + "/users/7"))
+    show(http.get(base + "/users/a%20b"))
+    show(http.get(base + "/users/7/posts/99"))
+    show(http.get(base + "/files/a/b/c.txt"))
+    show(http.get(base + "/search?q=tern+lang&page=2"))
+    show(http.post(base + "/form", "name=Ada%20L&city=London", "application/x-www-form-urlencoded"))
+    show(http.get(base + "/params/x/y"))
+    show(http.get(base + "/nope"))
+    show(http.get(base + "/users"))
 
-    res = roost.post(base + "/users/7", "", "text/plain")
+    res = http.post(base + "/users/7", "", "text/plain")
     print(res.status, res.get_header("allow"))
-    res = roost.fetch(roost.request("DELETE", base + "/users/7"))
+    res = http.fetch(http.request("DELETE", base + "/users/7"))
     print(res.status, len(res.body))
-    res = roost.fetch(roost.request("HEAD", base + "/users/7"))
+    res = http.fetch(http.request("HEAD", base + "/users/7"))
     print(res.status, res.get_header("content-length"), len(res.body))
-    patch = roost.request("PATCH", base + "/thing")
+    patch = http.request("PATCH", base + "/thing")
     patch.body = "x"
-    res = roost.fetch(patch)
+    res = http.fetch(patch)
     print(res.status, res.body)
 
-    cr = roost.request("GET", base + "/whoami")
-    cr.headers = roost.header_line("Cookie", "user=ada; theme=dark") + roost.header_line("X-Client", "test")
-    res = roost.fetch(cr)
+    cr = http.request("GET", base + "/whoami")
+    cr.headers = http.header_line("Cookie", "user=ada; theme=dark") + http.header_line("X-Client", "test")
+    res = http.fetch(cr)
     print(res.status, res.body, res.get_header("x-answer"), res.get_header("set-cookie"))
 
-    show(roost.get(base + "/old"))
-    nofollow = roost.request("GET", base + "/old")
+    show(http.get(base + "/old"))
+    nofollow = http.request("GET", base + "/old")
     nofollow.redirects = 0
-    res = roost.fetch(nofollow)
+    res = http.fetch(nofollow)
     print(res.status, res.get_header("location"))
 
-    show(roost.get(base + "/api"))
-    show(roost.get(base + "/api/users/5"))
-    show(roost.get(base + "/api/missing/thing"))
-    put = roost.request("PUT", base + "/api/items/12")
+    show(http.get(base + "/api"))
+    show(http.get(base + "/api/users/5"))
+    show(http.get(base + "/api/missing/thing"))
+    put = http.request("PUT", base + "/api/items/12")
     put.body = json.encode(Item(0, "widget", ["a", "b"]))
-    show(roost.fetch(put))
+    show(http.fetch(put))
     put.body = "{broken"
-    show(roost.fetch(put))
+    show(http.fetch(put))
 
-    bad = roost.get("http://127.0.0.1:1/")
-    print(roost.failed(bad), bad.body.starts_with("connect"))
-    print(roost.get("https://example.com").body)
+    bad = http.get("http://127.0.0.1:1/")
+    print(http.failed(bad), bad.body.starts_with("connect"))
+    print(http.get("https://example.com").body)
     s.stop()

@@ -4,6 +4,7 @@ import app
 import fs
 import json
 import testing
+import http
 import roost
 
 fn test_signup_validation():
@@ -31,12 +32,12 @@ fn stop(r: Running):
     fs.remove_all(r.dir)
 
 fn send(method: str, url: str, body: str, token: str) roost.Response:
-    cr = roost.request(method, url)
-    cr.headers = roost.header_line("Content-Type", "application/json")
+    cr = http.request(method, url)
+    cr.headers = http.header_line("Content-Type", "application/json")
     if token != "":
-        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+        cr.headers += http.header_line("Authorization", "Bearer " + token)
     cr.body = body
-    return roost.fetch(cr)
+    return http.fetch(cr)
 
 fn login_as(base: str, email: str) str:
     creds = "{\"email\":" + email.json_quote() + ",\"name\":\"Ada\",\"password\":\"correct horse\"}"
@@ -50,7 +51,7 @@ fn login_as(base: str, email: str) str:
 fn test_accounts():
     r = start()
     base = r.base
-    testing.includes(roost.get(base + "/").body, "<title>")        # public/index.html
+    testing.includes(http.get(base + "/").body, "<title>")        # public/index.html
     creds = "{\"email\":\"ada@example.com\",\"name\":\"Ada\",\"password\":\"correct horse\"}"
     testing.eq_int(send("POST", base + "/api/signup", creds, "").status, 201)
     testing.eq_int(send("POST", base + "/api/signup", creds, "").status, 409)

@@ -2227,16 +2227,6 @@ fn str_spec(name: str) [Spec]:      # STR_FNS; [] if not one
     return []
 
 fn method_alias(recv: str, name: str) str:      # METHOD_ALIASES; "" if none
-    if recv == "roost.Router" and name == "get":
-        return "roost.route_get"
-    if recv == "roost.Router" and name == "post":
-        return "roost.route_post"
-    if recv == "roost.Router" and name == "put":
-        return "roost.route_put"
-    if recv == "roost.Router" and name == "delete":
-        return "roost.route_delete"
-    if recv == "roost.Router" and name == "patch":
-        return "roost.route_patch"
     if recv == "http.Stream" and name == "send":
         return "http.sse_send"
     if recv == "http.Request" and name == "json":

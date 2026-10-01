@@ -2,6 +2,7 @@
 # closes (new clients wait in the backlog instead of being refused).
 import net
 import task
+import http
 import roost
 
 fn main():
@@ -14,7 +15,7 @@ fn main():
     a.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
     b.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
     print(a.read_line().trim(), b.read_line().trim())     # both served (and kept open)
-    third = task.spawn(fn() roost.get(f"http://127.0.0.1:{srv.port}/").body)
+    third = task.spawn(fn() http.get(f"http://127.0.0.1:{srv.port}/").body)
     task.sleep(300)
     print("third done while two are open:", third.done())
     a.close()

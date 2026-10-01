@@ -1,6 +1,7 @@
 # many requests at once: a busy worker hands handlers off to idle ones (and a handler's
 # runtime error is still a 500, leaking nothing)
 import task
+import http
 import roost
 
 fn work(req: roost.Request) roost.Response:
@@ -15,7 +16,7 @@ fn client(base: str, id: int) [int]:
     failed = 0
     for i in 0..20:
         n = (id + i) % 5                     # n == 0: division by zero, a 500
-        res = roost.get(f"{base}/work/{n}")
+        res = http.get(f"{base}/work/{n}")
         if res.status == 200:
             ok += 1
         elif res.status == 500:

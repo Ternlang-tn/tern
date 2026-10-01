@@ -26,21 +26,20 @@ fn max_connections(r: mut Router, n: int):
 fn route(r: mut Router, method: str, path: str, h: fn(Request) Response):
     r.routes.push(Route(method.upper(), path, h, http.no_ws, http.no_sse, len(r.layers), false))
 
-# r.get / r.post / ... (the compiler maps these method names on a Router to route_*,
-# since roost.get and roost.post are the HTTP client's)
-fn route_get(r: mut Router, path: str, h: fn(Request) Response):
+# r.get(path, h), r.post, r.put, r.delete, r.patch
+fn get(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "GET", path, h)
 
-fn route_post(r: mut Router, path: str, h: fn(Request) Response):
+fn post(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "POST", path, h)
 
-fn route_put(r: mut Router, path: str, h: fn(Request) Response):
+fn put(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "PUT", path, h)
 
-fn route_delete(r: mut Router, path: str, h: fn(Request) Response):
+fn delete(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "DELETE", path, h)
 
-fn route_patch(r: mut Router, path: str, h: fn(Request) Response):
+fn patch(r: mut Router, path: str, h: fn(Request) Response):
     route(&r, "PATCH", path, h)
 
 fn any(r: mut Router, path: str, h: fn(Request) Response):

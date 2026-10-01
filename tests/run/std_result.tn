@@ -7,6 +7,7 @@ import html
 import net
 import time
 import tls
+import http
 import roost
 
 fn show[T](r: Result[T, str]):
@@ -56,11 +57,11 @@ fn main():
     print(html.try_render("<b>{{x}}</b>", "{\"x\":\"&\"}").unwrap_or("?"))
     show(html.try_render("{{#each x}}", "{}"))
     show(html.try_render_file("/nonexistent.html", "{}"))
-    show(roost.try_get("http://127.0.0.1:1/"))
+    show(http.try_get("http://127.0.0.1:1/"))
     r = roost.router()
     r.get("/", fn(req) roost.status(404, "nope"))
     srv = roost.start(r, 0)
-    res = roost.try_get(f"http://127.0.0.1:{srv.port}/")
+    res = http.try_get(f"http://127.0.0.1:{srv.port}/")
     if res is Ok(resp):
         print("Ok", resp.status)
     srv.stop()

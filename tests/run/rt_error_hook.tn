@@ -2,6 +2,7 @@
 # handler's 500 (each delivered once, with where it happened)
 import os
 import task
+import http
 import roost
 
 fn average(xs: [int]) int:
@@ -38,7 +39,7 @@ fn main():
     r.get("/divide/{n}", divide)
     s = roost.start(r, 0)
     base = f"http://127.0.0.1:{s.port}"
-    print(roost.get(base + "/divide/4").status, roost.get(base + "/divide/0").status)
+    print(http.get(base + "/divide/4").status, http.get(base + "/divide/0").status)
     show(reports.recv())
     s.stop()
     print(len(reports), "more")

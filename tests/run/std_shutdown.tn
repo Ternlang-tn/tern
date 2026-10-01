@@ -3,6 +3,7 @@
 import os
 import task
 import time
+import http
 import roost
 
 extern "signal.h":
@@ -10,7 +11,7 @@ extern "signal.h":
 
 fn client() str:
     time.sleep(100)                               # the server is up by now
-    h = task.spawn(fn() roost.get("http://127.0.0.1:18931/slow").body)
+    h = task.spawn(fn() http.get("http://127.0.0.1:18931/slow").body)
     time.sleep(100)                               # the request is in progress
     raise(15)                                     # SIGTERM
     return h.join()
@@ -27,7 +28,7 @@ fn main():
     roost.serve(r, 18931)
     print("serve returned")
     print("client got:", c.join())
-    after = roost.get("http://127.0.0.1:18931/slow")
+    after = http.get("http://127.0.0.1:18931/slow")
     print("after shutdown:", after.status)
 
 fn slow() roost.Response:

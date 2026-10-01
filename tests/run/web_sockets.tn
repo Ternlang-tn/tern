@@ -1,5 +1,6 @@
 # web: WebSockets (echo, binary, fragments of big messages, ping, close, a broadcast
 # hub) and server-sent events (events, named events, comments, fan-out over channels)
+import http
 import roost
 import task
 
@@ -48,7 +49,7 @@ fn main():
     s = roost.start(r, 0)
     base = f"127.0.0.1:{s.port}"
 
-    ws = roost.ws_connect(f"ws://{base}/echo?name=ada")
+    ws = http.ws_connect(f"ws://{base}/echo?name=ada")
     print("connected", ws.ok())
     ws.send("hello")
     print(ws.recv())
@@ -71,19 +72,19 @@ fn main():
     ws.close()
     print("send after close", ws.send("x"))
 
-    bad = roost.ws_connect(f"ws://{base}/nowhere")
-    print("bad", bad.ok(), roost.error())
-    res = roost.get(f"http://{base}/echo")
+    bad = http.ws_connect(f"ws://{base}/nowhere")
+    print("bad", bad.ok(), http.error())
+    res = http.get(f"http://{base}/echo")
     print("plain get", res.status)
 
-    res = roost.get(f"http://{base}/events")
+    res = http.get(f"http://{base}/events")
     print(res.status, res.content_type, res.get_header("cache-control"))
     print(res.body)
 
     # fan-out: three subscribers on one hub
     hs: [task[str]] = []
     for i in 0..3:
-        hs.push(task.spawn(fn() roost.get(f"http://{base}/feed").body))
+        hs.push(task.spawn(fn() http.get(f"http://{base}/feed").body))
     while waiting(hub) < 3:
         task.sleep(2)
     n = 0

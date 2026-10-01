@@ -3,10 +3,11 @@
 # streamed from disk (over plain HTTP and TLS), HEAD. Paths are relative to tests/.
 import fs
 import tls
+import http
 import roost
 
 fn show(base: str, path: str):
-    res = roost.get(base + path)
+    res = http.get(base + path)
     print(path, res.status, res.content_type, len(res.body))
 
 fn main():
@@ -21,7 +22,7 @@ fn main():
     for p in ["/static", "/static/", "/static/sub/app.css", "/static/.env", "/static/sub/../../main.tn",
               "/static/%2e%2e/main.tn", "/static/missing.js", "/static/sub"]:
         show(base, p)
-    b = roost.get(base + "/tmp/tern_web_files_big.bin")
+    b = http.get(base + "/tmp/tern_web_files_big.bin")
     print(b.status, len(b.body), b.body == big, b.get_header("accept-ranges"))
     # the site root, and one file from a handler (paths relative to the working directory)
     r2 = roost.router()
@@ -33,23 +34,23 @@ fn main():
     for p in ["/", "/index.html", "/sub/app.css", "/one", "/up", "/.env", "/sub/../../main.tn"]:
         show(b3, p)
     s3.stop()
-    etag = roost.get(base + "/static/sub/app.css").get_header("etag")
-    cr = roost.request("GET", base + "/static/sub/app.css")
-    cr.headers = roost.header_line("If-None-Match", etag)
-    nm = roost.fetch(cr)
+    etag = http.get(base + "/static/sub/app.css").get_header("etag")
+    cr = http.request("GET", base + "/static/sub/app.css")
+    cr.headers = http.header_line("If-None-Match", etag)
+    nm = http.fetch(cr)
     print(nm.status, len(nm.body))
     for range in ["bytes=16-31", "bytes=-4", "bytes=639990-", "bytes=999999-"]:
-        cr2 = roost.request("GET", base + "/tmp/tern_web_files_big.bin")
-        cr2.headers = roost.header_line("Range", range)
-        rr = roost.fetch(cr2)
+        cr2 = http.request("GET", base + "/tmp/tern_web_files_big.bin")
+        cr2.headers = http.header_line("Range", range)
+        rr = http.fetch(cr2)
         print(range, rr.status, rr.body, rr.get_header("content-range"))
-    head = roost.fetch(roost.ClientRequest("HEAD", base + "/tmp/tern_web_files_big.bin", "", "", 5000, 0))
+    head = http.fetch(http.ClientRequest("HEAD", base + "/tmp/tern_web_files_big.bin", "", "", 5000, 0))
     print(head.status, len(head.body))
     srv.stop()
 
     s2 = roost.start_tls(r, "127.0.0.1", 0, "run/std_tls/cert.pem", "run/std_tls/key.pem")
     tls.trust("run/std_tls/ca.pem")
-    t = roost.get(f"https://localhost:{s2.port}/tmp/tern_web_files_big.bin")
+    t = http.get(f"https://localhost:{s2.port}/tmp/tern_web_files_big.bin")
     print("tls", t.status, t.body == big)
     s2.stop()
     fs.remove("/tmp/tern_web_files_big.bin")

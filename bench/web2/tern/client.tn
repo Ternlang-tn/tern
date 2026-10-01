@@ -1,5 +1,6 @@
-# bench/web2: HTTP client throughput in Tern (roost.get): C tasks share the keep-alive
+# bench/web2: HTTP client throughput in Tern (http.get): C tasks share the keep-alive
 # pool and send GETs to a fixed server for D seconds.
+import http
 import roost
 import os
 import task
@@ -8,7 +9,7 @@ import time
 fn worker(url: str, deadline: int) int:
     n = 0
     while time.now_ms() < deadline:
-        res = roost.get(url)
+        res = http.get(url)
         if len(res.body) == 13:
             n += 1
     return n

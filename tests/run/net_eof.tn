@@ -4,6 +4,7 @@
 # then skips the next read(2) waits for an event that already came.
 import net
 import task
+import http
 import roost
 
 fn reader(c: net.Conn) int:
@@ -43,7 +44,7 @@ fn main():
     bodies = 0
     for round in 0..300:
         srv = task.spawn(fn() serve_once(l))
-        res = roost.get(f"http://127.0.0.1:{l.port()}/")
+        res = http.get(f"http://127.0.0.1:{l.port()}/")
         if res.body == "hi":
             bodies += 1
         srv.join()

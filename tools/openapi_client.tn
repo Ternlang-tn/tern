@@ -881,10 +881,10 @@ fn emit_op(g: mut Gen, op: Op, out: mut [str]):
                 add_query(&g, p, "v", "        ", &out)
         elif p.loc == "header":
             if p.required:
-                out.push("    _h += roost.header_line(" + lit(p.key) + ", " + param_value(p.ty, p.name) + ")")
+                out.push("    _h += http.header_line(" + lit(p.key) + ", " + param_value(p.ty, p.name) + ")")
             else:
                 out.push("    if " + p.name + " is Some(v):")
-                out.push("        _h += roost.header_line(" + lit(p.key) + ", " + param_value(p.ty, "v") + ")")
+                out.push("        _h += http.header_line(" + lit(p.key) + ", " + param_value(p.ty, "v") + ")")
     body = "\"\""
     if op.body_kind == "json":
         body = enc(&g, op.body_ty, "body")
@@ -909,7 +909,7 @@ fn runtime_text() str:
     return """
         # ---------------------------------------------------------------- internals
 
-        fn _send(c: Client, method: str, path: str, query: str, headers: str, body: str, content_type: str) Result[roost.Response, Error]:
+        fn _send(c: Client, method: str, path: str, query: str, headers: str, body: str, content_type: str) Result[http.Response, Error]:
             url = c.base_url + path
             q = query
             if c.auth_query != "":
@@ -918,11 +918,11 @@ fn runtime_text() str:
                 url += "?" + q
             h = "Accept: application/json\\r\\n" + c.headers + headers
             if c.auth_value != "":
-                h += roost.header_line(c.auth_header, c.auth_value)
+                h += http.header_line(c.auth_header, c.auth_value)
             if content_type != "":
-                h += roost.header_line("Content-Type", content_type)
-            res = roost.fetch(roost.ClientRequest(method, url, h, body, c.timeout_ms, 5))
-            if roost.failed(res):
+                h += http.header_line("Content-Type", content_type)
+            res = http.fetch(http.ClientRequest(method, url, h, body, c.timeout_ms, 5))
+            if http.failed(res):
                 return Err(Error(0, res.body, "request failed: " + res.body))
             if res.status < 200 or res.status > 299:
                 return Err(Error(res.status, res.body, _message(res.status, res.body)))
@@ -941,7 +941,7 @@ fn runtime_text() str:
                             return s
             return "HTTP " + str(status)
 
-        fn _json(r: roost.Response) Result[json.Value, Error]:
+        fn _json(r: http.Response) Result[json.Value, Error]:
             if r.body.trim() == "":
                 return Ok(json.Value.Null)
             p = json.parse(r.body)
@@ -950,10 +950,10 @@ fn runtime_text() str:
             return Err(Error(r.status, r.body, "the response is not JSON"))
 
         fn _seg(s: str) str:
-            return roost.url_encode(s)
+            return http.url_encode(s)
 
         fn _qp(q: str, key: str, value: str) str:
-            kv = roost.url_encode(key) + "=" + roost.url_encode(value)
+            kv = http.url_encode(key) + "=" + http.url_encode(value)
             return kv if q == "" else q + "&" + kv
 
         # a JSON object or array as key[a][0]=... (deepObject / Stripe style); anything else as it is
@@ -985,11 +985,11 @@ fn runtime_text() str:
                     for i, x in items:
                         _flat(&out, prefix + "[" + str(i) + "]", x)
                 Str(s):
-                    out.push(roost.url_encode(prefix) + "=" + roost.url_encode(s))
+                    out.push(http.url_encode(prefix) + "=" + http.url_encode(s))
                 Num(_, t):
-                    out.push(roost.url_encode(prefix) + "=" + t)
+                    out.push(http.url_encode(prefix) + "=" + t)
                 Bool(b):
-                    out.push(roost.url_encode(prefix) + "=" + str(b))
+                    out.push(http.url_encode(prefix) + "=" + str(b))
                 Null:
                     pass
 
@@ -1044,7 +1044,7 @@ fn client_text(scheme: str, scheme_arg: str, default_url: str, ua: str) str:
     if scheme == "header":
         auth = "c.auth_header = " + lit(scheme_arg) + "\n        c.auth_value = token"
     elif scheme == "query":
-        auth = "c.auth_query = roost.url_encode(" + lit(scheme_arg) + ") + \"=\" + roost.url_encode(token)"
+        auth = "c.auth_query = http.url_encode(" + lit(scheme_arg) + ") + \"=\" + http.url_encode(token)"
     elif scheme == "basic":
         auth = "c.auth_value = \"Basic \" + _b64(token)"
     else:
@@ -1090,7 +1090,7 @@ fn client_text(scheme: str, scheme_arg: str, default_url: str, ua: str) str:
 
         fn with_query_key(c: Client, name: str, key: str) Client:
             out = c
-            out.auth_query = roost.url_encode(name) + "=" + roost.url_encode(key)
+            out.auth_query = http.url_encode(name) + "=" + http.url_encode(key)
             return out
 
         fn with_basic(c: Client, user: str, password: str) Client:
@@ -1101,7 +1101,7 @@ fn client_text(scheme: str, scheme_arg: str, default_url: str, ua: str) str:
 
         fn with_header(c: Client, name: str, value: str) Client:
             out = c
-            out.headers += roost.header_line(name, value)
+            out.headers += http.header_line(name, value)
             return out
 
         fn with_timeout(c: Client, ms: int) Client:
@@ -1363,7 +1363,7 @@ fn main() Result[int, str]:
     src.push("")
     src.push("import json")
     src.push("import tls")
-    src.push("import roost")
+    src.push("import http")
     src.push("")
     src.push(client_text(scheme.0, scheme.1, base, name + "-tern-client").trim())
     src.push("")

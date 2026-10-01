@@ -51,7 +51,15 @@ take a Request, no scheduler internals). The Tern part of roost is ~940 lines.
    forwarders keep the public API; auth and sentry import only `http`. Still in `library/roost/` so everything keeps building: the
    router DSL, middleware, extractors, validation, the client helpers, and aliases for the
    engine types. No `_` builtins left in roost.
-4. **Out of the tree**. `Ternlang-tn/roost` with its tern.mod, tests (the web_* and std_web_*
+4. **Out of the tree**. Decided 2026-10-01: done at launch, as its first step, together with making
+   Tern public (the Ternlang-tn org exists with no repos; a public framework for an unreleased
+   language helps no one, and a private repo now would be a second copy to keep in sync).
+   Done already so the move is mechanical: the compiler has no roost special case (the
+   `r.get` -> `roost.route_get` alias is gone: Router.get/post/put/delete/patch are plain
+   functions), and roost has no HTTP client of its own (http.get / http.fetch, as axum leaves
+   the client to reqwest). Leaving with it: sentry (a vendor SDK, http-only) and openapi
+   (built on roost's router), each its own repo and index entry. auth stays: generic JWT and
+   cookies over http. Original plan: `Ternlang-tn/roost` with its tern.mod, tests (the web_* and std_web_*
    run tests that test roost rather than the engine move with it) and README; an index entry
    so `tern add roost` finds it; templates/web and examples get `roost` in their tern.mod;
    `library/roost/` goes away (with `import roost` without the package giving an error that

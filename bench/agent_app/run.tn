@@ -14,6 +14,7 @@ import fs
 import json
 import os
 import time
+import http
 import roost
 
 struct Build:
@@ -73,9 +74,9 @@ fn kill_tree(pid: int):
 fn wait_up(base: str, ms: int) bool:
     t0 = time.mono_ns()
     while (time.mono_ns() - t0) / 1000000 < ms:
-        cr = roost.request("GET", base + "/healthz")
+        cr = http.request("GET", base + "/healthz")
         cr.timeout_ms = 200
-        if roost.fetch(cr).status == 200:
+        if http.fetch(cr).status == 200:
             return true
         time.sleep(20)
     return false
@@ -89,18 +90,18 @@ struct Link:
     clicks: int
 
 fn post(url: str, body: str, token: str) roost.Response:
-    cr = roost.request("POST", url)
-    cr.headers = roost.header_line("Content-Type", "application/json")
+    cr = http.request("POST", url)
+    cr.headers = http.header_line("Content-Type", "application/json")
     if token != "":
-        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+        cr.headers += http.header_line("Authorization", "Bearer " + token)
     cr.body = body
-    return roost.fetch(cr)
+    return http.fetch(cr)
 
 fn clicks(base: str, slug: str, token: str) int:
-    cr = roost.request("GET", base + "/api/links/" + slug)
-    cr.headers = roost.header_line("Authorization", "Bearer " + token)
+    cr = http.request("GET", base + "/api/links/" + slug)
+    cr.headers = http.header_line("Authorization", "Bearer " + token)
     l = Link("", "", -1)
-    json.decode(roost.fetch(cr).body, &l)
+    json.decode(http.fetch(cr).body, &l)
     return l.clicks
 
 fn measure(b: Build, port: int, tern: str, here: str, load_bin: str) Row:

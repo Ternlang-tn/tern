@@ -8,6 +8,7 @@ import crypto
 import json
 import os
 import task
+import http
 import roost
 
 struct Tally:
@@ -23,13 +24,13 @@ fn check(t: mut Tally, name: str, ok: bool, detail: str):
         print(f"FAIL  {name}: {detail}")
 
 fn send(method: str, url: str, body: str, token: str) roost.Response:
-    cr = roost.request(method, url)
+    cr = http.request(method, url)
     cr.redirects = 0
-    cr.headers = roost.header_line("Content-Type", "application/json")
+    cr.headers = http.header_line("Content-Type", "application/json")
     if token != "":
-        cr.headers += roost.header_line("Authorization", "Bearer " + token)
+        cr.headers += http.header_line("Authorization", "Bearer " + token)
     cr.body = body
-    return roost.fetch(cr)
+    return http.fetch(cr)
 
 fn show(r: roost.Response) str:
     return f"{r.status} {r.body[..min(len(r.body), 200)]}"
