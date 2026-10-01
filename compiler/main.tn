@@ -670,8 +670,8 @@ fn use_split(o: Options, t: Target, dir: str) bool:
         return false
     return v == "1" or o.cmd == "run" or o.cmd == "test"
 
-# A program whose C is over SPLIT_BYTES (the benchmarks are under 40 KB; a web app ~800 KB) is compiled in units of about UNIT_BYTES
-# (targets/split.tn split_units), at most MAX_UNITS, as many at once as there are cores, each
+# A program whose C is over SPLIT_BYTES (the benchmarks are under 40 KB; a web app ~800 KB)
+# is compiled in units of about UNIT_BYTES (targets/split.tn split_units), at most MAX_UNITS, as many at once as there are cores, each
 # reading the shared head as a precompiled header: clang takes a long while over one huge
 # unit (22 s for 100k lines), mostly on one core, and small units come from the build cache
 # when an edit didn't change them (an edit recompiles ~100 KB). Smaller programs, benchmarks
