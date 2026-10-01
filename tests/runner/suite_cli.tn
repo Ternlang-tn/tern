@@ -107,8 +107,9 @@ fn cache_and_debug(c: Ctx, k: mut Check):
     other = c.tmp + "/other.tn"
     fs.write(other, "fn main():\n    print(\"other\")\n")
     ra = tern_in(c, c.tmp, ["TERN_CACHE=" + split], ["run", prog], "")
+    after_a = len(fs.list(split))           # the runtime (one object, or its parts) and the program
     rb = tern_in(c, c.tmp, ["TERN_CACHE=" + split], ["run", other], "")
-    check(&k, "tern run shares the runtime object", ra.out == "49\n" and rb.out == "other\n" and len(fs.list(split)) == 3, ra.err + rb.err)
+    check(&k, "tern run shares the runtime object", ra.out == "49\n" and rb.out == "other\n" and after_a >= 2 and len(fs.list(split)) == after_a + 1, ra.err + rb.err)
     r = run(c, ["build", "-g", prog, "-o", out + "_g"])
     cs = fs.read(out + "_g.tern.c")
     check(&k, "-g keeps the C with #line directives", r.status == 0 and cs.contains(f"#line 2 \"{prog}\""), r.err)

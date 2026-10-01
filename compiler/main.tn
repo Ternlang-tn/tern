@@ -15,7 +15,7 @@ from diag import Diag, eprint, find_root, jstr, make_tmp_dir, report, report_wit
 from format import fmt_command
 from lsp import lsp_serve
 from resolve import load_program
-from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, split_c, split_units, shared_ext, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_run, write_loader
+from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, split_c, split_runtime, split_units, shared_ext, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_run, write_loader
 
 extern "stdlib.h":
     fn c_system(cmd: str) int = "system"
@@ -730,6 +730,7 @@ fn use_split(o: Options, t: Target, dir: str) bool:
 const SPLIT_BYTES = 200_000
 const UNIT_BYTES = 100_000
 const MAX_UNITS = 128
+const RT_UNITS = 8                 # the runtime's parts (split_runtime): ~0.3 s each instead of 2.3 s
 
 fn unit_bytes() int:              # (TERN_UNIT_BYTES: smaller, to test the splitting on small programs)
     return os.env("TERN_UNIT_BYTES", "").to_int(UNIT_BYTES)
@@ -761,7 +762,7 @@ fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cfla
         k = min((len(sp.prog) + ub - 1) / ub, MAX_UNITS if native else os.cpu_count())
         units = split_units(sp.prog, k)
     if len(units) == 0:
-        return compile_units(sp, [sp.prog], "", false, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+        return compile_units(sp, [sp.prog], "", false, native and cc.contains("clang"), lto_cache, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
     head = units[0]                        # (what every unit starts with: see split_units)
     units = units[1..]
     pch = native and cc.contains("clang") and os.env("TERN_PCH", "1") != "0"
@@ -773,13 +774,16 @@ fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cfla
         lf = ldflags
         if lto_cache != "":
             lf.push("-Wl,-cache_path_lto," + lto_cache)
-        if compile_units(sp, units, head, pch, " -flto=thin", sources, dir, ccw, cc, cflags, lf, tmp, out):
+        if compile_units(sp, units, head, pch, pch, lto_cache, " -flto=thin", sources, dir, ccw, cc, cflags, lf, tmp, out):
             return true
-    return compile_units(sp, units, head, pch, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+    return compile_units(sp, units, head, pch, pch, lto_cache, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
 
 # The runtime object (from the build cache when it can) and the program's units, compiled at
 # once, then linked. With lto != "", a failed link is quiet (the caller tries without it).
-fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
+# rt_split: the runtime may be compiled in parts (split_runtime). They are always ThinLTO
+# bitcode, so calls between parts still inline: in a build that isn't LTO itself, only when
+# the linker can cache their code (rt_lto_cache, ld64), or every link would redo it.
+fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool, rt_lto_cache: str, lto: str, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
     rt_c = tmp + "/rt.c"
     rt_o = tmp + "/rt.o"
     flags = ["runtime object", lto]
@@ -826,10 +830,39 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sourc
             stores.push(ukey + " " + obj)
     if len(reused) > 0:                    # (now the newest: pruning takes the oldest)
         sh("touch" + words(reused))
-    cached = cache_fetch(dir, key, rt_o, false)
-    if not cached:
-        fs.write(rt_c, sp.rt)
-        jobs.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
+    # the runtime: one object, or (native clang builds) RT_UNITS parts compiled at once
+    rt_objs: [str] = []
+    rt_stores: [str] = []
+    rlto = lto if lto != "" else (" -flto=thin" if rt_lto_cache != "" else "")
+    pflags = flags
+    pflags[0] = "runtime parts"
+    pflags[1] = rlto
+    pkey = cache_key(sp.rt, pflags, [], [], [])
+    rcfl = words(cflags) + rlto
+    if rt_split and rlto != "":
+        rt_objs = cached_parts(dir, pkey)
+        if len(rt_objs) > 0:
+            sh("touch" + words(rt_objs))
+        else:                              # (preprocessed: no #if around what moves)
+            fs.write(rt_c, sp.rt)
+            rt_i = tmp + "/rt.i"
+            parts: [str] = []
+            if sh(f"{cc}{rcfl} -E -P {quote(rt_c)} -o {quote(rt_i)} 2>/dev/null"):
+                parts = split_runtime(fs.read(rt_i), RT_UNITS)
+            for n, part in parts:              # (quietly: a part that fails means one object)
+                c = tmp + f"/rt{n}.c"
+                o = tmp + f"/rt{n}.o"
+                fs.write(c, part)
+                jobs.push(f"{{ {cc}{rcfl} -w -c {quote(c)} -o {quote(o)} 2>/dev/null || rm -f {quote(o)}; true; }}")
+                rt_objs.push(o)
+                rt_stores.push(pkey + f"-{n} " + o)
+    cached = len(rt_objs) > 0                  # (parts: nothing to fetch or store as one object)
+    if len(rt_objs) == 0:
+        cached = cache_fetch(dir, key, rt_o, false)
+        if not cached:
+            fs.write(rt_c, sp.rt)
+            jobs.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
+        rt_objs = [rt_o]
     r = cc_try(pooled(jobs, tmp), tmp + "/prog.c")
     if not r.0 and hflag != "" and r.1.contains(hkey):
         # the shared PCH (or its .h) went missing mid-build (another build pruned it, or a cache
@@ -843,15 +876,43 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sourc
         r = cc_try(pooled(retry, tmp), tmp + "/prog.c")
     if not cc_report(r.0, r.1, tmp + "/prog.c"):
         return false
+    missing = false
+    for o in rt_objs:
+        if not fs.exists(o):
+            missing = true
+    if missing:                            # a part failed: the runtime as one object after all
+        rt_stores = []
+        rt_objs = [rt_o]
+        cached = false
+        if not run_cc(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}", rt_c):
+            return false
     if not cached:
         cache_store(dir, key, rt_o)
+    for s in rt_stores:
+        sp2 = s.find(" ")
+        cache_store(dir, s[..sp2], s[sp2 + 1..])
     for s in stores:
         sp2 = s.find(" ")
         cache_store(dir, s[..sp2], s[sp2 + 1..])
-    link = f"{cc}{cfl}{words(objs)} {quote(rt_o)}{words(sources)} -o {quote(out)}{words(ldflags)}"
+    lf = ldflags
+    if lto == "" and rt_objs[0] != rt_o:   # (the runtime's parts are bitcode: their code from the cache)
+        lf.push("-Wl,-cache_path_lto," + rt_lto_cache)
+    link = f"{cc}{cfl}{words(objs)}{words(rt_objs)}{words(sources)} -o {quote(out)}{words(lf)}"
     if lto != "":
         return sh(f"{{ {link}; }} 2>/dev/null")
     return run_cc(link, tmp + "/prog.c")
+
+# the runtime's parts from the cache, where they are ([] unless all RT_UNITS are there)
+fn cached_parts(dir: str, key: str) [str]:
+    out: [str] = []
+    if dir == "":
+        return out
+    for n in 0..RT_UNITS:
+        p = dir + "/" + key + f"-{n}"
+        if not fs.exists(p):
+            return []
+        out.push(p)
+    return out
 
 # The units' shared head as a precompiled header (clang): parsed once, not once per unit (half
 # a small unit's compile time). It lives in the cache's pch/ directory beside the header it

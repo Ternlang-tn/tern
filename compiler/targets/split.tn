@@ -441,3 +441,216 @@ fn uses(text: str, names: {str: bool}, out: mut {str: bool}):
             i = j
         else:
             i += 1
+
+# The runtime, preprocessed (`cc -E -P`: no conditionals or macros left), as k units compiled
+# at once: it is ~0.8 MB of C and the critical path of a cold build (2.3 s on one core). Its
+# out-of-line functions are `hidden` already (split_c): each multi-line one is defined in the
+# unit its name picks, and declared (a prototype) in the others. Globals are defined in unit 0
+# only (a mutable `static` one becomes hidden) and declared `extern` elsewhere; file-scope
+# assembly stays in unit 0. [] when something isn't understood (the caller compiles one unit).
+struct Item:
+    text: str
+    kind: int                  # 0 other, 1 function definition, 2 global definition, 3 asm
+    name: str                  # a function's name
+    decl: str                  # a function's prototype, or a global's extern declaration
+
+fn split_runtime(rti: str, k: int) [str]:
+    if k < 2:
+        return []
+    items = top_items(rti)
+    if len(items) == 0:
+        return []
+    units: [[str]] = []
+    for u in 0..k:
+        units.push([])
+    moved = 0
+    for it in items:
+        if it.kind == 1:                         # (defined in one unit, declared in the rest)
+            u = unit_of(it.name, k)
+            if u != 0:
+                moved += 1
+            for v in 0..k:
+                units[v].push(it.text if v == u else it.decl)
+        elif it.kind == 2:
+            units[0].push(it.text)
+            for v in 1..k:
+                units[v].push(it.decl)
+        elif it.kind == 3:
+            units[0].push(it.text)
+        else:
+            for v in 0..k:
+                units[v].push(it.text)
+    if moved < k:
+        return []
+    out: [str] = []
+    for u in 0..k:
+        out.push("\n".join(units[u]) + "\n")
+    return out
+
+# the top-level items of preprocessed C: declarations (to their `;`), function definitions
+# (to their body's `}`), and `__asm__(...)` statements; [] if the brackets don't balance
+fn top_items(s: str) [Item]:
+    out: [Item] = []
+    n = len(s)
+    a = 0                      # where the item started
+    depth = 0
+    body = false               # a `{` opened at depth 0 after a `)`: a function body
+    last = 0                   # the last significant byte at depth 0
+    i = 0
+    while i < n:
+        b = s.byte(i)
+        if b == 34 or b == 39:                 # a string or character literal
+            i += 1
+            while i < n and s.byte(i) != b:
+                if s.byte(i) == 92:
+                    i += 1
+                i += 1
+        elif b == 40 or b == 91:
+            depth += 1
+        elif b == 41 or b == 93:
+            depth -= 1
+            if depth < 0:
+                return []
+            if depth == 0:
+                last = 41
+        elif b == 123:
+            if depth == 0 and last == 41:
+                body = true
+            depth += 1
+        elif b == 125:
+            depth -= 1
+            if depth < 0:
+                return []
+            if depth == 0 and body:
+                out.push(classify(s[a..i + 1], true))
+                a = i + 1
+                body = false
+                last = 0
+        elif b == 59 and depth == 0:
+            out.push(classify(s[a..i + 1], false))
+            a = i + 1
+            last = 0
+        elif depth == 0 and b != 32 and b != 10 and b != 9 and b != 13:
+            last = b
+        i += 1
+    if depth != 0:
+        return []
+    out.push(Item(s[a..], 0, "", ""))
+    return out
+
+# (directive lines in front, such as `#pragma weak`, stay with it in every unit)
+fn classify(t0: str, is_body: bool) Item:
+    pre = ""
+    t = t0
+    while true:
+        s = t.trim()
+        if not s.starts_with("#"):
+            break
+        nl = s.find("\n")
+        if nl < 0:
+            break
+        pre += s[..nl + 1]
+        t = s[nl + 1..]
+    it = classify_item(t, is_body)
+    if pre == "":
+        return it
+    return Item(pre + it.text, it.kind, it.name, "\n" + pre + it.decl if it.decl != "" else "")
+
+fn classify_item(t: str, is_body: bool) Item:
+    c = t.trim()
+    if c.starts_with("__asm__(") or c.starts_with("__asm__ ("):
+        return Item(t, 3, "", "")
+    if is_body:
+        p = c.find("{")
+        head = c[..p].trim()
+        name = fn_name(head)
+        if name == "" or has_word(head, "static") or has_word(head, "inline"):
+            return Item(t, 0, "", "")                  # (static and inline ones: every unit has them)
+        return Item(t, 1, name, "\n" + head + ";")
+    # a declaration: it defines a global unless it is a typedef, extern, a prototype, or has
+    # no storage of its own to share (static const tables: every unit has them)
+    d = strip_attrs(c)
+    if d.starts_with("typedef") or d.starts_with("extern") or has_word(d, "typedef") or has_word(d, "extern"):
+        return Item(t, 0, "", "")
+    if fn_name(d[..len(d) - 1]) != "":
+        return Item(t, 0, "", "")                      # (a prototype)
+    if not (c.starts_with(HIDDEN) or has_word(d.split("(")[0], "static")):
+        return Item(t, 0, "", "")                      # (a struct, union or enum declaration)
+    if has_word(d.split("=")[0], "const") and has_word(d.split("=")[0], "static"):
+        return Item(t, 0, "", "")
+    v = without_inits(c[..len(c) - 1]).trim()
+    k = v.find("static ")
+    if k >= 0 and has_word(d.split("(")[0], "static"):
+        v = v[..k] + v[k + 7..]
+        j = t.find("static ")
+        return Item(t[..j] + HIDDEN + t[j + 7..], 2, "", "\nextern " + HIDDEN + v + ";")
+    return Item(t, 2, "", "\nextern " + v + ";")
+
+fn has_word(s: str, w: str) bool:
+    i = s.find(w)
+    while i >= 0:
+        a = i == 0 or not is_ident_byte(s.byte(i - 1))
+        b = i + len(w) >= len(s) or not is_ident_byte(s.byte(i + len(w)))
+        if a and b:
+            return true
+        i = s.find_from(w, i + 1)
+    return false
+
+# the name a function head declares, "" if it isn't one: the identifier before the first `(`
+# at depth 0 that isn't __attribute__ / __asm__
+fn fn_name(h: str) str:
+    d = strip_attrs(h)
+    p = d.find("(")
+    if p <= 0 or d[..p].contains("=") or d.ends_with("]"):
+        return ""
+    e = p
+    while e > 0 and d.byte(e - 1) == 32:
+        e -= 1
+    s = e
+    while s > 0 and is_ident_byte(d.byte(s - 1)):
+        s -= 1
+    if s == e or d[s..e] == "__attribute__" or d[s..e] == "__asm__":
+        return ""
+    if p + 1 < len(d) and d.byte(p + 1) == 42:   # `T (*fp)(...)`: a pointer variable
+        return ""
+    if not d.trim().ends_with(")"):
+        return ""
+    return d[s..e]
+
+# without leading __attribute__((...)) groups
+fn strip_attrs(c: str) str:
+    d = c.trim()
+    while d.starts_with("__attribute__"):
+        depth = 0
+        j = 13
+        while j < len(d):
+            b = d.byte(j)
+            if b == 40:
+                depth += 1
+            elif b == 41:
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        d = d[j + 1..].trim()
+    return d
+
+# a declaration without its initializers ("int a = 1, b = 2" -> "int a, b")
+fn without_inits(c: str) str:
+    out = ""
+    depth = 0
+    skipping = false
+    for i in 0..len(c):
+        b = c.byte(i)
+        if b == 40 or b == 91 or b == 123:
+            depth += 1
+        elif b == 41 or b == 93 or b == 125:
+            depth -= 1
+        elif depth == 0 and b == 61:
+            skipping = true
+            continue
+        elif depth == 0 and b == 44:
+            skipping = false
+        if not skipping:
+            out += c[i..i + 1]
+    return out
