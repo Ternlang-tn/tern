@@ -3168,11 +3168,19 @@ fn src_name(g: Gen, path: str, main_dir: str) str:
     else:
         parts = a.split("/")
         n = parts[len(parts) - 1]
-    # `tern test` compiles a hidden copy, .NAME.tern_test.tn, next to NAME.tn: errors name NAME.tn
+    # `tern test` compiles a hidden copy, .NAME.RUN.tern_test.tn (RUN: the run's temporary
+    # directory, ternXXXXXX), next to NAME.tn: errors name NAME.tn
     b = n.split("/")
     last = b[len(b) - 1]
     if last.starts_with(".") and last.ends_with(".tern_test.tn"):
-        b[len(b) - 1] = last[1..len(last) - len(".tern_test.tn")] + ".tn"
+        inner = last[1..len(last) - len(".tern_test.tn")]
+        dot = -1
+        for i in 0..len(inner):
+            if inner.byte(i) == 46:
+                dot = i
+        if dot > 0 and inner[dot + 1..].starts_with("tern"):
+            inner = inner[..dot]
+        b[len(b) - 1] = inner + ".tn"
     return "/".join(b)
 
 # how often each `tn_` identifier appears in the generated C (prototype and definition included)

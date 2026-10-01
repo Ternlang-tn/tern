@@ -1184,7 +1184,9 @@ fn skip_dir(n: str) bool:
 fn walk_tests(d: str, files: mut [str]):
     names = fs.list(d).sort_by(fn(x) x)
     for n in names:
-        if n.ends_with("_test.tn") and cli_is_dir(join_path(d, n)) == 0:
+        # (not hidden files: a run's own harness, .<name>.<run>.tern_test.tn, sits beside the
+        # file it tests while that run compiles, and another run must not take it for a test)
+        if n.ends_with("_test.tn") and not n.starts_with(".") and cli_is_dir(join_path(d, n)) == 0:
             files.push(join_path(d, n))
     for n in names:
         if not skip_dir(n) and cli_is_dir(join_path(d, n)) != 0:
@@ -1290,8 +1292,11 @@ fn run_test_file(root: str, o: Options, path: str) [int]:     # [passed, failed]
     lib.kind = "lib"               # check the file itself first, so errors name it
     if compile_program(root, lib, path, "check", "", "") != 0:
         return [0, 1]
-    main_path = join_path(dirname(path), f".{stem(path)}.tern_test.tn")
     tmp = new_tmp()
+    # beside the file (so its imports resolve the same), named by this run's temporary
+    # directory so two runs testing one file at once don't share (and delete) a harness
+    tparts = tmp.split("/")
+    main_path = join_path(dirname(path), f".{stem(path)}.{tparts[len(tparts) - 1]}.tern_test.tn")
     binary = tmp + "/" + stem(path)
     fs.write(main_path, harness(src, names))
     exe = o
