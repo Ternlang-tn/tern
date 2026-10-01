@@ -122,10 +122,12 @@ struct Gen:
     enum_names: {str: bool} # enums read from text (tern_ev_<m>: a variant by name)
     map_slots: {str: str}   # "m|k" -> C pointer to m[k]'s value inside `if k in m:` (see map_hit_if)
     web_calls: bool         # the generated code calls the engine's builtins (http._*, see web_call)
+    fn_q: str               # the C function being generated, for names it adds at file scope (see qname)
+    lit_owner: {str: str}   # string literal global -> its text (lit_name: two texts can't share a name)
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
     g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
-            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false)
+            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {})
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):
@@ -152,6 +154,40 @@ fn is_rc(g: Gen, t: str) bool:
 fn tmp(g: mut Gen, prefix: str) str:
     g.tmp_n += 1
     return prefix + str(g.tmp_n)
+
+# A name at file scope (a parallel body, a task, their environments, a closure), unique and
+# stable: numbered within the function generating it (temps restart in each function), so
+# editing one function doesn't rename what other functions generate (split builds cache
+# their units by content).
+fn qname(g: mut Gen, prefix: str) str:
+    g.tmp_n += 1
+    return prefix + "_" + g.fn_q + "_" + str(g.tmp_n)
+
+# a string's 64-bit FNV-1a hash, as 16 hex digits (stable names for string literals)
+# the global holding string literal `text`, named by a hash of the text so that it doesn't
+# depend on the order literals are met in (see qname)
+fn lit_name(g: mut Gen, text: str) str:
+    if text in g.lits:
+        return g.lits[text]
+    base = "tern_lit_" + hash_hex(text)
+    name = base
+    k = 1
+    while name in g.lit_owner:              # (a 64-bit hash collision: practically never)
+        k += 1
+        name = base + "_" + str(k)
+    g.lit_owner[name] = text
+    g.lits[text] = name
+    g.lit_texts.push(copy(text))
+    return name
+
+fn hash_hex(s: str) str:
+    h = -3750763034362895579                    # 0xcbf29ce484222325
+    for i in 0..len(s):
+        h = (h ^ s.byte(i)) * 1099511628211
+    out = ""
+    for k in 0..16:
+        out += "0123456789abcdef"[(h >>> (60 - 4 * k)) & 15]
+    return out
 
 fn uniq(g: mut Gen, name: str) str:
     g.tmp_n += 1

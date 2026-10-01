@@ -277,6 +277,9 @@ fn new_cx() StmtCtx:
 # ---------------------------------------------------------------- functions
 
 fn gen_fn(g: mut Gen, f: Func, u: bool) str:
+    g.tmp_n = 0                             # (names restart in each function: see qname)
+    g.n_closures = 0
+    g.fn_q = cfn(f.name) + ("_u" if u else "") + ("_o" if g.gen_o else "")
     g.cur_ret = f.ret
     g.cur_file = abs_path(f.file)
     g.cur_fidx = get(g.file_ix, f.file, 0)
@@ -1355,8 +1358,8 @@ fn scope(g: mut Gen, tasks: [Task], hoisted: [Capture], lines: mut [str], ind: i
     body: [str] = []
     scope_body(&g, tasks, &body, 1)
     tx = g.fxs.pop()
-    fname = tmp(&g, "par")
-    env = tmp(&g, "env")
+    fname = qname(&g, "par")
+    env = qname(&g, "env")
     fparts: [str] = []
     inits: [str] = []
     for c in tx.captures:
@@ -1389,7 +1392,7 @@ fn scope_body(g: mut Gen, tasks: [Task], lines: mut [str], ind: int):
     for n in 0..len(tasks):
         t = tasks[n]
         last = n == len(tasks) - 1
-        tname = tmp(&g, "task")
+        tname = qname(&g, "task")
         body_l: [str] = []
         body: [str] = []
         cx = new_cx()
@@ -1415,7 +1418,7 @@ fn scope_body(g: mut Gen, tasks: [Task], lines: mut [str], ind: int):
             for x in body_l:
                 body.push(x)
         tx = g.fxs.pop()
-        env = tmp(&g, "env")
+        env = qname(&g, "env")
         fparts: [str] = []
         inits: [str] = []
         for c in tx.captures:
@@ -1757,10 +1760,7 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                 return CE(text, false)
             if kind == "ptr":
                 return CE("((void*)0)", false)
-            if not (text in g.lits):
-                g.lits[text] = f"tern_lit{len(g.lit_texts)}"
-                g.lit_texts.push(text)
-            return CE(g.lits[text], false)     # immortal: no refcounting needed
+            return CE(lit_name(&g, text), false)     # immortal: no refcounting needed
         Name(l, t, n, q):
             if q != "":
                 return CE(fn_value(&g, q), false)          # immortal: no refcounting needed
@@ -2195,10 +2195,7 @@ fn call(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
         Call(l, t, f, args, kw, lc, md):
             if f.starts_with("json.schema["):
                 text = json_schema(g, f[12..len(f) - 1])
-                if not (text in g.lits):
-                    g.lits[text] = f"tern_lit{len(g.lit_texts)}"
-                    g.lit_texts.push(copy(text))
-                return CE(g.lits[text], false)
+                return CE(lit_name(&g, text), false)
             if is_builtin(f):
                 return builtin(&g, l, t, f, args, &cx)
             fnd = fdecl(g, f)
@@ -2722,10 +2719,10 @@ fn slice_search(g: mut Gen, f: str, line: int, obj: Expr, lo: [Expr], hi: [Expr]
 # captured; its body becomes a C function `tn_lamN(self, params...)` reading captures from
 # the block. Emits the lifted function and returns C code creating the closure.
 fn closure(g: mut Gen, line: int, caps: [Capture], node_ty: str, params: [LParam], ret: str, body: [Stmt], cx: mut StmtCtx, self_name: str) CE:
-    g.n_closures += 1
+    g.n_closures += 1                       # (numbered within the function: see qname)
     n = g.n_closures
-    env = f"tern_clo{n}"
-    code = f"tn_lam{n}"
+    env = f"tern_clo_{g.fn_q}_{n}"
+    code = f"tn_lam_{g.fn_q}_{n}"
     g.closure_codes.push(copy(code))
     g.closure_owners.push(g.cur_fn)
     g.closure_lines.push(f"{g.cur_fidx},{line},{max(line, last_line(body))}")

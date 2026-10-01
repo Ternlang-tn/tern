@@ -261,9 +261,10 @@ fn split_c(csrc: str) CSplit:
 # clang a long while. Every unit gets everything but the bodies of the functions that move:
 # types, `static inline` helpers, one-line `static` helpers (small: each unit keeps its own
 # copy), constant tables, and a prototype for each moving function (hidden, no longer
-# `static`); mutable globals become `extern` there and are defined in unit 0, with main().
-# The moving bodies (the multi-line ones, and the ones the runtime calls) are shared out by
-# size. [] when something isn't understood (the caller builds one unit).
+# `static`) it uses; mutable globals become `extern` there (in the units that use them) and
+# are defined in unit 0, with main(). The moving bodies (the multi-line ones, and the ones the
+# runtime calls) go to a unit chosen by their name, so an edit recompiles few units. [] when
+# something isn't understood (the caller builds one unit).
 struct Body:
     at: int                    # its position in the source (units keep source order)
     text: str
@@ -293,9 +294,14 @@ fn split_units(prog: str, k: int) [str]:
         if h.name != "" and h.rest == "{":
             moved[h.name] = true
         i += h.lines if h.name != "" else 1
+    # The head: lines every unit gets, and declarations (a moving function's prototype, a
+    # global's extern) that a unit gets only when it uses the name, or the head does: so an
+    # edit that adds a function or a string literal changes only the units that use it.
     head: [str] = []
+    decl_of: [str] = []                    # per head line: the name it declares ("": always kept)
     for n in 0..end:
         head.push(src[n])
+        decl_of.push("")
     bodies: [Body] = []
     unit0: [str] = []
     i = end
@@ -309,9 +315,14 @@ fn split_units(prog: str, k: int) [str]:
                 unit0.push(src[m])
             i = j + 1
             continue
+        if is_program_table(l):                # (read only by main())
+            unit0.push(l)
+            i += 1
+            continue
         h = fn_head(src, i)
         if h.name != "" and h.name in moved:
             head.push(HIDDEN + after_static(h.head) + ";")
+            decl_of.push(h.name)
             if h.rest == ";":
                 i += h.lines
                 continue
@@ -325,12 +336,13 @@ fn split_units(prog: str, k: int) [str]:
             text = HIDDEN + after_static(l)
             for m in i + 1..j + 1:
                 text += "\n" + src[m]
-            bodies.push(Body(i, text, 0))
+            bodies.push(Body(i, text, unit_of(h.name, k)))
             i = j + 1
             continue
         if h.name != "":                       # a one-line helper, or a prototype of one: as it is
             for m in i..i + h.lines:
                 head.push(src[m])
+                decl_of.push("")
             i += h.lines
             continue
         c = code_of(l)
@@ -340,38 +352,86 @@ fn split_units(prog: str, k: int) [str]:
                     return []                  # a mutable global over several lines
             elif not (storage(c).starts_with("static const") and c.contains("=")):
                 d = after_static(c)
-                head.push("extern " + HIDDEN + strip_inits(d[..len(d) - 1]) + ";")
+                decl = strip_inits(d[..len(d) - 1])
+                head.push("extern " + HIDDEN + decl + ";")
+                decl_of.push(decl_name(decl))
                 unit0.push(HIDDEN + after_static(l))
                 i += 1
                 continue
         head.push(l)
+        decl_of.push("")
         i += 1
     if len(bodies) < k:
         return []
-    # biggest first, each to the unit with the least so far
-    order: [int] = []
-    for n in 0..len(bodies):
-        order.push(n)
-    order = order.sort_by(fn(n) -len(bodies[n].text))
-    load: [int] = [0] * k
-    for l in unit0:
-        load[0] += len(l)
-    for n in order:
-        best = 0
-        for u in 1..k:
-            if load[u] < load[best]:
-                best = u
-        bodies[n].unit = best
-        load[best] += len(bodies[n].text)
-    hs = "\n".join(head)
+    names: {str: bool} = {}
+    for n in decl_of:
+        if n != "":
+            names[n] = true
+    always: {str: bool} = {}                # declared names the head itself uses
+    for n, l in head:
+        if decl_of[n] == "":
+            uses(l, names, &always)
     units: [str] = []
     for u in 0..k:
-        parts: [str] = [hs]
+        own: [str] = []
         for b in bodies:
             if b.unit == u:
-                parts.push(b.text)
+                own.push(b.text)
         if u == 0:
             for l in unit0:
+                own.push(l)
+        need = always
+        for t in own:
+            uses(t, names, &need)
+        parts: [str] = []
+        for n, l in head:
+            if decl_of[n] == "" or decl_of[n] in need:
                 parts.push(l)
+        for t in own:
+            parts.push(t)
         units.push("\n".join(parts) + "\n")
     return units
+
+# a function body's unit, by its name: the same function lands in the same unit whatever
+# else changed, so unchanged units come from the build cache (FNV-1a)
+fn unit_of(name: str, k: int) int:
+    h = -3750763034362895579
+    for i in 0..len(name):
+        h = (h ^ name.byte(i)) * 1099511628211
+    return (h >>> 1) % k
+
+# the tables of source files and function lines for runtime errors: they change with every
+# line moved, so only unit 0 (where main() reads them) has them
+fn is_program_table(l: str) bool:
+    return l.starts_with("static const char *const tern_srcfiles_[]") or l.starts_with("static const char *const tern_fnnames_[]") or l.starts_with("static const int tern_fnlines_[]")
+
+# the name a declaration declares ("Str_t* tern_lit_ab12" -> "tern_lit_ab12", "int x[4]" -> "x")
+fn decl_name(d: str) str:
+    e = len(d)
+    k = d.find("[")
+    if k >= 0:
+        e = k
+    while e > 0 and d.byte(e - 1) == 32:
+        e -= 1
+    s = e
+    while s > 0 and is_ident_byte(d.byte(s - 1)):
+        s -= 1
+    return d[s..e]
+
+# adds to `out` the names in `names` that text uses as identifiers (words in strings and
+# comments count too: declaring a name a unit doesn't need is harmless)
+fn uses(text: str, names: {str: bool}, out: mut {str: bool}):
+    i = 0
+    n = len(text)
+    while i < n:
+        b = text.byte(i)
+        if is_ident_byte(b) and not (b >= 48 and b <= 57):
+            j = i + 1
+            while j < n and is_ident_byte(text.byte(j)):
+                j += 1
+            w = text[i..j]
+            if w in names:
+                out[w] = true
+            i = j
+        else:
+            i += 1

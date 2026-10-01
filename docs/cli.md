@@ -250,6 +250,15 @@ through clang. A web server's rebuild takes about 0.55 s instead of 1.2 s. The f
 program runs just as fast: the runtime's hot paths are inline functions that every
 program still compiles in. `tern build` compiles everything as one unit.
 
+A big program (over 1 MB of generated C) is compiled as several units of about 500 KB, as
+many at once as there are cores, and each unit is cached by its contents. A function goes to
+the unit its name picks, and generated names are numbered within each function, so an edit
+changes only the units holding the functions it touched: after a one-line change to a 7 MB
+server (strata), `tern run` recompiles one unit of 15 and rebuilds in about 3 s instead of
+13 s. `tern build` links the units with ThinLTO (cross-unit inlining, as fast as one unit), and
+on macOS keeps the link's per-unit code in the cache too; `tern run` and `tern test` link
+without it. A release build never reuses a `tern run` / `tern test` binary.
+
 `--no-cache` skips it for one build, `TERN_CACHE=off` turns it off, and `TERN_CACHE=DIR`
 moves it. Debug builds aren't cached. The cache doesn't notice a change in a system
 library or the C compiler itself; delete the directory after upgrading clang.
@@ -452,7 +461,7 @@ the number of cores).
 | `TERN_ROOT` | The Tern checkout holding `runtime/`, `library/`, and `docs/` (default: found by walking up from the `tern` executable). |
 | `TERN_CACHE` | `off` turns the [build cache](#build-cache) off; a directory moves it. |
 | `TERN_SPLIT` | `0` compiles `tern run` / `tern test` programs as one unit; `1` uses the separate runtime object for `tern build` too (see [build cache](#build-cache)). |
-| `TERN_UNIT_BYTES` | A program whose generated C is over twice this (default 2000000 bytes) compiles as several units in parallel, linked with ThinLTO when the C compiler is clang (the compiler itself builds in about a third of the time and runs as fast). `TERN_SPLIT=0` turns it off; `TERN_UNIT_LTO=0` links without ThinLTO. |
+| `TERN_UNIT_BYTES` | A program whose generated C is over twice this (default 500000 bytes) compiles as units of about this size (at most 64), cached one by one, linked with ThinLTO by `tern build` when the C compiler is clang (see [build cache](#build-cache)). `TERN_SPLIT=0` turns it off; `TERN_UNIT_LTO=0` links without ThinLTO. |
 | `TERN_DCE` | `0` generates every function of every imported module; by default only the functions the program can reach (from `main`, a library's `export fn`s, or the tests) are compiled. |
 | `WASI_SDK_PATH` | A wasi-sdk install to use for `wasm` (otherwise `/opt/wasi-sdk`, then Homebrew's packages). |
 | `TERN_WASM_SIMD` | `0` builds `wasm` targets without wasm SIMD, for hosts that reject it (some blockchain VMs). Browsers, Node, and wasmtime all support it; it is on by default. |

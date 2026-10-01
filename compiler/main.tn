@@ -612,7 +612,9 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
     dir = cache_dir()
     key = ""
     if o.cache and not o.debug and dir != "":
-        flags = [t.name, o.kind]
+        # (`tern run` / `tern test` build differently: the runtime as its own object, big programs
+        # without ThinLTO; a release build must never be handed one of their binaries)
+        flags = [t.name, o.kind, "dev" if o.cmd == "run" or o.cmd == "test" else "release"]
         for w in ccw:
             flags.push(w)
         for f in cflags:
@@ -632,7 +634,7 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         if use_split(o, t, dir) or huge(o, t, dir, csrc):
             sp = split_c(csrc)
         if sp.ok:
-            if not compile_split(sp, bi.sources, dir, ccw, cc, cflags, ldflags, tmp, out):
+            if not compile_split(sp, bi.sources, dir, ccw, cc, cflags, ldflags, tmp, out, o.cmd == "run" or o.cmd == "test", lto_cache_dir(t, dir), t.kind == "native"):
                 return false
         elif not compile_c(bi.sources, o, t, words(target_ar(t, root)), cc, cflags, ldflags, cfile, tmp, out):
             return false
@@ -668,11 +670,13 @@ fn use_split(o: Options, t: Target, dir: str) bool:
         return false
     return v == "1" or o.cmd == "run" or o.cmd == "test"
 
-# A program whose C is this big is compiled in parallel units (targets/split.tn split_units), one
-# per UNIT_BYTES up to the cores there are: clang takes a long while over one huge unit (22 s
-# for 100k lines), mostly on one core. Smaller programs, benchmarks among them, stay one unit
-# (a release build then inlines across all of it).
-const UNIT_BYTES = 2_000_000
+# A program whose C is over twice this big is compiled in units of about this size
+# (targets/split.tn split_units), at most MAX_UNITS, as many at once as there are cores: clang
+# takes a long while over one huge unit (22 s for 100k lines), mostly on one core, and small
+# units come from the build cache when an edit didn't change them. Smaller programs,
+# benchmarks among them, stay one unit (a release build then inlines across all of it).
+const UNIT_BYTES = 500_000
+const MAX_UNITS = 64
 
 fn unit_bytes() int:              # (TERN_UNIT_BYTES: smaller, to test the splitting on small programs)
     return os.env("TERN_UNIT_BYTES", "").to_int(UNIT_BYTES)
@@ -684,20 +688,32 @@ fn prog_bytes(csrc: str) int:           # the generated code, after the runtime
     k = csrc.find("// ---- C libraries (extern)")
     return len(csrc) - k if k >= 0 else 0
 
-fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
+# where ld64 keeps each unit's ThinLTO code between links (native macOS builds with a cache):
+# a rebuild reuses the code of units whose imports didn't change
+fn lto_cache_dir(t: Target, dir: str) str:
+    if dir == "" or t.kind != "native" or not is_mac():
+        return ""
+    return dir + "/lto"
+
+# dev: a `tern run` / `tern test` build, which links its units without ThinLTO (the link would
+# otherwise redo most units' code generation after any edit, cache or not)
+fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str, dev: bool, lto_cache: str, native: bool) bool:
     units: [str] = []
     ub = unit_bytes()
     if len(sp.prog) > 2 * ub:
-        k = (len(sp.prog) + ub - 1) / ub
-        units = split_units(sp.prog, k if k < os.cpu_count() else os.cpu_count())
+        k = min((len(sp.prog) + ub - 1) / ub, MAX_UNITS if native else os.cpu_count())
+        units = split_units(sp.prog, k)
     if len(units) == 0:
         return compile_units(sp, [sp.prog], "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
     # Units are compiled for ThinLTO (clang): the link still inlines across them, runtime
     # included, and makes their functions local again, as in one unit (the compiler built
     # this way runs 1% fewer instructions than built as one unit), and it runs its code
     # generation in parallel too. A linker that can't do that gets the units without it.
-    if cc.contains("clang") and os.env("TERN_UNIT_LTO", "1") != "0":
-        if compile_units(sp, units, " -flto=thin", sources, dir, ccw, cc, cflags, ldflags, tmp, out):
+    if cc.contains("clang") and os.env("TERN_UNIT_LTO", "1") != "0" and not dev:
+        lf = ldflags
+        if lto_cache != "":
+            lf.push("-Wl,-cache_path_lto," + lto_cache)
+        if compile_units(sp, units, " -flto=thin", sources, dir, ccw, cc, cflags, lf, tmp, out):
             return true
     return compile_units(sp, units, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
 
@@ -715,24 +731,48 @@ fn compile_units(sp: CSplit, units: [str], lto: str, sources: [str], dir: str, c
     cfl = words(cflags) + lto
     jobs: [str] = []
     objs: [str] = []
+    stores: [str] = []                     # "key obj" of units compiled now, for the cache
+    uflags = flags
+    uflags[0] = "program unit"
     for n, u in units:
         c = tmp + (f"/prog{n}.c" if n > 0 else "/prog.c")
         obj = tmp + (f"/prog{n}.o" if n > 0 else "/prog.o")
+        objs.push(obj)
+        # (a big program's units are cached one by one: an edit recompiles the units it changed)
+        ukey = ""
+        if len(units) > 1 and dir != "":
+            ukey = cache_key(u, uflags, [], [], [])
+            if cache_fetch(dir, ukey, obj, false):
+                continue
         fs.write(c, u)
         jobs.push(f"{cc}{cfl} -c {quote(c)} -o {quote(obj)}")
-        objs.push(obj)
+        if ukey != "":
+            stores.push(ukey + " " + obj)
     cached = cache_fetch(dir, key, rt_o, false)
     if not cached:
         fs.write(rt_c, sp.rt)
         jobs.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
-    if not run_cc(together(jobs), tmp + "/prog.c"):
+    if not run_cc(pooled(jobs, tmp), tmp + "/prog.c"):
         return false
     if not cached:
         cache_store(dir, key, rt_o)
+    for s in stores:
+        sp2 = s.find(" ")
+        cache_store(dir, s[..sp2], s[sp2 + 1..])
     link = f"{cc}{cfl}{words(objs)} {quote(rt_o)}{words(sources)} -o {quote(out)}{words(ldflags)}"
     if lto != "":
         return sh(f"{{ {link}; }} 2>/dev/null")
     return run_cc(link, tmp + "/prog.c")
+
+# shell commands run as many at a time as there are cores (all at once when they're no more);
+# it fails if any of them does
+fn pooled(cmds: [str], tmp: str) str:
+    n = os.cpu_count()
+    if len(cmds) <= n:
+        return together(cmds)
+    f = tmp + "/jobs"
+    fs.write(f, "\x00".join(cmds) + "\x00")
+    return f"xargs -0 -P {n} -n 1 sh -c < {quote(f)}"
 
 # shell commands run at once; it fails if any of them does
 fn together(cmds: [str]) str:
