@@ -28,7 +28,7 @@ AGENTS.md for coding agents. Workflow: write `prog.tn`, run `tern check --json p
 - [Coming from Python, Go, Rust, or JavaScript](docs/guides/coming-from.md): side-by-side translations and first mistakes
 - [Cookbook](docs/guides/cookbook.md): short tested recipes (files, CSV, JSON, sorting, grouping, graphs, formatting)
 - [Tour of Tern](docs/tour/01-getting-started.md): the tutorial, 13 chapters
-- [Packages](library/README.md): first-party packages, imported by name like std (auth, grpc, migrate, openapi, pg, queue, redis, roost, sentry, sqlgen, sqlite)
+- [Packages](docs/packages/index.md): first-party packages, imported by name like std (auth, grpc, migrate, openapi, pg, queue, redis, roost, sentry, sqlgen, sqlite)
 - [Clients for other APIs](docs/guides/openapi-clients.md): a typed Tern package from any OpenAPI 3 spec (Stripe, GitHub, ...): `tern openapi-client`
 - [Command line](docs/cli.md): every command, flag, exit code, and environment variable
 - [AGENTS.md](AGENTS.md): how to build, test, and change the compiler itself

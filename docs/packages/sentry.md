@@ -115,7 +115,7 @@ o.scrub.push("card")
 
 ## Breadcrumbs
 
-Each event carries the last `o.breadcrumbs` records from [log](log.md)'s memory
+Each event carries the last `o.breadcrumbs` records from [log](../std/log.md)'s memory
 (`log.recent`), with their fields scrubbed. By default the log keeps records at `warn` and
 up; `log.keep("info")` keeps info records too.
 

@@ -1,8 +1,8 @@
 # SQL: migrations and typed queries
 
-- `migrations/`: the schema, as numbered `.sql` files ([migrate](../../docs/std/migrate.md)).
+- `migrations/`: the schema, as numbered `.sql` files ([migrate](../../docs/packages/migrate.md)).
 - `queries.sql`: the queries the app runs, each under a `-- name:` line.
-- `users_db.tn`: the typed functions [sqlgen](../../docs/std/sqlgen.md) wrote from them.
+- `users_db.tn`: the typed functions [sqlgen](../../docs/packages/sqlgen.md) wrote from them.
 - `app.tn`: migrates `app.db` and calls the generated functions: `tern run app.tn`.
 
 The commands (SQLite here; `--db postgres://...` or `DATABASE_URL` for PostgreSQL):

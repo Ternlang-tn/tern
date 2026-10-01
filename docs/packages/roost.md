@@ -3,7 +3,7 @@
 The `roost` module is an axum-style web framework on Tern's tasks: a router with path
 parameters, middleware, WebSockets, server-sent events, and (covered on this
 page) static files, file uploads, streamed request bodies, HTTPS, connection limits and
-graceful shutdown. It is plain Tern on the server engine in [http](http.md):
+graceful shutdown. It is plain Tern on the server engine in [http](../std/http.md):
 `roost.Request` and `roost.Response` are `http.Request` and `http.Response` under another
 name, so the request and response functions on that page work on them too. Every function
 is listed at the top of `library/roost/roost.tn`; the [reference](../reference.md) has the
@@ -198,7 +198,7 @@ fn start_tls(r: Router, host: str, port: int, cert: str, key: str) Server
 ```
 
 With `import tls`, a server can speak HTTPS: `cert` is the PEM certificate chain and `key`
-its private key. See [tls](tls.md), which also covers `https://` URLs in the client (`http.get`).
+its private key. See [tls](../std/tls.md), which also covers `https://` URLs in the client (`http.get`).
 
 ## Connection limits and shutdown
 

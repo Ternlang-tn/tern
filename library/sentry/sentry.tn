@@ -39,7 +39,7 @@
 # auth, cookie, password, passwd, secret, token, key, session, credential; add your own) have
 # their values replaced with "[Filtered]". Each event carries the last o.breadcrumbs records
 # from log.recent (warn and up; log.keep("info") keeps more). Stack traces are native
-# addresses that Sentry symbolicates from the binary's debug file (docs/std/sentry.md).
+# addresses that Sentry symbolicates from the binary's debug file (docs/packages/sentry.md).
 
 import crypto
 import fs

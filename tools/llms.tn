@@ -101,8 +101,8 @@ fn build_index(root: str, current: str) str:
     for i in 0..len(lines):
         if lines[i].starts_with("- [Standard library](docs/std/index.md):"):
             lines[i] = "- [Standard library](docs/std/index.md): one page per module (" + ", ".join(modules(root, "library/std")) + ")"
-        elif lines[i].starts_with("- [Packages](library/README.md):"):
-            lines[i] = "- [Packages](library/README.md): first-party packages, imported by name like std (" + ", ".join(packages(root)) + ")"
+        elif lines[i].starts_with("- [Packages](docs/packages/index.md):"):
+            lines[i] = "- [Packages](docs/packages/index.md): first-party packages, imported by name like std (" + ", ".join(packages(root)) + ")"
     return "\n".join(lines)
 
 # the relative link targets in llms.txt that don't exist

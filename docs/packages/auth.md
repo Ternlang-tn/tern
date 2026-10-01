@@ -3,7 +3,7 @@
 The `auth` package signs and checks JSON Web Tokens (HS256) and keeps sessions in signed
 cookies, with a middleware that guards web routes. It's a package of its own (`import auth`)
 so web programs that don't need it don't carry the crypto code. For password hashing use
-[crypto](crypto.md)'s `hash_password` and `verify_password`.
+[crypto](../std/crypto.md)'s `hash_password` and `verify_password`.
 
 ```tern
 import auth

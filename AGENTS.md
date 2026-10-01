@@ -43,7 +43,8 @@ library/std/         the standard library, documented at the top of each file
 library/roost/, pg/, ...  first-party packages, imported by name like std (`import roost`)
 bootstrap/ternc.c    stage 0: the compiler as C, for a checkout with no `tern` binary
 docs/                the documentation: reference.md (the language on one page), grammar.md (EBNF),
-                     tour/ (tutorial), guides/, std/ (one page per module), builtins.md, errors.md,
+                     tour/ (tutorial), guides/, std/ (one page per std module), packages/ (one per first-party
+                     package), builtins.md, errors.md,
                      cli.md; _nav.md orders the site; _site/ holds its CSS and JS
 tests/               run/ reject/ embed/ cli/ (golden files and fixtures), runner/ (the test suites, in Tern)
 tools/new.tn         `tern new`: copies a project template from templates/ (cli, web, lib)

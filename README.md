@@ -492,8 +492,8 @@ for their types, and writes a module of structs and functions:
 `get_user(pool, id) Result[Option[GetUserRow], str]`, with `Option` fields for nullable
 columns. Run against a scratch database built from the migrations (`--migrations`), with
 `--check` in CI, a renamed column or a new NULL is a compile error rather than a production
-one. See `examples/sql/`, [docs/std/migrate.md](docs/std/migrate.md), and
-[docs/std/sqlgen.md](docs/std/sqlgen.md).
+one. See `examples/sql/`, [docs/packages/migrate.md](docs/packages/migrate.md), and
+[docs/packages/sqlgen.md](docs/packages/sqlgen.md).
 
 ## Performance
 

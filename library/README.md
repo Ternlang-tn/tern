@@ -10,7 +10,8 @@ Tern code that programs import by name. The compiler looks for `import NAME` in 
 | Directory | What it is |
 |---|---|
 | `std/` | the standard library: fs, os, json, math, random, time, fmt, testing, task, net, http, tls, crypto, log, re, html |
-| `web/` | an axum-style web framework on tasks: routing, middleware, WebSockets, SSE, static files, an HTTP client |
+| `roost/` | an axum-style web framework on std http's engine: routing, middleware, WebSockets, SSE, static files |
+| `grpc/` | gRPC over HTTP/2 (TLS or h2c): unary calls, a server and a client |
 | `sqlite/` | SQLite: bound parameters, rows into structs, per-thread connections (links the system libsqlite3) |
 | `pg/` | a PostgreSQL client: pooled connections, bound parameters, rows into structs, transactions |
 | `redis/` | a Redis / Valkey client: pooled connections, commands, pipelines, pub/sub |
@@ -24,7 +25,7 @@ Tern code that programs import by name. The compiler looks for `import NAME` in 
 The first-party packages live here rather than in `std/` so the standard library stays
 small, and so they serve as the model for third-party packages: a package is a directory
 of `.tn` files, and each file's header comment documents its functions (that comment is
-also what `llms-full.txt` and LLMs read). Most have a page in `docs/std/` too.
+also what `llms-full.txt` and LLMs read). Most have a page in `docs/packages/` too.
 
 C functions behind a module (in `runtime/*.h`) are registered in
 `compiler/checker/tables.tn`. See AGENTS.md for how to add a module or a function.

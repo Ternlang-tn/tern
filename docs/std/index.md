@@ -65,22 +65,11 @@ your own modules work.
 | [log](log.md) | Leveled, structured logs (logfmt, JSON or text) on stderr |
 | [crypto](crypto.md) | SHA-2, HMAC, Argon2id password hashing, PBKDF2, secure random, base64, hex, UUIDs |
 | [html](html.md) | HTML escaping and templates that escape by default |
-| [http](http.md) | An HTTP/1.1 server, plus request and response helpers |
+| [http](http.md) | HTTP servers (a one-line `serve`, and the engine with routes, WebSockets, SSE and HTTPS), a client, request and response helpers |
+| [tls](tls.md) | TLS connections, `https://` in the HTTP client, HTTPS servers |
 
-And first-party packages, imported the same way:
-
-| Package | What it's for |
-|---|---|
-| [roost](roost.md) | A web framework on tasks: routing, middleware, WebSockets, SSE, static files, uploads, rate limits, metrics, an HTTP client |
-| [tls](tls.md) | TLS connections, `https://` in the web client, HTTPS servers |
-| [auth](auth.md) | JSON Web Tokens and signed-cookie sessions |
-| [sentry](sentry.md) | Error reporting to Sentry: runtime errors with stack traces, request data, breadcrumbs |
-| [sqlite](sqlite.md) | SQLite databases with bound parameters and typed row reading |
-| [pg](pg.md) | A PostgreSQL client with a connection pool shared by tasks |
-| [redis](redis.md) | A Redis client with automatic pipelining |
-| [openapi](openapi.md) | OpenAPI 3.1 documents, Swagger UI and a typed TypeScript client from web routes described with Tern types |
-| [migrate](migrate.md) | Schema migrations for PostgreSQL and SQLite from numbered .sql files: up, down, status, locking |
-| [sqlgen](sqlgen.md) | Typed Tern functions generated from SQL queries, checked against PostgreSQL or SQLite (like sqlc) |
+First-party packages (roost, sqlite, pg, redis, auth, ...) are imported the same way but aren't
+part of the standard library: see [Packages](../packages/index.md).
 
 Each page lists every function with its signature, what it does at the edges (empty input,
 missing files, bad JSON), and a tested example.

@@ -5506,7 +5506,7 @@ true
 
 ## Web, database, and JSON
 
-See [Building web apps](guides/web-apps.md), [json](std/json.md), and [sqlite](std/sqlite.md).
+See [Building web apps](guides/web-apps.md), [json](std/json.md), and [sqlite](packages/sqlite.md).
 
 ### http.serve(port, handler) or http.serve(port, handler, app)
 

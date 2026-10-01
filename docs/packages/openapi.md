@@ -2,7 +2,7 @@
 
 Describe a web API with Tern types, and get an [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0)
 document, Swagger UI, and a typed TypeScript client from the routes you register. Schemas come
-from [`json.schema[T]()`](json.md#schema), so they always match what `json.encode` writes.
+from [`json.schema[T]()`](../std/json.md#schema), so they always match what `json.encode` writes.
 
 ```tern check
 import json

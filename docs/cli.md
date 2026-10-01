@@ -52,8 +52,8 @@ tern <command> <file.tn> [flags] [-- program arguments]
 | `lsp` | Runs the language server on standard input and output (see [Editors](#editors)). |
 | `guide [TOPIC...]` | Prints the [language reference](reference.md), or only its sections about a topic. |
 | `x TASK` | In a Tern checkout: its own tasks (`tools/x.tn`): `test [suite]`, `build`, `bootstrap`, `docs [--check]`, `llms`. See [Tests](#tests). |
-| `migrate [--db URL] [--dir DIR] up | down [N] | status | new NAME` | Applies or undoes the migrations in `./migrations` on the database from `--db` or `$DATABASE_URL` (see [migrate](std/migrate.md)). |
-| `sqlgen [--db URL] Q.sql... -o OUT.tn [--migrations DIR] [--check]` | Writes typed functions for the queries in `Q.sql` (see [sqlgen](std/sqlgen.md)). |
+| `migrate [--db URL] [--dir DIR] up | down [N] | status | new NAME` | Applies or undoes the migrations in `./migrations` on the database from `--db` or `$DATABASE_URL` (see [migrate](packages/migrate.md)). |
+| `sqlgen [--db URL] Q.sql... -o OUT.tn [--migrations DIR] [--check]` | Writes typed functions for the queries in `Q.sql` (see [sqlgen](packages/sqlgen.md)). |
 | `version`, `--version` | Prints the version and the directory the runtime and standard library come from. |
 | `help`, `-h`, `--help` | Prints a usage summary with every command and flag. |
 
@@ -469,9 +469,9 @@ the number of cores).
 | `TERN_HTTP_MAX_BODY_MB` | 16 | Largest request body accepted (larger: `413`). |
 | `TERN_HTTP_IDLE_SEC` | 60 | Seconds before an idle keep-alive connection is closed. |
 | `TERN_HTTP_HEADER_SEC` | 10 | Seconds a client may take to finish sending a request. |
-| `TERN_DB_SNAPSHOT` | on | `0` turns off the per-request read snapshot of the [sqlite](std/sqlite.md) module. |
-| `TERN_DB_GROUP` | on | `0` turns off [sqlite](std/sqlite.md)'s write batches (single writes from tasks sharing one commit). |
-| `TERN_DB_LATER_MS` | 50 | how often [sqlite](std/sqlite.md)'s `exec_later` commits the writes it has queued, in milliseconds. |
+| `TERN_DB_SNAPSHOT` | on | `0` turns off the per-request read snapshot of the [sqlite](packages/sqlite.md) module. |
+| `TERN_DB_GROUP` | on | `0` turns off [sqlite](packages/sqlite.md)'s write batches (single writes from tasks sharing one commit). |
+| `TERN_DB_LATER_MS` | 50 | how often [sqlite](packages/sqlite.md)'s `exec_later` commits the writes it has queued, in milliseconds. |
 | `TERN_INDEX` | the checkout's `index/` | the package index for `tern add` / `search` / `audit`: a directory, or a git URL. |
 | `TERN_PROXY` | (none: git directly) | a package mirror for `tern get` (see design/packages.md, "Security"); `off` for git directly. |
 | `TERN_PRIVATE` | (none) | comma-separated URL prefixes (`github.com/mycorp/`) fetched with git directly, never through the mirror. |

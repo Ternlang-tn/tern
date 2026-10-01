@@ -214,7 +214,7 @@ found Book{id: 2, title: "Emma", price: 0.0, in_stock: false}
 ```
 
 Fields of other types (arrays, maps, nested structs, enums) are a compile error; store
-such data in its own table, or as JSON text in a `str` column (see [json](json.md)):
+such data in its own table, or as JSON text in a `str` column (see [json](../std/json.md)):
 
 ```tern error
 import sqlite
@@ -262,7 +262,7 @@ runtime error: sqlite: UNIQUE constraint failed: users.email
 
 Inside a web request, the same error ends only that request, which gets a
 `500 internal server error` response while the server keeps running (see
-[http](http.md#errors-in-handlers)). So in a server, a constraint failure can't take the
+[http](../std/http.md#errors-in-handlers)). So in a server, a constraint failure can't take the
 site down, but it can't be caught and answered with a nicer message either. When you
 expect a conflict, check first (`SELECT ... WHERE email = ?`), or use SQL that can't fail,
 such as `INSERT OR IGNORE`, `INSERT ... ON CONFLICT DO UPDATE`, or `CREATE TABLE IF NOT EXISTS`.

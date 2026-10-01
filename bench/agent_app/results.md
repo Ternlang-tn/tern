@@ -43,7 +43,7 @@ and one connection, so its writes never collide.
 
 ### Write batches (group commit) in the runtime
 
-`runtime/db_writer.h` (and "Many writers at once" in docs/std/sqlite.md): a single write from a
+`runtime/db_writer.h` (and "Many writers at once" in docs/packages/sqlite.md): a single write from a
 task joins its thread's write batch, one transaction that the thread's other ready tasks add
 to, committed once for all of them; threads' batches take turns in memory. Each statement
 still returns only after its commit. The same app, rebuilt, side by side:

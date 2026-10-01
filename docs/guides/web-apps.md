@@ -576,7 +576,7 @@ handlers fast; do slow work with a time budget of your own.
 Other gaps in `http.serve` to know about: no TLS, no HTTP/2, no chunked request bodies (clients
 must send `Content-Length`, which `curl` and browsers do for ordinary requests), and no
 WebSockets. The [engine](../std/http.md#the-engine) (`http.new_server`), and
-[roost](../std/roost.md) on top of it, have HTTPS (with [tls](../std/tls.md)), streamed and
+[roost](../packages/roost.md) on top of it, have HTTPS (with [tls](../std/tls.md)), streamed and
 chunked bodies, WebSockets and server-sent events.
 
 ## Building and deploying
@@ -678,5 +678,5 @@ returns `""` and `fs.error()` says why), for scripts where that's all you need.
 
 - `examples/web/`: `hello.tn`, `api.tn` (read-only shared data), `todo.tn` (changing state
   with `mut`), and `crash.tn` (runtime errors becoming 500s).
-- The [http](../std/http.md), [json](../std/json.md), and [sqlite](../std/sqlite.md) module pages.
+- The [http](../std/http.md), [json](../std/json.md), and [sqlite](../packages/sqlite.md) module pages.
 - [Parallel programming](parallelism.md), for speeding up one slow request.

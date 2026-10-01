@@ -134,7 +134,7 @@ handle the new variant. Then add a second report line with the most valuable ite
 **The standard library** is small and documented module by module, starting from the
 [overview](../std/index.md): [fmt](../std/fmt.md), [math](../std/math.md),
 [random](../std/random.md), [time](../std/time.md), [os](../std/os.md), [fs](../std/fs.md),
-[json](../std/json.md), [sqlite](../std/sqlite.md), and [http](../std/http.md).
+[json](../std/json.md), [sqlite](../packages/sqlite.md), and [http](../std/http.md).
 
 **Reference pages** are for looking things up:
 

@@ -4,7 +4,7 @@ The `http` module is Tern's HTTP: two servers, a client, and the request and res
 types they share. `http.serve` is the one-line server: an HTTP/1.1 event loop on every core
 that calls one handler function for each request. The engine (`http.new_server`) is the
 server web frameworks are built on: routes, WebSockets, server-sent events, streamed
-bodies, static files and HTTPS, on the task runtime. [roost](roost.md), the router and
+bodies, static files and HTTPS, on the task runtime. [roost](../packages/roost.md), the router and
 middleware framework, is written on top of it, and its `roost.Request` and `roost.Response`
 are this module's types under another name. This page covers the types, `serve`, every
 request and response function, the engine, the client, and the helpers middleware uses.
@@ -362,7 +362,7 @@ curl localhost:8080/api/entries          # [{"name":"tern","message":"first!"},{
 curl localhost:8080/api/entries/5        # 404: no entry 5
 ```
 
-For a database-backed server, see the example at the end of [sqlite](sqlite.md#a-complete-example).
+For a database-backed server, see the example at the end of [sqlite](../packages/sqlite.md#a-complete-example).
 
 ## The engine
 
@@ -425,7 +425,7 @@ ping
 404 no route for /nope
 ```
 
-A framework adds the rest: [roost](roost.md) has a router with `r.get(path, h)`, nested
+A framework adds the rest: [roost](../packages/roost.md) has a router with `r.get(path, h)`, nested
 routers, middleware layers, 405 answers with `Allow`, validation and metrics pages, all in
 Tern on these functions. Environment: `TERN_ASYNC_THREADS` (worker threads),
 `TERN_WEB_IDLE_SEC` (60), `TERN_WEB_HEADER_SEC` (10), `TERN_WEB_MAX_BODY_MB` (16),
@@ -569,7 +569,7 @@ fn metric_add(name: str, labels: str, v: float)      a counter of your own
 fn metric_set(name: str, labels: str, v: float)      a gauge of your own
 ```
 
-These are what [roost](roost.md)'s middleware (logging, rate limits, request ids, bearer
+These are what [roost](../packages/roost.md)'s middleware (logging, rate limits, request ids, bearer
 tokens, gzip, metrics) is made of. A limiter holds a token bucket per key (a client IP, an
 API key), refilled at `per_second` up to `burst`, shared by every thread; idle buckets are
 forgotten. `client_ip` is the connection's address unless `trust_proxies(n)` was called:
