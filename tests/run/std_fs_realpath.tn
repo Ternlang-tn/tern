@@ -1,3 +1,4 @@
+# native only (wasm has no fs.temp_dir)
 # fs.realpath: "." and ".." resolved to one absolute path, and a missing path
 import fs
 

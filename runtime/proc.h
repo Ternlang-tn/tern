@@ -480,8 +480,11 @@ static bool tern_remove_tree(const char *path) {
     return unlink(path) == 0;
 }
 
-// removes a file, or a directory and everything in it; true if it's gone (or never was)
+// removes a file, or a directory and everything in it; true if it's gone (or never was).
+// An empty path is refused: under WASI "" opens the preopened working directory, and a
+// program whose fs.temp_dir failed (it always does on wasm) would delete everything there.
 static bool tern_fs_remove_all(const Str_t *path) {
+    if (path->len == 0) { tern_fs_fail("can't remove", "an empty path"); return false; }
     char *p = tern_cstr(path);
     bool ok = tern_remove_tree(p);
     if (!ok) tern_fs_fail("can't remove", p); else tern_fs_err[0] = 0;
