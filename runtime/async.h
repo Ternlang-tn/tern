@@ -89,17 +89,28 @@ static inline void *tern_h_check(void *o, const char *what, int line) {
 typedef struct { uint32_t size; void (*rt)(void *slot); void (*rl)(void *slot); } tern_ty;
 
 // A spinlock for short critical sections that many cores may hit at once: it backs
-// off (and eventually yields the CPU) instead of hammering the cache line.
+// off instead of hammering the cache line. Held for long only when its holder was
+// descheduled; then waiters sleep in short naps (growing to 50 us) rather than call
+// sched_yield in a loop, which with 14 workers on one channel burned a queue broker's CPU
+// (and on macOS also lowers the caller's priority). Unlocking stays a plain store.
+static __attribute__((noinline)) void tern_alock_slow(int *l) {
+    for (int waits = 1;; waits++) {
+        if (waits <= 10) {
+            for (int i = 0; i < (waits < 6 ? 1 << waits : 64); i++) TERN_RELAX();
+        } else {
+#if defined(__wasm__) || defined(TERN_NO_THREADS)
+            sched_yield();
+#else
+            struct timespec ts = {0, waits < 16 ? 1000L << (waits - 11) : 50000L};
+            nanosleep(&ts, NULL);
+#endif
+        }
+        if (!__atomic_load_n(l, __ATOMIC_RELAXED) && !__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) return;
+    }
+}
 static inline void tern_alock(int *l) {
     if (TERN_LIKELY(!__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE))) return;
-    for (int spins = 1;; spins++) {
-        int n = spins < 8 ? 1 << spins : 256;
-        while (__atomic_load_n(l, __ATOMIC_RELAXED)) {
-            for (int i = 0; i < n; i++) TERN_RELAX();
-            if (spins > 4) sched_yield();       // (contended: let the holder run. Spinning 64 rounds first tripled a queue broker's CPU with 14 workers)
-        }
-        if (!__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) return;
-    }
+    tern_alock_slow(l);
 }
 static inline void tern_aunlock(int *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
 
