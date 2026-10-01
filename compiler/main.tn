@@ -364,10 +364,18 @@ fn sh(cmd: str) bool:
 # The C compiler's messages are passed on; a missing header or library (a setup problem,
 # not a bug) gets said plainly, with the flags that fix it.
 fn run_cc(cmd: str, cfile: str) bool:
+    r = cc_try(cmd, cfile)
+    return cc_report(r.0, r.1, cfile)
+
+# runs the compiler, keeping its messages (success, and what it said) for cc_report
+fn cc_try(cmd: str, cfile: str) (bool, str):
     errf = cfile + ".cc-err"
     ok = sh(f"{{ {cmd}; }} 2> {quote(errf)}")
     msg = fs.read(errf)
     fs.remove(errf)
+    return (ok, msg)
+
+fn cc_report(ok: bool, msg: str, cfile: str) bool:
     if msg != "":
         eprint(msg[..len(msg) - 1] if msg.ends_with("\n") else msg)
     if ok:
@@ -788,6 +796,7 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sourc
     uflags = flags
     uflags[0] = "program unit"
     hflag = ""                             # how a unit reads the shared head (a precompiled one)
+    hkey = ""
     if head != "":
         hflags = flags
         hflags[0] = "shared head"
@@ -795,6 +804,7 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sourc
         uflags.push(hkey)
         if pch:
             hflag = shared_pch(head, hkey, dir, tmp, cc + cfl)
+    pend: [(str, str, str)] = []           # (C file, object, unit) compiled now, for a retry
     for n, u in units:
         c = tmp + (f"/prog{n}.c" if n > 0 else "/prog.c")
         obj = tmp + (f"/prog{n}.o" if n > 0 else "/prog.o")
@@ -810,6 +820,7 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sourc
                 continue
         objs.push(obj)
         fs.write(c, u if head == "" or hflag != "" else head + u)
+        pend.push((c, obj, u))
         jobs.push(f"{cc}{cfl}{hflag} -c {quote(c)} -o {quote(obj)}")
         if ukey != "":
             stores.push(ukey + " " + obj)
@@ -819,7 +830,18 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, lto: str, sourc
     if not cached:
         fs.write(rt_c, sp.rt)
         jobs.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
-    if not run_cc(pooled(jobs, tmp), tmp + "/prog.c"):
+    r = cc_try(pooled(jobs, tmp), tmp + "/prog.c")
+    if not r.0 and hflag != "" and r.1.contains(hkey):
+        # the shared PCH (or its .h) went missing mid-build (another build pruned it, or a cache
+        # was cleared): compile these units with the head's text, as without a PCH
+        retry: [str] = []
+        for p in pend:
+            fs.write(p.0, head + p.2)
+            retry.push(f"{cc}{cfl} -c {quote(p.0)} -o {quote(p.1)}")
+        if not cached:
+            retry.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
+        r = cc_try(pooled(retry, tmp), tmp + "/prog.c")
+    if not cc_report(r.0, r.1, tmp + "/prog.c"):
         return false
     if not cached:
         cache_store(dir, key, rt_o)
@@ -845,7 +867,7 @@ fn shared_pch(head: str, hkey: str, dir: str, tmp: str, cc: str) str:
     p = base + "/" + hkey + ".pch"
     flag = " -Xclang -fno-validate-pch -include-pch " + quote(p)
     if fs.exists(p) and fs.exists(h):
-        sh(f"touch {quote(p)}")
+        sh(f"touch -c {quote(p)}")         # (-c: never make an empty one if it was just pruned)
         return flag
     if not fs.exists(h):                   # (written whole, then renamed: builds run at once)
         fs.write(tmp + "/head.h", head)
