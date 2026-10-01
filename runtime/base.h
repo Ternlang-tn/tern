@@ -79,8 +79,35 @@
 // so a long needle that almost matches everywhere ("aaa...ab" in "aaaa...") takes
 // O(n*m): 5.7 s for a 64KB needle in 4MB. glibc, musl, and wasi-libc use Two-Way already.
 // Here needles of 256 bytes or more take Two-Way (Crochemore-Perrin: O(n + m) time, O(1)
-// space); shorter ones stay with the system's, which is fast for them.
+// space). Apple's is also slow for short needles of 2+ bytes (~2 bytes/ns: "namespace" in
+// 4KB of code took 6.7 us), so those find their rarest byte with memchr and compare there
+// (0.25 us; worst case O(n*m) with m < 256, as Apple's); one byte is memchr.
 #if defined(__APPLE__)
+// how common a byte is in text and code (higher: more), to pick a rare one to memchr for
+static inline uint8_t tern_byte_rank(uint8_t c) {
+    if (c == ' ') return 255;
+    if (c == 'e') return 250;
+    if (c == 't' || c == 'a' || c == 'o' || c == 'i' || c == 'n') return 240;
+    if (c == 's' || c == 'r' || c == 'h' || c == 'l' || c == 'd') return 230;
+    if (c == '\n' || c == '\t') return 225;
+    if (c >= 'a' && c <= 'z') return 200;
+    if (c == '(' || c == ')' || c == '.' || c == ',' || c == ';' || c == '=' || c == '"' || c == '\'') return 190;
+    if (c >= 'A' && c <= 'Z') return 150;
+    if (c >= '0' && c <= '9') return 140;
+    return c < 128 ? 100 : 50;
+}
+static void *tern_memmem_short(const uint8_t *y, size_t hn, const uint8_t *x, size_t mn) {
+    size_t r = 0, lim = mn < 16 ? mn : 16;
+    for (size_t k = 1; k < lim; k++) if (tern_byte_rank(x[k]) < tern_byte_rank(x[r])) r = k;
+    const uint8_t *p = y + r, *end = y + hn - (mn - r) + 1;   // where x[r] can be
+    while (p < end) {
+        const uint8_t *q = (const uint8_t *)memchr(p, x[r], (size_t)(end - p));
+        if (!q) return NULL;
+        if (memcmp(q - r, x, mn) == 0) return (void *)(q - r);
+        p = q + 1;
+    }
+    return NULL;
+}
 // the maximal suffix of x[0..m) under byte order (rev: the reversed order), and its period
 static int64_t tern_maxsuf(const uint8_t *x, int64_t m, int64_t *per, bool rev) {
     int64_t ms = -1, j = 0, k = 1, p = 1;
@@ -96,7 +123,10 @@ static int64_t tern_maxsuf(const uint8_t *x, int64_t m, int64_t *per, bool rev) 
     return ms;
 }
 static void *tern_memmem(const void *hay, size_t hn, const void *needle, size_t mn) {
-    if (mn < 256 || hn < mn) return memmem(hay, hn, needle, mn);
+    if (mn == 0) return (void *)hay;
+    if (hn < mn) return NULL;
+    if (mn == 1) return memchr(hay, *(const uint8_t *)needle, hn);
+    if (mn < 256) return tern_memmem_short((const uint8_t *)hay, hn, (const uint8_t *)needle, mn);
     const uint8_t *y = (const uint8_t *)hay, *x = (const uint8_t *)needle;
     int64_t n = (int64_t)hn, m = (int64_t)mn, p, q;
     int64_t i = tern_maxsuf(x, m, &p, false), j = tern_maxsuf(x, m, &q, true);
