@@ -675,7 +675,8 @@ fn use_split(o: Options, t: Target, dir: str) bool:
 # MAX_UNITS, as many at once as there are cores, each reading the shared head as a
 # precompiled header: clang takes a long while over one huge unit (22 s for 100k lines),
 # mostly on one core, and small units come from the build cache when an edit didn't change
-# them (an edit recompiles ~100 KB). Smaller programs, benchmarks among them, stay one unit (a release build then inlines across all of it).
+# them (an edit recompiles ~100 KB). Smaller programs, benchmarks among them, stay one unit
+# (a release build then inlines across all of it).
 const SPLIT_BYTES = 200_000
 const UNIT_BYTES = 100_000
 const MAX_UNITS = 128
