@@ -133,11 +133,11 @@ static void str_append_int(Str_t **p, int64_t v) { char b[24]; str_append_raw(p,
 // is most floats a program prints: its digits directly. That decimal reads back as v, and
 // %.15g prints exactly it (DBL_DIG), so the result is the snprintf loop's below, 12x faster.
 // Returns 0 for any other v. (bench/float/fmt_check.c compares the two on 40M values.)
-static int tern_fmt_short(char *b, double v) {
+static int tern_fmt_short(char *b, double v, int places) {
     static const double p10[16] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
     double a = fabs(v);
     if (!(a >= 1e-4 && a < 1e15)) return 0;
-    for (int k = 0; k < 16; k++) {
+    for (int k = 0; k <= places; k++) {
         double m = a * p10[k];
         if (m >= 1e15) return 0;
         int64_t n = (int64_t)m;
@@ -347,33 +347,52 @@ static void ry_d2d(uint64_t mant, uint32_t expo, uint64_t *digits, int32_t *e10o
     *digits = out;
     *e10out = e10 + removed;
 }
-// printf's %.{P}g of the decimal digits * 10^e10 (n digits, no trailing zeros), plus ".0"
-// when it shows no '.' or exponent: what the snprintf loop prints
-static int ry_format(char *b, bool neg, uint64_t digits, int32_t e10, int P) {
-    char d[24];
-    int n = 0;
-    while (digits) { d[n++] = (char)('0' + digits % 10); digits /= 10; }   // reversed
-    for (int i = 0; i < n / 2; i++) { char t = d[i]; d[i] = d[n - 1 - i]; d[n - 1 - i] = t; }
-    int X = e10 + n - 1, len = 0;           // v = d.ddd * 10^X
+static const char ry_d2[201] =
+    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+static inline int ry_ndigits(uint64_t v) {      // 1..17 (Ryu's output has at most 17)
+    static const uint64_t p10[17] = {10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull,
+        100000000ull, 1000000000ull, 10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull,
+        100000000000000ull, 1000000000000000ull, 10000000000000000ull, 100000000000000000ull};
+    int n = 1;
+    while (n < 17 && v >= p10[n - 1]) n++;
+    return n;
+}
+static inline void ry_digits(char *d, uint64_t v, int n) {    // exactly n digits, d[0] the first
+    char *p = d + n;
+    while (v >= 100) { uint64_t q = v / 100; uint32_t r = (uint32_t)(v - q * 100); p -= 2; memcpy(p, ry_d2 + 2 * r, 2); v = q; }
+    if (v >= 10) { p -= 2; memcpy(p, ry_d2 + 2 * v, 2); }
+    else *--p = (char)('0' + v);
+}
+// printf's %.{P}g of digits * 10^e10, plus ".0" when it shows no '.' or exponent: what the
+// snprintf loop prints. P is 15, or the digit count when more (or for a subnormal: sub)
+static int ry_format(char *b, bool neg, uint64_t digits, int32_t e10, bool sub) {
+    int n = ry_ndigits(digits);
+    int P = sub ? n : n > 15 ? n : 15;          // (%g's precision)
+    int X = e10 + n - 1, len = 0;               // v = d.ddd * 10^X
     if (neg) b[len++] = '-';
     if (X < -4 || X >= P) {
+        char d[20];
+        ry_digits(d, digits, n);
         b[len++] = d[0];
         if (n > 1) { b[len++] = '.'; memcpy(b + len, d + 1, n - 1); len += n - 1; }
         b[len++] = 'e';
         b[len++] = X < 0 ? '-' : '+';
         int ax = X < 0 ? -X : X;
-        if (ax >= 100) { b[len++] = (char)('0' + ax / 100); ax %= 100; b[len++] = (char)('0' + ax / 10); b[len++] = (char)('0' + ax % 10); }
-        else { b[len++] = (char)('0' + ax / 10); b[len++] = (char)('0' + ax % 10); }
+        if (ax >= 100) { b[len++] = (char)('0' + ax / 100); ax %= 100; }
+        memcpy(b + len, ry_d2 + 2 * ax, 2); len += 2;
     } else if (X < 0) {
         b[len++] = '0'; b[len++] = '.';
         for (int z = 0; z < -X - 1; z++) b[len++] = '0';
-        memcpy(b + len, d, n); len += n;
+        ry_digits(b + len, digits, n); len += n;
     } else if (n > X + 1) {
-        memcpy(b + len, d, X + 1); len += X + 1;
-        b[len++] = '.';
-        memcpy(b + len, d + X + 1, n - X - 1); len += n - X - 1;
+        ry_digits(b + len, digits, n);           // then open a gap for the point
+        memmove(b + len + X + 2, b + len + X + 1, n - X - 1);
+        b[len + X + 1] = '.';
+        len += n + 1;
     } else {
-        memcpy(b + len, d, n); len += n;
+        ry_digits(b + len, digits, n); len += n;
         for (int z = 0; z < X + 1 - n; z++) b[len++] = '0';
         b[len++] = '.'; b[len++] = '0';
     }
@@ -382,9 +401,18 @@ static int ry_format(char *b, bool neg, uint64_t digits, int32_t e10, int P) {
 }
 #endif
 static int tern_fmt_float(char *b, size_t cap, double v) {
-    int n = tern_fmt_short(b, v);
-    if (n) return n;
 #ifdef __SIZEOF_INT128__
+    if (v == (double)(int64_t)v && fabs(v) < 1e15 && !(v == 0 && signbit(v))) {   // whole: n.0
+        int64_t w = (int64_t)v;
+        int len = 0;
+        if (w < 0) { b[len++] = '-'; w = -w; }
+        int n = w ? ry_ndigits((uint64_t)w) : 1;
+        ry_digits(b + len, (uint64_t)w, n); len += n;
+        b[len++] = '.'; b[len++] = '0'; b[len] = 0;
+        return len;
+    }
+    int n = tern_fmt_short(b, v, 4);       // up to 4 decimal places (prices, readings): cheaper than Ryu
+    if (n) return n;
     uint64_t bits;
     memcpy(&bits, &v, 8);
     uint64_t mant = bits & ((1ull << 52) - 1);
@@ -393,11 +421,11 @@ static int tern_fmt_float(char *b, size_t cap, double v) {
         uint64_t digits;
         int32_t e10;
         ry_d2d(mant, expo, &digits, &e10);
-        int nd = 0;
-        for (uint64_t t = digits; t; t /= 10) nd++;
-        return ry_format(b, bits >> 63, digits, e10, expo == 0 ? nd : nd > 15 ? nd : 15);   // (%g's precision)
+        return ry_format(b, bits >> 63, digits, e10, expo == 0);
     }
 #endif
+    int m = tern_fmt_short(b, v, 15);      // (powers of two like 0.5 and 1024.0 have short decimals)
+    if (m) return m;
     return tern_fmt_float_slow(b, cap, v);
 }
 static void str_append_float(Str_t **p, double v) { char b[40]; str_append_raw(p, b, tern_fmt_float(b, sizeof b, v)); }
