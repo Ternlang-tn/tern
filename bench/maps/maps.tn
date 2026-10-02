@@ -1,0 +1,40 @@
+# Big maps: 2M entries of four shapes, built then looked up. `tern build maps.tn -o m && ./m si|is|ss|ip`;
+# the same in Rust (std HashMap + foldhash): `cd rust && cargo build --release && target/release/maps si`.
+# Peak RSS and time from /usr/bin/time -l; results in bench/results.md ("Big maps").
+import os
+struct P:
+    x: float
+    y: float
+fn main():
+    mode = os.args()[1]
+    n = 2_000_000
+    s = 0
+    if mode == "si":
+        m: {str: int} = {}
+        for i in 0..n:
+            m[f"user_{i * 7919 % 10_000_000}"] = i
+        for i in 0..n:
+            s += m.get(f"user_{i * 7919 % 10_000_000}", 0)
+        print(len(m), s)
+    elif mode == "is":
+        m: {int: str} = {}
+        for i in 0..n:
+            m[i * 7919] = f"value-{i}"
+        for i in 0..n:
+            s += len(m.get(i * 7919, ""))
+        print(len(m), s)
+    elif mode == "ss":
+        m: {str: str} = {}
+        for i in 0..n:
+            m[f"k{i * 7919 % 10_000_000}"] = f"v{i}"
+        for i in 0..n:
+            s += len(m.get(f"k{i * 7919 % 10_000_000}", ""))
+        print(len(m), s)
+    else:
+        m: {int: P} = {}
+        for i in 0..n:
+            m[i * 7919] = P(float(i), float(i) * 0.5)
+        f = 0.0
+        for i in 0..n:
+            f += m.get(i * 7919, P(0.0, 0.0)).y
+        print(len(m), int(f))
