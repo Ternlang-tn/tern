@@ -154,6 +154,16 @@ static inline const uint8_t *tern_pair_check(uint64_t bits, const uint8_t *at, c
     }
     return NULL;
 }
+// the candidates in the 64 positions at y (both rare bytes there), checked: out of line,
+// so the search loop keeps nothing but its pointers and two vectors in registers (inlined
+// into a big function, it reloaded both from the stack every 64 bytes)
+__attribute__((noinline)) static const uint8_t *tern_pair_block(const uint8_t *y, size_t i1, size_t i2, uint8_t b1, uint8_t b2, const uint8_t *x, size_t mn) {
+    tern_v16 v1 = TERN_V16_SPLAT(b1), v2 = TERN_V16_SPLAT(b2);
+    const uint8_t *hit;
+    for (int k = 0; k < 64; k += 16)
+        if ((hit = tern_pair_check(TERN_V16_BITS(TERN_V16_HITS(y + k + i1, y + k + i2, v1, v2)), y + k, x, mn))) return hit;
+    return NULL;
+}
 static void *tern_memmem_short(const uint8_t *y, size_t hn, const uint8_t *x, size_t mn) {
     size_t lim = mn < 32 ? mn : 32, i1 = 0;
     for (size_t k = 1; k < lim; k++) if (tern_byte_rank(x[k]) < tern_byte_rank(x[i1])) i1 = k;
@@ -167,12 +177,8 @@ static void *tern_memmem_short(const uint8_t *y, size_t hn, const uint8_t *x, si
         const uint8_t *p1 = y + s + i1, *p2 = y + s + i2;
         tern_v16 m0 = TERN_V16_HITS(p1, p2, v1, v2), m1 = TERN_V16_HITS(p1 + 16, p2 + 16, v1, v2);
         tern_v16 m2 = TERN_V16_HITS(p1 + 32, p2 + 32, v1, v2), m3 = TERN_V16_HITS(p1 + 48, p2 + 48, v1, v2);
-        if (TERN_V16_ANY(TERN_V16_OR(TERN_V16_OR(m0, m1), TERN_V16_OR(m2, m3)))) {
-            if ((hit = tern_pair_check(TERN_V16_BITS(m0), y + s, x, mn))) return (void *)hit;
-            if ((hit = tern_pair_check(TERN_V16_BITS(m1), y + s + 16, x, mn))) return (void *)hit;
-            if ((hit = tern_pair_check(TERN_V16_BITS(m2), y + s + 32, x, mn))) return (void *)hit;
-            if ((hit = tern_pair_check(TERN_V16_BITS(m3), y + s + 48, x, mn))) return (void *)hit;
-        }
+        if (TERN_V16_ANY(TERN_V16_OR(TERN_V16_OR(m0, m1), TERN_V16_OR(m2, m3))) &&
+            (hit = tern_pair_block(y + s, i1, i2, b1, b2, x, mn))) return (void *)hit;
         s += 64;
     }
     while (s + 16 <= last + 1) {
