@@ -1157,8 +1157,67 @@ fn split_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lin
     lines.push(p + "}")
     return true
 
+# for m in r.find_all(s) (std re): the matches one at a time (tern_re_next, then re._match),
+# not an array of all of them first; like Rust's captures_iter. The loop keeps its own
+# references to r and s, and the current match is its own, released at the next one.
+fn find_all_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lines: mut [str], ind: int) bool:
+    args: [Expr] = []
+    match iter:
+        Call(l, t, f, a, kw, lc, md):
+            if f != "re.find_all" or len(a) != 2 or expr_ty(a[0]) != "re.Regex" or expr_ty(a[1]) != "str":
+                return false
+            args = a
+        _:
+            return false
+    p = pad(ind)
+    rce = expr(&g, args[0], &cx)
+    sce = expr(&g, args[1], &cx)
+    rt = "re.Regex"
+    mt = "re.Match"
+    rv = tmp(&g, "_fr")
+    sv = tmp(&g, "_fs")
+    st = tmp(&g, "_ft")
+    mv = tmp(&g, "_fm")
+    lines.push(p + "{")
+    for x in cx.pre:
+        lines.push(p + "    " + x)
+    keep = ""
+    if not rce.owned:
+        keep = f" rt_{mangle(rt)}({rv});"
+    lines.push(p + f"    {ctype(rt)} {rv} = {rce.code};{keep}")
+    keep = ""
+    if not sce.owned:
+        keep = f" rt_s({sv});"
+    lines.push(p + f"    Str_t* {sv} = {sce.code};{keep}")
+    for x in cx.post:             # (the loop holds its own references now)
+        lines.push(p + "    " + x)
+    lines.push(p + f"    int64_t {st}[3] = {{0, -1, -1}};")
+    lines.push(p + f"    {ctype(mt)} {mv} = {{0}};")
+    k = cur(g)                    # released however the loop ends (`return` inside it too)
+    g.fxs[k].vars.push(VarC("", rt, rv, true, "", "", len(g.blocks) - 1))
+    g.fxs[k].vars.push(VarC("", "str", sv, true, "", "", len(g.blocks) - 1))
+    g.fxs[k].vars.push(VarC("", mt, mv, true, "", "", len(g.blocks) - 1))
+    g.fxs[k].scopes.push([len(g.fxs[k].vars) - 3, len(g.fxs[k].vars) - 2, len(g.fxs[k].vars) - 1])
+    xv = uniq(&g, v)
+    nm = tmp(&g, "_fn")
+    body_l: [str] = [p + f"        {ctype(mt)} {nm} = {cfn("re._match")}({rv}, {sv}, INT64_C(0)); rl_{mangle(mt)}({mv}); {mv} = {nm}; {ctype(mt)} {xv} = {mv};"]
+    g.fxs[k].loops.push(len(g.fxs[k].scopes))
+    g.next_loop = true
+    block(&g, b, &body_l, ind + 2, [PreDecl(v, mt, xv, false)])
+    g.fxs[k].loops.pop()
+    lines.push(p + f"    while (tern_re_next({rv}.handle, {sv}, {st})) {{")
+    for x in body_l:
+        lines.push(x)
+    lines.push(p + "    }")
+    sc = g.fxs[k].scopes.pop()
+    release_scope(g, k, sc, &lines, ind + 1)
+    lines.push(p + "}")
+    return true
+
 fn gen_foreach(g: mut Gen, v: str, v2: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lines: mut [str], ind: int):
     if v2 == "" and split_foreach(&g, v, iter, b, &cx, &lines, ind):
+        return
+    if v2 == "" and find_all_foreach(&g, v, iter, b, &cx, &lines, ind):
         return
     p = pad(ind)
     ce = expr(&g, iter, &cx)

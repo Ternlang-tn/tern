@@ -2131,18 +2131,21 @@ typedef struct { Str_t *o; const Str_t *repl; int64_t last; bool plain; } re_sin
 
 // every match, left to right: an empty match right after the previous match is skipped,
 // and after an empty match the search moves on one character. keep: store each match's
-// slots (groups: with its groups) in tern_re_slots, match i at i * 2 * ngroups
-static int64_t re_all(int64_t h, const Str_t *str, bool keep, bool groups, int64_t limit, re_sink *out) {
+// slots (groups: with its groups) in tern_re_slots, match i at i * 2 * ngroups. resume
+// (tern_re_next): {where to search from, the last match's end, whether the DFA may run (-1:
+// not decided yet)}, read at the start and updated at the end
+static int64_t re_all(int64_t h, const Str_t *str, bool keep, bool groups, int64_t limit, re_sink *out, int64_t *resume) {
     re_prog *p = re_get(h);
     re_dfas *x = p->dfa ? re_dfas_of(h, p) : NULL;
     const uint8_t *s = (const uint8_t *)str->data;
     int64_t n = str->len;
-    bool dfa = re_dfa_ok(p, str);
+    bool dfa = resume && resume[2] >= 0 ? resume[2] != 0 : re_dfa_ok(p, str);
+    if (resume) resume[2] = dfa;
     int nsave = 2 * p->ngroups;
     re_slots_begin(nsave);
-    int64_t *one = (int64_t *)malloc(sizeof(int64_t) * (size_t)nsave);
+    int64_t buf[16], *one = nsave <= 16 ? buf : (int64_t *)malloc(sizeof(int64_t) * (size_t)nsave);
     if (!one) tern_oom();
-    int64_t at = 0, last_end = -1, count = 0;
+    int64_t at = resume ? resume[0] : 0, last_end = resume ? resume[1] : -1, count = 0;
     while (at <= n && (limit < 0 || count < limit)) {
         if (!re_find_x(x, p, s, n, at, groups, dfa, !keep && !out, one)) break;
         int64_t st = one[0], e = one[1];
@@ -2162,6 +2165,9 @@ static int64_t re_all(int64_t h, const Str_t *str, bool keep, bool groups, int64
             re_slots_fit((int)((count + 1) * nsave));
             memcpy(tern_re_slots + count * nsave, one, sizeof(int64_t) * (size_t)nsave);
         } else if (out) {
+            // the first match: room for the whole text (Rust's regex does the same), so a
+            // long result isn't grown by doubling into a block up to twice its size
+            if (out->o == TERN_EMPTY_STR) out->o = str_new(n);
             str_append_raw(&out->o, str->data + out->last, st - out->last);
             if (out->plain) str_append_raw(&out->o, out->repl->data, out->repl->len);
             else re_expand(&out->o, p, str, out->repl, one);
@@ -2169,11 +2175,15 @@ static int64_t re_all(int64_t h, const Str_t *str, bool keep, bool groups, int64
         }
         count++;
     }
-    free(one);
+    if (one != buf) free(one);
+    if (resume) { resume[0] = count ? at : n + 1; resume[1] = last_end; }
     return count;
 }
-static int64_t tern_re_find_all(int64_t h, const Str_t *s) { return re_all(h, s, true, true, -1, NULL); }
-static int64_t tern_re_count(int64_t h, const Str_t *s) { return re_all(h, s, false, false, -1, NULL); }
+static int64_t tern_re_find_all(int64_t h, const Str_t *s) { return re_all(h, s, true, true, -1, NULL, NULL); }
+// `for m in r.find_all(s)` (cgen.tn find_all_foreach): the next match, its slots left in
+// tern_re_slots for re._match; st starts {0, -1, -1} (see re_all's resume)
+static bool tern_re_next(int64_t h, const Str_t *s, int64_t *st) { return re_all(h, s, true, true, 1, NULL, st) == 1; }
+static int64_t tern_re_count(int64_t h, const Str_t *s) { return re_all(h, s, false, false, -1, NULL, NULL); }
 
 // repl with $1 ${name} $0 $$ filled in from the match at slots m
 static void re_expand(Str_t **o, re_prog *p, const Str_t *s, const Str_t *repl, const int64_t *m) {
@@ -2209,7 +2219,7 @@ static Str_t *tern_re_replace(int64_t h, const Str_t *s, const Str_t *repl, int6
     for (int64_t i = 0; i + 1 < repl->len; i++)
         if (repl->data[i] == '$' && ((repl->data[i + 1] >= '1' && repl->data[i + 1] <= '9') || repl->data[i + 1] == '{')) groups = true;
     re_sink out = { TERN_EMPTY_STR, repl, 0, memchr(repl->data, '$', (size_t)repl->len) == NULL };
-    if (re_all(h, s, false, groups, limit, &out) == 0) return str_from(s->data, s->len);
+    if (re_all(h, s, false, groups, limit, &out, NULL) == 0) { rl_s(out.o); rt_s((Str_t *)s); return (Str_t *)s; }   // no match: s itself
     str_append_raw(&out.o, s->data + out.last, s->len - out.last);
     return out.o;
 }

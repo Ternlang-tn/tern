@@ -118,6 +118,33 @@ Tern now leads every row. The literal row's dip is load noise: a literal-only bu
 engine on ~328,000 random pattern/text cases (arm64, x86_64, wasm with and without SIMD):
 0 differences.
 
+### Update 2026-10-02: matches one at a time, and memory below Rust's
+
+`for m in r.find_all(s):` no longer builds the array of every match first: the code
+generator turns it into a loop over `tern_re_next` (re_all resumed from where the last match
+ended, the same rules for empty matches) and one `re.Match` at a time, like Rust's
+`captures_iter`. `replace_all` sizes its result to the text at the first match (as Rust's
+regex does) instead of doubling into a block up to twice the size, and returns the text
+itself when nothing matches. Best of 5, load average ~5, MB/s:
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| literal `Sherlock` | **11,378** | 872 | 8,895 |
+| email | **1,957** | 45 | 1,249 |
+| `(?i)error\|warning\|fatal` | **2,157** | 26 | 919 |
+| `\b\d+\b` | **1,744** | 65 | 1,092 |
+| `(\d{4})-(\d{2})-(\d{2})` with groups | **2,451** (was ~2,300) | 59 | 1,804 |
+| `\s+` replace_all | **259** | 53 | 227 |
+| peak RSS (whole program) | **27 MB** (was 48) | 54 MB | 30 MB |
+
+The cost, measured and accepted: in this program (all six phases in one `main`) the whole
+run takes ~2% more cycles than before, with the count and replace rows 2-5% lower in
+interleaved medians, though each phase built and run alone measures the same as before
+(instructions equal) and the captures phase 5-8% faster. Checked: the lazy loop against
+the array on 20,000 random pattern/text cases (empty matches, `break`/`continue`/`return`
+in the body, another regex used inside it, matches kept, the text reassigned in the loop)
+on arm64, x86_64 and wasm; no leaks (`TERN_STATS`).
+
 ## strings: split (one thread)
 
 `s.split(sep)` on three ~36-40 MB texts: `uniform` (one 72-byte line 500,000 times, split on
