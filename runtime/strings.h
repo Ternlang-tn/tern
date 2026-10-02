@@ -164,14 +164,241 @@ static int tern_fmt_short(char *b, double v) {
     return 0;
 }
 // the shortest digits that read back as v (15 to 17 for normal numbers; subnormals have
-// fewer significant bits, so fewer digits may do: 2.5e-310, not 2.50000000000002e-310)
-static int tern_fmt_float(char *b, size_t cap, double v) {
-    int n = tern_fmt_short(b, v);
-    if (n) return n;
+// fewer significant bits, so fewer digits may do: 2.5e-310, not 2.50000000000002e-310):
+// %.{15,16,17}g, each read back with strtod, for what Ryu below doesn't take
+static int tern_fmt_float_slow(char *b, size_t cap, double v) {
     int from = v != 0 && fabs(v) < 2.2250738585072014e-308 ? 1 : 15;
     for (int prec = from; prec <= 17; prec++) { snprintf(b, cap, "%.*g", prec, v); if (strtod(b, 0) == v) break; }
     if (!strpbrk(b, ".eni")) strcat(b, ".0");
     return (int)strlen(b);
+}
+#ifdef __SIZEOF_INT128__
+// ---- Ryu (Ulf Adams, PLDI 2018): the fewest digits that read back as v, 15-25x faster than
+// the loop above. Its tables are generated: 125-bit powers of 5 and their inverses, one every
+// 26, the rest made from 5^0..5^25 plus a 2-bit correction (exact for every entry).
+// The output is the loop's, character for character: with n <= 15 digits, %.15g prints
+// exactly those (DBL_DIG); with 16 or 17, the correctly rounded n digits are the shortest
+// whenever v's rounding interval is symmetric, which leaves out only powers of two (their
+// lower neighbour is nearer), so those, zero, inf and nan take the loop. Checked against it
+// on 27M values (random bits, decimals, powers of 2 and 10 and their neighbours, subnormals)
+// with macOS's and glibc's printf.
+typedef unsigned __int128 ry_u128;
+static const uint64_t RY_POW5[26] = {1u, 5u, 25u, 125u, 625u, 3125u, 15625u, 78125u, 390625u, 1953125u, 9765625u, 48828125u, 244140625u, 1220703125u, 6103515625u, 30517578125u, 152587890625u, 762939453125u, 3814697265625u, 19073486328125u, 95367431640625u, 476837158203125u, 2384185791015625u, 11920928955078125u, 59604644775390625u, 298023223876953125u};
+static const uint64_t RY_POW5_BASE[13][2] = {
+  {0u, 1152921504606846976u},
+  {0u, 1490116119384765625u},
+  {1032610780636961552u, 1925929944387235853u},
+  {7910200175544436838u, 1244603055572228341u},
+  {16941905809032713930u, 1608611746708759036u},
+  {13024893955298202172u, 2079081953128979843u},
+  {6607496772837067824u, 1343575221513417750u},
+  {17332926989895652603u, 1736530273035216783u},
+  {13037379183483547984u, 2244412773384604712u},
+  {1605989338741628675u, 1450417759929778918u},
+  {9630225068416591280u, 1874621017369538693u},
+  {665883850346957067u, 1211445438634777304u},
+  {14931890668723713708u, 1565756531257009982u},
+};
+static const uint64_t RY_INV_BASE[15][2] = {
+  {1u, 2305843009213693952u},
+  {5955668970331000884u, 1784059615882449851u},
+  {8982663654677661702u, 1380349269358112757u},
+  {7286864317269821294u, 2135987035920910082u},
+  {7005857020398200553u, 1652639921975621497u},
+  {17965325103354776697u, 1278668206209430417u},
+  {8928596168509315048u, 1978643211784836272u},
+  {10075671573058298858u, 1530901034580419511u},
+  {597001226353042382u, 1184477304306571148u},
+  {1527430471115325346u, 1832889850782397517u},
+  {12533209867169019542u, 1418129833677084982u},
+  {5577825024675947042u, 2194449627517475473u},
+  {11006974540203867551u, 1697873161311732311u},
+  {10313493231639821582u, 1313665730009899186u},
+  {12701016819766672773u, 2032799256770390445u},
+};
+static const uint32_t RY_POW5_FIX[21] = {0u, 0u, 0u, 0u, 1073741824u, 1500076437u, 1431590229u, 1448432917u, 1091896580u, 1079333904u, 1146442053u, 1146111296u, 1163220304u, 1073758208u, 2521039936u, 1431721317u, 1413824581u, 1075134801u, 1431671125u, 1363170645u, 261u};
+static const uint32_t RY_INV_FIX[22] = {1414808916u, 67458373u, 268701696u, 4195348u, 1073807360u, 1091917141u, 1108u, 65604u, 1073741824u, 1140850753u, 1346716752u, 1431634004u, 1365595476u, 1073758208u, 16777217u, 66816u, 1364284433u, 89478484u, 1346442496u, 1074003968u, 84148496u, 0u};
+static inline uint32_t ry_pow5bits(int32_t e) { return (uint32_t)(((e * 1217359) >> 19) + 1); }
+static inline uint32_t ry_log10p2(int32_t e) { return (uint32_t)((e * 78913) >> 18); }
+static inline uint32_t ry_log10p5(int32_t e) { return (uint32_t)((e * 732923) >> 20); }
+// 5^i (or 2^k / 5^i) to 125 bits, as Ryu's full tables have it: a stored power every 26, times
+// 5^offset, plus a stored 2-bit correction (generated so the result is exact)
+static inline void ry_pow5(uint32_t i, uint64_t r[2]) {
+    uint32_t b = i / 26, off = i - b * 26;
+    const uint64_t *mul = RY_POW5_BASE[b];
+    if (off == 0) { r[0] = mul[0]; r[1] = mul[1]; return; }
+    uint64_t m = RY_POW5[off];
+    ry_u128 b0 = (ry_u128)m * mul[0], b2 = (ry_u128)m * mul[1];
+    uint32_t d = ry_pow5bits((int32_t)i) - ry_pow5bits((int32_t)(b * 26));
+    ry_u128 s = (b0 >> d) + (b2 << (64 - d)) + ((RY_POW5_FIX[i / 16] >> ((i % 16) * 2)) & 3);
+    r[0] = (uint64_t)s; r[1] = (uint64_t)(s >> 64);
+}
+static inline void ry_inv5(uint32_t i, uint64_t r[2]) {
+    uint32_t b = (i + 25) / 26, off = b * 26 - i;
+    const uint64_t *mul = RY_INV_BASE[b];
+    if (off == 0) { r[0] = mul[0]; r[1] = mul[1]; return; }
+    uint64_t m = RY_POW5[off];
+    ry_u128 b0 = (ry_u128)m * (mul[0] - 1), b2 = (ry_u128)m * mul[1];
+    uint32_t d = ry_pow5bits((int32_t)(b * 26)) - ry_pow5bits((int32_t)i);
+    ry_u128 s = (b0 >> d) + (b2 << (64 - d)) + 1 + ((RY_INV_FIX[i / 16] >> ((i % 16) * 2)) & 3);
+    r[0] = (uint64_t)s; r[1] = (uint64_t)(s >> 64);
+}
+static inline uint32_t ry_pow5factor(uint64_t v) { uint32_t n = 0; while (v % 5 == 0) { v /= 5; n++; } return n; }
+static inline uint64_t ry_mulshift(uint64_t m, const uint64_t *mul, int32_t j) {
+    ry_u128 b0 = (ry_u128)m * mul[0], b2 = (ry_u128)m * mul[1];
+    return (uint64_t)(((b0 >> 64) + b2) >> (j - 64));
+}
+// v = *digits * 10^*e10, *digits the fewest digits; mantissa and exponent are v's IEEE fields
+// (finite, nonzero)
+static void ry_d2d(uint64_t mant, uint32_t expo, uint64_t *digits, int32_t *e10out) {
+    int32_t e2;
+    uint64_t m2;
+    if (expo == 0) { e2 = 1 - 1023 - 52 - 2; m2 = mant; }
+    else { e2 = (int32_t)expo - 1023 - 52 - 2; m2 = (1ull << 52) | mant; }
+    bool even = (m2 & 1) == 0, accept = even;
+    uint64_t mv = 4 * m2;
+    uint32_t mmshift = mant != 0 || expo <= 1;
+    uint64_t vr, vp, vm;
+    int32_t e10;
+    bool vm0 = false, vr0 = false;     // vm / vr have only zeros below the digits kept
+    if (e2 >= 0) {
+        uint32_t q = ry_log10p2(e2) - (e2 > 3);
+        e10 = (int32_t)q;
+        int32_t k = 125 + (int32_t)ry_pow5bits((int32_t)q) - 1, i = -e2 + (int32_t)q + k;
+        uint64_t pw[2];
+        ry_inv5(q, pw);
+        vr = ry_mulshift(4 * m2, pw, i);
+        vp = ry_mulshift(4 * m2 + 2, pw, i);
+        vm = ry_mulshift(4 * m2 - 1 - mmshift, pw, i);
+        if (q <= 21) {
+            if (mv % 5 == 0) vr0 = ry_pow5factor(mv) >= q;
+            else if (accept) vm0 = ry_pow5factor(mv - 1 - mmshift) >= q;
+            else vp -= ry_pow5factor(mv + 2) >= q;
+        }
+    } else {
+        uint32_t q = ry_log10p5(-e2) - (-e2 > 1);
+        e10 = (int32_t)q + e2;
+        int32_t i = -e2 - (int32_t)q, k = (int32_t)ry_pow5bits(i) - 125, j = (int32_t)q - k;
+        uint64_t pw[2];
+        ry_pow5((uint32_t)i, pw);
+        vr = ry_mulshift(4 * m2, pw, j);
+        vp = ry_mulshift(4 * m2 + 2, pw, j);
+        vm = ry_mulshift(4 * m2 - 1 - mmshift, pw, j);
+        if (q <= 1) {
+            vr0 = true;
+            if (accept) vm0 = mmshift == 1;
+            else --vp;
+        } else if (q < 63) {
+            vr0 = (mv & ((1ull << q) - 1)) == 0;
+        }
+    }
+    int32_t removed = 0;
+    uint8_t last = 0;
+    uint64_t out;
+    if (vm0 || vr0) {
+        for (;;) {
+            uint64_t vpd = vp / 10, vmd = vm / 10;
+            if (vpd <= vmd) break;
+            uint32_t vmm = (uint32_t)(vm - 10 * vmd);
+            uint64_t vrd = vr / 10;
+            uint32_t vrm = (uint32_t)(vr - 10 * vrd);
+            vm0 &= vmm == 0;
+            vr0 &= last == 0;
+            last = (uint8_t)vrm;
+            vr = vrd; vp = vpd; vm = vmd;
+            removed++;
+        }
+        if (vm0) {
+            for (;;) {
+                uint64_t vmd = vm / 10;
+                uint32_t vmm = (uint32_t)(vm - 10 * vmd);
+                if (vmm != 0) break;
+                uint64_t vpd = vp / 10, vrd = vr / 10;
+                uint32_t vrm = (uint32_t)(vr - 10 * vrd);
+                vr0 &= last == 0;
+                last = (uint8_t)vrm;
+                vr = vrd; vp = vpd; vm = vmd;
+                removed++;
+            }
+        }
+        if (vr0 && last == 5 && vr % 2 == 0) last = 4;     // a tie: round half to even
+        out = vr + ((vr == vm && (!accept || !vm0)) || last >= 5);
+    } else {
+        bool up = false;
+        uint64_t vpd = vp / 100, vmd = vm / 100;
+        if (vpd > vmd) {
+            uint64_t vrd = vr / 100;
+            uint32_t vrm = (uint32_t)(vr - 100 * vrd);
+            up = vrm >= 50;
+            vr = vrd; vp = vpd; vm = vmd;
+            removed += 2;
+        }
+        for (;;) {
+            vpd = vp / 10; vmd = vm / 10;
+            if (vpd <= vmd) break;
+            uint64_t vrd = vr / 10;
+            uint32_t vrm = (uint32_t)(vr - 10 * vrd);
+            up = vrm >= 5;
+            vr = vrd; vp = vpd; vm = vmd;
+            removed++;
+        }
+        out = vr + (vr == vm || up);
+    }
+    *digits = out;
+    *e10out = e10 + removed;
+}
+// printf's %.{P}g of the decimal digits * 10^e10 (n digits, no trailing zeros), plus ".0"
+// when it shows no '.' or exponent: what the snprintf loop prints
+static int ry_format(char *b, bool neg, uint64_t digits, int32_t e10, int P) {
+    char d[24];
+    int n = 0;
+    while (digits) { d[n++] = (char)('0' + digits % 10); digits /= 10; }   // reversed
+    for (int i = 0; i < n / 2; i++) { char t = d[i]; d[i] = d[n - 1 - i]; d[n - 1 - i] = t; }
+    int X = e10 + n - 1, len = 0;           // v = d.ddd * 10^X
+    if (neg) b[len++] = '-';
+    if (X < -4 || X >= P) {
+        b[len++] = d[0];
+        if (n > 1) { b[len++] = '.'; memcpy(b + len, d + 1, n - 1); len += n - 1; }
+        b[len++] = 'e';
+        b[len++] = X < 0 ? '-' : '+';
+        int ax = X < 0 ? -X : X;
+        if (ax >= 100) { b[len++] = (char)('0' + ax / 100); ax %= 100; b[len++] = (char)('0' + ax / 10); b[len++] = (char)('0' + ax % 10); }
+        else { b[len++] = (char)('0' + ax / 10); b[len++] = (char)('0' + ax % 10); }
+    } else if (X < 0) {
+        b[len++] = '0'; b[len++] = '.';
+        for (int z = 0; z < -X - 1; z++) b[len++] = '0';
+        memcpy(b + len, d, n); len += n;
+    } else if (n > X + 1) {
+        memcpy(b + len, d, X + 1); len += X + 1;
+        b[len++] = '.';
+        memcpy(b + len, d + X + 1, n - X - 1); len += n - X - 1;
+    } else {
+        memcpy(b + len, d, n); len += n;
+        for (int z = 0; z < X + 1 - n; z++) b[len++] = '0';
+        b[len++] = '.'; b[len++] = '0';
+    }
+    b[len] = 0;
+    return len;
+}
+#endif
+static int tern_fmt_float(char *b, size_t cap, double v) {
+    int n = tern_fmt_short(b, v);
+    if (n) return n;
+#ifdef __SIZEOF_INT128__
+    uint64_t bits;
+    memcpy(&bits, &v, 8);
+    uint64_t mant = bits & ((1ull << 52) - 1);
+    uint32_t expo = (uint32_t)(bits >> 52) & 0x7ff;
+    if (expo != 0x7ff && (mant != 0 || expo == 1)) {
+        uint64_t digits;
+        int32_t e10;
+        ry_d2d(mant, expo, &digits, &e10);
+        int nd = 0;
+        for (uint64_t t = digits; t; t /= 10) nd++;
+        return ry_format(b, bits >> 63, digits, e10, expo == 0 ? nd : nd > 15 ? nd : 15);   // (%g's precision)
+    }
+#endif
+    return tern_fmt_float_slow(b, cap, v);
 }
 static void str_append_float(Str_t **p, double v) { char b[40]; str_append_raw(p, b, tern_fmt_float(b, sizeof b, v)); }
 static void str_append_bool(Str_t **p, bool v) { if (v) str_append_raw(p, "true", 4); else str_append_raw(p, "false", 5); }
