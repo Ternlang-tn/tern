@@ -149,9 +149,12 @@ memory resident). bench/tern/intmap: Tern 0.07 s, 69 MB vs 0.10 s, 142 MB.
 Later the same day (367647b, 44c97cc, b2e62eb): `{str: V}` entries no longer store the key's
 hash (16 bytes, as `{int: V}`'s), a key inserted with spare capacity is stored at its own size,
 outgrown map tables give their pages back at once, and `sort_by` of a temporary sorts it in
-place. bench/tern/words, the one map benchmark where Rust used less memory: peak RSS 42,576 ->
-41,552 KB (Rust + foldhash 41,280: its map's keys are `&str` slices of the 37.5 MB text, where
-Tern's map owns a copy of each of the 20,000 words), and 0.11 s vs Rust's 0.15 s.
+place; then (a07f0f5, 1804f4a) size classes' first blocks share pages, f-strings start at their
+estimated size and strings built by += at 8 bytes. bench/tern/words, the one map benchmark
+where Rust used less memory: peak RSS 42,576 -> 41,360 KB (Rust + foldhash 41,280, 0.2% less:
+its map's keys are `&str` slices of the 37.5 MB text, where Tern's map owns a copy of each of
+the 20,000 words, and an empty Tern program's footprint is ~128 KB above an empty Rust one's),
+and 0.12 s vs Rust's 0.16 s. bench/tern/sort: -10% instructions from the f-string sizing.
 
 ## words and intmap (2026-09-29 06:38, load average 29.7 → 27.7; best and median of 9 interleaved runs)
 
