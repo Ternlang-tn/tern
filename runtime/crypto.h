@@ -50,7 +50,11 @@ __attribute__((target("sha2"))) static void tc_sha256_blocks_arm(uint32_t *h, co
         uint32x4_t a0 = s0, a1 = s1, x, t;
         uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p))), m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16)));
         uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 32))), m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 48)));
-#define TC_R4(m, i) (t = vaddq_u32(m, k[i]), x = s0, s0 = vsha256hq_u32(s0, s1, t), s1 = vsha256h2q_u32(s1, x, t))
+// four rounds. sha256h overwrites s0 and sha256h2 needs the old value, so one of them gets a
+// copy: copying for sha256h2 (Go's order) keeps the move off the s0 -> sha256h -> s0 chain.
+// Written as asm because clang copies for sha256h, which put the move on that chain (-15%).
+#define TC_R4(m, i) do { t = vaddq_u32(m, k[i]); \
+    __asm__("mov %0.16b, %1.16b\n\tsha256h %q1, %q2, %3.4s\n\tsha256h2 %q2, %q0, %3.4s" : "=&w"(x), "+w"(s0), "+w"(s1) : "w"(t)); } while (0)
 #define TC_S4(a, b, c, d) (a = vsha256su1q_u32(vsha256su0q_u32(a, b), c, d))
         TC_R4(m0, 0); TC_S4(m0, m1, m2, m3); TC_R4(m1, 1); TC_S4(m1, m2, m3, m0);
         TC_R4(m2, 2); TC_S4(m2, m3, m0, m1); TC_R4(m3, 3); TC_S4(m3, m0, m1, m2);
