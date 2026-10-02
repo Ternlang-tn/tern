@@ -3214,10 +3214,15 @@ fn debug_tables(g: Gen) [str]:
         tab.push(c_lit(g.closure_codes[i]) + ", " + c_lit("<fn in " + g.closure_owners[i] + ">"))
     tab.push("\"tern_main_thread\", \"main\"")
     tab.push("0")
+    if "TERN_STRIP" in g.modes:         # --strip: no names (errors still give line numbers)
+        names = ["\"\""]
+        tab = ["0"]
+        lines = []
+    lines.push("-1")
     return ["static void* tern_main_thread(void* arg);",
             f"static const char *const tern_srcfiles_[] = {{{", ".join(names)}}};",
-            f"static const char *const tern_fnnames_[] = {{{", ".join(tab)}}};\n#ifndef TERN_FNNAMES\n#define TERN_SET_FNNAMES() ((void)tern_fnnames_)\n#endif\nstatic const int tern_fnlines_[] = {{{", ".join(lines)}, -1}};",
-            f"tern_srcfiles = tern_srcfiles_; tern_nsrcfiles = {max(1, len(g.srcfiles))}; TERN_SET_FNNAMES(); "]
+            f"static const char *const tern_fnnames_[] = {{{", ".join(tab)}}};\n#ifndef TERN_FNNAMES\n#define TERN_SET_FNNAMES() ((void)tern_fnnames_)\n#endif\nstatic const int tern_fnlines_[] = {{{", ".join(lines)}}};",
+            f"tern_srcfiles = tern_srcfiles_; tern_nsrcfiles = {len(names)}; TERN_SET_FNNAMES(); "]
 
 fn program(g: mut Gen) str:
     g.srcfiles = src_files(g)

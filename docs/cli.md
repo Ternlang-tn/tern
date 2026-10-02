@@ -90,6 +90,7 @@ passed to the program by `run`. An unknown flag is an error that suggests the cl
 | `-g`, `--debug` | A debug build: `-g -O0`, with the C kept next to the output (see [Debugging](#debugging)). |
 | `--native` | Tune the code for this machine's CPU (see [Build outputs](#build-outputs)). |
 | `--no-cache` | Build without the [build cache](#build-cache). |
+| `--strip` | Leave the symbol table and the function and module names out of the binary (see [Build outputs](#build-outputs)). |
 | `--filter TEXT` | (`test`) Run only the tests whose name contains `TEXT`. |
 | `-v` | (`test`) Also show the output of tests that pass. |
 | `-l LIB`, `-lLIB` | Link a C library, as with a C compiler. Repeatable. |
@@ -226,6 +227,13 @@ tunes for the building machine instead (`-mcpu=native` / `-march=native`); on th
 benchmarks in `bench/` the difference is within noise (M4 Pro: fib +1.6%, nbody +0.4%,
 sieve -0.6%, tasks -1.0%, trees -8.4%, baseline time vs native), so the portable default
 costs nothing measurable there.
+
+A binary names its functions and modules in runtime errors (`runtime error in
+pricing.total (pricing.tn:8): ...`), so those names are in the executable, as in Go and in an
+unstripped Rust binary. `--strip` leaves them out, along with the symbol table: errors then
+give only the line (`runtime error (line 8): ...`), and a reader of the binary sees no
+function names. String literals are still there as written, and the machine code can still be
+disassembled; keep secrets out of programs you hand to others.
 
 A copied `tern` binary finds the runtime and standard library by walking up from where it
 is; if it can't, it says `can't find the Tern runtime` and asks for `TERN_ROOT`.

@@ -67,6 +67,8 @@ fn usage() str:
         "    -l lib, -L dir  link a C library    -I dir      C header search path",
         "    -g, --debug     debug build (-g -O0, #line directives); keeps the C next to the output",
         "    --native        tune for this machine's CPU (default: a portable baseline)",
+        "    --strip         leave out the symbol table and the function and module names runtime",
+        "                    errors use (they still give line numbers)",
         "    --no-cache      don't use the build cache (~/.cache/tern)",
         "    --profile-generate  an instrumented build: running it writes default.profraw",
         "                    (LLVM_PROFILE_FILE=x.profraw picks the name)",
@@ -88,7 +90,7 @@ fn value_flags() [str]:
     return ["-o", "-l", "-L", "-I", "--target", "--filter", "--profile-use"]
 
 fn bool_flags() [str]:
-    return ["--json", "--symbols", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache", "--profile-generate",
+    return ["--json", "--symbols", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache", "--profile-generate", "--strip",
             "-v", "--help", "--version"]
 
 struct Options:
@@ -111,6 +113,7 @@ struct Options:
     symbols: bool              # check --json --symbols: every definition and reference, for editors
     profile_gen: bool          # --profile-generate: an instrumented build that writes a profile
     profile_use: str           # --profile-use FILE: optimize with that (merged) profile
+    strip: bool                # --strip: no symbol table, no function or module names in the binary
 
 fn quote(s: str) str:          # a shell word
     return "'" + s.replace("'", "'\\''") + "'"
@@ -157,7 +160,7 @@ fn all_flags() [str]:
     return xs
 
 fn parse_args(args: [str]) Options:
-    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native", false, false, "")
+    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native", false, false, "", false)
     o.cmd = args[1]
     i = 2
     while i < len(args):
@@ -191,6 +194,8 @@ fn parse_args(args: [str]) Options:
             o.paths.push(a)
             continue
         set_flag(&o, name, val)
+    if o.strip and o.debug:
+        usage_error("--strip and -g don't go together")
     return o
 
 fn set_flag(o: mut Options, name: str, v: str):
@@ -232,6 +237,8 @@ fn set_flag(o: mut Options, name: str, v: str):
         o.cache = false                  # (the key doesn't cover the profile's contents)
     elif name == "-v":
         o.verbose = true
+    elif name == "--strip":
+        o.strip = true
 
 # A std module's or first-party package's API: the comment at the top of its file ("" if name isn't one).
 fn module_api(root: str, name: str) str:
@@ -649,6 +656,13 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         ldflags.push("-fprofile-instr-generate")
     for l in target_libs(t, g.uses_sqlite, o.kind):
         ldflags.push(l)
+    if o.strip:                         # (the name tables are left out by the code generator)
+        if is_wasm(t):
+            ldflags.push("-Wl,--strip-all")
+        elif t.kind == "native" and is_mac() or t.kind == "mac-x86" or t.kind == "ios":
+            ldflags.push("-Wl,-x")      # ld64: no local symbols (the program's functions are all static)
+        else:
+            ldflags.push("-s")
     if unwind() and not is_wasm(t):    # runtime errors unwind through cleanups
         cflags.push("-fexceptions")
         cflags.push("-DTERN_UNWIND")
@@ -1049,6 +1063,8 @@ fn compile_program(root: str, o: Options, path: str, stop: str, tmp: str, out: s
         g.modes.push("TERN_PORTABLE")
     if o.debug:
         g.modes.push("TERN_DEBUG")     # the emitter adds #line directives
+    if o.strip:
+        g.modes.push("TERN_STRIP")     # empty name tables (debug_tables)
     csrc = program(&g)
     missing = missing_features(g, t)
     if len(missing) > 0:
