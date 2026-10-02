@@ -82,17 +82,20 @@
 // space). Apple's is also slow for short needles of 2+ bytes (~2 bytes/ns: "namespace" in
 // 4KB of code took 6.7 us), so those find their rarest byte with memchr and compare there
 // (0.25 us; worst case O(n*m) with m < 256, as Apple's); one byte is memchr.
-// On arm64 and x86-64 (any OS: musl's and glibc's short-needle searches run 1-4 GB/s too),
-// short needles test their two rarest bytes at their offsets 64 positions a round with
-// vector compares, and compare the needle only where both are there: in 110 MB of JSON log
-// lines, "declined" 2.1 -> 11 GB/s, "timeout" 3.6 -> 19, "user_8812" 14 -> 51 (Rust's
-// memchr crate does the same, as "packed pair").
-#if defined(__aarch64__) || defined(__x86_64__)
+// On arm64, x86-64 and wasm with SIMD (any OS: musl's and glibc's short-needle searches run
+// 1-4 GB/s too), short needles test their two rarest bytes at their offsets 64 positions a
+// round with vector compares, and compare the needle only where both are there: in 110 MB
+// of JSON log lines, "declined" 2.1 -> 11 GB/s, "timeout" 3.6 -> 19, "user_8812" 14 -> 51
+// (Rust's memchr crate does the same, as "packed pair"). TERN_MEMMEM_PAIR also turns on
+// the other 16-byte vector paths (split, counting a byte).
+#if defined(__aarch64__) || defined(__x86_64__) || defined(__wasm_simd128__)
 #define TERN_MEMMEM_PAIR 1
 #if defined(__aarch64__)
 #include <arm_neon.h>
-#else
+#elif defined(__x86_64__)
 #include <emmintrin.h>
+#else
+#include <wasm_simd128.h>
 #endif
 #endif
 #if defined(__APPLE__) || defined(TERN_MEMMEM_PAIR)
@@ -121,7 +124,7 @@ typedef uint8x16_t tern_v16;
 #define TERN_V16_SHIFT 2                // a nibble per position
 #define TERN_V16_EQ(p, v) vceqq_u8(vld1q_u8((const uint8_t *)(p)), v)
 #define TERN_V16_ONE 0x8888888888888888ull     // one bit of each position's nibble
-#else
+#elif defined(__x86_64__)
 typedef __m128i tern_v16;
 #define TERN_V16_SPLAT(b) _mm_set1_epi8((char)(b))
 #define TERN_V16_HITS(p1, p2, v1, v2) _mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(p1)), v1), \
@@ -131,6 +134,16 @@ typedef __m128i tern_v16;
 #define TERN_V16_BITS(m) ((uint64_t)(unsigned)_mm_movemask_epi8(m))
 #define TERN_V16_SHIFT 0                // a bit per position
 #define TERN_V16_EQ(p, v) _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(p)), v)
+#define TERN_V16_ONE 0xFFFFull
+#else
+typedef v128_t tern_v16;                // wasm SIMD128
+#define TERN_V16_SPLAT(b) wasm_i8x16_splat((int8_t)(b))
+#define TERN_V16_HITS(p1, p2, v1, v2) wasm_v128_and(wasm_i8x16_eq(wasm_v128_load(p1), v1), wasm_i8x16_eq(wasm_v128_load(p2), v2))
+#define TERN_V16_ANY(m) wasm_v128_any_true(m)
+#define TERN_V16_OR(a, b) wasm_v128_or(a, b)
+#define TERN_V16_BITS(m) ((uint64_t)wasm_i8x16_bitmask(m))
+#define TERN_V16_SHIFT 0                // a bit per position
+#define TERN_V16_EQ(p, v) wasm_i8x16_eq(wasm_v128_load((const void *)(p)), v)
 #define TERN_V16_ONE 0xFFFFull
 #endif
 static inline const uint8_t *tern_pair_check(uint64_t bits, const uint8_t *at, const uint8_t *x, size_t mn) {

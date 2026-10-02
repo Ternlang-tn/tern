@@ -198,6 +198,27 @@ free-list push per piece; Rust frees one buffer of views). Neither `ldapr` inste
 (+rcpc) nor a hand-written release loop changed it. x86_64 was checked for the same pieces
 only: this machine runs x86_64 Linux under emulation, so its speed there isn't measured.
 
+**WebAssembly** (wasmtime 49 on the same machine; Tern `--target wasm`, Rust
+`wasm32-wasip1` with `+simd128`, Go `GOOS=wasip1`; MB/s). The runtime's 16-byte vector
+paths (split, counting a byte, short-needle search) were NEON/SSE2 only, so wasm split
+arrays a byte at a time; they now have a wasm SIMD128 version too, and without SIMD
+(`TERN_WASM_SIMD=0`) the array split searches 8 bytes at a time.
+
+| | Tern | Tern before | Go | Rust |
+|---|---|---|---|---|
+| uniform lines, array | **7,529** | 943 | 865 | 5,236 |
+| uniform lines, loop | **12,368** | 10,343 | 4,365 | 5,302 |
+| random lines, array | **6,403** | 826 | 793 | 2,927 |
+| random lines, loop | **5,513** | 4,382 | 3,005 | 2,990 |
+| random words, array | **909** | 488 | 253 | 506 |
+| random words, loop | **1,332** | 883 | 486 | 477 |
+
+The same change gives wasm the paired-byte substring search native already had
+(`s.find`, `contains`, `replace`): an 11 MB text, 5-9 byte needles, 2.4-2.9 -> 29-52 GB/s
+(wasi-libc's memmem before). Without SIMD the array rows are 2.5-3x what they were (uniform
+826 -> 2,668). Checked: split and find/contains/replace against naive versions on wasm with
+and without SIMD and natively; the wasm test suite with and without SIMD.
+
 Checked against a naive split on ~290,000 random strings (short and dense, long and sparse,
 fixed-width then random) on arm64, x86_64 (SSE2) and wasm. `bench/guard.tn`: words -12%,
 lines -9% instructions, nothing slower; bench/tern words and lines tie or improve in cycles.

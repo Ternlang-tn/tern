@@ -690,11 +690,16 @@ static inline uint32_t tern_count_byte(const char *p, const char *e, char c) {
         uint8x16_t acc = vdupq_n_u8(0);
         for (; p < stop; p += 16) acc = vsubq_u8(acc, TERN_V16_EQ(p, cv));
         n += vaddlvq_u8(acc);
-#else
+#elif defined(__x86_64__)
         __m128i acc = _mm_setzero_si128();
         for (; p < stop; p += 16) acc = _mm_sub_epi8(acc, TERN_V16_EQ(p, cv));
         acc = _mm_sad_epu8(acc, _mm_setzero_si128());
         n += (uint32_t)(_mm_cvtsi128_si64(acc) + _mm_extract_epi16(acc, 4));
+#else
+        v128_t acc = wasm_i8x16_splat(0);
+        for (; p < stop; p += 16) acc = wasm_i8x16_sub(acc, TERN_V16_EQ(p, cv));
+        acc = wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(acc));
+        n += (uint32_t)(wasm_i32x4_extract_lane(acc, 0) + wasm_i32x4_extract_lane(acc, 1) + wasm_i32x4_extract_lane(acc, 2) + wasm_i32x4_extract_lane(acc, 3));
 #endif
     }
 #endif
@@ -714,8 +719,8 @@ static inline uint64_t tern_mask64(const char *p, int c) {
     m = vpaddq_u8(m, m);
     return vgetq_lane_u64(vreinterpretq_u64_u8(m), 0);
 #else
-    uint64_t a = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p, cv)), b = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 16, cv));
-    uint64_t x = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 32, cv)), y = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 48, cv));
+    uint64_t a = TERN_V16_BITS(TERN_V16_EQ(p, cv)), b = TERN_V16_BITS(TERN_V16_EQ(p + 16, cv));
+    uint64_t x = TERN_V16_BITS(TERN_V16_EQ(p + 32, cv)), y = TERN_V16_BITS(TERN_V16_EQ(p + 48, cv));
     return a | b << 16 | x << 32 | y << 48;
 #endif
 }
@@ -808,10 +813,9 @@ static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
             }
         }
 #endif
-        for (; p < e; p++) {
-            if (*p != c) continue;
+        while ((p = tern_find_byte(p, e, c))) {     // (the last bytes, or all of them without vectors: 8 at a time)
             a->data[k++] = tern_enc(str_from(q, p - q));
-            q = p + 1;
+            q = ++p;
         }
         a->data[k] = tern_enc(str_from(q, e - q));
         return a;
