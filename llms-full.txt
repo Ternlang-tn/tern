@@ -3530,6 +3530,8 @@ fn sorted[T: Ord](xs: [T]) [T]:
 #   r.search(s) Option[re.Match]                the first match
 #   r.search_at(s, at) Option[re.Match]         the first match at or after byte `at`
 #   r.find_all(s) [re.Match]                    every match, left to right, not overlapping
+#                                               (`for m in r.find_all(s):` takes them one at a
+#                                               time, without an array of all of them)
 #   r.count(s) int                              how many matches
 #   r.replace_all(s, repl) str                  every match replaced; repl may use $1, ${name},
 #                                               $0 (the whole match), $$ (a dollar sign)
