@@ -27,6 +27,28 @@ RFC 8439's vector and 20,001 random key/nonce/AAD/length cases (0-1 MiB, and the
 counter wrapping) on arm64, x86_64 and wasm with and without SIMD: identical output.
 x86_64 (Rosetta) sealing went 359 -> 989 MB/s; wasm with SIMD 493 -> 769 MB/s.
 
+**Update 2026-10-02: SHA-256 and SHA-512.** SHA-256's rounds were one register move slower
+per four rounds than Go's assembly (clang put the copy of the state on the critical chain);
+they are now three instructions of asm in Go's order. SHA-512 uses the ARMv8.2 `sha512h`
+instructions (it was portable C), and Linux arm64 builds, which target generic armv8.2-a,
+now ask the CPU at run time instead of falling back to portable C (in Docker on the same
+machine: SHA-256 255 -> 2540 MB/s, SHA-512 500 -> 1620 MB/s). Best of 5 interleaved runs,
+load average 6 at the start:
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| SHA-256, 64 MiB | **2824 MB/s** (was ~15% behind Go) | 2775 MB/s | 2492 MB/s |
+| SHA-512, 64 MiB | 1659 MB/s (was 650) | 1586 MB/s | 1675 MB/s |
+| HMAC-SHA256 of 64 bytes | **101 ns** | 244 ns | 110 ns |
+| Argon2id m=19 MiB t=2 p=1 | **10.4 ms** | 18.4 ms | 11.0 ms |
+| PBKDF2-SHA256, 600k iterations | **25.4 ms** | 57.1 ms | 40.4 ms |
+| ChaCha20-Poly1305, 1 MiB messages | **1326 MB/s** | 1214 MB/s | 709 MB/s |
+
+SHA-512 is a tie with Rust's `sha2` (which uses the same instructions). Also 2026-10-02:
+`crypto.unhex` and base64 decoding take 16 characters at a time in portable vector code
+(36 MB: unhex ~900 -> ~5000 MB/s vs Go 1800; base64 decode ~2200 -> ~2900 vs Go ~3100, where
+the page faults of the fresh output now dominate).
+
 ## fileio (one thread)
 
 `fs.File` a piece at a time on a 73 MB file of 2M lines (in the page cache): `put` per line,
