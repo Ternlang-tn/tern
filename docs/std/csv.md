@@ -102,7 +102,7 @@ function:
 | `comment` | `""` | lines starting with this byte are skipped |
 | `fields` | `0` | fields per record: `0` as many as the first record, `n` exactly n, `-1` any number |
 | `lazy_quotes` | `false` | a `"` inside an unquoted field, or a lone `"` in a quoted one, is kept as text |
-| `trim_leading_space` | `false` | spaces and tabs before each field are dropped |
+| `trim_leading_space` | `false` | spaces, tabs, `\r`, `\v` and `\f` before each field are dropped |
 | `crlf` | `false` | `format` ends lines with `\r\n` |
 
 ```tern
@@ -154,7 +154,7 @@ field is written as `""`, so it reads back as a record and not as a skipped empt
 ## Speed
 
 `bench/std` compares it with Go's `encoding/csv` and Rust's `csv` crate on 40 MB of
-8-field rows: Tern is faster than Go everywhere, about 3x faster than Rust at building every
-row (`parse`), level with Rust at writing, and behind Rust reading one record at a time
-(Rust's `StringRecord` reuses one buffer for all fields; a Tern row holds its own strings).
-The numbers are in `bench/std/results.md`.
+8-field rows, with and without quoted fields: Tern is the fastest of the three at writing,
+at reading one record at a time (1.1-1.4x Rust, 2-2.6x Go) and at `parse` (3.4-4.4x Rust,
+which allocates every field, and about 2x Go). A reader allocates nothing per record once
+its row's strings are big enough. The numbers are in `bench/std/results.md`.

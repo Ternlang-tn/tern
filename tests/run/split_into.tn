@@ -1,0 +1,49 @@
+# xs = s.split(sep) / s[a..b].split(sep) into an array nothing else holds reuses its array and
+# strings (str_split_into); xs[i] = s[a..b] reuses the element's string (str_set_slice). The
+# results must be the same as building new ones, including when the source is in xs itself
+# or the old array is still held elsewhere.
+fn fill(row: mut [str], line: str):
+    row = line.split(",")
+
+fn main():
+    text = "alpha,beta,gamma\nx\n,,\nlonger field here,b\n"
+    row: [str] = []
+    kept: [[str]] = []
+    pos = 0
+    while pos < len(text):
+        nl = text.find_from("\n", pos)
+        row = text[pos..nl].split(",")
+        print(len(row), row)
+        kept.push(row)                  # shares the array: the next split must not change it
+        pos = nl + 1
+    print(kept)
+
+    xs = "a-b-c".split("-")
+    xs = xs[1].split("b")               # the source is one of xs's own strings
+    print(xs)
+    ys = "first,second".split(",")
+    ys = ys[0][1..4].split("r")
+    print(ys)
+    zs = "one two".split(" ")
+    zs = "p::q::r".split("::")           # a longer separator: a new array
+    print(zs)
+    ws: [str] = []
+    fill(&ws, "m,n")
+    fill(&ws, "")
+    print(len(ws), ws)
+    fill(&ws, "1,22,333,4444,55555")
+    print(ws)
+
+    e = ["hello world", "abc", "xyz"]
+    f = e
+    e[0] = e[0][6..]                     # an element from a slice of itself
+    e[1] = "the quick brown fox"[4..9]
+    e[2] = e[1][1..]
+    print(e, f)
+    big = "0123456789012345678901234567890123456789"
+    for i in 0..3:
+        e[i] = big[i..i + 30]
+    e[1] = big[..1]
+    e[2] = big[5..5]
+    print(e)
+    print("a,b"[1..].split(","), "abc"[3..].split(","))

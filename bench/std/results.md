@@ -240,11 +240,32 @@ the `csv` crate 1.x (`StringRecord` for stream, `Vec<Vec<String>>` for all).
 | quoted, every row (`parse`) | **566 MB/s** | 384 MB/s | 217 MB/s |
 
 Tern wins against Go everywhere and builds whole tables 2.6-3.8x faster than Rust. Rust
-leads record-at-a-time reading (1.17x plain, 1.5x quoted): its `StringRecord` is one
-buffer plus field offsets, reused for every record, while a Tern row is an array of strings,
-each field its own allocation. A line without quotes is one `memchr` for its end and one
-`split`; lines with quotes take the byte-by-byte path. Closing the rest needs field strings
-that reuse their blocks (as `for w in s.split(sep)` already does) — a runtime/codegen change.
+led record-at-a-time reading (1.17x plain, 1.5x quoted): its `StringRecord` is one buffer
+plus field offsets, reused for every record, while each Tern field was its own allocation.
+
+**Update 2026-10-02: Tern leads every row.** Three changes. `row = s[a..b].split(sep)` into a
+`[str]` nothing else holds now fills that array's own strings (`str_split_into`, from
+cgen.tn's assign_in; `xs[i] = s[a..b]` likewise, `str_set_slice`), so reading record after
+record into one row allocates only when a field outgrows its string; a loop splitting lines
+into one array runs 25% fewer instructions. Then `csv.next` reads a record with the usual
+options in one runtime call (`tern_csv_record`): a 64-byte vector mask of separators, quotes
+and line breaks (`tern_mask64_3`; SWAR on targets without vectors), fields straight into
+the row's strings, and anything unusual (a misplaced quote) back to the Tern code, which
+reports it or reads it lazily. Checked against Go's `encoding/csv` on 200,000 random and
+6,000 valid multi-KB inputs (arm64, x86_64, wasm with and without SIMD): the same rows, and
+an error exactly where Go has one. Best of 7 interleaved runs, load ~9-17:
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| plain, write | **1007 MB/s** | 572 MB/s | 859 MB/s |
+| plain, one record at a time | **1415 MB/s** (was 886) | 550 MB/s | 1037 MB/s |
+| plain, every row (`parse`) | **928 MB/s** (was 815) | 421 MB/s | 211 MB/s |
+| quoted, write | **856 MB/s** | 502 MB/s | 838 MB/s |
+| quoted, one record at a time | **1073 MB/s** (was 620) | 499 MB/s | 949 MB/s |
+| quoted, every row (`parse`) | **739 MB/s** (was 566) | 390 MB/s | 218 MB/s |
+
+Instructions per pass of record-at-a-time reading (load-independent): plain 0.59G (Rust
+0.79G), quoted 0.69G (Rust 0.82G).
 
 ## TLS server on Linux (Docker, 4 CPUs; aws-lc bundled)
 

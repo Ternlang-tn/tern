@@ -23,7 +23,7 @@
 #                                # many as the first, n exactly n, -1 any number
 #   o.lazy_quotes = true         # a " inside an unquoted field, or a lone " inside a quoted
 #                                # one, is kept as text instead of an error
-#   o.trim_leading_space = true  # spaces and tabs before each field are dropped
+#   o.trim_leading_space = true  # spaces, tabs and \r before each field are dropped
 #   o.crlf = true                # format writes \r\n line ends (\n by default)
 #   csv.parse_with(text, o)  csv.records_with(text, o)  csv.reader_with(text, o)
 #   csv.format_with(rows, o)  csv.format_row_with(row, o)
@@ -53,7 +53,6 @@ struct Reader:
     sep: int
     comment: int        # the comment byte, or -1
     want: int           # the field count records must have: -1 any, 0 not known yet
-    nextq: int          # where the next quote at or after pos is (len(text) if none)
 
 fn options() Options:
     return Options(",", "", 0, false, false, false)
@@ -68,7 +67,7 @@ fn reader_with(text: str, o: Options) Reader:
     pos = 0
     if len(text) >= 3 and text.byte(0) == 0xef and text.byte(1) == 0xbb and text.byte(2) == 0xbf:
         pos = 3
-    r = Reader(text, pos, 1, "", o, 44, -1, o.fields, -1)
+    r = Reader(text, pos, 1, "", o, 44, -1, o.fields)
     if len(o.sep) != 1 or o.sep == "\"" or o.sep == "\r" or o.sep == "\n":
         r.err = "csv: the separator must be one byte other than a quote or a line break"
         r.pos = len(text)
@@ -90,7 +89,6 @@ fn _fail(r: mut Reader, line: int, col: int, why: str) bool:
 # The next record into row (its old fields are dropped); false at the end of the text or at
 # an error (then r.err says why).
 fn next(r: mut Reader, row: mut [str]) bool:
-    row = []
     s = r.text
     n = len(s)
     sep = r.sep
@@ -105,6 +103,8 @@ fn next(r: mut Reader, row: mut [str]) bool:
         elif c == 13 and pos + 1 < n and s.byte(pos + 1) == 10:
             pos += 2
             line += 1
+        elif c == 13 and pos + 1 == n:     # (a \r at the very end is dropped, as in Go)
+            pos += 1
         elif c == r.comment:
             nl = s.find_from("\n", pos)
             if nl < 0:
@@ -117,53 +117,51 @@ fn next(r: mut Reader, row: mut [str]) bool:
     if pos >= n:
         r.pos = n
         r.line = line
+        row = []
         return false
     start_line = line
-    # a line with no quote in it: split it at the separator
-    if r.nextq < pos:
-        r.nextq = s.find_from("\"", pos)
-        if r.nextq < 0:
-            r.nextq = n
-    nl = s.find_from("\n", pos)
-    if nl < 0:
-        nl = n
-    if r.nextq > nl and not r.opt.trim_leading_space:
-        end = nl
-        if s.byte(end - 1) == 13:
-            end -= 1
-        row = s[pos..end].split(r.opt.sep)
-        pos = min(nl + 1, n)
-        line += 1
+    # the usual options: the whole record at once (runtime/strings.h); -1 sends anything
+    # unusual (a misplaced quote) to the code below, which says where or reads it lazily
+    p = -1
+    if not r.opt.trim_leading_space:
+        p = _record(s, pos, sep, &row, &line)
+    if p >= 0:
+        pos = min(p, n)
     else:
         line_start = pos         # for column numbers in errors
+        k = 0                    # fields so far: row[k] = ... reuses row's strings
         lazy = r.opt.lazy_quotes
         while true:
             if r.opt.trim_leading_space:
-                while pos < n and (s.byte(pos) == 32 or s.byte(pos) == 9):
+                while pos < n and _space(s.byte(pos)):
                     pos += 1
             if pos < n and s.byte(pos) == 34:
                 # a quoted field
                 qcol = pos - line_start + 1
                 pos += 1
-                out = ""
                 start = pos
+                if k == len(row):
+                    row.push("")
+                first = true             # row[k] = the first piece, += each later one
                 while true:
                     q = s.find_from("\"", pos)
                     if q < 0:
                         if not r.opt.lazy_quotes:
                             return _fail(&r, start_line, qcol, "a quoted field is never closed")
-                        out += _lf(s[start..n], &line, &line_start, start)
+                        end = n
+                        if end > start and s.byte(end - 1) == 13:     # (dropped, as in Go)
+                            end -= 1
+                        _piece(&row, k, first, s, start, end, &line, &line_start)
                         pos = n
                         break
                     if q + 1 < n and s.byte(q + 1) == 34:
-                        out += _lf(s[start..q + 1], &line, &line_start, start)
+                        _piece(&row, k, first, s, start, q + 1, &line, &line_start)     # "" is "
+                        first = false
                         pos = q + 2
                         start = pos
                         continue
-                    if out == "":           # one piece, the usual case: no copy into out
-                        out = _lf(s[start..q], &line, &line_start, start)
-                    else:
-                        out += _lf(s[start..q], &line, &line_start, start)
+                    _piece(&row, k, first, s, start, q, &line, &line_start)
+                    first = false
                     pos = q + 1
                     if pos >= n:
                         break
@@ -172,9 +170,9 @@ fn next(r: mut Reader, row: mut [str]) bool:
                         break
                     if not r.opt.lazy_quotes:
                         return _fail(&r, line, pos - line_start + 1, "text after the closing quote of a field (\"\" is a quote inside one)")
-                    out += "\""
+                    row[k] += "\""
                     start = pos
-                row.push(out)
+                k += 1
             else:
                 # a field without quotes: up to the separator or the line end
                 start = pos
@@ -188,7 +186,11 @@ fn next(r: mut Reader, row: mut [str]) bool:
                 end = pos
                 if end > start and s.byte(end - 1) == 13 and (pos >= n or s.byte(pos) == 10):
                     end -= 1
-                row.push(s[start..end])
+                if k < len(row):
+                    row[k] = s[start..end]
+                else:
+                    row.push(s[start..end])
+                k += 1
             # after a field: a separator, a line end or the end of the text
             if pos >= n:
                 break
@@ -198,9 +200,12 @@ fn next(r: mut Reader, row: mut [str]) bool:
                 continue
             if c == 13:
                 pos += 1
-            pos += 1
-            line += 1
+            if pos < n:              # the \n (a \r at the end of the text ends no line)
+                pos += 1
+                line += 1
             break
+        while len(row) > k:
+            row.pop()
     r.pos = pos
     r.line = line
     if r.want == 0:
@@ -214,24 +219,34 @@ fn next(r: mut Reader, row: mut [str]) bool:
         return false
     return true
 
+fn _space(c: int) bool:             # what trim_leading_space drops: ASCII space, except \n
+    return c == 32 or c == 9 or c == 13 or c == 11 or c == 12
+
 fn _fields(n: int) str:
     if n == 1:
         return "1 field"
     return f"{n} fields"
 
-# t with \r\n made \n, counting its line breaks (t starts at byte `at` of the text)
-fn _lf(t: str, line: mut int, line_start: mut int, at: int) str:
-    nl = t.find("\n")
-    if nl < 0:
-        return t
-    i = nl
+# row[k] = s[a..b] (first) or row[k] += s[a..b], with \r\n made \n, counting its line breaks;
+# straight from s, into row[k]'s own string, when there are none (the usual case)
+fn _piece(row: mut [str], k: int, first: bool, s: str, a: int, b: int, line: mut int, line_start: mut int):
+    if not s[a..b].contains("\n"):
+        if first:
+            row[k] = s[a..b]
+        else:
+            row[k] += s[a..b]
+        return
+    t = s[a..b]
+    i = t.find("\n")
     while i >= 0:
         line += 1
-        line_start = at + i + 1
+        line_start = a + i + 1
         i = t.find_from("\n", i + 1)
-    if t.find("\r\n") < 0:
-        return t
-    return t.replace("\r\n", "\n")
+    t = t.replace("\r\n", "\n")
+    if first:
+        row[k] = t
+    else:
+        row[k] += t
 
 fn parse(text: str) Result[[[str]], str]:
     return parse_with(text, options())
@@ -242,6 +257,7 @@ fn parse_with(text: str, o: Options) Result[[[str]], str]:
     row: [str] = []
     while r.next(&row):
         rows.push(row)
+        row = []                 # (a new array: the pushed one is kept)
     if r.err != "":
         return Err(r.err)
     return Ok(rows)

@@ -549,6 +549,8 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "net._pending":
         return ["let"]
+    if name == "csv._record":
+        return ["let", "let", "let", "inout", "inout"]
     if name == "net._refill":
         return ["let", "inout", "let", "let"]
     if name == "task._id":
@@ -1165,6 +1167,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "net._pending":
         return true
+    if name == "csv._record":
+        return true
     if name == "net._refill":
         return true
     if name == "task._id":
@@ -1654,6 +1658,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "str")]
     if name == "net._pending":
         return [Spec(["int"], "bool")]
+    if name == "csv._record":
+        return [Spec(["str", "int", "int", "[str]", "int"], "int")]
     if name == "net._refill":
         return [Spec(["int", "str", "int", "int"], "int")]
     if name == "task._id":

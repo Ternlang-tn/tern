@@ -1020,9 +1020,23 @@ fn get_default(e: Expr) Expr:
             return e
 
 fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, lines: mut [str], ind: int):
+    if split_into(&g, line, target, e, &cx, &lines, ind):
+        return
     match target:
         Index(il, it, obj, idx):
             ot = place_ty(&g, obj)
+            if ot == "[str]":
+                match e:
+                    Slice(sl, st, so, lo, hi):
+                        if st == "str":
+                            # xs[i] = s[a..b]: into the element's own string when nothing else
+                            # holds it and it has room (str_set_slice), not a new substring
+                            sc = str_range(&g, so, lo, hi, &cx)
+                            lv = place_lv(&g, target, &cx)
+                            emit(&lines, ind, cx, [f"str_set_slice(&{lv}, {sc}, {src_line(g, line)});"])
+                            return
+                    _:
+                        pass
             if is_map(ot):
                 sp = map_slot(g, obj, idx)
                 if sp != "":
@@ -1096,6 +1110,40 @@ fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, line
     else:
         lv = place_lv(&g, target, &cx)
         emit(&lines, ind, cx, [f"{lv} = {code};"])
+
+# xs = s.split(sep) or s[a..b].split(sep), xs a [str] variable: the pieces go into xs's own
+# array and strings when nothing else holds them (str_split_into), so a loop that splits line
+# after line into the same array allocates only when a piece outgrows its string.
+fn split_into(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, lines: mut [str], ind: int) bool:
+    if not is_name(target) or place_ty(&g, target) != "[str]":
+        return false
+    match e:
+        Call(l, t, f, a, kw, lc, md):
+            if f != "split" or len(a) != 2 or expr_ty(a[0]) != "str" or expr_ty(a[1]) != "str":
+                return false
+            sc = ""
+            match a[0]:
+                Slice(sl, st, so, lo, hi):
+                    sc = str_range(&g, so, lo, hi, &cx)
+                _:
+                    sc = borrow(&g, &cx, expr(&g, a[0], &cx), "str") + ", INT64_C(0), INT64_MAX"
+            pc = borrow(&g, &cx, expr(&g, a[1], &cx), "str")
+            lv = place_lv(&g, target, &cx)
+            emit(&lines, ind, cx, [f"str_split_into((StrArr_t**)&{lv}, {sc}, {pc}, {src_line(g, line)});"])
+            return true
+        _:
+            return false
+
+# `s, lo, hi` for the C call standing for s[lo..hi] (a missing bound: 0 / the end)
+fn str_range(g: mut Gen, obj: Expr, lo: [Expr], hi: [Expr], cx: mut StmtCtx) str:
+    c = borrow(&g, &cx, expr(&g, obj, &cx), "str")
+    clo = "INT64_C(0)"
+    if len(lo) > 0:
+        clo = expr(&g, lo[0], &cx).code
+    chi = "INT64_MAX"
+    if len(hi) > 0:
+        chi = expr(&g, hi[0], &cx).code
+    return f"{c}, {clo}, {chi}"
 
 # for w in s.split(sep): the pieces one at a time instead of an array of all of them. Each
 # piece is the loop variable's own (released after its iteration, or moved into whatever
@@ -2576,6 +2624,21 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         return CE(own(&g, &cx, ce, ety), is_rc(g, ety))
     if f == "http.serve":
         return gen_serve(&g, args, &cx)
+    if f == "csv._record":                  # (text, pos, sep, &row, &line): runtime/strings.h
+        a = borrow_all(&g, [args[0], args[1], args[2]], &cx)
+        rp = ref_place(args[3])
+        lp = ref_place(args[4])
+        rl = place_lv(&g, rp, &cx)
+        ll = place_lv(&g, lp, &cx)
+        n = tmp(&g, "_n")
+        if compressed(&g, rp):
+            slot = tmp(&g, "_s")
+            cr = tmp(&g, "_c")
+            cx.pre.push(f"tern_ref* {slot} = &{rl}; StrArr_t* {cr} = (StrArr_t*)tern_dec(*{slot});")
+            cx.pre.push(f"int64_t {n} = tern_csv_record({a[0]}, {a[1]}, {a[2]}, &{cr}, &{ll}); *{slot} = tern_enc({cr});")
+        else:
+            cx.pre.push(f"int64_t {n} = tern_csv_record({a[0]}, {a[1]}, {a[2]}, (StrArr_t**)&{rl}, &{ll});")
+        return CE(n, false)
     if f == "net._refill":                  # (fd, &buf, from, max): grows buf in place
         g.uses_async = true
         g.std_mods["net"] = true

@@ -13,10 +13,15 @@ csv: line 1, column 6: text after the closing quote of a field ("" is a quote in
 csv: line 2, column 3: a quoted field is never closed
 csv: line 2: 3 fields, but the first record has 2 fields
 csv: line 4: 1 field, but the first record has 2 fields
+[["a"]]
+[["x\ry", "p\nq"]]
+[["a", "b\n\"c\"\nd", "e"], ["f", "", "g"]]
+40 [["0", "q,0", "word0"], ["39", "q,39", "word39"]]
 Ok([["a", "b", "c"], ["1"]])
 Ok([["a"b", "c"d", "e"]])
 Err("csv: line 2: 1 field, but options.fields is 2")
 Ok([["a", "b,c"]])
+Ok([["a", "b"]])
 Err("csv: the separator must be one byte other than a quote or a line break")
 Ok([{"name": "Ada", "age": "36"}, {"name": "Alan", "age": "41"}])
 Ok([])

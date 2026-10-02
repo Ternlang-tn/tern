@@ -879,6 +879,226 @@ static inline void str_set_piece(Str_t **w, const char *p, int64_t n) {
     *w = str_from(p, n);             // "" and one-byte strings are shared, immortal ones
 }
 
+// A [str] slot about to hold p[0..n): its own string reused when nothing else holds it and it
+// has room (a row read record after record allocates nothing), else a new one of n bytes.
+static inline void str_put_piece(Str_t **w, const char *p, int64_t n) {
+    Str_t *s = *w;
+    if (TERN_LIKELY(n > 1 && tern_is_unique(&s->rc) && str_cap(s) >= n)) {
+        tern_cpy(s->data, p, (size_t)n);
+        s->len = (uint32_t)n;
+        return;
+    }
+    rl_s(s);
+    *w = str_from(p, n);
+}
+// xs[i] = s[lo..hi] on a [str] (cgen.tn assign_in): into the slot's string, as str_put_piece
+static void str_set_slice(tern_ref *slot, const Str_t *s, int64_t lo, int64_t hi, int line) {
+    tern_range(&lo, &hi, s->len, line);
+    Str_t *w = (Str_t *)tern_dec(*slot);
+    if (w == s) {                    // its own string: copying into it would overwrite what's read
+        *slot = tern_enc(str_from(s->data + lo, hi - lo));
+        rl_s(w);
+        return;
+    }
+    str_put_piece(&w, s->data + lo, hi - lo);
+    *slot = tern_enc(w);
+}
+// xs = s[lo..hi].split(sep) on a [str] variable (cgen.tn assign_in): when nothing else holds
+// xs, its array and strings take the pieces (a separator of one byte), so splitting line
+// after line into the same array allocates only when a piece outgrows its string.
+static void str_split_into(StrArr_t **dst, Str_t *s, int64_t lo, int64_t hi, const Str_t *sep, int line) {
+    tern_range(&lo, &hi, s->len, line);
+    StrArr_t *a = *dst;
+    rt_s(s);                         // (s may be one of a's strings)
+    if (sep->len != 1 || !tern_is_unique(&a->rc)) {
+        StrArr_t *b;
+        if (sep->len == 1) {         // a new array, sized once, each piece a new string
+            char c = sep->data[0];
+            const char *q = s->data + lo, *e = s->data + hi, *p;
+            uint32_t n = 1 + tern_count_byte(q, e, c);
+            b = (StrArr_t *)tern_block_new(8 + sizeof(tern_ref) * (size_t)n, n);
+            b->len = n;
+            for (uint32_t k = 0; k + 1 < n; k++) {
+                p = tern_find_byte(q, e, c);
+                b->data[k] = tern_enc(str_from(q, p - q));
+                q = p + 1;
+            }
+            b->data[n - 1] = tern_enc(str_from(q, e - q));
+        } else {
+            Str_t *t = str_from(s->data + lo, hi - lo);
+            b = str_split(t, sep);
+            rl_s(t);
+        }
+        if (tern_release(&a->rc)) {
+            for (int64_t i = (int64_t)a->len - 1; i >= 0; i--) rl_s((Str_t *)tern_dec(a->data[i]));
+            tern_block_free(a);
+        }
+        *dst = b;
+        rl_s(s);
+        return;
+    }
+    char c = sep->data[0];
+    const char *d = s->data + lo, *e = s->data + hi, *q = d, *p;
+    uint32_t k = 0;
+    for (;;) {
+        p = tern_find_byte(q, e, c);
+        const char *end = p ? p : e;
+        if (k < a->len) {
+            Str_t *w = (Str_t *)tern_dec(a->data[k]);   // (never s itself: it's held twice now)
+            str_put_piece(&w, q, end - q);
+            a->data[k] = tern_enc(w);
+        } else {
+            a = strarr_push(a, str_from(q, end - q));
+        }
+        k++;
+        if (!p) break;
+        q = p + 1;
+    }
+    while (a->len > k) rl_s((Str_t *)tern_dec(a->data[--a->len]));
+    *dst = a;
+    rl_s(s);
+}
+
+// The first of bytes a, b, c in [p, e), or e: 8 bytes at a time, like tern_find_byte
+static inline const char *tern_find3(const char *p, const char *e, char a, char b, char c) {
+    const uint64_t one = 0x0101010101010101ull, high = 0x8080808080808080ull;
+    uint64_t ra = one * (unsigned char)a, rb = one * (unsigned char)b, rc = one * (unsigned char)c;
+    for (; e - p >= 8; p += 8) {
+        uint64_t x; memcpy(&x, p, 8);
+        uint64_t xa = x ^ ra, xb = x ^ rb, xc = x ^ rc;
+        uint64_t z = ((xa - one) & ~xa) | ((xb - one) & ~xb) | ((xc - one) & ~xc);
+        if (z & high) return p + (__builtin_ctzll(z & high) >> 3);   // (the lowest is exact)
+    }
+    for (; p < e; p++) if (*p == a || *p == b || *p == c) return p;
+    return e;
+}
+#ifdef TERN_MEMMEM_PAIR
+// the bits of the 64 bytes at p that are a, b or c (tern_mask64 for three bytes)
+static inline uint64_t tern_mask64_3(const char *p, int a, int b, int c) {
+    tern_v16 va = TERN_V16_SPLAT((uint8_t)a), vb = TERN_V16_SPLAT((uint8_t)b), vc = TERN_V16_SPLAT((uint8_t)c);
+#define TERN_EQ3(q) TERN_V16_OR(TERN_V16_OR(TERN_V16_EQ(q, va), TERN_V16_EQ(q, vb)), TERN_V16_EQ(q, vc))
+#if defined(__aarch64__)
+    static const uint8_t bw[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    uint8x16_t w = vld1q_u8(bw);
+    uint8x16_t x0 = vandq_u8(TERN_EQ3(p), w), x1 = vandq_u8(TERN_EQ3(p + 16), w);
+    uint8x16_t x2 = vandq_u8(TERN_EQ3(p + 32), w), x3 = vandq_u8(TERN_EQ3(p + 48), w);
+    uint8x16_t m = vpaddq_u8(vpaddq_u8(x0, x1), vpaddq_u8(x2, x3));
+    m = vpaddq_u8(m, m);
+    return vgetq_lane_u64(vreinterpretq_u64_u8(m), 0);
+#else
+    uint64_t x0 = TERN_V16_BITS(TERN_EQ3(p)), x1 = TERN_V16_BITS(TERN_EQ3(p + 16));
+    uint64_t x2 = TERN_V16_BITS(TERN_EQ3(p + 32)), x3 = TERN_V16_BITS(TERN_EQ3(p + 48));
+    return x0 | x1 << 16 | x2 << 32 | x3 << 48;
+#endif
+#undef TERN_EQ3
+}
+#endif
+// csv: the first separator, quote or \n at or after p (e if none). The 64 bytes at *mb have
+// their bits in *mm, so the fields of a line come from one vector pass, not a scan each.
+static inline const char *tern_csv_scan(const char *p, const char *e, const char **mb, uint64_t *mm, char c) {
+#ifdef TERN_MEMMEM_PAIR
+    for (;;) {
+        if (p >= e) return e;
+        if (p >= *mb && p < *mb + 64) {
+            uint64_t bits = *mm & (~0ull << (p - *mb));
+            if (bits) return *mb + __builtin_ctzll(bits);
+            p = *mb + 64;
+            continue;
+        }
+        if (e - p < 64) break;
+        *mb = p;
+        *mm = tern_mask64_3(p, c, '"', '\n');
+    }
+#else
+    (void)mb; (void)mm;
+#endif
+    return tern_find3(p, e, c, '"', '\n');
+}
+// csv's field k of *a set to p[0..n), into the string already there when it can
+static inline void tern_csv_set(StrArr_t **a, uint32_t k, const char *p, int64_t n) {
+    if (k < (*a)->len) {
+        Str_t *w = (Str_t *)tern_dec((*a)->data[k]);
+        str_put_piece(&w, p, n);
+        (*a)->data[k] = tern_enc(w);
+    } else {
+        *a = strarr_push(*a, str_from(p, n));
+    }
+}
+// a piece of a quoted field: set (first) or added to field k, with \r\n read as \n
+static inline void tern_csv_piece(StrArr_t **a, uint32_t k, const char *p, int64_t n, bool first) {
+    const char *e = p + n, *r = memchr(p, '\r', (size_t)n);
+    if (!r && first) { tern_csv_set(a, k, p, n); return; }
+    if (first) tern_csv_set(a, k, p, 0);
+    Str_t *w = (Str_t *)tern_dec((*a)->data[k]);
+    for (; r; r = memchr(r + 1, '\r', (size_t)(e - r - 1))) {
+        if (r + 1 < e && r[1] == '\n') {
+            str_append_raw(&w, p, r - p);
+            p = r + 1;
+        }
+        if (r + 1 >= e) break;
+    }
+    str_append_raw(&w, p, e - p);
+    (*a)->data[k] = tern_enc(w);
+}
+// csv.next with the usual options (csv.tn _record): the record at pos into *row, its array and
+// strings reused when nothing else holds them; the position after it, and *line moved past its
+// line breaks. -1 (nothing changed but *row) for anything else, a quote where one can't be or
+// a quoted field never closed: csv.tn reads the record again and says where.
+static int64_t tern_csv_record(const Str_t *s, int64_t pos, int64_t sep, StrArr_t **row, int64_t *line) {
+    const char *d = s->data, *e = d + s->len, *p = d + pos;
+    char c = (char)sep;
+    StrArr_t *a = *row;
+    if (!tern_is_unique(&a->rc)) {
+        if (tern_release(&a->rc)) {
+            for (int64_t i = (int64_t)a->len - 1; i >= 0; i--) rl_s((Str_t *)tern_dec(a->data[i]));
+            tern_block_free(a);
+        }
+        a = (StrArr_t *)tern_base;
+    }
+    uint32_t k = 0;
+    int64_t lines = 1;
+    const char *mb = e;              // (tern_csv_scan's 64 bytes: none yet)
+    uint64_t mm = 0;
+    for (;;) {
+        if (p < e && *p == '"') {
+            const char *start = ++p, *open = p;
+            bool first = true;
+            for (;;) {
+                const char *q = memchr(p, '"', (size_t)(e - p));
+                if (!q) { *row = a; return -1; }
+                if (q + 1 < e && q[1] == '"') {          // "" is "
+                    tern_csv_piece(&a, k, start, q + 1 - start, first);
+                    first = false;
+                    p = start = q + 2;
+                    continue;
+                }
+                tern_csv_piece(&a, k, start, q - start, first);
+                p = q + 1;
+                if (p < e && *p != c && *p != '\n' && !(*p == '\r' && (p + 1 == e || p[1] == '\n'))) { *row = a; return -1; }
+                break;
+            }
+            for (const char *x = open; (x = memchr(x, '\n', (size_t)(p - x))); x++) lines++;
+            if (p < e && *p == '\r') p++;
+        } else {
+            const char *f = tern_csv_scan(p, e, &mb, &mm, c);
+            if (f < e && *f == '"') { *row = a; return -1; }
+            const char *end = f;
+            if (end > p && end[-1] == '\r' && (f == e || *f == '\n')) end--;
+            tern_csv_set(&a, k, p, end - p);
+            p = f;
+        }
+        k++;
+        if (p >= e) { lines--; break; }
+        if (*p == c) { p++; continue; }
+        p++;                         // past the \n
+        break;
+    }
+    while (a->len > k) rl_s((Str_t *)tern_dec(a->data[--a->len]));
+    *row = a;
+    *line += lines;
+    return p - d;
+}
+
 static inline void str_split_next_into(Str_t **w, const Str_t *s, const Str_t *sep, int64_t *at) {
     int64_t i = *at;
     const char *d = s->data + i, *e = s->data + s->len;
