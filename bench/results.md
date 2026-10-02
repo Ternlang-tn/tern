@@ -136,17 +136,22 @@ load average at the end: 12.1
 
 | 2M entries | Tern | Rust + foldhash |
 |---|---|---|
-| `{str: int}` (`"user_123456"` keys) | **0.13 s, 116 MB** | 0.58 s, 343 MB |
-| `{int: str}` | **0.06 s, 101 MB** | 0.18 s, 327 MB |
-| `{str: str}` | **0.15 s, 164 MB** | 0.66 s, 477 MB |
-| `{int: P}` (a struct of two floats) | **0.03 s, 79 MB** | 0.06 s, 212 MB |
+| `{str: int}` (`"user_123456"` keys) | **0.15 s, 95 MB** (was 116) | 0.58 s, 343 MB |
+| `{int: str}` | **0.07 s, 95 MB** | 0.18 s, 327 MB |
+| `{str: str}` | **0.17 s, 125 MB** (was 164) | 0.66 s, 477 MB |
+| `{int: P}` (a struct of two floats) | **0.03 s, 74 MB** | 0.06 s, 212 MB |
 
 Tern's entries are 16-24 bytes plus a 4-byte index slot and grow without keeping the old
 table around; a Rust `String` key or value is 24 bytes plus its own allocation, and the
 growth by doubling holds the old table while it copies (macOS malloc then keeps the freed
-memory resident). bench/tern/intmap: Tern 0.07 s, 69 MB vs 0.10 s, 142 MB. The one map
-benchmark where Rust uses less memory is bench/tern/words (40 vs 42 MB): its map's keys are
-`&str` slices of the 37.5 MB text, while Tern's map owns a copy of each of the 20,000 words.
+memory resident). bench/tern/intmap: Tern 0.07 s, 69 MB vs 0.10 s, 142 MB.
+
+Later the same day (367647b, 44c97cc, b2e62eb): `{str: V}` entries no longer store the key's
+hash (16 bytes, as `{int: V}`'s), a key inserted with spare capacity is stored at its own size,
+outgrown map tables give their pages back at once, and `sort_by` of a temporary sorts it in
+place. bench/tern/words, the one map benchmark where Rust used less memory: peak RSS 42,576 ->
+41,552 KB (Rust + foldhash 41,280: its map's keys are `&str` slices of the 37.5 MB text, where
+Tern's map owns a copy of each of the 20,000 words), and 0.11 s vs Rust's 0.15 s.
 
 ## words and intmap (2026-09-29 06:38, load average 29.7 → 27.7; best and median of 9 interleaved runs)
 
