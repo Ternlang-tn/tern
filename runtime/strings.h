@@ -402,7 +402,7 @@ static int ry_format(char *b, bool neg, uint64_t digits, int32_t e10, bool sub) 
 #endif
 static int tern_fmt_float(char *b, size_t cap, double v) {
 #ifdef __SIZEOF_INT128__
-    if (v == (double)(int64_t)v && fabs(v) < 1e15 && !(v == 0 && signbit(v))) {   // whole: n.0
+    if (fabs(v) < 1e15 && v == (double)(int64_t)v && !(v == 0 && signbit(v))) {   // whole: n.0 (range first: inf -> int traps on wasm)
         int64_t w = (int64_t)v;
         int len = 0;
         if (w < 0) { b[len++] = '-'; w = -w; }
@@ -449,6 +449,7 @@ static Str_t *str_concat(const Str_t *a, const Str_t *b) {
 static inline bool str_eq(const Str_t *a, const Str_t *b) {
     return a == b || (a->len == b->len && tern_eqb(a->data, b->data, a->len));
 }
+static inline bool str_eq_byte(const Str_t *a, unsigned char c) { return a->len == 1 && (unsigned char)a->data[0] == c; }
 static inline int str_cmp(const Str_t *a, const Str_t *b) {
     uint32_t n = a->len < b->len ? a->len : b->len, i = 0;
     // (sorting compares many short keys: 8 bytes at a time, big-endian so that integer order

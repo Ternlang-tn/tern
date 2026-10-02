@@ -1225,9 +1225,13 @@ fn gen_foreach(g: mut Gen, v: str, v2: str, iter: Expr, b: [Stmt], cx: mut StmtC
             yv = uniq(&g, v2)
             body_l.push(p + f"        {ctype(et)} {yv} = {rd};")
             decls.push(PreDecl(v2, et, yv, false))
+            if t == "str":
+                g.char_src[yv] = f"(unsigned char){it}->data[{kv}]"
         else:
             body_l.push(p + f"        {ctype(et)} {xv} = {rd};")
             decls.push(PreDecl(v, et, xv, false))
+            if t == "str":                       # (loop variables and the string can't change in the body)
+                g.char_src[xv] = f"(unsigned char){it}->data[{kv}]"
     g.fxs[k].loops.push(len(g.fxs[k].scopes))
     g.next_loop = true
     block(&g, b, &body_l, ind + 2, decls)
@@ -1287,7 +1291,8 @@ fn gen_match(g: mut Gen, subj: Expr, arms: [Arm], cx: mut StmtCtx, lines: mut [s
             PLit(pl, pe):
                 lit = expr(&g, pe, &cx).code
                 if t == "str":
-                    cond = f"str_eq({m}, {lit})"
+                    cb = one_byte_lit(pe)
+                    cond = str_eq_byte_code(g, m, cb) if cb >= 0 else f"str_eq({m}, {lit})"
                 else:
                     cond = f"{m} == {lit}"
             PVariant(pl, vname, qual, binds):
@@ -2090,6 +2095,23 @@ fn if_expr(g: mut Gen, t: str, c: Expr, a: Expr, b: Expr, cx: mut StmtCtx) CE:
     cx.pre.push(f"{ctype(t)} {v}; if ({cc}) {{ {" ".join(pa)} }} else {{ {" ".join(pb)} }}")
     return CE(v, rc)
 
+# a one-byte string literal's byte, else -1
+fn one_byte_lit(e: Expr) int:
+    match e:
+        Lit(_, _, kind, text):
+            if kind == "str" and len(text) == 1:
+                return text.byte(0)
+        _:
+            pass
+    return -1
+
+# x == "c" for a one-byte literal: the byte itself when x is a `for c in s` variable, else
+# str_eq_byte (no length-and-bytes compare)
+fn str_eq_byte_code(g: Gen, x: str, c: int) str:
+    if x in g.char_src:
+        return f"({g.char_src[x]} == {c})"
+    return f"str_eq_byte({x}, {c})"
+
 fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
     lt = expr_ty(l)
     rt = expr_ty(r)
@@ -2131,6 +2153,17 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
     if lt == "str":
         a = borrow(&g, &cx, expr(&g, l, &cx), "str")
         b = borrow(&g, &cx, expr(&g, r, &cx), "str")
+        if op == "==" or op == "!=":
+            x = a                                    # against a one-byte literal: compare the byte
+            c = one_byte_lit(r)
+            if c < 0:
+                x = b
+                c = one_byte_lit(l)
+            if c >= 0:
+                one = str_eq_byte_code(g, x, c)
+                if op == "!=":
+                    return f"(!{one})"
+                return one
         if op == "==":
             return f"str_eq({a}, {b})"
         if op == "!=":

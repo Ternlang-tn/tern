@@ -124,10 +124,11 @@ struct Gen:
     web_calls: bool         # the generated code calls the engine's builtins (http._*, see web_call)
     fn_q: str               # the C function being generated, for names it adds at file scope (see qname)
     lit_owner: {str: str}   # string literal global -> its text (lit_name: two texts can't share a name)
+    char_src: {str: str}    # `for c in s` loop variable (C name) -> the byte it is (c == "x" compares that)
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
     g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
-            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {})
+            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {}, {})
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):
