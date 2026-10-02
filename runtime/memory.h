@@ -63,6 +63,7 @@ typedef struct tern_heap {
     size_t big_bytes;                              // in those lists
     char *fresh[TERN_CLASSES + 1];                 // each class's newest slab: where its blocks
     char *fresh_end[TERN_CLASSES + 1];             //   not handed out yet start, and its end
+    char *mini, *mini_end;                         // a slab shared by classes' first 4KB each
 } tern_heap;
 _Static_assert(sizeof(tern_heap) <= ((size_t)8 << 10), "a thread's heap sits below its thread block (TERN_TB_AT)");
 
@@ -580,7 +581,18 @@ __attribute__((noinline)) static void *tern_alloc_slow(tern_heap *h, size_t c) {
             // a web server's 9 threads held 18MB of slabs for 0.1MB of live small blocks.
             size_t sz = tern_class_bytes(c);
             char *mem = h->fresh[c];
-            if (!mem || mem + sz > h->fresh_end[c]) {
+            if (!mem) {
+                // A class's first blocks come from 4KB of a slab its first blocks share with
+                // other classes': a program using a few blocks each of many sizes (literals at
+                // start-up: ten classes in bench/tern/words) touched a page per class.
+                if (!h->mini || h->mini + TERN_CARVE > h->mini_end) {
+                    h->mini = tern_slab_take();
+                    h->mini_end = h->mini + TERN_SLAB;
+                }
+                mem = h->mini;
+                h->mini += TERN_CARVE;
+                h->fresh_end[c] = mem + TERN_CARVE / sz * sz;
+            } else if (mem + sz > h->fresh_end[c]) {
                 mem = tern_slab_take();
                 h->fresh_end[c] = mem + TERN_SLAB / sz * sz;
             }
