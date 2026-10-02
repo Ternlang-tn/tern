@@ -202,6 +202,34 @@ static uint32_t *tern_sort_order_in(uint64_t *keys, int64_t n, char *space, size
     return order;
 }
 
+// sort_by of an array nothing else holds (a sort_by's, map's or filter's result): its n
+// elements of esz bytes put in the sorted order in place, each cycle of the permutation
+// followed once (out[j] = in[order[j]]). No second array, and no element is retained or
+// released: they only move.
+static void tern_permute(char *data, size_t esz, const uint32_t *order, int64_t n) {
+    size_t wb = ((size_t)n + 63) / 64 * 8;
+    uint64_t *seen = tern_tmp_alloc(wb);
+    memset(seen, 0, wb);
+    char buf[64], *tmp = esz <= sizeof buf ? buf : malloc(esz);
+    if (!tmp) tern_oom();
+    for (int64_t i = 0; i < n; i++) {
+        if ((seen[i >> 6] >> (i & 63)) & 1) continue;
+        seen[i >> 6] |= (uint64_t)1 << (i & 63);
+        if (order[i] == (uint32_t)i) continue;
+        memcpy(tmp, data + (size_t)i * esz, esz);
+        int64_t j = i;
+        for (;;) {
+            int64_t k = order[j];
+            if (k == i) { memcpy(data + (size_t)j * esz, tmp, esz); break; }
+            memcpy(data + (size_t)j * esz, data + (size_t)k * esz, esz);
+            seen[k >> 6] |= (uint64_t)1 << (k & 63);
+            j = k;
+        }
+    }
+    if (tmp != buf) free(tmp);
+    tern_tmp_free(seen, wb);
+}
+
 // sort_by with a str key, stable: a radix sort on each key's first 8 bytes (big-endian, so
 // the number's order is the bytes' order), then each run of keys whose first 8 bytes are
 // equal sorted by the whole key. Most runs are one key long, so most keys are never

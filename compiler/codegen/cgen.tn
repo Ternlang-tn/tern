@@ -2972,12 +2972,60 @@ fn is_identity(e: Expr) bool:      # `fn(x) x`
         _:
             return false
 
+# sort_by with int / float / str keys: the C lines that sort xs into a new array, and its name
+fn hof_sorted(g: mut Gen, kt: str, et: str, xt: str, xs: str, n: str, code: str, fv: str) ([str], str):
+    L: [str] = []
+    out = tmp(&g, "_o")
+    i = tmp(&g, "_i")
+    if kt == "int" or kt == "float":
+        # numbers: keys once into a flat array, stable radix sort, then gather
+        ks = tmp(&g, "_ks")
+        order = tmp(&g, "_ord")
+        v = tmp(&g, "_v")
+        keep = ""
+        if is_rc(g, et):
+            keep = f"rt_{mangle(et)}({v}); "
+        # when its elements take 16 bytes or more, the result's storage is the sort's work
+        # space (runtime/fn.h tern_sort_order_in), so no memory of its own; otherwise the
+        # result is allocated after the sort, once its keys and scratch are freed (a lower peak)
+        sp = tmp(&g, "_sp")
+        own = tmp(&g, "_own")
+        L.push(f"bool {sp} = sizeof({stype(et)}) >= 16 && {n} > 0, {own} = true;")
+        L.push(f"{ctype(xt)} {out} = {sp} ? {mangle(xt)}_new({n}) : NULL;")
+        L.push(f"uint64_t* {ks} = {sp} ? (uint64_t*){out}->data : tern_tmp_alloc(sizeof(uint64_t) * (size_t)({n} + 1));")
+        L.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = tern_key_{kt}({code}({fv}, {elem_read(xs, i, xt)}));")
+        L.push(f"uint32_t* {order} = {sp} ? tern_sort_order_in({ks}, {n}, (char*){out}->data, sizeof({stype(et)}) * (size_t){n}, &{own}) : tern_sort_order({ks}, {n});")
+        L.push(f"if (!{sp}) {out} = {mangle(xt)}_new({n});")
+        oi = f"{order}[{i}]"
+        L.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {ctype(et)} {v} = {elem_read(xs, oi, xt)}; {keep}{mangle(xt)}_push(&{out}, {v}); }}")
+        L.push(f"if ({own}) tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1));")
+        return (L, out)
+    if kt == "str":
+        # strings: every key once, radix on their first 8 bytes, runs refined (runtime/fn.h)
+        ks = tmp(&g, "_ks")
+        order = tmp(&g, "_ord")
+        v = tmp(&g, "_v")
+        keep = ""
+        if is_rc(g, et):
+            keep = f"rt_{mangle(et)}({v}); "
+        L.push(f"Str_t** {ks} = tern_tmp_alloc(sizeof(Str_t*) * (size_t)({n} + 1));")
+        L.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = {code}({fv}, {elem_read(xs, i, xt)});")
+        L.push(f"uint32_t* {order} = tern_sort_order_str({ks}, {n});")
+        L.push(f"{ctype(xt)} {out} = {mangle(xt)}_new({n});")
+        oi = f"{order}[{i}]"
+        L.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {ctype(et)} {v} = {elem_read(xs, oi, xt)}; {keep}{mangle(xt)}_push(&{out}, {v}); }}")
+        L.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) rl_s({ks}[{i}]);")
+        L.push(f"tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1)); tern_tmp_free({ks}, sizeof(Str_t*) * (size_t)({n} + 1));")
+        return (L, out)
+    return (L, out)
+
 # map / filter / sort_by: loops calling the function value on each element
 fn hof(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCtx) CE:
     xt = expr_ty(args[0])
     ft = expr_ty(args[1])
     et = elem(xt)
-    xs = borrow(&g, &cx, expr(&g, args[0], &cx), xt)
+    xce = expr(&g, args[0], &cx)
+    xs = borrow(&g, &cx, xce, xt)
     fv = borrow(&g, &cx, expr(&g, args[1], &cx), ft)
     lam = g.last_code
     fa = args[1]
@@ -3013,46 +3061,40 @@ fn hof(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCtx) C
         # sorted() of ints: sort a copy of the values themselves (no index or gather needed)
         cx.pre.push(f"{ctype(xt)} {out} = {mangle(xt)}_new({n}); if ({n}) {{ {out}->len = (uint32_t){n}; memcpy({out}->data, {xs}->data, sizeof(int64_t) * (size_t){n}); tern_sort_ints({out}->data, {n}); }}")
         return CE(out, true)
-    if kt == "int" or kt == "float":
-        # numbers: keys once into a flat array, stable radix sort, then gather
+    # sort_by of an owned temporary nothing else holds (xs.sort_by(a).sort_by(b), a map's
+    # result): sorted where it is (runtime/fn.h tern_permute), not gathered into a new array
+    inplace = f == "sort_by" and xce.owned and is_rc(g, xt) and (kt == "int" or kt == "float" or kt == "str")
+    if inplace:
+        out = tmp(&g, "_o")
         ks = tmp(&g, "_ks")
         order = tmp(&g, "_ord")
-        v = tmp(&g, "_v")
-        keep = ""
-        if is_rc(g, et):
-            keep = f"rt_{mangle(et)}({v}); "
-        # when its elements take 16 bytes or more, the result's storage is the sort's work
-        # space (runtime/fn.h tern_sort_order_in), so no memory of its own; otherwise the
-        # result is allocated after the sort, once its keys and scratch are freed (a lower peak)
-        sp = tmp(&g, "_sp")
-        own = tmp(&g, "_own")
-        cx.pre.push(f"bool {sp} = sizeof({stype(et)}) >= 16 && {n} > 0, {own} = true;")
-        cx.pre.push(f"{ctype(xt)} {out} = {sp} ? {mangle(xt)}_new({n}) : NULL;")
-        cx.pre.push(f"uint64_t* {ks} = {sp} ? (uint64_t*){out}->data : tern_tmp_alloc(sizeof(uint64_t) * (size_t)({n} + 1));")
-        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = tern_key_{kt}({code}({fv}, {elem_read(xs, i, xt)}));")
-        cx.pre.push(f"uint32_t* {order} = {sp} ? tern_sort_order_in({ks}, {n}, (char*){out}->data, sizeof({stype(et)}) * (size_t){n}, &{own}) : tern_sort_order({ks}, {n});")
-        cx.pre.push(f"if (!{sp}) {out} = {mangle(xt)}_new({n});")
-        oi = f"{order}[{i}]"
-        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {ctype(et)} {v} = {elem_read(xs, oi, xt)}; {keep}{mangle(xt)}_push(&{out}, {v}); }}")
-        cx.pre.push(f"if ({own}) tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1));")
+        cx.pre.push(f"{ctype(xt)} {out};")
+        cx.pre.push(f"if ({n} > 1 && tern_is_unique(&{xs}->rc)) {{")
+        if kt == "str":
+            cx.pre.push(f"Str_t** {ks} = tern_tmp_alloc(sizeof(Str_t*) * (size_t)({n} + 1));")
+            cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = {code}({fv}, {elem_read(xs, i, xt)});")
+            cx.pre.push(f"uint32_t* {order} = tern_sort_order_str({ks}, {n});")
+            cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) rl_s({ks}[{i}]);")
+            cx.pre.push(f"tern_tmp_free({ks}, sizeof(Str_t*) * (size_t)({n} + 1));")
+        else:
+            cx.pre.push(f"uint64_t* {ks} = tern_tmp_alloc(sizeof(uint64_t) * (size_t)({n} + 1));")
+            cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = tern_key_{kt}({code}({fv}, {elem_read(xs, i, xt)}));")
+            cx.pre.push(f"uint32_t* {order} = tern_sort_order({ks}, {n});")
+        cx.pre.push(f"tern_permute((char*){xs}->data, sizeof({stype(et)}), {order}, {n});")
+        cx.pre.push(f"tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1));")
+        cx.pre.push(f"{out} = {xs}; {xs} = ({ctype(xt)})tern_base;")
+        cx.pre.push("} else {")
+        sub = hof_sorted(&g, kt, et, xt, xs, n, code, fv)
+        for x in sub.0:
+            cx.pre.push(x)
+        cx.pre.push(f"{out} = {sub.1};")
+        cx.pre.push("}")
         return CE(out, true)
-    if kt == "str":
-        # strings: every key once, radix on their first 8 bytes, runs refined (runtime/fn.h)
-        ks = tmp(&g, "_ks")
-        order = tmp(&g, "_ord")
-        v = tmp(&g, "_v")
-        keep = ""
-        if is_rc(g, et):
-            keep = f"rt_{mangle(et)}({v}); "
-        cx.pre.push(f"Str_t** {ks} = tern_tmp_alloc(sizeof(Str_t*) * (size_t)({n} + 1));")
-        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {ks}[{i}] = {code}({fv}, {elem_read(xs, i, xt)});")
-        cx.pre.push(f"uint32_t* {order} = tern_sort_order_str({ks}, {n});")
-        cx.pre.push(f"{ctype(xt)} {out} = {mangle(xt)}_new({n});")
-        oi = f"{order}[{i}]"
-        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) {{ {ctype(et)} {v} = {elem_read(xs, oi, xt)}; {keep}{mangle(xt)}_push(&{out}, {v}); }}")
-        cx.pre.push(f"for (int64_t {i} = 0; {i} < {n}; {i}++) rl_s({ks}[{i}]);")
-        cx.pre.push(f"tern_tmp_free({order}, sizeof(uint32_t) * (size_t)({n} + 1)); tern_tmp_free({ks}, sizeof(Str_t*) * (size_t)({n} + 1));")
-        return CE(out, true)
+    if kt == "int" or kt == "float" or kt == "str":
+        sub = hof_sorted(&g, kt, et, xt, xs, n, code, fv)
+        for x in sub.0:
+            cx.pre.push(x)
+        return CE(sub.1, true)
     # other keys: every key once, stable merge sort of the indices, then gather
     ks = tmp(&g, "_ks")
     ix = tmp(&g, "_ix")
