@@ -1,0 +1,45 @@
+# split throughput: the same work as bench/std/go/strings.go and bench/std/rust/src/bin/strings.rs
+# (MB/s of text split, and a checksum to show they did the same work). Texts of ~36-40 MB:
+#   uniform  500,000 copies of one 72-byte line, split on "\n"
+#   lines    random lengths 0-140, split on "\n"
+#   words    random lengths 1-12, split on " "
+# *_array builds and drops the whole array of pieces; *_loop is `for w in s.split(sep)`.
+import time
+
+fn random_text(words: bool) str:
+    alpha = "abcdefghijklmnopqrstuvwxyz".repeat(6)
+    x = 12345
+    parts: [str] = []
+    total = 0
+    while total < 40_000_000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        k = ((x >> 33) & 0x7fffffff) % 141
+        if words:
+            k = 1 + ((x >> 33) & 0x7fffffff) % 12
+        parts.push(alpha[..k])
+        total += k + 1
+    if words:
+        return " ".join(parts)
+    return "\n".join(parts)
+
+fn mbps(n: int, bytes: int, dt: float) int:
+    return int(float(n * bytes) / dt / 1e6)
+
+fn main():
+    uniform = "The Quick brown fox, jumps over the lazy dog; 12345 ÉTÉ naïve café.\n".repeat(500000)
+    texts = [("uniform", uniform, "\n"), ("lines", random_text(false), "\n"), ("words", random_text(true), " ")]
+    runs = 20
+    for c in texts:
+        name, s, sep = c
+        n = 0
+        t = time.now()
+        for r in 0..runs:
+            parts = s.split(sep)
+            n += len(parts)
+        print(f"{name}_array_MBps {mbps(runs, len(s), time.now() - t)} {n}")
+        n = 0
+        t = time.now()
+        for r in 0..runs:
+            for w in s.split(sep):
+                n += len(w)
+        print(f"{name}_loop_MBps {mbps(runs, len(s), time.now() - t)} {n}")

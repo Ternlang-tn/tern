@@ -1,6 +1,6 @@
 # Standard-library benchmarks
 
-`tern run bench/std/run.tn -- [crypto fileio regex tlsclient pg pgrows redis]`: Tern vs Go vs Rust, Apple M-series (14 cores),
+`tern run bench/std/run.tn -- [crypto fileio regex strings tlsclient pg pgrows redis]`: Tern vs Go vs Rust, Apple M-series (14 cores),
 macOS, 2026-09-28. Machine load average 10-14 from other builds during every run, so
 numbers are the best of interleaved runs; relative order was stable across runs.
 
@@ -117,6 +117,45 @@ Tern now leads every row. The literal row's dip is load noise: a literal-only bu
 3.8% fewer instructions than before at the same cycle count. Checked against the previous
 engine on ~328,000 random pattern/text cases (arm64, x86_64, wasm with and without SIMD):
 0 differences.
+
+## strings: split (one thread)
+
+`s.split(sep)` on three ~36-40 MB texts: `uniform` (one 72-byte line 500,000 times, split on
+`"\n"`), `lines` (random lengths 0-140) and `words` (random lengths 1-12, split on `" "`).
+`*_array` builds and drops the whole array of pieces (Go `strings.Split`, Rust
+`collect::<Vec<&str>>()`); `*_loop` is `for w in s.split(sep)` (Go `strings.SplitSeq`, Rust
+`str::split`). Go's and Rust's pieces are views into the text; Tern's are strings of their
+own. MB/s, best of 5 interleaved runs, 2026-10-02, load average ~5; the three print the same
+checksums.
+
+| | Tern | Go | Rust | Tern on 2026-10-01 |
+|---|---|---|---|---|
+| uniform lines, array | **9,116** | 7,900 | 8,296 | ~7,000 |
+| uniform lines, loop | **18,598** | 8,049 | 9,288 | ~9,500 |
+| random lines, array | **6,796** | 4,855 | 3,500 | ~3,400 |
+| random lines, loop | **6,400** | 4,788 | 3,689 | ~4,400 |
+| random words, array | **990** | 776 | 611 | ~880 |
+| random words, loop | **1,457** | 724 | 656 | ~800 |
+
+Rust's loop reaches ~15,000 MB/s on the uniform lines in a program that does only that
+(here it shares the binary with the array runs); Tern still leads it. What changed
+(runtime/strings.h, compiler/codegen/cgen.tn `split_foreach`):
+
+- The separator count that sizes the array was compiled to 32-bit lanes (16 instructions
+  per 16 bytes); `tern_count_byte` counts in 8-bit lanes (2).
+- The loop takes a literal separator's byte as a constant, and keeps a bit per byte for two
+  64-byte chunks: each piece is a count-trailing-zeros, and the next chunk's compares are
+  done a chunk early, so running out of bits is a branch on a register, not on a load.
+- The array split works in two passes on strings of 64 bytes or more: the separators'
+  offsets go into the array's own slots (two written per 64 bytes whether or not there are
+  two, the rest in a loop), then each offset becomes its piece, copied as eight 16-byte
+  moves at clamped offsets with no branch on the length. Pieces of random length no longer
+  mispredict a branch each. Fixed-width records (the first 8 pieces one length) keep the
+  one-pass loop, whose branches repeat with them.
+
+Checked against a naive split on ~290,000 random strings (short and dense, long and sparse,
+fixed-width then random) on arm64, x86_64 (SSE2) and wasm. `bench/guard.tn`: words -12%,
+lines -9% instructions, nothing slower; bench/tern words and lines tie or improve in cycles.
 
 ## TLS server on Linux (Docker, 4 CPUs; aws-lc bundled)
 

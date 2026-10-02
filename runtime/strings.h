@@ -702,6 +702,55 @@ static inline uint32_t tern_count_byte(const char *p, const char *e, char c) {
     return n;
 }
 
+#ifdef TERN_MEMMEM_PAIR
+static inline uint64_t tern_mask64(const char *p, int c) {
+    tern_v16 cv = TERN_V16_SPLAT((uint8_t)c);
+#if defined(__aarch64__)
+    static const uint8_t bw[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    uint8x16_t w = vld1q_u8(bw);
+    uint8x16_t a = vandq_u8(TERN_V16_EQ(p, cv), w), b = vandq_u8(TERN_V16_EQ(p + 16, cv), w);
+    uint8x16_t x = vandq_u8(TERN_V16_EQ(p + 32, cv), w), y = vandq_u8(TERN_V16_EQ(p + 48, cv), w);
+    uint8x16_t m = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(x, y));
+    m = vpaddq_u8(m, m);
+    return vgetq_lane_u64(vreinterpretq_u64_u8(m), 0);
+#else
+    uint64_t a = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p, cv)), b = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 16, cv));
+    uint64_t x = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 32, cv)), y = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 48, cv));
+    return a | b << 16 | x << 32 | y << 48;
+#endif
+}
+#endif
+
+// a piece of 17-128 bytes as eight 16-byte copies at offsets clamped to len-16: they
+// overlap, but never pass the end, and no branch depends on the length (memcpy's size
+// dispatch mispredicts on pieces of random lengths)
+static inline Str_t *str_from_cut(const char *q, int64_t n) {
+    if (n <= 16 || n > 128) return str_from(q, n);
+    Str_t *s = (Str_t *)tern_block_new4(str_bytes(n), n);
+    char *o = s->data;
+    int64_t l = n - 16;
+#define TERN_CUT16(off) { int64_t x = (off) < l ? (off) : l; memcpy(o + x, q + x, 16); }
+    TERN_CUT16(0) TERN_CUT16(16) TERN_CUT16(32) TERN_CUT16(48) TERN_CUT16(64) TERN_CUT16(80) TERN_CUT16(96) TERN_CUT16(112)
+#undef TERN_CUT16
+    s->len = (uint32_t)n;
+    return s;
+}
+
+static inline const char *tern_find_byte(const char *p, const char *e, char c);
+// true when the first 8 pieces are all one length (fixed-width records): the one-pass loop's
+// branches repeat with them, and it is faster there than two passes (8,350 vs 8,000 MB/s)
+static inline bool tern_fixed_pieces(const char *d, const char *e, char c) {
+    const char *p = tern_find_byte(d, e, c);
+    if (!p) return false;
+    int64_t w = p - d;
+    for (int i = 0; i < 7; i++) {
+        const char *q = tern_find_byte(p + 1, e, c);
+        if (!q || q - p - 1 != w) return false;
+        p = q;
+    }
+    return true;
+}
+
 static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
     StrArr_t *out = (StrArr_t *)tern_base;
     if (sep->len == 0) {
@@ -712,13 +761,43 @@ static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
         char c = sep->data[0];
         const char *d = s->data, *e = d + s->len;
         uint32_t n = 1 + tern_count_byte(d, e, c);     // pieces: one more than separators; the array is sized once
+#ifdef TERN_MEMMEM_PAIR
+        if (s->len >= 64 && !tern_fixed_pieces(d, e, c)) {
+            // Two passes. First the separators' offsets go into the array's own slots, 64 bytes
+            // at a time: two written whether or not there are two (the array has 2 spare
+            // slots), the rest in a loop, so lines of random lengths don't mispredict a branch
+            // per piece. Then each offset becomes its piece (str_from_cut). Random 0-140 byte
+            // lines 3,400 -> 6,000 MB/s (Go 5,200), words +8%, 72-byte lines the same.
+            StrArr_t *a = (StrArr_t *)tern_block_new(8 + sizeof(tern_ref) * ((size_t)n + 2), n + 2);
+            tern_ref *pos = a->data;
+            uint32_t k = 0;
+            int64_t off = 0, len = s->len;
+            for (; len - off >= 64; off += 64) {
+                uint64_t m = tern_mask64(d + off, c);
+                uint32_t cnt = (uint32_t)__builtin_popcountll(m);
+                tern_ref *o = pos + k;
+                for (int j = 0; j < 2; j++) { o[j] = (tern_ref)(off + __builtin_ctzll(m | 1ull << 63)); m &= m - 1; }
+                for (uint32_t j = 2; j < cnt; j++) { o[j] = (tern_ref)(off + __builtin_ctzll(m)); m &= m - 1; }
+                k += cnt;
+            }
+            for (; off < len; off++) if (d[off] == c) pos[k++] = (tern_ref)off;
+            const char *q = d;
+            for (uint32_t i = 0; i + 1 < n; i++) {
+                const char *at = d + pos[i];
+                a->data[i] = tern_enc(str_from_cut(q, at - q));
+                q = at + 1;
+            }
+            a->data[n - 1] = tern_enc(str_from(q, e - q));
+            a->len = n;
+            return a;
+        }
+#endif
+        // one pass (short strings, or no vectors): a piece as each separator is found
         StrArr_t *a = (StrArr_t *)tern_block_new(8 + sizeof(tern_ref) * (size_t)n, n);
         a->len = n;
         uint32_t k = 0;
         const char *q = d, *p = d;
 #ifdef TERN_MEMMEM_PAIR
-        // 16 bytes a round: a bit per separator, then one piece per bit (a search per piece,
-        // even a vector one, loses to a byte loop on short words)
         tern_v16 cv = TERN_V16_SPLAT((uint8_t)c);
         for (; e - p >= 16; p += 16) {
             uint64_t bits = TERN_V16_BITS(TERN_V16_EQ(p, cv)) & TERN_V16_ONE;
@@ -729,7 +808,7 @@ static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
             }
         }
 #endif
-        for (; p < e; p++) {                     // (the last bytes, or all of them without vectors)
+        for (; p < e; p++) {
             if (*p != c) continue;
             a->data[k++] = tern_enc(str_from(q, p - q));
             q = p + 1;
@@ -806,24 +885,6 @@ static inline void str_split_next_into(Str_t **w, const Str_t *s, const Str_t *s
 // found from at, not kept: with a busy body the loop's state lives on the stack, and every
 // extra word of it costs each piece. Lines: 12,600 -> 17,600 MB/s (Rust 15,400), random
 // lines +13%, random words +47%; bench/tern/words (a map update per word) ties.
-#ifdef TERN_MEMMEM_PAIR
-static inline uint64_t tern_mask64(const char *p, int c) {
-    tern_v16 cv = TERN_V16_SPLAT((uint8_t)c);
-#if defined(__aarch64__)
-    static const uint8_t bw[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
-    uint8x16_t w = vld1q_u8(bw);
-    uint8x16_t a = vandq_u8(TERN_V16_EQ(p, cv), w), b = vandq_u8(TERN_V16_EQ(p + 16, cv), w);
-    uint8x16_t x = vandq_u8(TERN_V16_EQ(p + 32, cv), w), y = vandq_u8(TERN_V16_EQ(p + 48, cv), w);
-    uint8x16_t m = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(x, y));
-    m = vpaddq_u8(m, m);
-    return vgetq_lane_u64(vreinterpretq_u64_u8(m), 0);
-#else
-    uint64_t a = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p, cv)), b = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 16, cv));
-    uint64_t x = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 32, cv)), y = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 48, cv));
-    return a | b << 16 | x << 32 | y << 48;
-#endif
-}
-#endif
 // the separator bits of the 64 bytes at k (only those before n)
 __attribute__((noinline)) static uint64_t tern_mask64_end(const char *d, int64_t n, int64_t k, int c) {
     uint64_t m = 0;
