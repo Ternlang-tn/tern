@@ -118,9 +118,59 @@ static bool tc_have_sha2(void) {
 #endif
 }
 #endif
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+// the x86 SHA extensions (Intel since Goldmont / Ice Lake, AMD since Zen), asked at run time
+#include <immintrin.h>
+#include <cpuid.h>
+#define TERN_SHA2_X86 1
+// x86 SHA extensions: two rounds per sha256rnds2; the state lives as ABEF / CDGH
+__attribute__((target("sha,sse4.1"))) static void tc_sha256_blocks_x86(uint32_t *h, const uint8_t *p, size_t nb) {
+    const __m128i bswap = _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
+    __m128i t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0xB1);          // CDAB
+    __m128i s1 = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(h + 4)), 0x1B);    // EFGH
+    __m128i s0 = _mm_alignr_epi8(t, s1, 8);                                            // ABEF
+    s1 = _mm_blend_epi16(s1, t, 0xF0);                                                 // CDGH
+    for (; nb; nb--, p += 64) {
+        __m128i a0 = s0, a1 = s1, m[4], k;
+        for (int i = 0; i < 4; i++) m[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16 * i)), bswap);
+#pragma clang loop unroll(full)
+        for (int g = 0; g < 16; g++) {
+            __m128i cur = m[g & 3];
+            k = _mm_add_epi32(cur, _mm_loadu_si128((const __m128i *)(tc_k256 + 4 * g)));
+            s1 = _mm_sha256rnds2_epu32(s1, s0, k);
+            if (g >= 3 && g <= 14) {
+                __m128i nx = _mm_add_epi32(m[(g + 1) & 3], _mm_alignr_epi8(cur, m[(g - 1) & 3], 4));
+                m[(g + 1) & 3] = _mm_sha256msg2_epu32(nx, cur);
+            }
+            s0 = _mm_sha256rnds2_epu32(s0, s1, _mm_shuffle_epi32(k, 0x0E));
+            if (g >= 1 && g <= 12) m[(g - 1) & 3] = _mm_sha256msg1_epu32(m[(g - 1) & 3], cur);
+        }
+        s0 = _mm_add_epi32(s0, a0);
+        s1 = _mm_add_epi32(s1, a1);
+    }
+    t = _mm_shuffle_epi32(s0, 0x1B);                // FEBA
+    s1 = _mm_shuffle_epi32(s1, 0xB1);               // DCHG
+    _mm_storeu_si128((__m128i *)h, _mm_blend_epi16(t, s1, 0xF0));          // DCBA
+    _mm_storeu_si128((__m128i *)(h + 4), _mm_alignr_epi8(s1, t, 8));       // HGFE
+}
+static bool tc_have_shani(void) {
+    static int have = -1;           // (a benign race: every thread computes the same answer)
+    int v = __atomic_load_n(&have, __ATOMIC_RELAXED);
+    if (v < 0) {
+        unsigned a, b, c, d;
+        v = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSE4_1) && (c & bit_SSSE3) &&
+            __get_cpuid_count(7, 0, &a, &b, &c, &d) && ((b >> 29) & 1);
+        __atomic_store_n(&have, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+#endif
 static void tc_sha256_blocks(uint32_t *h, const uint8_t *p, size_t nb) {
 #ifdef TERN_SHA2_ARM
     if (tc_have_sha2()) { tc_sha256_blocks_arm(h, p, nb); return; }
+#endif
+#ifdef TERN_SHA2_X86
+    if (tc_have_shani()) { tc_sha256_blocks_x86(h, p, nb); return; }
 #endif
     for (; nb; nb--, p += 64) {
         uint32_t w[64], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
