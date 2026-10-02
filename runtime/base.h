@@ -119,6 +119,8 @@ typedef uint8x16_t tern_v16;
 #define TERN_V16_OR(a, b) vorrq_u8(a, b)
 #define TERN_V16_BITS(m) vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0)
 #define TERN_V16_SHIFT 2                // a nibble per position
+#define TERN_V16_EQ(p, v) vceqq_u8(vld1q_u8((const uint8_t *)(p)), v)
+#define TERN_V16_ONE 0x8888888888888888ull     // one bit of each position's nibble
 #else
 typedef __m128i tern_v16;
 #define TERN_V16_SPLAT(b) _mm_set1_epi8((char)(b))
@@ -128,6 +130,8 @@ typedef __m128i tern_v16;
 #define TERN_V16_OR(a, b) _mm_or_si128(a, b)
 #define TERN_V16_BITS(m) ((uint64_t)(unsigned)_mm_movemask_epi8(m))
 #define TERN_V16_SHIFT 0                // a bit per position
+#define TERN_V16_EQ(p, v) _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(p)), v)
+#define TERN_V16_ONE 0xFFFFull
 #endif
 static inline const uint8_t *tern_pair_check(uint64_t bits, const uint8_t *at, const uint8_t *x, size_t mn) {
     while (bits) {

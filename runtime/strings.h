@@ -662,8 +662,21 @@ static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
         StrArr_t *a = (StrArr_t *)tern_block_new(8 + sizeof(tern_ref) * (size_t)n, n);
         a->len = n;
         uint32_t k = 0;
-        const char *q = d;
-        for (const char *p = d; p < e; p++) {    // pieces are short: a byte loop beats a memchr call each
+        const char *q = d, *p = d;
+#ifdef TERN_MEMMEM_PAIR
+        // 16 bytes a round: a bit per separator, then one piece per bit (a search per piece,
+        // even a vector one, loses to a byte loop on short words)
+        tern_v16 cv = TERN_V16_SPLAT((uint8_t)c);
+        for (; e - p >= 16; p += 16) {
+            uint64_t bits = TERN_V16_BITS(TERN_V16_EQ(p, cv)) & TERN_V16_ONE;
+            for (; bits; bits &= bits - 1) {
+                const char *at = p + (__builtin_ctzll(bits) >> TERN_V16_SHIFT);
+                a->data[k++] = tern_enc(str_from(q, at - q));
+                q = at + 1;
+            }
+        }
+#endif
+        for (; p < e; p++) {                     // (the last bytes, or all of them without vectors)
             if (*p != c) continue;
             a->data[k++] = tern_enc(str_from(q, p - q));
             q = p + 1;
