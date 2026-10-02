@@ -577,15 +577,63 @@ static const int8_t *tc_b64_table(bool url) {
     }
     return tc_b64_rev[url];
 }
+// hex and base64 decoding 16 characters at a time, in portable vector C (NEON, SSE2, wasm SIMD;
+// wasm without SIMD keeps the scalar loops, which are 2-8x faster than vectors split into lanes)
+#if defined(__wasm__) && !defined(__wasm_simd128__)
+#define TC_DEC16 0
+#else
+#define TC_DEC16 1
+#endif
+typedef uint8_t tc_u8x16 __attribute__((vector_size(16)));
+typedef uint8_t tc_u8x8 __attribute__((vector_size(8)));
+typedef uint32_t tc_u32x4 __attribute__((vector_size(16)));
+static inline bool tc_all_set(tc_u8x16 m) {
+    uint64_t w[2];
+    memcpy(w, &m, 16);
+    return (w[0] & w[1]) == UINT64_MAX;
+}
+// 16 hex digits -> 8 bytes; false if any isn't a hex digit
+static inline bool tc_unhex16(uint8_t *o, const char *s) {
+    tc_u8x16 c;
+    memcpy(&c, s, 16);
+    tc_u8x16 d = c - '0', l = (c | 0x20) - 'a';
+    tc_u8x16 isd = (tc_u8x16)(d <= 9), isl = (tc_u8x16)(l <= 5);
+    tc_u8x16 v = (d & isd) | ((l + 10) & isl);
+    tc_u8x8 hi = __builtin_shufflevector(v, v, 0, 2, 4, 6, 8, 10, 12, 14), lo = __builtin_shufflevector(v, v, 1, 3, 5, 7, 9, 11, 13, 15);
+    tc_u8x8 r = (hi << 4) | lo;
+    memcpy(o, &r, 8);
+    return tc_all_set(isd | isl);
+}
+// 16 base64 characters -> 12 bytes, but it stores 16; false if any isn't a plain base64
+// character (padding, whitespace, junk: those go to the caller's slower loops)
+static inline bool tc_b64_dec16(uint8_t *o, const char *s, bool url) {
+    tc_u8x16 c;
+    memcpy(&c, s, 16);
+    tc_u8x16 up = (tc_u8x16)((tc_u8x16)(c - 'A') <= 25), lo = (tc_u8x16)((tc_u8x16)(c - 'a') <= 25),
+             dg = (tc_u8x16)((tc_u8x16)(c - '0') <= 9), p62 = (tc_u8x16)(c == (uint8_t)(url ? '-' : '+')),
+             p63 = (tc_u8x16)(c == (uint8_t)(url ? '_' : '/'));
+    if (!tc_all_set(up | lo | dg | p62 | p63)) return false;
+    tc_u8x16 v = ((c - 'A') & up) | ((c - ('a' - 26)) & lo) | ((c + (52 - '0')) & dg) | (62 & p62) | (63 & p63);
+    tc_u32x4 w = (tc_u32x4)v;     // a lane holds characters a b c d in bytes 0..3
+    w = (w & 0x3f) << 18 | (w >> 8 & 0x3f) << 12 | (w >> 16 & 0x3f) << 6 | w >> 24;
+    tc_u8x16 b = (tc_u8x16)w;     // the 24 bits, little-endian: the output is bytes 2 1 0 of each lane
+    tc_u8x16 r = __builtin_shufflevector(b, b, 2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0);
+    memcpy(o, &r, 16);
+    return true;
+}
 // -> bytes written, or -1 (bad input). Whitespace is skipped; padding is optional.
 static int64_t tc_b64_dec(uint8_t *out, const char *s, size_t n, bool url) {
     uint32_t acc = 0;
     int bits = 0;
     int64_t o = 0;
     bool padded = false;
+    size_t i = 0;
+    // 16 plain characters at a time while 24 remain: the 16-byte stores then end before 3n/4 - 2,
+    // inside any buffer sized for the output
+    for (; TC_DEC16 && i + 24 <= n; i += 16, o += 12)
+        if (!tc_b64_dec16(out + o, s + i, url)) break;
     // four plain characters at a time (3 bytes); padding, whitespace, and errors fall to the loop
     const int8_t *t = tc_b64_table(url);
-    size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         int32_t a = t[(unsigned char)s[i]], b = t[(unsigned char)s[i + 1]], c = t[(unsigned char)s[i + 2]], d = t[(unsigned char)s[i + 3]];
         if ((a | b | c | d) < 0) break;
@@ -679,7 +727,6 @@ static void tc_chacha_block(const uint8_t key[32], uint32_t counter, const uint8
 #undef TC_ROT
 // Four blocks at once, one per vector lane (NEON, SSE2 or wasm SIMD; plain C lanes elsewhere):
 // the scalar loop above was a quarter of the speed of the same rounds done 4 wide.
-typedef uint32_t tc_u32x4 __attribute__((vector_size(16)));
 typedef uint32_t tc_u32x8 __attribute__((vector_size(32)));
 #define TC_ROT(v, c) (((v) << (c)) | ((v) >> (32 - (c))))
 static void tc_chacha_xor(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], const uint8_t *in, uint8_t *out, size_t n) {
@@ -1073,7 +1120,10 @@ static Str_t *tern_hex_decode(const Str_t *x) {
     tern_crypto_err[0] = 0;
     if (x->len % 2) { tern_crypto_fail("crypto.unhex: odd number of hex digits"); return TERN_EMPTY_STR; }
     Str_t *s = tc_str_n(x->len / 2);
-    for (uint32_t i = 0; i < x->len / 2; i++) {
+    uint32_t i = 0;
+    for (; TC_DEC16 && i + 8 <= x->len / 2; i += 8)
+        if (!tc_unhex16((uint8_t *)s->data + i, x->data + 2 * i)) break;
+    for (; i < x->len / 2; i++) {
         int hi = tc_hexval((unsigned char)x->data[2 * i]), lo = tc_hexval((unsigned char)x->data[2 * i + 1]);
         if (hi < 0 || lo < 0) { rl_s(s); tern_crypto_fail("crypto.unhex: not a hex digit"); return TERN_EMPTY_STR; }
         s->data[i] = (char)(hi << 4 | lo);
