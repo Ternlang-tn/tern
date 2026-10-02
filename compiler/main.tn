@@ -907,6 +907,10 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
         rt_stores = []
         rt_objs = [rt_o]
         cached = false
+        # (also when cached parts went missing mid-build, pruned by another build: rt.c was
+        # never written then; that failed with "no such file rt.c")
+        if not fs.exists(rt_c):
+            fs.write(rt_c, sp.rt)
         if not run_cc(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}", rt_c):
             return false
     if not cached:
