@@ -153,6 +153,24 @@ Rust's loop reaches ~15,000 MB/s on the uniform lines in a program that does onl
   mispredict a branch each. Fixed-width records (the first 8 pieces one length) keep the
   one-pass loop, whose branches repeat with them.
 
+**Linux** (Docker Desktop's arm64 VM on the same machine, 4 CPUs, glibc; Tern built from
+`bootstrap/` in the container; best of 3, MB/s):
+
+| | Tern | Tern before (fa4813c) | Go | Rust |
+|---|---|---|---|---|
+| uniform lines, array | 7,689 | 6,111 | 6,983 | **7,966** |
+| uniform lines, loop | **16,878** | 10,569 | 7,204 | 8,296 |
+| random lines, array | **5,855** | 3,558 | 4,569 | 3,431 |
+| random lines, loop | **7,806** | 5,337 | 4,538 | 3,491 |
+| random words, array | **927** | 876 | 703 | 541 |
+| random words, loop | **1,469** | 939 | 674 | 659 |
+
+Rust keeps one row in the VM: uniform lines into an array, by ~3% (each alone: Tern ~8,600,
+Rust ~8,900). A profile there puts 22% in freeing the dropped array (one refcount check and
+free-list push per piece; Rust frees one buffer of views). Neither `ldapr` instead of `ldar`
+(+rcpc) nor a hand-written release loop changed it. x86_64 was checked for the same pieces
+only: this machine runs x86_64 Linux under emulation, so its speed there isn't measured.
+
 Checked against a naive split on ~290,000 random strings (short and dense, long and sparse,
 fixed-width then random) on arm64, x86_64 (SSE2) and wasm. `bench/guard.tn`: words -12%,
 lines -9% instructions, nothing slower; bench/tern words and lines tie or improve in cycles.
