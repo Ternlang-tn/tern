@@ -1888,8 +1888,17 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                 f = "str_slice"
             return CE(f"{f}({c}, {clo}, {chi}, {src_line(g, l)})", true)
         FStr(l, t, parts):
+            # room for the literal text and a guess at each value, so a short f-string is built
+            # in one block (from empty, every grow is a copy: f"user{n}" grew twice from 8)
+            est = 0
+            for part in parts:
+                if part.is_lit:
+                    est += byte_len(part.text)
+                else:
+                    pt0 = expr_ty(part.e[0])
+                    est += 6 if pt0 == "int" or pt0 == "byte" else (5 if pt0 == "bool" else (12 if pt0 == "float" else 8))
             s = tmp(&g, "_t")
-            cx.pre.push(f"Str_t* {s} = TERN_EMPTY_STR;")
+            cx.pre.push(f"Str_t* {s} = str_new({max(est, 16)});")
             for part in parts:
                 if part.is_lit:
                     cx.pre.push(f"str_append_raw(&{s}, {c_lit(part.text)}, {byte_len(part.text)});")

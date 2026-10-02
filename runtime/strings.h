@@ -88,7 +88,9 @@ static Str_t *str_reserve(Str_t **p, int64_t extra) {
     // literal, or a block another holder grew)
     int64_t cap = tern_is_unique(&s->rc) ? str_cap(s) * 2 : need + need / 2;
     if (cap < need) cap = need;
-    if (cap < 16) cap = 16;
+    // (8 at least: a 16-byte block, the smallest. A word built a character at a time fits
+    // in it 3 times in 4; 16 put 20,000 3-10 letter words in 24-byte blocks, 160KB more.)
+    if (cap < 8) cap = 8;
     if (cap > (int64_t)UINT32_MAX) cap = UINT32_MAX;
     // ours, and the last block taken from the heap region: grow in place (no copy, no old block)
     if (tern_is_unique(&s->rc) && tern_block_extend(s, str_bytes(cap), cap)) return s;
