@@ -677,6 +677,31 @@ static inline int64_t str_split_first(const Str_t *s, const Str_t *sep) {
     return s->len == 0 && sep->len == 0 ? -1 : 0;
 }
 
+// how many bytes in [p, e) are c. The plain loop's vectorization widens each compare to
+// 32-bit lanes (16 instructions per 16 bytes); this subtracts the compare's -1s in 8-bit
+// lanes (2 per 16 bytes) and adds them up every 255 rounds.
+static inline uint32_t tern_count_byte(const char *p, const char *e, char c) {
+    uint32_t n = 0;
+#ifdef TERN_MEMMEM_PAIR
+    tern_v16 cv = TERN_V16_SPLAT((uint8_t)c);
+    while (e - p >= 16) {
+        const char *stop = e - p >= 16 * 255 ? p + 16 * 255 : p + ((e - p) & ~(int64_t)15);
+#if defined(__aarch64__)
+        uint8x16_t acc = vdupq_n_u8(0);
+        for (; p < stop; p += 16) acc = vsubq_u8(acc, TERN_V16_EQ(p, cv));
+        n += vaddlvq_u8(acc);
+#else
+        __m128i acc = _mm_setzero_si128();
+        for (; p < stop; p += 16) acc = _mm_sub_epi8(acc, TERN_V16_EQ(p, cv));
+        acc = _mm_sad_epu8(acc, _mm_setzero_si128());
+        n += (uint32_t)(_mm_cvtsi128_si64(acc) + _mm_extract_epi16(acc, 4));
+#endif
+    }
+#endif
+    for (; p < e; p++) n += *p == c;
+    return n;
+}
+
 static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
     StrArr_t *out = (StrArr_t *)tern_base;
     if (sep->len == 0) {
@@ -686,8 +711,7 @@ static StrArr_t *str_split(const Str_t *s, const Str_t *sep) {
     if (sep->len == 1) {             // (the usual case: a space, comma, tab, or newline)
         char c = sep->data[0];
         const char *d = s->data, *e = d + s->len;
-        uint32_t n = 1;              // pieces: one more than separators; the array is sized once
-        for (uint32_t i = 0; i < s->len; i++) n += d[i] == c;          // (vectorized)
+        uint32_t n = 1 + tern_count_byte(d, e, c);     // pieces: one more than separators; the array is sized once
         StrArr_t *a = (StrArr_t *)tern_block_new(8 + sizeof(tern_ref) * (size_t)n, n);
         a->len = n;
         uint32_t k = 0;
@@ -770,6 +794,20 @@ static inline void str_split_next_into(Str_t **w, const Str_t *s, const Str_t *s
                   : sep->len <= (size_t)(e - d) ? (const char *)memmem(d, e - d, sep->data, sep->len) : NULL;
     if (!p) { *at = -1; str_set_piece(w, d, e - d); return; }
     *at = (p - s->data) + sep->len;
+    str_set_piece(w, d, p - d);
+}
+
+// `for w in s.split(sep)` where c is sep's one byte, or -1 for any other sep. The code
+// generator passes a literal's byte as a constant, so the loop doesn't re-read sep and pick
+// a search for every piece (uniform lines 9,500 -> 12,600 MB/s, random words +30%). (Carrying a 16-byte
+// block's separator bits from piece to piece was faster still on uniform lines, 18,000, but
+// the extra loop state cost bench/tern/words ~8%.)
+static inline void str_split_next_c(Str_t **w, const Str_t *s, const Str_t *sep, int c, int64_t *at) {
+    if (c < 0) { str_split_next_into(w, s, sep, at); return; }
+    const char *d = s->data + *at, *e = s->data + s->len;
+    const char *p = tern_find_byte(d, e, (char)c);
+    if (!p) { *at = -1; str_set_piece(w, d, e - d); return; }
+    *at = (p - s->data) + 1;
     str_set_piece(w, d, p - d);
 }
 
