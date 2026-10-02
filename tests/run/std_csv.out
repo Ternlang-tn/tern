@@ -1,0 +1,31 @@
+[["a", "b", "c"], ["1", "2", "3"]]
+[["a", "b"], ["x,y", "he said \"hi\""]]
+[["a", "multi\nline", "c"], ["d", "e", "f"]]
+[["h1", "h2"], ["", ""]]
+[["a", "b"]]
+[["a", "b"]]
+[[""]]
+[]
+[]
+[["one"]]
+csv: line 1, column 4: bare " in a field without quotes (quote the field and double the ")
+csv: line 1, column 6: text after the closing quote of a field ("" is a quote inside one)
+csv: line 2, column 3: a quoted field is never closed
+csv: line 2: 3 fields, but the first record has 2 fields
+csv: line 4: 1 field, but the first record has 2 fields
+Ok([["a", "b", "c"], ["1"]])
+Ok([["a"b", "c"d", "e"]])
+Err("csv: line 2: 1 field, but options.fields is 2")
+Ok([["a", "b,c"]])
+Err("csv: the separator must be one byte other than a quote or a line break")
+Ok([{"name": "Ada", "age": "36"}, {"name": "Alan", "age": "41"}])
+Ok([])
+Err("csv: line 2: 1 field, but the first record has 2 fields")
+2 [["x", "y"]]
+3 [["1", "2"]]
+5 [["3\n", "4"]]
+csv: line 5: 1 field, but the first record has 2 fields
+"a,\"b,c\",\"say \"\"hi\"\"\"\n,\" lead\",\"x\ny\"\n\"\"\ntab\tin,\"\r\"\n"
+true
+"a\tb,c\t\"say \"\"hi\"\"\"\r\n\t\" lead\"\t\"x\ny\"\r\n\"\"\r\n\"tab\tin\"\t\"\r\"\r\n"
+"1,2.5,\n"

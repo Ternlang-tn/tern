@@ -1,6 +1,6 @@
 # Standard-library benchmarks
 
-`tern run bench/std/run.tn -- [crypto fileio regex strings tlsclient pg pgrows redis]`: Tern vs Go vs Rust, Apple M-series (14 cores),
+`tern run bench/std/run.tn -- [crypto csv fileio regex strings tlsclient pg pgrows redis]`: Tern vs Go vs Rust, Apple M-series (14 cores),
 macOS, 2026-09-28. Machine load average 10-14 from other builds during every run, so
 numbers are the best of interleaved runs; relative order was stable across runs.
 
@@ -222,6 +222,29 @@ and without SIMD and natively; the wasm test suite with and without SIMD.
 Checked against a naive split on ~290,000 random strings (short and dense, long and sparse,
 fixed-width then random) on arm64, x86_64 (SSE2) and wasm. `bench/guard.tn`: words -12%,
 lines -9% instructions, nothing slower; bench/tern words and lines tie or improve in cycles.
+
+## csv (one thread)
+
+2026-10-02, best of 7 interleaved runs, load average ~9-13. 40 MB of 8-field rows (ints,
+floats, words); `quoted` makes a quarter of the word fields hold a comma, `""` or a line
+break. Same checksums in all three. Go is `encoding/csv` (`ReuseRecord` for stream), Rust
+the `csv` crate 1.x (`StringRecord` for stream, `Vec<Vec<String>>` for all).
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| plain, write | **935 MB/s** | 572 MB/s | 867 MB/s |
+| plain, one record at a time | 886 MB/s | 555 MB/s | **1036 MB/s** |
+| plain, every row (`parse`) | **815 MB/s** | 415 MB/s | 213 MB/s |
+| quoted, write | 819 MB/s | 506 MB/s | 825 MB/s |
+| quoted, one record at a time | 620 MB/s | 503 MB/s | **940 MB/s** |
+| quoted, every row (`parse`) | **566 MB/s** | 384 MB/s | 217 MB/s |
+
+Tern wins against Go everywhere and builds whole tables 2.6-3.8x faster than Rust. Rust
+leads record-at-a-time reading (1.17x plain, 1.5x quoted): its `StringRecord` is one
+buffer plus field offsets, reused for every record, while a Tern row is an array of strings,
+each field its own allocation. A line without quotes is one `memchr` for its end and one
+`split`; lines with quotes take the byte-by-byte path. Closing the rest needs field strings
+that reuse their blocks (as `for w in s.split(sep)` already does) — a runtime/codegen change.
 
 ## TLS server on Linux (Docker, 4 CPUs; aws-lc bundled)
 

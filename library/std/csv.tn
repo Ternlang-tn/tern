@@ -1,0 +1,316 @@
+# csv: reading and writing comma-separated values (RFC 4180, like Go's encoding/csv).
+#
+#   import csv
+#   rows = csv.parse(text)?                  # Result[[[str]], str]: every record, as fields
+#   people = csv.records(text)?              # Result[[{str: str}], str]: the first row names
+#                                            # the columns, each later row is {column: field}
+#   out = csv.format(rows)                   # [[str]] back to CSV text, quoting where needed
+#   line = csv.format_row(["a", "b,c"])      # one record and its line end: a,"b,c"\n
+#
+# A big file one record at a time, without an array of all of them:
+#   r = csv.reader(text)
+#   row: [str] = []
+#   while r.next(&row):                      # false at the end, or at an error
+#       ...
+#   if r.err != "": ...                      # why it stopped early ("" at a clean end)
+#
+# Options (csv.options() gives the defaults; change the fields you need):
+#   o = csv.options()
+#   o.sep = "\t"                 # the field separator, one byte ("," by default; csv.tsv()
+#                                # gives the options for tab-separated values)
+#   o.comment = "#"              # lines starting with it are skipped ("" by default: none)
+#   o.fields = -1                # how many fields each record has: 0 (the default) means as
+#                                # many as the first, n exactly n, -1 any number
+#   o.lazy_quotes = true         # a " inside an unquoted field, or a lone " inside a quoted
+#                                # one, is kept as text instead of an error
+#   o.trim_leading_space = true  # spaces and tabs before each field are dropped
+#   o.crlf = true                # format writes \r\n line ends (\n by default)
+#   csv.parse_with(text, o)  csv.records_with(text, o)  csv.reader_with(text, o)
+#   csv.format_with(rows, o)  csv.format_row_with(row, o)
+#
+# Reading: a field in double quotes may hold separators, line breaks and "" (one quote).
+# \r\n line ends read as \n, also inside quoted fields. Empty lines are skipped, and a
+# UTF-8 byte order mark at the start is dropped. Errors name the line and column (1-based,
+# in bytes): `csv: line 3, column 7: bare " in a field without quotes`.
+# Writing: a field is quoted when it holds the separator, a quote, \r or \n, or starts with
+# a space or tab; quotes inside are doubled. Fields are text: convert numbers with str(n) and
+# parse them back with s.to_int(0) / s.to_float(0.0).
+
+struct Options:
+    sep: str
+    comment: str
+    fields: int
+    lazy_quotes: bool
+    trim_leading_space: bool
+    crlf: bool
+
+struct Reader:
+    text: str
+    pos: int
+    line: int           # the line the next record starts on (1-based)
+    err: str            # why next stopped early; "" while all is well
+    opt: Options
+    sep: int
+    comment: int        # the comment byte, or -1
+    want: int           # the field count records must have: -1 any, 0 not known yet
+    nextq: int          # where the next quote at or after pos is (len(text) if none)
+
+fn options() Options:
+    return Options(",", "", 0, false, false, false)
+
+fn tsv() Options:
+    return Options("\t", "", 0, false, false, false)
+
+fn reader(text: str) Reader:
+    return reader_with(text, options())
+
+fn reader_with(text: str, o: Options) Reader:
+    pos = 0
+    if len(text) >= 3 and text.byte(0) == 0xef and text.byte(1) == 0xbb and text.byte(2) == 0xbf:
+        pos = 3
+    r = Reader(text, pos, 1, "", o, 44, -1, o.fields, -1)
+    if len(o.sep) != 1 or o.sep == "\"" or o.sep == "\r" or o.sep == "\n":
+        r.err = "csv: the separator must be one byte other than a quote or a line break"
+        r.pos = len(text)
+        return r
+    r.sep = o.sep.byte(0)
+    if len(o.comment) > 1 or o.comment == o.sep or o.comment == "\"":
+        r.err = "csv: the comment marker must be one byte other than the separator or a quote"
+        r.pos = len(text)
+        return r
+    if len(o.comment) == 1:
+        r.comment = o.comment.byte(0)
+    return r
+
+fn _fail(r: mut Reader, line: int, col: int, why: str) bool:
+    r.err = f"csv: line {line}, column {col}: {why}"
+    r.pos = len(r.text)
+    return false
+
+# The next record into row (its old fields are dropped); false at the end of the text or at
+# an error (then r.err says why).
+fn next(r: mut Reader, row: mut [str]) bool:
+    row = []
+    s = r.text
+    n = len(s)
+    sep = r.sep
+    pos = r.pos
+    line = r.line
+    # skip empty lines and comments
+    while pos < n:
+        c = s.byte(pos)
+        if c == 10:
+            pos += 1
+            line += 1
+        elif c == 13 and pos + 1 < n and s.byte(pos + 1) == 10:
+            pos += 2
+            line += 1
+        elif c == r.comment:
+            nl = s.find_from("\n", pos)
+            if nl < 0:
+                pos = n
+            else:
+                pos = nl + 1
+                line += 1
+        else:
+            break
+    if pos >= n:
+        r.pos = n
+        r.line = line
+        return false
+    start_line = line
+    # a line with no quote in it: split it at the separator
+    if r.nextq < pos:
+        r.nextq = s.find_from("\"", pos)
+        if r.nextq < 0:
+            r.nextq = n
+    nl = s.find_from("\n", pos)
+    if nl < 0:
+        nl = n
+    if r.nextq > nl and not r.opt.trim_leading_space:
+        end = nl
+        if s.byte(end - 1) == 13:
+            end -= 1
+        row = s[pos..end].split(r.opt.sep)
+        pos = min(nl + 1, n)
+        line += 1
+    else:
+        line_start = pos         # for column numbers in errors
+        lazy = r.opt.lazy_quotes
+        while true:
+            if r.opt.trim_leading_space:
+                while pos < n and (s.byte(pos) == 32 or s.byte(pos) == 9):
+                    pos += 1
+            if pos < n and s.byte(pos) == 34:
+                # a quoted field
+                qcol = pos - line_start + 1
+                pos += 1
+                out = ""
+                start = pos
+                while true:
+                    q = s.find_from("\"", pos)
+                    if q < 0:
+                        if not r.opt.lazy_quotes:
+                            return _fail(&r, start_line, qcol, "a quoted field is never closed")
+                        out += _lf(s[start..n], &line, &line_start, start)
+                        pos = n
+                        break
+                    if q + 1 < n and s.byte(q + 1) == 34:
+                        out += _lf(s[start..q + 1], &line, &line_start, start)
+                        pos = q + 2
+                        start = pos
+                        continue
+                    if out == "":           # one piece, the usual case: no copy into out
+                        out = _lf(s[start..q], &line, &line_start, start)
+                    else:
+                        out += _lf(s[start..q], &line, &line_start, start)
+                    pos = q + 1
+                    if pos >= n:
+                        break
+                    c = s.byte(pos)
+                    if c == sep or c == 10 or (c == 13 and (pos + 1 == n or s.byte(pos + 1) == 10)):
+                        break
+                    if not r.opt.lazy_quotes:
+                        return _fail(&r, line, pos - line_start + 1, "text after the closing quote of a field (\"\" is a quote inside one)")
+                    out += "\""
+                    start = pos
+                row.push(out)
+            else:
+                # a field without quotes: up to the separator or the line end
+                start = pos
+                while pos < n:
+                    c = s.byte(pos)
+                    if c == sep or c == 10:
+                        break
+                    if c == 34 and not lazy:
+                        return _fail(&r, line, pos - line_start + 1, "bare \" in a field without quotes (quote the field and double the \")")
+                    pos += 1
+                end = pos
+                if end > start and s.byte(end - 1) == 13 and (pos >= n or s.byte(pos) == 10):
+                    end -= 1
+                row.push(s[start..end])
+            # after a field: a separator, a line end or the end of the text
+            if pos >= n:
+                break
+            c = s.byte(pos)
+            if c == sep:
+                pos += 1
+                continue
+            if c == 13:
+                pos += 1
+            pos += 1
+            line += 1
+            break
+    r.pos = pos
+    r.line = line
+    if r.want == 0:
+        r.want = len(row)
+    elif r.want > 0 and len(row) != r.want:
+        why = f"the first record has {_fields(r.want)}"
+        if r.opt.fields > 0:
+            why = f"options.fields is {r.want}"
+        r.err = f"csv: line {start_line}: {_fields(len(row))}, but {why}"
+        r.pos = n
+        return false
+    return true
+
+fn _fields(n: int) str:
+    if n == 1:
+        return "1 field"
+    return f"{n} fields"
+
+# t with \r\n made \n, counting its line breaks (t starts at byte `at` of the text)
+fn _lf(t: str, line: mut int, line_start: mut int, at: int) str:
+    nl = t.find("\n")
+    if nl < 0:
+        return t
+    i = nl
+    while i >= 0:
+        line += 1
+        line_start = at + i + 1
+        i = t.find_from("\n", i + 1)
+    if t.find("\r\n") < 0:
+        return t
+    return t.replace("\r\n", "\n")
+
+fn parse(text: str) Result[[[str]], str]:
+    return parse_with(text, options())
+
+fn parse_with(text: str, o: Options) Result[[[str]], str]:
+    r = reader_with(text, o)
+    rows: [[str]] = []
+    row: [str] = []
+    while r.next(&row):
+        rows.push(row)
+    if r.err != "":
+        return Err(r.err)
+    return Ok(rows)
+
+fn records(text: str) Result[[{str: str}], str]:
+    return records_with(text, options())
+
+fn records_with(text: str, o: Options) Result[[{str: str}], str]:
+    r = reader_with(text, o)
+    out: [{str: str}] = []
+    head: [str] = []
+    if not r.next(&head):
+        if r.err != "":
+            return Err(r.err)
+        return Ok(out)
+    row: [str] = []
+    while r.next(&row):
+        m: {str: str} = {}
+        for i, f in row:
+            if i < len(head):
+                m[head[i]] = f
+        out.push(m)
+    if r.err != "":
+        return Err(r.err)
+    return Ok(out)
+
+fn _needs_quotes(f: str, sep: int) bool:
+    if f == "":
+        return false
+    c = f.byte(0)
+    if c == 32 or c == 9:
+        return true
+    for i in 0..len(f):
+        c = f.byte(i)
+        if c == sep or c == 34 or c == 10 or c == 13:
+            return true
+    return false
+
+fn _put_row(out: mut str, row: [str], o: Options):
+    if len(row) == 1 and row[0] == "":
+        out += "\"\""                 # not an empty line, which reading skips
+    sep = o.sep.byte(0)
+    for i, f in row:
+        if i > 0:
+            out += o.sep
+        if _needs_quotes(f, sep):
+            out += "\""
+            out += f.replace("\"", "\"\"")
+            out += "\""
+        else:
+            out += f
+    if o.crlf:
+        out += "\r\n"
+    else:
+        out += "\n"
+
+fn format_row(row: [str]) str:
+    return format_row_with(row, options())
+
+fn format_row_with(row: [str], o: Options) str:
+    out = ""
+    _put_row(&out, row, o)
+    return out
+
+fn format(rows: [[str]]) str:
+    return format_with(rows, options())
+
+fn format_with(rows: [[str]], o: Options) str:
+    out = ""
+    for row in rows:
+        _put_row(&out, row, o)
+    return out

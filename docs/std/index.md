@@ -64,6 +64,7 @@ your own modules work.
 | [re](re.md) | Regular expressions in linear time: search, groups, validate, replace, split |
 | [log](log.md) | Leveled, structured logs (logfmt, JSON or text) on stderr |
 | [crypto](crypto.md) | SHA-2, HMAC, Argon2id password hashing, PBKDF2, secure random, base64, hex, UUIDs |
+| [csv](csv.md) | Reading and writing CSV (RFC 4180, like Go's encoding/csv): rows, records by column, one record at a time |
 | [compress](compress.md) | zstd compression of any bytes: fast, with a size limit for untrusted input |
 | [html](html.md) | HTML escaping and templates that escape by default |
 | [http](http.md) | HTTP servers (a one-line `serve`, and the engine with routes, WebSockets, SSE and HTTPS), a client, request and response helpers |
@@ -116,7 +117,7 @@ Most modules work everywhere Tern runs. The exceptions depend on the operating s
 
 | Module | macOS / Linux | iOS | Android | WebAssembly |
 |---|---|---|---|---|
-| fmt, math, random, time, json, re, log, crypto, compress, html | yes | yes | yes | yes |
+| fmt, math, random, time, json, re, log, crypto, compress, html, csv | yes | yes | yes | yes |
 | os, fs | yes | yes | yes | yes, inside the directories the host grants |
 | sqlite | yes | yes (SQLite from the SDK) | no (the NDK has no SQLite) | no |
 | migrate | yes | yes | no (uses sqlite) | no |

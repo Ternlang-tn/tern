@@ -1,0 +1,64 @@
+# CSV throughput: the same work as bench/std/go/csv.go (encoding/csv) and
+# bench/std/rust/src/bin/csv.rs (the csv crate). Rows of 8 fields from one LCG:
+#   plain   ints, floats and words, nothing quoted (~40 MB)
+#   quoted  as plain, but a quarter of the text fields hold a comma, a "" or a line break
+# write_MBps formats the rows; stream_MBps reads record by record into one reused row
+# (Go: ReuseRecord, Rust: StringRecord); all_MBps builds every row ([[str]]).
+import csv
+import time
+
+fn rows(quoted: bool) [[str]]:
+    words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]
+    odd = ["a, b", "say \"hi\"", "two\nlines", "x,\"y\""]
+    x = 12345
+    out: [[str]] = []
+    total = 0
+    while total < 40_000_000:
+        row: [str] = []
+        for j in 0..8:
+            x = x * 6364136223846793005 + 1442695040888963407
+            v = (x >> 33) & 0x7fffffff
+            f = ""
+            if j % 3 == 0:
+                f = str(v % 1000000)
+            elif j % 3 == 1:
+                f = str(v % 100000) + "." + str(v % 100)
+            elif quoted and v % 4 == 0:
+                f = odd[(v / 4) % 4]
+            else:
+                f = words[v % 8]
+            total += len(f) + 1
+            row.push(f)
+        out.push(row)
+    return out
+
+fn mbps(n: int, bytes: int, dt: float) int:
+    return int(float(n * bytes) / dt / 1e6)
+
+fn main():
+    runs = 5
+    for name in ["plain", "quoted"]:
+        rs = rows(name == "quoted")
+        text = ""
+        t = time.now()
+        for r in 0..runs:
+            text = csv.format(rs)
+        print(f"{name}_write_MBps {mbps(runs, len(text), time.now() - t)} {len(text)}")
+        n = 0
+        t = time.now()
+        for r in 0..runs:
+            rd = csv.reader(text)
+            row: [str] = []
+            while rd.next(&row):
+                for f in row:
+                    n += len(f)
+        print(f"{name}_stream_MBps {mbps(runs, len(text), time.now() - t)} {n}")
+        n = 0
+        t = time.now()
+        for r in 0..runs:
+            match csv.parse(text):
+                Ok(all):
+                    n += len(all)
+                Err(e):
+                    print(e)
+        print(f"{name}_all_MBps {mbps(runs, len(text), time.now() - t)} {n}")

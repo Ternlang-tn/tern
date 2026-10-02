@@ -1,0 +1,83 @@
+# csv: parsing (quotes, "" escapes, line breaks in fields, \r\n, BOM, empty lines, comments,
+# options), errors with line and column, records, the streaming reader, and formatting that
+# reads back to the same rows.
+import csv
+
+fn show(text: str):
+    match csv.parse(text):
+        Ok(rows):
+            print(json_rows(rows))
+        Err(e):
+            print(e)
+
+fn json_rows(rows: [[str]]) str:
+    out = "["
+    for i, row in rows:
+        if i > 0:
+            out += ", "
+        out += "["
+        for j, f in row:
+            if j > 0:
+                out += ", "
+            out += json_quote(f)
+        out += "]"
+    return out + "]"
+
+fn main():
+    show("a,b,c\n1,2,3\n")
+    show("a,b\r\n\"x,y\",\"he said \"\"hi\"\"\"\r\n")
+    show("a,\"multi\r\nline\",c\n\n\nd,e,f")
+    show("\xef\xbb\xbfh1,h2\n,\n")
+    show("a,b\r")
+    show("a,\"b\"\r")
+    show("\"\"\n")
+    show("")
+    show("\n\n")
+    show("one")
+    show("a,b\"c\n")
+    show("a,\"b\"c\n")
+    show("x\ny,\"b\n\nc")
+    show("a,b\n1,2,3\n")
+    show("a,b\n\"1\n2\",x\n3\n")
+
+    o = csv.options()
+    o.fields = -1
+    o.comment = "#"
+    o.trim_leading_space = true
+    print(csv.parse_with("# a comment\na,  b, \"c\"\n1\n#x,y\n", o))
+    o.lazy_quotes = true
+    print(csv.parse_with("a\"b,\"c\"d\",\"e", o))
+    o.fields = 2
+    print(csv.parse_with("a,b\nc\n", o))
+    print(csv.parse_with("a\tb,c\n", csv.tsv()))
+    bad = csv.options()
+    bad.sep = "\""
+    print(csv.parse_with("a", bad))
+
+    print(csv.records("name,age\nAda,36\nAlan,41\n"))
+    print(csv.records(""))
+    print(csv.records("name,age\nAda\n"))
+
+    r = csv.reader("x,y\n1,2\n\"3\n\",4\n5\n")
+    row: [str] = []
+    while r.next(&row):
+        print(r.line, json_rows([row]))
+    print(r.err)
+
+    rows = [["a", "b,c", "say \"hi\""], ["", " lead", "x\ny"], [""], ["tab\tin", "\r"]]
+    t = csv.format(rows)
+    print(json_quote(t))
+    match csv.parse_with(t, ragged()):
+        Ok(back):
+            print(back == rows)
+        Err(e):
+            print(e)
+    w = csv.tsv()
+    w.crlf = true
+    print(json_quote(csv.format_with(rows, w)))
+    print(json_quote(csv.format_row(["1", "2.5", ""])))
+
+fn ragged() csv.Options:
+    o = csv.options()
+    o.fields = -1
+    return o
