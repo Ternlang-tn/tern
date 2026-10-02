@@ -7,11 +7,32 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <sys/random.h>
 #endif
-// the ARMv8 SHA-256 instructions: when the compiler targets them, and on every Apple arm64
-// chip (which all have them, so library builds without -mcpu=native get them too)
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO) || (defined(__APPLE__) && defined(__clang__)))
+// the ARMv8 SHA-256 and SHA-512 instructions: built with clang on every arm64 target and used
+// when the CPU has them (every Apple arm64 chip has SHA-256; the rest is asked at run time,
+// so builds without -mcpu=native, like Linux's generic armv8.2-a, get them too)
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO) || defined(__clang__))
 #include <arm_neon.h>
 #define TERN_SHA2_ARM 1
+#if defined(__clang__)
+#define TERN_SHA512_ARM 1
+#endif
+#if defined(__linux__)
+#include <sys/auxv.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+// the instructions as asm: older clangs' arm_neon.h (Debian's 14) declares the intrinsics only
+// when the whole build targets them, not inside a target("sha2") function
+#define TC_SHA2 __attribute__((always_inline, target("sha2"))) static inline
+#define TC_SHA3 __attribute__((always_inline, target("sha3"))) static inline
+TC_SHA2 uint32x4_t tc_sha256su0(uint32x4_t a, uint32x4_t b) { __asm__("sha256su0 %0.4s, %1.4s" : "+w"(a) : "w"(b)); return a; }
+TC_SHA2 uint32x4_t tc_sha256su1(uint32x4_t a, uint32x4_t b, uint32x4_t c) { __asm__("sha256su1 %0.4s, %1.4s, %2.4s" : "+w"(a) : "w"(b), "w"(c)); return a; }
+#ifdef TERN_SHA512_ARM
+TC_SHA3 uint64x2_t tc_sha512h(uint64x2_t a, uint64x2_t b, uint64x2_t c) { __asm__("sha512h %q0, %q1, %2.2d" : "+w"(a) : "w"(b), "w"(c)); return a; }
+TC_SHA3 uint64x2_t tc_sha512h2(uint64x2_t a, uint64x2_t b, uint64x2_t c) { __asm__("sha512h2 %q0, %q1, %2.2d" : "+w"(a) : "w"(b), "w"(c)); return a; }
+TC_SHA3 uint64x2_t tc_sha512su0(uint64x2_t a, uint64x2_t b) { __asm__("sha512su0 %0.2d, %1.2d" : "+w"(a) : "w"(b)); return a; }
+TC_SHA3 uint64x2_t tc_sha512su1(uint64x2_t a, uint64x2_t b, uint64x2_t c) { __asm__("sha512su1 %0.2d, %1.2d, %2.2d" : "+w"(a) : "w"(b), "w"(c)); return a; }
+#endif
 #endif
 
 TERN_TLS(char tern_crypto_err[160];)
@@ -55,7 +76,7 @@ __attribute__((target("sha2"))) static void tc_sha256_blocks_arm(uint32_t *h, co
 // Written as asm because clang copies for sha256h, which put the move on that chain (-15%).
 #define TC_R4(m, i) do { t = vaddq_u32(m, k[i]); \
     __asm__("mov %0.16b, %1.16b\n\tsha256h %q1, %q2, %3.4s\n\tsha256h2 %q2, %q0, %3.4s" : "=&w"(x), "+w"(s0), "+w"(s1) : "w"(t)); } while (0)
-#define TC_S4(a, b, c, d) (a = vsha256su1q_u32(vsha256su0q_u32(a, b), c, d))
+#define TC_S4(a, b, c, d) (a = tc_sha256su1(tc_sha256su0(a, b), c, d))
         TC_R4(m0, 0); TC_S4(m0, m1, m2, m3); TC_R4(m1, 1); TC_S4(m1, m2, m3, m0);
         TC_R4(m2, 2); TC_S4(m2, m3, m0, m1); TC_R4(m3, 3); TC_S4(m3, m0, m1, m2);
         TC_R4(m0, 4); TC_S4(m0, m1, m2, m3); TC_R4(m1, 5); TC_S4(m1, m2, m3, m0);
@@ -71,7 +92,31 @@ __attribute__((target("sha2"))) static void tc_sha256_blocks_arm(uint32_t *h, co
     vst1q_u32(h, s0);
     vst1q_u32(h + 4, s1);
 }
-static bool tc_have_sha2(void) { return true; }
+// a CPU feature, asked once (a benign race: every thread computes the same answer)
+static bool tc_cpu_has(int *cache, int hwcap_bit, const char *apple_name) {
+    int v = __atomic_load_n(cache, __ATOMIC_RELAXED);
+    if (v < 0) {
+        v = 0;
+#if defined(__linux__)
+        v = (int)((getauxval(AT_HWCAP) >> hwcap_bit) & 1);
+#elif defined(__APPLE__)
+        int x = 0;
+        size_t n = sizeof x;
+        v = sysctlbyname(apple_name, &x, &n, NULL, 0) == 0 && x;
+#endif
+        (void)hwcap_bit; (void)apple_name;
+        __atomic_store_n(cache, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+static bool tc_have_sha2(void) {
+#if defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO) || defined(__APPLE__)
+    return true;
+#else
+    static int have = -1;
+    return tc_cpu_has(&have, 6, "");             // HWCAP_SHA2
+#endif
+}
 #endif
 static void tc_sha256_blocks(uint32_t *h, const uint8_t *p, size_t nb) {
 #ifdef TERN_SHA2_ARM
@@ -144,7 +189,45 @@ static const uint64_t tc_k512[80] = {
 
 typedef struct { uint64_t h[8]; uint8_t buf[128]; uint64_t n; } tc_sha512;
 
+#ifdef TERN_SHA512_ARM
+// two rounds a step; the state's four pairs rotate roles each step (ab cd ef gh -> gh ab cd ef)
+__attribute__((target("sha3"))) static void tc_sha512_blocks_arm(uint64_t *h, const uint8_t *p, size_t nb) {
+    uint64x2_t s0 = vld1q_u64(h), s1 = vld1q_u64(h + 2), s2 = vld1q_u64(h + 4), s3 = vld1q_u64(h + 6);
+    for (; nb; nb--, p += 128) {
+        uint64x2_t a0 = s0, a1 = s1, a2 = s2, a3 = s3, m[8], t;
+        for (int i = 0; i < 8; i++) m[i] = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p + 16 * i)));
+#define TC_R2(j, a, b, c, d) (t = vaddq_u64(m[(j) & 7], vld1q_u64(tc_k512 + 2 * (j))), \
+        t = vaddq_u64(vextq_u64(t, t, 1), d), \
+        t = tc_sha512h(t, vextq_u64(c, d, 1), vextq_u64(b, c, 1)), \
+        d = tc_sha512h2(t, b, a), b = vaddq_u64(b, t))
+#define TC_U2(j) (m[(j) & 7] = tc_sha512su1(tc_sha512su0(m[(j) & 7], m[((j) + 1) & 7]), m[((j) + 7) & 7], \
+                                               vextq_u64(m[((j) + 4) & 7], m[((j) + 5) & 7], 1)))
+#pragma clang loop unroll(full)
+        for (int j = 0; j < 40; j += 4) {
+            TC_R2(j, s0, s1, s2, s3); if (j < 32) TC_U2(j);
+            TC_R2(j + 1, s3, s0, s1, s2); if (j < 32) TC_U2(j + 1);
+            TC_R2(j + 2, s2, s3, s0, s1); if (j < 32) TC_U2(j + 2);
+            TC_R2(j + 3, s1, s2, s3, s0); if (j < 32) TC_U2(j + 3);
+        }
+#undef TC_R2
+#undef TC_U2
+        s0 = vaddq_u64(s0, a0); s1 = vaddq_u64(s1, a1); s2 = vaddq_u64(s2, a2); s3 = vaddq_u64(s3, a3);
+    }
+    vst1q_u64(h, s0); vst1q_u64(h + 2, s1); vst1q_u64(h + 4, s2); vst1q_u64(h + 6, s3);
+}
+static bool tc_have_sha512(void) {
+#if defined(__ARM_FEATURE_SHA512)
+    return true;
+#else
+    static int have = -1;
+    return tc_cpu_has(&have, 21, "hw.optional.armv8_2_sha512");   // HWCAP_SHA512
+#endif
+}
+#endif
 static void tc_sha512_blocks(uint64_t *h, const uint8_t *p, size_t nb) {
+#ifdef TERN_SHA512_ARM
+    if (tc_have_sha512()) { tc_sha512_blocks_arm(h, p, nb); return; }
+#endif
     for (; nb; nb--, p += 128) {
         uint64_t w[80], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
         for (int i = 0; i < 16; i++) w[i] = tc_be64(p + 8 * i);

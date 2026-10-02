@@ -10,6 +10,11 @@ fn main():
         d = crypto.sha256(big)
     dt = time.now() - t
     print(f"sha256_MBps {int(256.0 / dt)} {crypto.hex(d)[..8]}")
+    t = time.now()
+    for i in 0..4:
+        d = crypto.sha512(big)
+    dt = time.now() - t
+    print(f"sha512_MBps {int(256.0 / dt)} {crypto.hex(d)[..8]}")
 
     msg = "x".repeat(64)
     key = "k".repeat(32)

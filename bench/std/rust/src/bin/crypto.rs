@@ -1,6 +1,6 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::time::Instant;
 
 fn main() {
@@ -12,6 +12,13 @@ fn main() {
     }
     let dt = t.elapsed().as_secs_f64();
     println!("sha256_MBps {} {}", (256.0 / dt) as i64, &hex::encode(d)[..8]);
+    let t = Instant::now();
+    let mut d5 = [0u8; 64];
+    for _ in 0..4 {
+        d5 = Sha512::digest(&big).into();
+    }
+    let dt = t.elapsed().as_secs_f64();
+    println!("sha512_MBps {} {}", (256.0 / dt) as i64, &hex::encode(d5)[..8]);
 
     let msg = vec![b'x'; 64];
     let key = vec![b'k'; 32];

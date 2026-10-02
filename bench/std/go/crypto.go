@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -22,6 +23,13 @@ func main() {
 	}
 	dt := time.Since(t).Seconds()
 	fmt.Printf("sha256_MBps %d %s\n", int(256/dt), hex.EncodeToString(d[:])[:8])
+	t = time.Now()
+	var d5 [64]byte
+	for i := 0; i < 4; i++ {
+		d5 = sha512.Sum512(big)
+	}
+	dt = time.Since(t).Seconds()
+	fmt.Printf("sha512_MBps %d %s\n", int(256/dt), hex.EncodeToString(d5[:])[:8])
 
 	msg := []byte(strings.Repeat("x", 64))
 	key := []byte(strings.Repeat("k", 32))
