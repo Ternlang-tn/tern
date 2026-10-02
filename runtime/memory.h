@@ -36,6 +36,7 @@ static int64_t tern_n_alloc, tern_n_free, tern_n_cow, tern_n_immortal;
 #define TERN_MIN_CLASS (16 / TERN_GRAN)               // a free block holds two pointers
 static inline size_t tern_class_bytes(uint32_t c) { return (size_t)c * TERN_GRAN; }
 #define TERN_SLAB ((size_t)64 << 10)
+#define TERN_CARVE ((size_t)4 << 10)             // a slab is carved this much at a time (tern_alloc_slow)
 #define TERN_BATCH ((uint32_t)64 << 10)           // bytes per batch (rounded up to whole blocks)
 #define TERN_LOCAL_BYTES ((size_t)1 << 20)       // free batches a thread keeps, all classes
 typedef struct tern_block {
@@ -60,7 +61,10 @@ typedef struct tern_heap {
     size_t cold_bytes;                             // in sealed batches, all classes
     void *big[TERN_TBIG_N];                        // free big blocks, a LIFO list per bucket
     size_t big_bytes;                              // in those lists
+    char *fresh[TERN_CLASSES + 1];                 // each class's newest slab: where its blocks
+    char *fresh_end[TERN_CLASSES + 1];             //   not handed out yet start, and its end
 } tern_heap;
+_Static_assert(sizeof(tern_heap) <= ((size_t)8 << 10), "a thread's heap sits below its thread block (TERN_TB_AT)");
 
 // Finding the current thread's heap: all Tern code runs on stacks Tern allocates,
 // each aligned to TERN_STACK, with the thread's heap at the bottom. Masking the frame
@@ -566,15 +570,28 @@ __attribute__((noinline)) static void *tern_alloc_slow(tern_heap *h, size_t c) {
             if (b) tern_global[c] = b->batch;
             tern_unlock(&tern_global_lock[c]);
         }
-        if (!b) {   // carve a fresh 64KB slab: its blocks become the hot list, in address order
-            size_t sz = tern_class_bytes(c), n = TERN_SLAB / sz;
-            char *mem = tern_slab_take();
+        if (!b) {
+            // Carve the class's newest 64KB slab 4KB at a time: those blocks become the hot
+            // list, in address order. Linking a whole slab at once wrote to every page of it,
+            // so a thread that used a size class for a few blocks kept 64KB of it resident:
+            // a web server's 9 threads held 18MB of slabs for 0.1MB of live small blocks.
+            size_t sz = tern_class_bytes(c);
+            char *mem = h->fresh[c];
+            if (!mem || mem + sz > h->fresh_end[c]) {
+                mem = tern_slab_take();
+                h->fresh_end[c] = mem + TERN_SLAB / sz * sz;
+            }
+            char *end = (char *)(((uintptr_t)mem + TERN_CARVE) & ~(uintptr_t)(TERN_CARVE - 1));
+            if (end > h->fresh_end[c]) end = h->fresh_end[c];
+            size_t n = (size_t)(end - mem + sz - 1) / sz;      // blocks starting before end (at least 1)
+            if (n == 0) n = 1;
             tern_block *head = NULL;
             for (size_t i = n; i-- > 1;) {
                 tern_block *x = (tern_block *)(mem + i * sz);
                 x->next = head;
                 head = x;
             }
+            h->fresh[c] = mem + n * sz;
             k->hot = head;
             k->room = (int32_t)(tern_batch_n(c) - (n - 1));
             return mem;

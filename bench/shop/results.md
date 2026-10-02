@@ -50,6 +50,22 @@ cores: the machine (load generator, PostgreSQL's 16 backends, Redis) sets the ce
 | CPU per 1,000 requests | **89 ms** | 92 ms | 161 ms |
 | peak RSS | 99.6 MB | **91.2 MB** | 717 MB |
 
+**Then the memory gap closed** (same day): a `vmmap` of the Tern server at 15K req/s showed
+76 MB of Argon2 buffers (system malloc keeps freed ones resident; the same in Rust) and
+19.5 MB of Tern's own heap, of which 18.3 MB were small-block slabs holding ~0.1 MB of live
+blocks: each thread's first block of a size class linked (so touched) a whole 64 KB slab.
+Slabs are now carved 4 KB at a time (runtime/memory.h): the heap is 6.2 MB resident there.
+Re-run at 15,000 req/s (best of 3, load average 8): Tern leads every row.
+
+| | Tern | Rust | Go |
+|---|---|---|---|
+| p50 / p99 / p99.9 | **0.12 / 0.48 / 11.5 ms** | 0.13 / 0.56 / 12.5 | 0.14 / 1.00 / 19.4 |
+| product / page / order / orders p99 | **0.31 / 0.24 / 0.56 / 0.19 ms** | 0.38 / 0.30 / 0.67 / 0.23 | 0.65 / 0.65 / 1.12 / 0.56 |
+| login p99 | **12.9 ms** | 15.0 ms | 21.5 ms |
+| CPU per 1,000 requests | **82.1 ms** | 85.9 ms | 147.5 ms |
+| peak RSS | **87.9 MB** (was 99.6) | 96.0 MB | 770 MB |
+| stripped binary | **0.54 MB** | 3.57 MB | 23.5 MB |
+
 **Login p99 at saturation** (Tern 143 ms, Rust 46, Go 31): the login limiter lets each of the
 200 users through 10 times a minute, so ~2,000 logins arrive in the first ~7 s, as fast as
 4 hashing threads can serve them (~300/s); everything else is a 429. Timing the blocking pool
