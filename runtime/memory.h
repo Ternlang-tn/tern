@@ -323,7 +323,7 @@ static size_t tern_warm_bytes;
 // cooled block from a free list), so it never raises the peak.
 static void *tern_warm_big;
 static uint32_t tern_warm_big_b;
-static void tern_big_cool(void *p, size_t sz);
+static void tern_big_cool(void *p, size_t sz, bool now);
 // fresh big memory is about to be taken: the oversized warm block gives its pages back first
 static void tern_warm_big_drop(void) {
     if (!__atomic_load_n(&tern_warm_big, __ATOMIC_RELAXED)) return;
@@ -333,7 +333,7 @@ static void tern_warm_big_drop(void) {
     tern_warm_big = NULL;
     tern_unlock(&tern_big_lock);
     if (!p) return;
-    tern_big_cool(p, tern_bucket_size(b));
+    tern_big_cool(p, tern_bucket_size(b), false);
     tern_lock(&tern_big_lock);
     *(void **)p = tern_big_free[b];
     tern_big_free[b] = p;
@@ -415,22 +415,25 @@ static void *tern_big_alloc(size_t bytes, uint32_t *bucket, bool *fresh) {
     return (char *)tern_region_take(sz + pad) + pad;
 }
 
-// give a free big block's pages back to the OS (called without the lock)
-static void tern_big_cool(void *p, size_t sz) {
+// give a free big block's pages back to the OS (called without the lock). now: a block its
+// contents outgrew (that size won't be wanted again soon): its pages go at once.
+static void tern_big_cool(void *p, size_t sz, bool now) {
 #if defined(MADV_FREE) && !defined(__wasm__)
     if (sz >= 65536) {               // whole pages past the first 16KB (blocks aren't page-aligned)
         uintptr_t lo = ((uintptr_t)p + 16384 + 16383) & ~(uintptr_t)16383, hi = ((uintptr_t)p + sz) & ~(uintptr_t)16383;
         // MADV_FREE lets the OS take the pages back only under memory pressure; until
         // then (always, on macOS) they count as resident. So an array that grew by
-        // doubling would keep every size it outgrew. From 1MB up, map fresh zero pages
-        // over them instead: they're gone at once (about 40us per MB).
-        if (hi > lo && sz >= ((size_t)1 << 20))
+        // doubling would keep every size it outgrew. From 1MB up, and for every block
+        // something outgrew, map fresh zero pages over them instead: they're gone at once
+        // (about 40us per MB). (A map growing to 20,000 entries left ~2MB of its outgrown
+        // 64KB-640KB tables resident: bench/tern/words' peak was 41MB to Rust's 40.)
+        if (hi > lo && (now || sz >= ((size_t)1 << 20)))
             mmap((void *)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_NORESERVE, -1, 0);
         else if (hi > lo)
             madvise((void *)lo, hi - lo, MADV_FREE);
     }
 #else
-    (void)p; (void)sz;
+    (void)p; (void)sz; (void)now;
 #endif
 }
 
@@ -475,7 +478,7 @@ static void tern_big_release_ex(void *p, uint32_t b, bool warm) {
         }
     }
     tern_unlock(&tern_big_lock);
-    for (uint32_t i = 0; i < ncold; i++) tern_big_cool(cold[i], tern_bucket_size(cold_b[i]));
+    for (uint32_t i = 0; i < ncold; i++) tern_big_cool(cold[i], tern_bucket_size(cold_b[i]), !warm);   // (!warm: just p)
     if (ncold == 0) return;
     tern_lock(&tern_big_lock);
     for (uint32_t i = 0; i < ncold; i++) { *(void **)cold[i] = tern_big_free[cold_b[i]]; tern_big_free[cold_b[i]] = cold[i]; }
