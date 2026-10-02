@@ -27,6 +27,41 @@ and Redis db, and logs at warn level. `load/load.go` first signs up and logs in 
 then sends 60% product lookups, 20% catalog pages, 10% orders, 9.5% order history and 0.5%
 logins. Memory and CPU are measured in the timed phase only.
 
+## Update 2026-10-02: re-run, and why Rust's login p99 was lower at saturation
+
+Same setup and load, load average 4 at the start (22 by the end of the closed-loop run).
+
+**Maximum throughput** (closed loop, 64 connections, 3 rounds x 20 s): a tie within the
+round-to-round spread. Rounds: Tern 76,172 / 75,801 / 71,638 req/s (median 75.8K), Rust
+78,121 / 72,050 / 74,571 (median 74.6K), Go 63,474 / 61,004 / 57,912. Best-round p50 0.55
+vs 0.54 ms, p99 3.31 vs 3.43 ms (Go 4.56), CPU per 1,000 requests 45.7 vs 46.8 ms (Go 80.5),
+peak RSS 101.7 vs 100.5 MB (Go 772). At this point Tern's server uses ~3.1 of its 4 request
+cores: the machine (load generator, PostgreSQL's 16 backends, Redis) sets the ceiling.
+
+**At an equal 15,000 req/s** (open loop, best of 3), Tern is lowest on every latency row:
+
+| | Tern | Rust | Go |
+|---|---|---|---|
+| p50 | **0.13 ms** | 0.14 ms | 0.16 ms |
+| p99 | **0.83 ms** | 1.77 ms | 2.17 ms |
+| p99.9 | **12.4 ms** | 13.6 ms | 21.5 ms |
+| product / page / order / orders p99 | **0.51 / 0.47 / 0.95 / 0.33 ms** | 1.12 / 0.98 / 1.89 / 0.59 | 1.39 / 1.24 / 2.35 / 1.06 |
+| login p99 | **15.1 ms** | 18.2 ms | 28.1 ms |
+| CPU per 1,000 requests | **89 ms** | 92 ms | 161 ms |
+| peak RSS | 99.6 MB | **91.2 MB** | 717 MB |
+
+**Login p99 at saturation** (Tern 143 ms, Rust 46, Go 31): the login limiter lets each of the
+200 users through 10 times a minute, so ~2,000 logins arrive in the first ~7 s, as fast as
+4 hashing threads can serve them (~300/s); everything else is a 429. Timing the blocking pool
+in both servers (scratch builds): the hash itself runs 12.9 ms in Tern and 14.2 ms in Rust,
+and handing the result back takes ~0 in both, but Tern keeps a median of 26 hashes queued
+(86 ms wait) and Rust 4 (17 ms). The Rust port holds its database pool connection across
+the hash (`db` lives to the end of `login`), so at most 16 logins (minus every other request
+needing a connection) can be in flight, and the rest of the server slows down with them.
+With the connection returned before hashing, as the Tern port does, Rust's login p99 is
+167-203 ms with 24-27 queued: the same as Tern's. Tern hashes faster (also 4 threads in
+parallel: ~340 vs ~300 verifies/s), so this is queueing at overload, not a slower hash.
+
 ## Maximum throughput (closed loop: 64 connections, 3 rounds x 20 s)
 
 | | Tern | Rust | Go |
