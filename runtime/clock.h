@@ -19,7 +19,11 @@ static void tern_time_tm(double t, bool local, struct tm *tm, long *nsec, long *
     *off = local ? tm->tm_gmtoff : 0;
 }
 // strftime, plus %L (milliseconds, 3 digits) and %f (microseconds, 6 digits)
+static size_t tern_time_format_fast(char *out, size_t cap, double t, const char *lay, size_t lay_n, bool local);
 static Str_t *tern_time_format_c(double t, const char *lay, size_t lay_n, bool local) {
+    char quick[512];
+    size_t qn = tern_time_format_fast(quick, sizeof quick, t, lay, lay_n, local);
+    if (qn) return str_from(quick, (int64_t)qn);
     struct tm tm;
     long ns, off;
     tern_time_tm(t, local, &tm, &ns, &off);
@@ -97,6 +101,49 @@ static Str_t *tern_time_rfc3339_ex(double t, bool local, bool ms) {
     return str_from(out, o - out);
 }
 static Str_t *tern_time_rfc3339(double t, bool local) { return tern_time_rfc3339_ex(t, local, false); }
+// the usual numeric layouts (%Y %m %d %H %M %S %L %f %%, %F %T, any other text) written
+// directly: no strftime; 0 when the layout has anything else (names, %Z, %j...), the year is
+// outside 1000..9999, or it doesn't fit
+static size_t tern_time_format_fast(char *out, size_t cap, double t, const char *lay, size_t lay_n, bool local) {
+    time_t s;
+    long ns;
+    tern_time_split(t, &s, &ns);
+    int64_t y;
+    int mo, d, h, mi, sec;
+    if (!local) {
+        int64_t days = (int64_t)s / 86400, sod = (int64_t)s % 86400;
+        if (sod < 0) { sod += 86400; days--; }
+        tern_civil_from_days(days, &y, &mo, &d);
+        h = (int)(sod / 3600); mi = (int)(sod / 60 % 60); sec = (int)(sod % 60);
+    } else {
+        struct tm tm;
+        localtime_r(&s, &tm);
+        y = (int64_t)tm.tm_year + 1900; mo = tm.tm_mon + 1; d = tm.tm_mday; h = tm.tm_hour; mi = tm.tm_min; sec = tm.tm_sec;
+    }
+    if (y < 1000 || y > 9999) return 0;          // (strftime pads years under 1000 differently by libc)
+    char *o = out, *e = out + cap - 32;
+    for (size_t i = 0; i < lay_n; i++) {
+        if (o >= e) return 0;
+        char ch = lay[i];
+        if (ch != '%') { *o++ = ch; continue; }
+        if (++i >= lay_n) return 0;
+        switch (lay[i]) {
+        case 'Y': o = tern_put2(o, (int)(y / 100)); o = tern_put2(o, (int)(y % 100)); break;
+        case 'm': o = tern_put2(o, mo); break;
+        case 'd': o = tern_put2(o, d); break;
+        case 'H': o = tern_put2(o, h); break;
+        case 'M': o = tern_put2(o, mi); break;
+        case 'S': o = tern_put2(o, sec); break;
+        case 'F': o = tern_put2(o, (int)(y / 100)); o = tern_put2(o, (int)(y % 100)); *o++ = '-'; o = tern_put2(o, mo); *o++ = '-'; o = tern_put2(o, d); break;
+        case 'T': o = tern_put2(o, h); *o++ = ':'; o = tern_put2(o, mi); *o++ = ':'; o = tern_put2(o, sec); break;
+        case 'L': { long v = ns / 1000000; *o++ = (char)('0' + v / 100); o = tern_put2(o, (int)(v % 100)); break; }
+        case 'f': { long v = ns / 1000; *o++ = (char)('0' + v / 100000); o = tern_put2(o, (int)(v / 1000 % 100)); o = tern_put2(o, (int)(v / 10 % 100)); *o++ = (char)('0' + v % 10); break; }
+        case '%': *o++ = '%'; break;
+        default: return 0;
+        }
+    }
+    return (size_t)(o - out);
+}
 // days since 1970-01-01 of a proleptic Gregorian date (no time zone involved)
 static int64_t tern_days_from_civil(int64_t y, int64_t m, int64_t d) {
     y -= m <= 2;
