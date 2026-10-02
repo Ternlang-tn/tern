@@ -17,6 +17,26 @@ load average was 1-5 and the host's 6-8. Compiler: the checkout as of 11:54 (HEA
 plus working-tree changes, `git status --short` md5 cd64ff9a; the macOS `bin/tern` of
 10:58, unchanged during the run), built inside the container from the same sources.
 
+## words: 1.7x Rust in this VM only (2026-10-02, not fixed: looks like the VM)
+
+bench/tern/words takes 0.195 s here against Rust+foldhash's 0.115 s, while on macOS on the
+same machine Tern leads (0.115 s vs Rust's 0.155 s). Narrowed down with micro-programs, each
+run in the VM and natively:
+
+- The same generated C compiled with `-march=armv8.2-a`, `+rcpc`, `-mcpu=apple-m1` or
+  `-mcpu=neoverse-n1` runs the same in the VM, so it isn't the Linux arm64 build flags.
+- Split alone, a `{str: int}` map hit with the very key objects it holds (a pointer
+  compare), and `{int: int}` maps: the same speed in the VM as natively.
+- Every map lookup that compares key bytes (the lookup key is a different object, from a
+  split or a copy) is 1.6-2.3x slower in the VM: it reads one of 20,000 small key strings,
+  scattered over ~640 KB.
+- Huge pages for the heap (`MADV_HUGEPAGE`) change nothing.
+
+Docker Desktop's Linux guest uses 4 KB pages on hardware built around 16 KB pages; that the
+same instructions slow down only for scattered small reads points there (Rust's keys sit in
+a few places near the start of its text). Worth re-measuring on real Linux hardware
+(Graviton, x86) before changing Tern's map layout for it.
+
 ## What the Linux runs found (and got fixed)
 
 - **Transparent huge pages inflated Tern's memory.** With THP=always (Docker Desktop, RHEL),
