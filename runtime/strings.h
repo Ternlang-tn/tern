@@ -797,11 +797,85 @@ static inline void str_split_next_into(Str_t **w, const Str_t *s, const Str_t *s
     str_set_piece(w, d, p - d);
 }
 
-// `for w in s.split(sep)` where c is sep's one byte, or -1 for any other sep. The code
-// generator passes a literal's byte as a constant, so the loop doesn't re-read sep and pick
-// a search for every piece (uniform lines 9,500 -> 12,600 MB/s, random words +30%). (Carrying a 16-byte
-// block's separator bits from piece to piece was faster still on uniform lines, 18,000, but
-// the extra loop state cost bench/tern/words ~8%.)
+// `for w in s.split(sep)` where c is sep's one byte, or -1 for any other sep (a literal's
+// byte is a constant). The loop keeps a bit per byte for two 64-byte chunks: lo, the
+// separators not used yet in the chunk holding byte at-1 (the last one found), and hi, all
+// of the next chunk. A piece is then one count-trailing-zeros, and a chunk's compares are
+// done a chunk ahead, so the branch that runs out of lo resolves at once instead of after a
+// load and compare (the mispredicts that random line lengths cause cost less). The chunk is
+// found from at, not kept: with a busy body the loop's state lives on the stack, and every
+// extra word of it costs each piece. Lines: 12,600 -> 17,600 MB/s (Rust 15,400), random
+// lines +13%, random words +47%; bench/tern/words (a map update per word) ties.
+#ifdef TERN_MEMMEM_PAIR
+static inline uint64_t tern_mask64(const char *p, int c) {
+    tern_v16 cv = TERN_V16_SPLAT((uint8_t)c);
+#if defined(__aarch64__)
+    static const uint8_t bw[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    uint8x16_t w = vld1q_u8(bw);
+    uint8x16_t a = vandq_u8(TERN_V16_EQ(p, cv), w), b = vandq_u8(TERN_V16_EQ(p + 16, cv), w);
+    uint8x16_t x = vandq_u8(TERN_V16_EQ(p + 32, cv), w), y = vandq_u8(TERN_V16_EQ(p + 48, cv), w);
+    uint8x16_t m = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(x, y));
+    m = vpaddq_u8(m, m);
+    return vgetq_lane_u64(vreinterpretq_u64_u8(m), 0);
+#else
+    uint64_t a = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p, cv)), b = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 16, cv));
+    uint64_t x = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 32, cv)), y = (unsigned)_mm_movemask_epi8(TERN_V16_EQ(p + 48, cv));
+    return a | b << 16 | x << 32 | y << 48;
+#endif
+}
+#endif
+// the separator bits of the 64 bytes at k (only those before n)
+__attribute__((noinline)) static uint64_t tern_mask64_end(const char *d, int64_t n, int64_t k, int c) {
+    uint64_t m = 0;
+    for (int64_t j = k; j < n && j < k + 64; j++) m |= (uint64_t)(d[j] == (char)c) << (j - k);
+    return m;
+}
+static inline uint64_t tern_mask_at(const char *d, int64_t n, int64_t k, int c) {
+#ifdef TERN_MEMMEM_PAIR
+    if (TERN_LIKELY(k + 64 <= n)) return tern_mask64(d + k, c);
+#endif
+    return tern_mask64_end(d, n, k, c);
+}
+// hi before the first piece (lo starts at 0)
+static inline uint64_t str_split_hi0(const Str_t *s, int c) {
+#ifdef TERN_MEMMEM_PAIR
+    if (c >= 0) return tern_mask_at(s->data, s->len, 0, c);
+#endif
+    return 0;
+}
+static inline void str_split_next_m(Str_t **w, const Str_t *s, const Str_t *sep, int c, int64_t *at, uint64_t *lop, uint64_t *hip) {
+    if (c < 0) { str_split_next_into(w, s, sep, at); return; }
+    const char *d = s->data;
+    int64_t i = *at;
+#ifdef TERN_MEMMEM_PAIR
+    int64_t k = (i - 1) & ~(int64_t)63;
+    uint64_t lo = *lop;
+    if (TERN_UNLIKELY(!lo)) {
+        int64_t n = s->len;
+        uint64_t hi = *hip;
+        for (;;) {
+            k += 64;
+            lo = hi;
+            hi = tern_mask_at(d, n, k + 64, c);
+            if (lo) break;
+            if (k + 64 >= n) { *hip = hi; *at = -1; str_set_piece(w, d + i, n - i); return; }
+        }
+        *hip = hi;
+    }
+    int64_t p = k + __builtin_ctzll(lo);
+    *lop = lo & (lo - 1);
+    *at = p + 1;
+    str_set_piece(w, d + i, p - i);
+#else
+    (void)lop; (void)hip;           // (no vectors, e.g. wasm: a search per piece)
+    const char *e = d + s->len, *p = tern_find_byte(d + i, e, (char)c);
+    if (!p) { *at = -1; str_set_piece(w, d + i, e - d - i); return; }
+    *at = (p - d) + 1;
+    str_set_piece(w, d + i, p - d - i);
+#endif
+}
+
+// (what compilers before str_split_next_m call)
 static inline void str_split_next_c(Str_t **w, const Str_t *s, const Str_t *sep, int c, int64_t *at) {
     if (c < 0) { str_split_next_into(w, s, sep, at); return; }
     const char *d = s->data + *at, *e = s->data + s->len;

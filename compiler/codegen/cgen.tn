@@ -1134,14 +1134,16 @@ fn split_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lin
     cbc = f"{pv}->len == 1 ? (unsigned char){pv}->data[0] : -1"
     if c1 >= 0:
         cbc = str(c1)
-    lines.push(p + f"    const int {cb} = {cbc};")
+    lo = tmp(&g, "_sl")           # its separator bits (str_split_next_m)
+    hi = tmp(&g, "_sh")
+    lines.push(p + f"    const int {cb} = {cbc}; uint64_t {lo} = 0, {hi} = str_split_hi0({sv}, {cb});")
     k = cur(g)                    # released however the loop ends (`return` inside it too)
     g.fxs[k].vars.push(VarC("", "str", sv, true, "", "", len(g.blocks) - 1))
     g.fxs[k].vars.push(VarC("", "str", pv, true, "", "", len(g.blocks) - 1))
     g.fxs[k].vars.push(VarC("", "str", wv, true, "", "", len(g.blocks) - 1))
     g.fxs[k].scopes.push([len(g.fxs[k].vars) - 3, len(g.fxs[k].vars) - 2, len(g.fxs[k].vars) - 1])
     xv = uniq(&g, v)
-    body_l: [str] = [p + f"        str_split_next_c(&{wv}, {sv}, {pv}, {cb}, &{at}); Str_t* {xv} = {wv};"]
+    body_l: [str] = [p + f"        str_split_next_m(&{wv}, {sv}, {pv}, {cb}, &{at}, &{lo}, &{hi}); Str_t* {xv} = {wv};"]
     g.fxs[k].loops.push(len(g.fxs[k].scopes))
     g.next_loop = true
     block(&g, b, &body_l, ind + 2, [PreDecl(v, "str", xv, false)])
