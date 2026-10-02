@@ -60,15 +60,16 @@ fn gen_types(g: Gen) str:
         m = mangle(t)
         kv = map_kv(t)
         if map_noh(kv.k):
-            # an int key is rehashed cheaply, so its entry doesn't store the hash (16 bytes, not
-            # 24: smaller copies and fewer cache lines); deleted entries are marked in a bitmap
-            # after the index instead, read only once the map has had a deletion
+            # an int or str key is rehashed when the map grows, so its entry doesn't store the
+            # hash (16 bytes, not 24: smaller copies and fewer cache lines); deleted entries are
+            # marked in a bitmap after the index instead, read only once the map has had a
+            # deletion. (A lookup compares keys only where the index slot's tag bits match.)
             out.push(f"typedef struct {{ {stype(kv.k)} key; {stype(kv.v)} val; }} {m}_e;")
             out.push(f"struct {m}_t {{ int32_t rc; uint32_t len; uint32_t cap; uint32_t used; {m}_e e[]; }};")
             out.push(f"#define {m}_deadw(m) ((uint64_t*)((uint32_t*)&(m)->e[(m)->cap] + 2 * (size_t)(m)->cap + TERN_IX_PAD))")
             out.push(f"#define {m}_live(m, i) ((m)->len == (m)->used || !(({m}_deadw(m)[(i) >> 6] >> ((i) & 63)) & 1))")
-            out.push(f"static inline uint64_t {m}_hash(int64_t k) {{ uint64_t h = {hash_of(kv.k, "k")}; h ^= h >> 32; return h | 1; }}")
-            out.push(f"#define {m}_ehash(m, e) {m}_hash((e)->key)")
+            out.push(f"static inline uint64_t {m}_hash({ctype(kv.k)} k) {{ uint64_t h = {hash_of(kv.k, "k")}; h ^= h >> 32; return h | 1; }}")
+            out.push(f"#define {m}_ehash(m, e) {m}_hash({dec("(e)->key", kv.k)})")
         else:
             out.push(f"typedef struct {{ uint64_t h; {stype(kv.k)} key; {stype(kv.v)} val; }} {m}_e;")
             out.push(f"struct {m}_t {{ int32_t rc; uint32_t len; uint32_t cap; uint32_t used; {m}_e e[]; }};")
@@ -635,7 +636,10 @@ fn map_helpers(g: Gen, t: str) str:
     s += "    if (i >= 0) { " + m + "_e* e = &m->e[i]; " + rel_val + " e->val = " + enc("v", vt) + "; " + rel_k + " return; }\n"
     s += "    if (m->used == m->cap) { *p = m = " + m + "_rebuild(m, m->len + 1 > m->cap / 2 ? m->cap * 2 : m->cap); }\n"
     s += "    " + m + "_e* e = &m->e[m->used];\n"
-    s += "    " + ("" if noh else "e->h = h; ") + "e->key = " + enc("k", kt) + "; e->val = " + enc("v", vt) + ";\n"
+    own_k = ""
+    if kt == "str":
+        own_k = "k = str_key_own(k); "     # (no slack kept: strings.h)
+    s += "    " + own_k + ("" if noh else "e->h = h; ") + "e->key = " + enc("k", kt) + "; e->val = " + enc("v", vt) + ";\n"
     s += "    " + m + "_link(m, h, m->used);\n"
     s += "    m->used++; m->len++;\n"
     s += "}\n"
@@ -643,7 +647,9 @@ fn map_helpers(g: Gen, t: str) str:
         # m[k] = m.get(k, d) OP x (cgen.tn map_update): one hash and one lookup, then the
         # caller updates the value in place. k is borrowed: retained only if inserted.
         rt_k = ""
-        if is_rc(g, kt):
+        if kt == "str":
+            rt_k = "k = str_key_keep(k);"
+        elif is_rc(g, kt):
             rt_k = f"rt_{mangle(kt)}(k);"
         s += "static " + vv + "* " + m + "_slot(" + ct + "* p, " + kv + " k, " + vv + " d) {\n"
         s += "    " + ct + " m = " + m + "_unique(p);\n"
@@ -836,5 +842,5 @@ fn array_helpers(g: Gen, t: str) str:
     s += "}"
     return s
 
-fn map_noh(kt: str) bool:           # int keys: entries don't store the hash (the map typedefs, map_helpers)
-    return kt == "int"
+fn map_noh(kt: str) bool:           # int and str keys: entries don't store the hash (the map typedefs, map_helpers)
+    return kt == "int" or kt == "str"

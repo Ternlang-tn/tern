@@ -51,6 +51,19 @@ static Str_t *str_from(const char *p, int64_t n) {
     s->len = (uint32_t)n;
     return s;
 }
+// k, about to be kept as a map key (a new reference): one with 8 or more bytes of room to
+// spare (a split loop's reused buffer, a string built by +=) is copied to its own size, so
+// the map doesn't keep the slack (20,000 words of 3-10 bytes held 32-byte blocks)
+static inline Str_t *str_key_keep(Str_t *k) {
+    if (k->rc >= 0 && k->len <= 256 && str_cap(k) - (int64_t)k->len >= 8) return str_from(k->data, k->len);
+    rt_s(k);
+    return k;
+}
+// the same for a key the map takes ownership of
+static inline Str_t *str_key_own(Str_t *k) {
+    if (k->rc >= 0 && k->len <= 256 && str_cap(k) - (int64_t)k->len >= 8) { Str_t *c = str_from(k->data, k->len); rl_s(k); return c; }
+    return k;
+}
 static Str_t *str_literal(const char *p, int64_t n) {    // immortal
     if (n == 0) return TERN_EMPTY_STR;
     Str_t *s = (Str_t *)tern_block_new4(str_bytes(n + 1), n + 1);   // + a NUL, so C can read it in place
