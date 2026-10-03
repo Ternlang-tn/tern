@@ -294,6 +294,8 @@ struct tern_tb {
     const char *db_rest;
     struct tern_db_conn *db_local, *db_cur;
     char *net_rbuf;                     // net.h
+    void *ld_comp, *ld_decomp;          // compress.h: this thread's libdeflate (de)compressor
+    int ld_level;                       //   and the level ld_comp was made for
     struct tern_tl *tl_thread;          // task-locals outside tasks (locals.h)
     const char *panic_fn;               // panic.h
     uint64_t rs[4];                     // random.h
@@ -343,6 +345,9 @@ _Static_assert(sizeof(struct tern_tb) <= ((size_t)4 << 10), "thread block must f
 #define tern_html_err (TERN_TB()->html_err)
 #define tern_crypto_err (TERN_TB()->crypto_err)
 #define tern_compress_err (TERN_TB()->compress_err)
+#define tern_ld_comp (TERN_TB()->ld_comp)
+#define tern_ld_decomp (TERN_TB()->ld_decomp)
+#define tern_ld_level (TERN_TB()->ld_level)
 #define tern_fs_err (TERN_TB()->fs_err)
 #define tern_pg_err (TERN_TB()->pg_err)
 #define web_err (TERN_TB()->web_err)

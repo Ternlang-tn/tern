@@ -1,0 +1,40 @@
+# compress: gzip, zlib and raw deflate (runtime/vendor/libdeflate; see compress.tn's top).
+
+const _RAW = 0
+const _ZLIB = 1
+const _GZIP = 2
+
+fn gzip(data: str, level: int) str:
+    return _deflate(data, level, _GZIP)
+
+fn gunzip(data: str) Result[str, str]:
+    return _un(data, -1, _GZIP, "gunzip")
+
+fn gunzip_max(data: str, max_out: int) Result[str, str]:
+    return _un(data, max_out, _GZIP, "gunzip")
+
+fn zlib(data: str, level: int) str:
+    return _deflate(data, level, _ZLIB)
+
+fn unzlib(data: str) Result[str, str]:
+    return _un(data, -1, _ZLIB, "unzlib")
+
+fn unzlib_max(data: str, max_out: int) Result[str, str]:
+    return _un(data, max_out, _ZLIB, "unzlib")
+
+fn deflate(data: str, level: int) str:
+    return _deflate(data, level, _RAW)
+
+fn inflate(data: str) Result[str, str]:
+    return _un(data, -1, _RAW, "inflate")
+
+fn inflate_max(data: str, max_out: int) Result[str, str]:
+    return _un(data, max_out, _RAW, "inflate")
+
+fn _un(data: str, max_out: int, kind: int, name: str) Result[str, str]:
+    if max_out < -1:
+        return Err(f"compress: {name}: max_out is negative")
+    out = _inflate(data, max_out, kind)
+    if error() != "":
+        return Err(_err())
+    return Ok(out)

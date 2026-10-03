@@ -24,6 +24,7 @@ clap = { version = "4", features = ["derive"] }
 lexopt = "0.3"
 url = "2"
 form_urlencoded = "1"
+flate2 = "1"
 tokio-postgres = "0.7"
 deadpool-postgres = "0.14"
 redis = { version = "0.27", features = ["tokio-comp"] }

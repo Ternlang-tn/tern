@@ -1,0 +1,34 @@
+import compress
+import crypto
+
+fn main():
+    text = "hello hello hello gzip world " * 100
+    for level in [0, 1, 6, 9, 12, 99, -5]:
+        g = compress.gzip(text, level)
+        print("gzip", level, len(g) < len(text) or level <= 0, compress.gunzip(g) == Ok(text))
+    print(compress.unzlib(compress.zlib(text, 6)) == Ok(text), compress.inflate(compress.deflate(text, 6)) == Ok(text))
+    print(compress.gzip("", 6) != "", compress.gunzip(compress.gzip("", 6)), compress.inflate(compress.deflate("", 6)))
+    # other programs' output: gzip -n -9, and Python's zlib.compress
+    print(compress.gunzip(crypto.unhex("1f8b0800000000000203cb48cdc9c9d75148afca2ce00200861f82a40c000000")))
+    print(compress.unzlib(crypto.unhex("78dacb48cdc9c9d751a8cac94c020018b20412")))
+    # the bytes a gzip member starts with
+    print(crypto.hex(compress.gzip("x", 6)[..3]))
+    # several members (cat a.gz b.gz), and zero padding after them
+    two = compress.gzip("ab", 6) + compress.gzip("cd", 1)
+    print(compress.gunzip(two), compress.gunzip(two + chr(0) + chr(0) + chr(0)))
+    # errors
+    print(compress.gunzip(two + "junk"))
+    print(compress.gunzip("not gzip"), compress.gunzip(""))
+    g = compress.gzip(text, 6)
+    print(compress.gunzip(g[..20]), compress.gunzip(g[..len(g) - 1]))
+    bad = g[..len(g) - 8] + "XXXX" + g[len(g) - 4..]          # a wrong CRC
+    print(compress.gunzip(bad))
+    print(compress.unzlib(compress.deflate(text, 6)), compress.inflate(compress.deflate(text, 6) + "x"), compress.unzlib(compress.zlib(text, 6) + "x"))
+    # size limits (for untrusted input): 2900 bytes of text
+    print(compress.gunzip_max(g, 2899), compress.gunzip_max(g, 2900) == Ok(text), compress.gunzip_max(g, -2))
+    print(compress.unzlib_max(compress.zlib(text, 6), 10), compress.inflate_max(compress.deflate(text, 6), 100000) == Ok(text))
+    # any bytes, NULs included; incompressible data grows only a little
+    bin = ""
+    for i in 0..4096:
+        bin += chr((i * 7919 + i / 3) % 256)
+    print(compress.gunzip(compress.gzip(bin, 6)) == Ok(bin), len(compress.gzip(crypto.random_bytes(10000), 6)) < 10100)

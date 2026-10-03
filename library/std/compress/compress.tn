@@ -1,10 +1,12 @@
-# compress: zstd compression of bytes (in a str: any bytes, NULs included).
-# Built in: zstd (runtime/vendor/zstd) is linked in only when you import compress.
+# compress: zstd, gzip, zlib and raw deflate, of bytes (in a str: any bytes, NULs included).
+# Built in: zstd and libdeflate (runtime/vendor/) are linked in only when you import compress.
 #
 #   import compress
 #   packed = compress.zstd(text, 3)                       # one zstd frame
 #   text = compress.unzstd(packed)?                       # Result[str, str]
 #   body = compress.unzstd_max(req.body, 10_000_000)?     # untrusted input: a size limit
+#   gz = compress.gzip(text, 6)                           # a .gz file's bytes
+#   text = compress.gunzip(fs.read("log.gz"))?            # every member, as gzip -d does
 #
 #   compress.zstd(data str, level int) str       a zstd frame holding data, its size in the
 #                                                header. Levels 1..19 (higher: smaller, slower;
@@ -20,6 +22,18 @@
 #                                                it is all in memory (for untrusted input: a
 #                                                small frame can hold gigabytes)
 #   compress.zstd_bound(n int) int               the most bytes zstd of n bytes can take
+#
+#   compress.gzip(data str, level int) str       one gzip member (a .gz file): levels 1..12
+#                                                (6 is gzip's default; 10-12 are slow and
+#                                                smallest; 0 stores), out of range is clamped
+#   compress.gunzip(data str) Result[str, str]   every member in data, in order (`cat a.gz b.gz`
+#                                                is one valid .gz); Err when data isn't gzip, is
+#                                                cut short, or a checksum is wrong
+#   compress.gunzip_max(data str, max_out int) Result[str, str]   with a size limit
+#   compress.zlib(data, level) str      compress.unzlib(data) / unzlib_max(data, max_out)
+#                                       a zlib stream (HTTP's "deflate", PNG's chunks)
+#   compress.deflate(data, level) str   compress.inflate(data) / inflate_max(data, max_out)
+#                                       raw deflate, no header or checksum (zip entries)
 #
 # A str holds up to 4GB, so that is the most either side can be. In a task, a call runs on
 # the task's thread (a big input holds up that core's other tasks briefly; use task.blocking

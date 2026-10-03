@@ -68,7 +68,7 @@ your own modules work.
 | [url](url.md) | URLs: parse, build, resolve links, query pairs, escaping (Go's net/url rules) |
 | [path](path.md) | File paths as text: join, clean, dir / base / ext, relative paths, shell patterns and `**` globs |
 | [csv](csv.md) | Reading and writing CSV (RFC 4180, like Go's encoding/csv): rows, records by column, one record at a time |
-| [compress](compress.md) | zstd compression of any bytes: fast, with a size limit for untrusted input |
+| [compress](compress.md) | zstd, gzip, zlib and deflate of any bytes, with size limits for untrusted input |
 | [html](html.md) | HTML escaping and templates that escape by default |
 | [http](http.md) | HTTP servers (a one-line `serve`, and the engine with routes, WebSockets, SSE and HTTPS), a client, request and response helpers |
 | [tls](tls.md) | TLS connections, `https://` in the HTTP client, HTTPS servers |
@@ -147,6 +147,5 @@ grants: `tern run --target wasm` grants the current directory and `/tmp`; with
 
 ## What is not in the standard library
 
-There are no regular expressions, compression (other than the web server's gzip), or
-MySQL client yet. For those, call a C library directly (see
+There is no MySQL client yet. For those, call a C library directly (see
 [Calling C](../guides/c-interop.md)).

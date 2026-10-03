@@ -1,0 +1,47 @@
+# gzip: the same work as bench/std/go/gzip.go (compress/gzip) and bench/std/rust/src/bin/gzip.rs
+# (flate2: miniz_oxide; gzip_zlibrs.rs: flate2 on zlib-rs). ~40 MB of log lines from one LCG,
+# compressed at levels 1 and 6 and decompressed (MB/s of the uncompressed size), and 2 KB
+# pieces of it compressed one at a time (us each: an HTTP response's case).
+import compress
+import time
+
+fn logs() str:
+    levels = ["info", "info", "info", "warn", "error", "debug"]
+    msgs = ["user login", "order created", "payment declined", "cache miss", "request done", "retrying upstream"]
+    paths = ["/api/v1/users", "/api/v1/orders", "/healthz", "/api/v1/search", "/static/app.js"]
+    x = 7
+    out = ""
+    while len(out) < 40_000_000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        v = (x >> 33) & 0x7fffffff
+        out += f"2026-10-02T12:{v % 60}:{(v / 60) % 60}Z level={levels[v % 6]} msg=\"{msgs[(v / 6) % 6]}\" user_id={v % 100000} ip=10.0.{(v / 7) % 256}.{(v / 11) % 256} latency_ms={v % 900} path={paths[(v / 13) % 5]}\n"
+    return out
+
+fn mbps(n: int, dt: float) int:
+    return int(float(n) / dt / 1e6)
+
+fn main():
+    data = logs()
+    runs = 3
+    for level in [1, 6]:
+        g = ""
+        best = 1e9
+        for r in 0..runs:
+            t = time.now()
+            g = compress.gzip(data, level)
+            best = min(best, time.now() - t)
+        print(f"gzip{level}_MBps {mbps(len(data), best)} {len(g)}")
+        if level == 6:
+            best = 1e9
+            n = 0
+            for r in 0..runs:
+                t = time.now()
+                n = len(compress.gunzip(g).unwrap_or(""))
+                best = min(best, time.now() - t)
+            print(f"gunzip_MBps {mbps(len(data), best)} {n}")
+    total = 0
+    t = time.now()
+    for i in 0..20000:
+        a = (i * 2048) % (len(data) - 2048)
+        total += len(compress.gzip(data[a..a + 2048], 6))
+    print(f"small_ns {int((time.now() - t) * 1e9 / 20000.0)} {total}")

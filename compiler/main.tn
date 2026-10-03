@@ -485,10 +485,11 @@ fn std_build_flags(mods: {str: bool}, t: Target, root: str, cflags: mut [str], l
             for l in libs:
                 ldflags.push(l)
 
-# zstd (runtime/vendor/zstd/zstd.c, for `import compress`): compiled once per target and
-# flag set into the build cache (it takes a few seconds), then linked from there; without
-# a cache, into this build's temporary directory. Returns the object, or "" (said why).
-fn compress_object(t: Target, o: Options, root: str, cc: str, tmp: str) str:
+# A vendored C library (runtime/vendor/: zstd and libdeflate, for `import compress`): compiled
+# once per target and flag set into the build cache (it takes a few seconds), then linked from
+# there; without a cache, into this build's temporary directory. Returns the object, or ""
+# (said why). `src` is the library's one-file source under runtime/vendor/.
+fn vendor_object(t: Target, o: Options, root: str, cc: str, tmp: str, name: str, src_rel: str) str:
     flags = ["-O3", "-w", "-std=gnu11"]
     if t.name == "native":
         flags.push(arch_flag(o))
@@ -498,14 +499,18 @@ fn compress_object(t: Target, o: Options, root: str, cc: str, tmp: str) str:
                 flags.push(f)
     if o.kind != "exe" and not is_wasm(t):
         flags.push("-fPIC")
-    src = join_path(root, "runtime/vendor/zstd/zstd.c")
+    if not is_wasm(t):
+        # clang's machine outliner (on by default for arm64, even at -O3) turned libdeflate's hot
+        # loops into calls to shared fragments: 2 KB gzips 10% slower
+        flags.push("-mno-outline")
+    src = join_path(root, "runtime/vendor/" + src_rel)
     if not fs.exists(src):
         eprint(f"tern: {src} is missing (import compress needs it)")
         return ""
-    obj = tmp + "/zstd.o"
+    obj = tmp + "/" + name + ".o"
     dir = cache_dir()
     if dir != "":
-        kf = ["zstd object", cc]
+        kf = [name + " object", cc]
         for f in flags:
             kf.push(f)
         obj = dir + "/" + cache_key("", kf, [src], [], []) + ".o"
@@ -514,7 +519,7 @@ fn compress_object(t: Target, o: Options, root: str, cc: str, tmp: str) str:
         sh(f"mkdir -p {quote(dir)}")
     tparts = tmp.split("/")
     part = obj + "." + tparts[len(tparts) - 1] + ".part"   # (builds run at once: each its own)
-    if not run_cc(f"{cc}{words(flags)} -c {quote(src)} -o {quote(part)}", tmp + "/zstd.c"):
+    if not run_cc(f"{cc}{words(flags)} -c {quote(src)} -o {quote(part)}", tmp + "/" + name + ".c"):
         sh(f"rm -f {quote(part)}")
         return ""
     if not sh(f"mv -f {quote(part)} {quote(obj)}"):
@@ -667,12 +672,14 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         cflags.push("-fexceptions")
         cflags.push("-DTERN_UNWIND")
     std_build_flags(g.std_mods, t, root, &cflags, &ldflags)
-    if "compress" in g.std_mods:          # zstd: a cached object, linked as it is
-        zo = compress_object(t, o, root, cc, tmp)
-        if zo == "":
-            return false
+    if "compress" in g.std_mods:          # zstd and libdeflate: cached objects, linked as they are
+        for lib in [("zstd", "zstd/zstd.c"), ("libdeflate-1.26", "libdeflate/libdeflate.c")]:
+            vo = vendor_object(t, o, root, cc, tmp, lib.0, lib.1)
+            if vo == "":
+                return false
+            ldflags.push(vo)
         cflags.push("-I" + join_path(root, "runtime/vendor/zstd"))
-        ldflags.push(zo)
+        cflags.push("-I" + join_path(root, "runtime/vendor/libdeflate"))
     dir = cache_dir()
     key = ""
     if o.cache and not o.debug and dir != "":

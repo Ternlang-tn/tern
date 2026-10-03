@@ -395,6 +395,10 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "compress.zstd_bound":
         return ["let"]
+    if name == "compress._deflate":
+        return ["let", "let", "let"]
+    if name == "compress._inflate":
+        return ["let", "let", "let"]
     if name == "compress.error":
         return []
     if name == "tls._client":
@@ -1037,6 +1041,10 @@ fn is_builtin(name: str) bool:
         return true
     if name == "compress.zstd_bound":
         return true
+    if name == "compress._deflate":
+        return true
+    if name == "compress._inflate":
+        return true
     if name == "compress.error":
         return true
     if name == "tls._client":
@@ -1554,6 +1562,10 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "int"], "str")]
     if name == "compress.zstd_bound":
         return [Spec(["int"], "int")]
+    if name == "compress._deflate":
+        return [Spec(["str", "int", "int"], "str")]
+    if name == "compress._inflate":
+        return [Spec(["str", "int", "int"], "str")]
     if name == "compress.error":
         return [Spec([], "str")]
     if name == "tls._client":
@@ -2089,6 +2101,10 @@ fn std_template(name: str) str:
         return "tern_unzstd_s({0}, {1})"
     if name == "compress.zstd_bound":
         return "tern_zstd_bound({0})"
+    if name == "compress._deflate":
+        return "tern_deflate_s({0}, {1}, {2}, {line})"
+    if name == "compress._inflate":
+        return "tern_inflate_s({0}, {1}, {2})"
     if name == "compress.error":
         return "tern_compress_error()"
     if name == "tls._client":

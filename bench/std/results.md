@@ -509,3 +509,29 @@ byte-rank function is a table (it was 15% of a parse; every find with a 2+ byte 
 it). lexopt stays ahead: the JSON round trip costs ~150 ns of Tern's 590. Start-up gap to Rust
 is the runtime, not flag (hello world: Tern 1.19 ms, Rust 1.14, C 1.00): a region
 reservation, thread stacks, and main on a thread of its own.
+
+## gzip (2026-10-02)
+
+`tern run bench/std/run.tn -- gzip`: ~40 MB of log lines from one LCG, gzip at levels 1 and 6
+(MB/s of the input; checksum: compressed size) and gunzip, plus 20,000 2 KB pieces compressed
+one by one (ns each). Go: compress/gzip (one writer, Reset); Rust: flate2 1 (default backend
+miniz_oxide, encoder per piece). flate2 on zlib-rs measured once in a separate package (Cargo
+unifies features): gzip1 536 MB/s (9.78 MB), gzip6 181 (5.94 MB), gunzip 1476, small 18.3 us.
+
+| | Tern (libdeflate 1.26) | Go | Rust flate2 |
+|---|---|---|---|
+| gzip -1 | **623 MB/s**, 7.12 MB | 327, 7.89 MB | 491, 8.43 MB |
+| gzip -6 | **227 MB/s**, 5.55 MB | 89, 5.65 MB | 128, 5.65 MB |
+| gunzip | **2936 MB/s** | 623 | 963 |
+| 2 KB piece | **14.3 us** | 30.7 | 15.9 |
+| peak RSS | **89 MB** | 201 MB | 208 MB |
+
+libdeflate is vendored (runtime/vendor/libdeflate) and built once per target into the cache like
+zstd; each thread keeps one compressor (its last level) and one decompressor in the thread block
+(making a level-6 compressor costs more than compressing 2 KB). gunzip starts from the member's
+ISIZE (capped at deflate's ~1032x, so cut-short data can't ask for 4 GB: the wasm run caught
+that) and doubles on LIBDEFLATE_INSUFFICIENT_SPACE.
+The vendored libraries are compiled with -mno-outline: Apple clang's machine outliner (on for
+arm64 even at -O3) had turned libdeflate's hot loops into calls to shared fragments (2 KB
+pieces 16.2 -> 14.4 us). Tried for Tern programs too: bench/guard instruction counts didn't
+move (within 0.25%), so programs keep the default.
