@@ -1,0 +1,142 @@
+# Cold functions: those that only run on the way to an error. Every call to one is in a
+# `return Err(...)`, in an if/else branch or match arm that ends in one (or in os.exit or a
+# panic), or in another cold function. They are generated `cold` and `noinline`: the C
+# compiler places them after the rest, so the code a program runs on its normal path sits
+# together and touches fewer pages (a command-line tool's start-up time and memory), and
+# error-message formatting isn't inlined into hot loops. A function with no calls the
+# generator can see (an entry point, a function used as a value) is never cold.
+from syntax import Expr, Func, Stmt
+from checker import order_children
+
+struct ColdCall:
+    caller: str
+    callee: str
+    err: bool               # on the way to an error
+
+fn mark_cold(g: mut Gen, fs: [Func]):
+    calls: [ColdCall] = []
+    for f in fs:
+        cold_stmts(g, f.name, f.body, false, &calls)
+    called: {str: bool} = {}
+    for c in calls:
+        if c.callee in g.fix:
+            called[c.callee] = true
+    cold: {str: bool} = {}
+    for f in fs:
+        if f.name in called and not f.exported and f.name != "main":
+            cold[f.name] = true
+    # a call on the normal path from a function that isn't cold makes its callee not cold
+    changed = true
+    while changed:
+        changed = false
+        for c in calls:
+            if not c.err and cold.get(c.callee, false) and not cold.get(c.caller, false):
+                cold[c.callee] = false
+                changed = true
+    for name, v in cold:
+        if v:
+            g.cold[name] = true
+
+# a block that ends in `return Err(...)`, os.exit(...) or a panic
+fn err_block(ss: [Stmt]) bool:
+    if len(ss) == 0:
+        return false
+    match ss[len(ss) - 1]:
+        Return(l, es):
+            return len(es) == 1 and is_err_value(es[0])
+        ExprStmt(l, e):
+            match e:
+                Call(cl, t, fname, args, kw, lc, md):
+                    return fname == "os.exit" or fname == "panic" or fname == "prelude._panic"
+                _:
+                    return false
+        _:
+            return false
+
+fn is_err_value(e: Expr) bool:
+    match e:
+        Variant(l, t, en, n, args, kw, vals, ck):
+            return n == "Err"
+        Call(l, t, fname, args, kw, lc, md):
+            return fname == "Err"
+        _:
+            return false
+
+fn cold_stmts(g: Gen, fname: str, ss: [Stmt], err: bool, calls: mut [ColdCall]):
+    for s in ss:
+        cold_stmt(g, fname, s, err, &calls)
+
+fn cold_stmt(g: Gen, fname: str, s: Stmt, err: bool, calls: mut [ColdCall]):
+    match s:
+        Decl(l, name, annot, e, ty):
+            cold_expr(g, fname, e, err, &calls)
+        Assign(l, target, e):
+            cold_expr(g, fname, target, err, &calls)
+            cold_expr(g, fname, e, err, &calls)
+        ExprStmt(l, e):
+            cold_expr(g, fname, e, err, &calls)
+        Return(l, es):
+            e_err = err or (len(es) == 1 and is_err_value(es[0]))
+            for e in es:
+                cold_expr(g, fname, e, e_err, &calls)
+        If(l, c, th, el):
+            cold_expr(g, fname, c, err, &calls)
+            cold_stmts(g, fname, th, err or err_block(th), &calls)
+            cold_stmts(g, fname, el, err or err_block(el), &calls)
+        While(l, c, b):
+            cold_expr(g, fname, c, err, &calls)
+            cold_stmts(g, fname, b, err, &calls)
+        For(l, v, lo, hi, b):
+            cold_expr(g, fname, lo, err, &calls)
+            cold_expr(g, fname, hi, err, &calls)
+            cold_stmts(g, fname, b, err, &calls)
+        Foreach(l, v, v2, it, b, ts):
+            cold_expr(g, fname, it, err, &calls)
+            cold_stmts(g, fname, b, err, &calls)
+        Parallel(l, tasks, h):
+            for t in tasks:
+                for e in t.lo:
+                    cold_expr(g, fname, e, err, &calls)
+                for e in t.hi:
+                    cold_expr(g, fname, e, err, &calls)
+                cold_stmts(g, fname, t.body, err, &calls)
+        Do(l, b):
+            cold_stmts(g, fname, b, err, &calls)
+        Match(l, subj, arms, ex):
+            cold_expr(g, fname, subj, err, &calls)
+            for a in arms:
+                cold_stmts(g, fname, a.body, err or err_block(a.body), &calls)
+        FnDecl(l, f, caps, ty):
+            cold_stmts(g, fname, f.body, err, &calls)
+        Unpack(l, targets, e, nw):
+            for t in targets:
+                cold_expr(g, fname, t, err, &calls)
+            cold_expr(g, fname, e, err, &calls)
+        _:
+            pass
+
+# the calls in e (inside lambdas too); a function named as a value counts as a normal call
+# from no function, so it's never cold
+fn cold_expr(g: Gen, fname: str, e0: Expr, err: bool, calls: mut [ColdCall]):
+    stack = [e0]
+    while len(stack) > 0:
+        e = stack.pop()
+        match e:
+            Call(l, t, callee, args, kw, lc, md):
+                calls.push(ColdCall(fname, callee, err))
+            Name(l, t, n, q):
+                if q in g.fix:
+                    calls.push(ColdCall("", q, false))
+                if n in g.fix:
+                    calls.push(ColdCall("", n, false))
+            Lambda(l, t, ps, body, caps, r):
+                stack.push(body)
+            Variant(l, t, en, n, args, kw, vals, ck):
+                for x in args:
+                    stack.push(x)
+                for k in kw:
+                    stack.push(k.val)
+            _:
+                pass
+        for x in order_children(e):
+            stack.push(x)

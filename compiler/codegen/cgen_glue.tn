@@ -257,9 +257,109 @@ fn gen_json(g: Gen) [str]:
         ct = ctype(t)
         protos.push("static bool jd_" + m + "(tern_jp* j, " + ct + "* out);")
         defs.push("static bool jd_" + m + "(tern_jp* j, " + ct + "* out) { " + jd_body(g, t) + " }")
+    for t in sorted_keys(g.fsets):
+        defs.push("static bool tern_fs_" + mangle(t) + "(" + ctype(t) + "* o, int64_t f, int64_t i, double x, Str_t* s) { " + fset_body(g, t) + " }")
     for d in defs:
         protos.push(d)
     return protos
+
+# flag._layout(v): std flag's table of the fields of v's struct type, one record per field:
+#   [size: 2 bytes][n][name: n bytes][n][kind][L or -][O or -][index: 2 bytes][choices: "A,B"]
+# (kind i f b s e; L: an array; O: an Option; index: the field's place, for flag._set;
+# choices: an enum's variants in order; size counts the whole record). "!" + a message when
+# a field can't be a flag.
+fn flag_layout(g: Gen, t: str) str:
+    if not (t in g.tix) or g.types[g.tix[t]].kind == "enum":
+        return "!flag: parse needs a struct"
+    out = ""
+    for ix, f in g.types[g.tix[t]].fields:
+        ft = f.ty
+        opt = is_json_option(g, ft)
+        if opt:
+            ft = option_inner(ft)
+        list = is_arr(ft)
+        if list:
+            ft = elem(ft)
+        kind = ""
+        choices: [str] = []
+        if ft == "int" or ft == "float" or ft == "bool" or ft == "str":
+            kind = ft[0]
+        elif is_enum(g, ft) and unit_only(g, ft):
+            kind = "e"
+            for v in g.types[g.tix[ft]].variants:
+                choices.push(v.name)
+        if kind == "":
+            return f"!flag: field `{f.name}` can't be a flag (int, float, bool, str, an enum, or an array or Option of one)"
+        n = len(f.name)
+        rec = chr(n) + f.name + chr(n) + kind + ("L" if list else "-") + ("O" if opt else "-") + chr(ix / 256) + chr(ix % 256) + ",".join(choices)
+        size = len(rec) + 2
+        if n > 255 or size > 65535:
+            return f"!flag: field `{f.name}` has too long a name or too many choices"
+        out += chr(size / 256) + chr(size % 256) + rec
+    return out
+
+# flag._set(&out, field * 2 + first, i, x, s): sets field number `field` of a struct from i
+# (an int, a bool, an enum's variant index), x (a float) or s (a str), whichever its type
+# takes. An array field gets the value pushed (onto a new array when `first`), an Option
+# becomes Some. False for a field of another type (flag's table never names one).
+fn fset_body(g: Gen, t: str) str:
+    cases: [str] = []
+    for k, f in g.types[g.tix[t]].fields:
+        code = fset_field(g, "o->" + cf(f.name), f.ty)
+        if code != "":
+            cases.push(f"case {k}: {{ {code} return true; }}")
+    return "bool first = f & 1; (void)first; (void)i; (void)x; (void)s; switch (f >> 1) { " + " ".join(cases) + " } return false;"
+
+# the C value (owned) of a scalar field type, from fset_body's i / x / s; "" if not one
+fn fset_value(g: Gen, t: str) str:
+    if t == "int":
+        return "i"
+    if t == "float":
+        return "x"
+    if t == "bool":
+        return "(i != 0)"
+    if t == "str":
+        return "(rt_s(s), s)"
+    if is_enum(g, t) and unit_only(g, t):
+        return f"(({ctype(t)}){{ .tag = (int)i }})"
+    return ""
+
+# a new array of t holding v, into C variable n
+fn fset_new_arr(t: str, v: str, n: str) str:
+    m = mangle(t)
+    return f"{ctype(t)} {n} = {m}_new(1); {m}_push(&{n}, {v});"
+
+fn fset_field(g: Gen, lv: str, t: str) str:
+    v = fset_value(g, t)
+    if v != "":
+        if is_heap(t):
+            return f"{ctype(t)} old = {dec(lv, t)}; {lv} = {enc(v, t)}; rl_{mangle(t)}(old);"
+        if is_rc(g, t):
+            return f"rl_{mangle(t)}({lv}); {lv} = {v};"
+        return f"{lv} = {v};"
+    if is_arr(t):
+        v = fset_value(g, elem(t))
+        if v == "":
+            return ""
+        m = mangle(t)
+        return f"{ctype(t)} a = {dec(lv, t)}; if (first) {{ {fset_new_arr(t, v, "n")} rl_{m}(a); a = n; }} else {m}_push(&a, {v}); {lv} = tern_enc(a);"
+    if is_json_option(g, t):
+        inner = option_inner(t)
+        si = variant_index(g.types[g.tix[t]], "Some")
+        val = lv + ".u." + cf("Some") + "." + cf("value")
+        drop = f"rl_{mangle(t)}({lv}); " if is_rc(g, t) else ""
+        v = fset_value(g, inner)
+        if v != "":
+            return f"{ctype(t)} n = {{0}}; n.tag = {si}; n.u.{cf("Some")}.{cf("value")} = {enc(v, inner)}; {drop}{lv} = n;"
+        if not is_arr(inner):
+            return ""
+        v = fset_value(g, elem(inner))
+        if v == "":
+            return ""
+        m = mangle(inner)
+        some = f"{ctype(t)} nv = {{0}}; nv.tag = {si}; nv.u.{cf("Some")}.{cf("value")} = tern_enc(n); {drop}{lv} = nv;"
+        return f"if (first || {lv}.tag != {si}) {{ {fset_new_arr(inner, v, "n")} {some} }} else {{ {ctype(inner)} a = {dec(val, inner)}; {m}_push(&a, {v}); {val} = tern_enc(a); }}"
+    return ""
 
 # ---------------------------------------------------------------- SQLite rows
 

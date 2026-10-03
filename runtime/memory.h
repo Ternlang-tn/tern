@@ -202,7 +202,8 @@ static void tern_region_init(void) {
 // Once the region is full (big blocks from below have met slabs from above), 64-bit
 // references go on in arenas mapped anywhere: a reference is an offset from the region's
 // base, and any address has one. (The region stays small, as reserving terabytes up front
-// cost every program ~10ms of kernel work at start and exit.) With 32-bit references, full
+// cost every program ~10ms of kernel work at start and exit, and 32GB still ~40us of a 1.4ms
+// run.) With 32-bit references, full
 // is out of memory.
 #ifndef TERN_COMPACT_REFS
 #define TERN_ARENA ((size_t)64 << 30)
@@ -267,12 +268,12 @@ static void tern_region_init(void) {
     tern_base_v = (char *)p;
 #else
     void *p = MAP_FAILED;
-    size_t sz = (size_t)32 << 30;
+    size_t sz = (size_t)8 << 30;           // (a bigger reservation costs every run at exit: 32GB ~40us)
 #ifndef TERN_COMPACT_REFS
     const char *rm = getenv("TERN_HEAP_REGION_MB");   // (smaller, to test the arenas that follow it)
     if (rm && atoi(rm) >= 4) sz = (size_t)atoi(rm) << 20;
 #endif
-    for (size_t first = sz; sz >= ((size_t)32 << 30) || sz == first; sz /= 2) {
+    for (size_t first = sz; sz >= ((size_t)8 << 30) || sz == first; sz /= 2) {
         p = mmap(tern_base, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
         if (p == (void *)tern_base) break;
         if (p != MAP_FAILED) munmap(p, sz);        // (placed elsewhere: try smaller)
@@ -606,8 +607,11 @@ __attribute__((noinline)) static void *tern_alloc_slow(tern_heap *h, size_t c) {
                 // one block: then the block runs past the boundary, and the next piece starts
                 // after it. (Ending the piece at the boundary anyway handed that block's tail to
                 // another class too: two live blocks overlapped, and wasm programs crashed.)
+                // A class's first piece is only 1KB: most classes a program touches at start-up
+                // hold a few blocks (a flag parser's: nine classes, 3 pages at 4KB each).
                 mem = h->mini;
-                char *cut = (char *)(((uintptr_t)mem + TERN_CARVE) & ~(uintptr_t)(TERN_CARVE - 1));
+                size_t carve = h->fresh[c] ? TERN_CARVE : TERN_CARVE / 4;
+                char *cut = (char *)(((uintptr_t)mem + carve) & ~(uintptr_t)(carve - 1));
                 if (cut > h->mini_end) cut = h->mini_end;
                 if (cut < mem + sz) cut = mem + sz;
                 h->mini = cut;

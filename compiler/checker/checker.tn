@@ -2296,6 +2296,10 @@ fn call(c: mut Checker, e: Expr, expected: str) Expr:
                     specs = str_spec(fname)
                 if len(specs) == 0 and fname == "sqlite.query_into":
                     specs = [Spec(["sqlite.Db", "str", "[str]", "?"], "int")]
+                if len(specs) == 0 and fname == "flag._set":
+                    specs = [Spec(["?", "int", "int", "float", "str"], "bool")]
+                if len(specs) == 0 and fname == "flag._layout":
+                    specs = [Spec(["?"], "str")]
                 if len(specs) > 0 and len(specs[0].params) == len(args):
                     ptys = specs[0].params         # expected types flow into `[]`
                 has_ret = false
@@ -2665,6 +2669,14 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if at[1] != "?" and row != "?" and not (is_arr(at[1]) and row in c.tix and c.types[c.tix[row]].kind != "enum" and json_ok(c, row, [])):
             err(&c, line, f"pg rows go into an array of structs whose fields json.decode can fill; not {at[1]}")
         return "bool"
+    if f == "flag._set":                      # flag._set(&out, field * 2 + first, i, x, s): see cgen_glue fset_body
+        if at[0] != "?" and not (at[0] in c.tix and c.types[c.tix[at[0]]].kind != "enum"):
+            err(&c, line, f"flag.parse fills a struct, not {at[0]}")
+        if not compat(at[1], "int") or not compat(at[2], "int") or not compat(at[3], "float") or not compat(at[4], "str"):
+            err(&c, line, "flag._set(&out, field, i, x, s): field and i are ints, x a float, s a str")
+        return "bool"
+    if f == "flag._layout":                   # flag._layout(v): the table of v's fields (cgen_glue flag_layout)
+        return "str"
     if f == "json.decode":
         if not compat(at[0], "str"):
             err(&c, line, "json.decode(text, &value): text must be a str")

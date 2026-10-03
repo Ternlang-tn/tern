@@ -125,10 +125,12 @@ struct Gen:
     fn_q: str               # the C function being generated, for names it adds at file scope (see qname)
     lit_owner: {str: str}   # string literal global -> its text (lit_name: two texts can't share a name)
     char_src: {str: str}    # `for c in s` loop variable (C name) -> the byte it is (c == "x" compares that)
+    fsets: {str: bool}      # structs flag._set writes fields of (tern_fs_<m> glue)
+    cold: {str: bool}       # functions only reached on the way to an error (cgen_cold.tn)
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
     g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
-            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {}, {})
+            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {}, {}, {}, {})
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):
@@ -398,4 +400,5 @@ fn fn_sig(g: Gen, f: Func, u: bool) str:
     ps = ", ".join(params)
     if ps == "":
         ps = "void"
-    return f"static {ret} {cfn(f.name)}{suffix}({ps})"
+    cold = "__attribute__((cold, noinline)) " if f.name in g.cold else ""
+    return f"{cold}static {ret} {cfn(f.name)}{suffix}({ps})"

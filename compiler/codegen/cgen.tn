@@ -2756,6 +2756,15 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         else:
             cx.pre.push(f"bool {n} = tern_pgd_{mangle(t)}({raw}, &{lv});")
         return CE(n, false)
+    if f == "flag._layout":                   # (the argument only gives the type: not evaluated)
+        return CE(lit_name(&g, flag_layout(g, expr_ty(args[0]))), false)
+    if f == "flag._set":
+        place = ref_place(args[0])
+        t = place_ty(&g, place)
+        g.fsets[t] = true
+        lv = place_lv(&g, place, &cx)
+        a = borrow_all(&g, args[1..], &cx)
+        return CE(f"tern_fs_{mangle(t)}(&{lv}, {a[0]}, {a[1]}, {a[2]}, {a[3]})", false)
     if f == "json.decode":
         text = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
         place = ref_place(args[1])
@@ -3475,6 +3484,7 @@ fn program(g: mut Gen) str:
     drop_dead_fns(&g)
     analyze_uniqueness(&g)
     bs = bodies(g)
+    mark_cold(&g, bs)
     for f in bs:
         cps = consumed_params(g, f)
         if len(cps) > 0 and not f.exported:
@@ -3556,9 +3566,25 @@ fn program(g: mut Gen) str:
         out.push(x)
     for name in g.run_thunk_names:
         out.push(g.run_thunks[name])
-    out.push("// ---- string literals (immortal, created at startup)")
+    out.push("// ---- string literals (immortal blocks: rc -1, the bytes, a NUL; a type per size)")
+    # (wasm makes them at startup instead: a reference is an offset from the heap's base in
+    # 8-byte units there, and data placed below the base doesn't decode back)
+    wasm_lits = "TERN_WASM" in g.modes
+    sizes: {int: bool} = {}
     for text in g.lit_texts:
-        out.push(f"static Str_t* {g.lits[text]};")
+        if wasm_lits:
+            out.push(f"static Str_t* {g.lits[text]};")
+            continue
+        n = byte_len(text)
+        name = g.lits[text]
+        if n == 0:
+            out.push(f"#define {name} TERN_EMPTY_STR")
+            continue
+        if not (n in sizes):
+            sizes[n] = true
+            out.push(f"typedef struct __attribute__((aligned(8))) {{ int32_t rc; uint32_t len; char data[{n + 1}]; }} tern_lit{n}_t;")
+        out.push(f"static tern_lit{n}_t {name}_b = {{ -1, {n}, {c_lit(text)} }};")
+        out.push(f"#define {name} ((Str_t *)&{name}_b)")
     out.push("// ---- prototypes")
     for f in g.fns:
         out.push(fn_sig(g, f, false) + ";")
@@ -3598,8 +3624,9 @@ fn program(g: mut Gen) str:
     for x in g.closure_defs:
         out.push(x)
     out.push("static void tern_init_lits(void) {")
-    for text in g.lit_texts:
-        out.push(f"    {g.lits[text]} = str_literal({c_lit(text)}, {byte_len(text)});")
+    if wasm_lits:
+        for text in g.lit_texts:
+            out.push(f"    {g.lits[text]} = str_literal({c_lit(text)}, {byte_len(text)});")
     for name in g.fn_value_names:
         out.push(f"    {g.fn_values[name]} = tern_fn_literal((void*){cfn(name)}__fv);")
     out.push("}")

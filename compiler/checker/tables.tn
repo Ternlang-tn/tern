@@ -139,6 +139,10 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "json.decode":
         return ["let", "inout"]
+    if name == "flag._set":
+        return ["inout", "let", "let", "let", "let"]
+    if name == "flag._layout":
+        return ["let"]
     if name == "sqlite.query_into":
         return ["let", "let", "let", "inout"]
     if name == "task.spawn":
@@ -804,6 +808,10 @@ fn is_builtin(name: str) bool:
     if name == "json.encode":
         return true
     if name == "json.decode":
+        return true
+    if name == "flag._set":
+        return true
+    if name == "flag._layout":
         return true
     if name == "sqlite.query_into":
         return true

@@ -53,7 +53,7 @@ fn main():
 ```
 
 ```text
--- memory: 357 allocations, 101 freed, 0 leaked, 100 copy-on-write copies; no GC
+-- memory: 101 allocations, 101 freed, 0 leaked, 100 copy-on-write copies; no GC
 ```
 
 One copy of the whole array per call. With a `mut` parameter, the function changes the
@@ -75,7 +75,7 @@ fn main():
 ```
 
 ```text
--- memory: 257 allocations, 1 freed, 0 leaked, 0 copy-on-write copies; no GC
+-- memory: 1 allocations, 1 freed, 0 leaked, 0 copy-on-write copies; no GC
 ```
 
 Scaled up to a 100,000-element array and 10,000 calls, the first version takes 0.46s
@@ -127,7 +127,7 @@ total: 15
 ```
 
 ```text
--- memory: 264 allocations, 5 freed, 0 leaked, 0 copy-on-write copies; no GC
+-- memory: 5 allocations, 5 freed, 0 leaked, 0 copy-on-write copies; no GC
 ```
 
 On the 100,000-element example above, `fn record(counts: take [int], bucket: int) [int]`
@@ -157,7 +157,7 @@ fn main():
 ```
 
 ```text
--- memory: 357 allocations, 101 freed, 0 leaked, 99 copy-on-write copies; no GC
+-- memory: 101 allocations, 101 freed, 0 leaked, 99 copy-on-write copies; no GC
 ```
 
 The results are correct, since each row really is its own value. But for a grid you fill
@@ -178,7 +178,7 @@ fn main():
 ```
 
 ```text
--- memory: 257 allocations, 1 freed, 0 leaked, 0 copy-on-write copies; no GC
+-- memory: 1 allocations, 1 freed, 0 leaked, 0 copy-on-write copies; no GC
 ```
 
 At 3000 × 3000, filling the flat grid took 5ms and the nested one 10ms.

@@ -76,7 +76,7 @@ fn main():
 $ TERN_STATS=1 tern run cow.tn
 0
 0 1 2
--- memory: 258 allocations, 2 freed, 0 leaked, 1 copy-on-write copies; no GC
+-- memory: 2 allocations, 2 freed, 0 leaked, 1 copy-on-write copies; no GC
 ```
 
 One copy, for the first write. See [Reading TERN_STATS](#reading-tern_stats) below for
@@ -140,7 +140,7 @@ fn main():
 ```
 
 ```text
--- memory: 291 allocations, 35 freed, 0 leaked, 0 copy-on-write copies; no GC
+-- memory: 35 allocations, 35 freed, 0 leaked, 0 copy-on-write copies; no GC
 ```
 
 ### Why there are no cycles and no GC
@@ -213,7 +213,7 @@ fn main():
 ```
 
 ```text
--- memory: 261 allocations, 2 freed, 0 leaked, 1 copy-on-write copies; no GC
+-- memory: 2 allocations, 2 freed, 0 leaked, 1 copy-on-write copies; no GC
 ```
 
 A `take` parameter moves the value in instead. The caller gives up its variable, so the
@@ -235,7 +235,7 @@ fn main():
 ```
 
 ```text
--- memory: 261 allocations, 2 freed, 0 leaked, 0 copy-on-write copies; no GC
+-- memory: 2 allocations, 2 freed, 0 leaked, 0 copy-on-write copies; no GC
 ```
 
 (A `mut` parameter, `fn add_footer(lines: mut [str])` called as `add_footer(&lines)`, also
@@ -279,7 +279,7 @@ fn main():
 ```
 
 ```text
--- memory: 260 allocations, 4 freed, 0 leaked, 2 copy-on-write copies; no GC
+-- memory: 4 allocations, 4 freed, 0 leaked, 2 copy-on-write copies; no GC
 ```
 
 Two copies for three snapshots: the first write happens before anything shares `state`.
@@ -321,8 +321,8 @@ Two details of the current compiler are worth knowing:
 Some blocks are never freed. They are marked "immortal" in their count word, so holding
 them costs no count updates:
 
-- String literals, created once when the program starts (with a terminating NUL, so C can
-  read them in place).
+- String literals, which are part of the program's data, not the heap (with a terminating
+  NUL, so C can read them in place); on WebAssembly they are made when the program starts.
 - All 256 one-byte strings, so `s[i]` never allocates.
 - The empty array, string, and map, which are one shared block (so memory filled with
   zeros reads as `[]` or `""`).
@@ -363,11 +363,11 @@ counters are compiled in only then, so normal builds pay nothing for them.
 
 ```text
 $ TERN_STATS=1 tern run prog.tn
--- memory: 258 allocations, 2 freed, 0 leaked, 1 copy-on-write copies; no GC
+-- memory: 2 allocations, 2 freed, 0 leaked, 1 copy-on-write copies; no GC
 ```
 
-- **allocations**: heap blocks created. Every program starts with 256 (the one-byte strings)
-  plus one per string literal it uses.
+- **allocations**: heap blocks created. (On WebAssembly every program starts with 256, the
+  one-byte strings, plus one per string literal it uses.)
 - **freed**: blocks freed.
 - **leaked**: allocations minus frees minus immortal blocks. It should always be 0; the test
   suite requires it.

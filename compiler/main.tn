@@ -1070,6 +1070,8 @@ fn compile_program(root: str, o: Options, path: str, stop: str, tmp: str, out: s
     g.lib = o.kind != "exe"        # a library runs on its host's threads: always portable
     for m in target_modes(t):
         g.modes.push(m)
+    if is_wasm(t):
+        g.modes.push("TERN_WASM")      # string literals made at startup (cgen.tn program)
     if (o.portable or g.lib) and not ("TERN_PORTABLE" in g.modes):
         g.modes.push("TERN_PORTABLE")
     if o.debug:

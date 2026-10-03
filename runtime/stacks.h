@@ -50,10 +50,10 @@ static bool (*tern_segv_task_hook)(char *addr);   // tasks' shared stacks (async
 static void tern_segv_stack(void) {
     if (tern_altstack_set) return;
     stack_t ss;
-    ss.ss_size = 65536;
-    ss.ss_sp = malloc(ss.ss_size);
+    ss.ss_size = 65536;                // (mapped, not malloc'd: no page is touched until a signal)
+    ss.ss_sp = mmap(NULL, ss.ss_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     ss.ss_flags = 0;
-    if (ss.ss_sp && sigaltstack(&ss, NULL) == 0) tern_altstack_set = true;
+    if (ss.ss_sp != MAP_FAILED && sigaltstack(&ss, NULL) == 0) tern_altstack_set = true;
 }
 static void tern_thread_guard(void) {
     tern_segv_stack();
@@ -159,13 +159,52 @@ static void tern_start(void) {
     }
 }
 
-// the program itself also runs on a Tern stack
+// the program itself also runs on a Tern stack: the first thread moves onto one and calls
+// it there (a thread of its own cost a thread start, a join and a page of RSS per run)
 #ifndef __wasm__
 static void *(*tern_main_fn)(void *);
 static void *tern_main_tramp(void *arg) {
     tern_wid = tern_nworkers;            // the main thread has a deque of its own
     return tern_main_fn(arg);
 }
+#if !defined(TERN_PORTABLE) && (defined(__aarch64__) || defined(__x86_64__))
+#ifdef __APPLE__
+#define TERN_CSYM(n) "_" n
+#define TERN_CHIDE(n) ".private_extern _" n "\n"
+#else
+#define TERN_CSYM(n) n
+#define TERN_CHIDE(n) ".hidden " n "\n.type " n ",@function\n"
+#endif
+// tern_call_on(fn, arg, top): fn(arg) with the stack pointer at top, then back
+#if defined(__aarch64__)
+__asm__(".text\n.p2align 4\n.globl " TERN_CSYM("tern_call_on") "\n" TERN_CHIDE("tern_call_on")
+        TERN_CSYM("tern_call_on") ":\n"
+        "stp x29, x30, [sp, #-16]!\n mov x29, sp\n"
+        "mov x3, sp\n mov sp, x2\n str x3, [sp, #-16]!\n"
+        "mov x16, x0\n mov x0, x1\n blr x16\n"
+        "ldr x3, [sp]\n mov sp, x3\n ldp x29, x30, [sp], #16\n ret\n");
+#else
+__asm__(".text\n.p2align 4\n.globl " TERN_CSYM("tern_call_on") "\n" TERN_CHIDE("tern_call_on")
+        TERN_CSYM("tern_call_on") ":\n"
+        "pushq %rbp\n movq %rsp, %rbp\n"
+        "movq %rdx, %rsp\n pushq %rbp\n subq $8, %rsp\n"
+        "movq %rdi, %rax\n movq %rsi, %rdi\n callq *%rax\n"
+        "movq 8(%rsp), %rsp\n popq %rbp\n ret\n");
+#endif
+extern void *tern_call_on(void *(*fn)(void *), void *arg, char *top) __asm__(TERN_CSYM("tern_call_on"));
+static void *tern_main_start(void *arg) {
+    tern_thread_guard();
+    return tern_main_tramp(arg);
+}
+static void tern_run_main(void *(*fn)(void *)) {
+    tern_segv_install();
+    char *q = tern_stacks + (size_t)__atomic_fetch_add(&tern_stacks_used, 1, __ATOMIC_RELAXED) * TERN_STACK;
+    size_t page = (size_t)getpagesize();
+    mprotect(q + TERN_STACK_GUARD - page, page, PROT_NONE);
+    tern_main_fn = fn;
+    tern_call_on(tern_main_start, NULL, q + TERN_STACK);
+}
+#else
 static void tern_run_main(void *(*fn)(void *)) {
     tern_segv_install();
     pthread_attr_t attr;
@@ -180,6 +219,7 @@ static void tern_run_main(void *(*fn)(void *)) {
     }
     pthread_join(th, NULL);
 }
+#endif
 #endif
 #endif
 

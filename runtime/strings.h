@@ -2,10 +2,18 @@
 // ---------------------------------------------------------------- strings
 // A str is an array of UTF-8 bytes with the same 8-byte header: refcounted,
 // copy-on-write, stored as a compressed reference inside structs and arrays, and
-// zeroed memory reads as "". Literals are created once at startup and never freed.
+// zeroed memory reads as "". Literals are immortal (rc -1) blocks in the program's data:
+// nothing to create at startup, nothing ever freed (references reach any address).
 typedef struct { int32_t rc; uint32_t len; char data[]; } Str_t;
 #define TERN_EMPTY_STR ((Str_t *)tern_base)
 static Str_t *tern_chars[256];            // every one-byte string, so s[i] never allocates
+#ifndef __wasm__                          // (wasm: made at startup, see cgen.tn's string literals)
+typedef struct __attribute__((aligned(8))) { int32_t rc; uint32_t len; char data[8]; } tern_char_block;
+#define TERN_C1(i) { -1, 1, { (char)(i) } }
+#define TERN_C8(i) TERN_C1(i), TERN_C1(i + 1), TERN_C1(i + 2), TERN_C1(i + 3), TERN_C1(i + 4), TERN_C1(i + 5), TERN_C1(i + 6), TERN_C1(i + 7)
+#define TERN_C64(i) TERN_C8(i), TERN_C8(i + 8), TERN_C8(i + 16), TERN_C8(i + 24), TERN_C8(i + 32), TERN_C8(i + 40), TERN_C8(i + 48), TERN_C8(i + 56)
+static tern_char_block tern_char_blocks[256] = { TERN_C64(0), TERN_C64(64), TERN_C64(128), TERN_C64(192) };
+#endif
 
 static inline size_t str_bytes(int64_t cap) { return sizeof(Str_t) + (size_t)cap; }
 static inline int64_t str_cap(const Str_t *s) {
@@ -75,7 +83,11 @@ static Str_t *str_literal(const char *p, int64_t n) {    // immortal
     return s;
 }
 static void tern_init_chars(void) {
+#ifndef __wasm__
+    for (int i = 0; i < 256; i++) tern_chars[i] = (Str_t *)&tern_char_blocks[i];
+#else
     for (int i = 0; i < 256; i++) { char c = (char)i; tern_chars[i] = str_literal(&c, 1); }
+#endif
 }
 
 // make *p uniquely owned with room for `extra` more bytes (amortized growth)
@@ -1111,7 +1123,7 @@ static void tern_memo_put(const Str_t *k, const Str_t *v) {
     tern_unlock(&tern_memo_lock);
 }
 // flag._ref(t, a, lo, hi): the field named by a[lo..hi] ("-" matching "_") in flag's table of
-// fields (records [size: 2 bytes][n][name][n][kind]...: see library/std/flag/fields.tn): the
+// fields (records [size: 2 bytes][n][name][n][kind]...: flag._layout, compiler/codegen/cgen_glue.tn): the
 // index of its kind letter, or -1. In place: no slice of the argument per flag, and a record
 // whose name has another length is skipped by its size.
 static int64_t tern_flag_ref(const Str_t *t, const Str_t *a, int64_t lo, int64_t hi) {

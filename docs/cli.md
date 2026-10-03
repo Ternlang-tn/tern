@@ -508,14 +508,14 @@ TERN_STATS=1 tern run examples/01_values.tn
 ```
 
 ```text
--- memory: 268 allocations, 4 freed, 0 leaked, 2 copy-on-write copies; no GC
+-- memory: 4 allocations, 4 freed, 0 leaked, 2 copy-on-write copies; no GC
 ```
 
 - **allocations** and **freed**: heap blocks created and released.
-- **leaked**: blocks never released, not counting string literals and the 256 one-byte
-  strings, which are created at start-up and live for the whole run (that is why "freed"
-  can be far below "allocations" with nothing leaked). It should always be 0; the test
-  suites fail on any leak.
+- **leaked**: blocks never released, not counting the ones that live for the whole run
+  (string literals and one-byte strings, which WebAssembly makes at start-up: that is why
+  "freed" can be far below "allocations" there with nothing leaked). It should always be 0;
+  the test suites fail on any leak.
 - **copy-on-write copies**: times a shared array, map, or string had to be copied because
   one holder changed it. A high number in a hot loop is worth a look (see
   [Performance tips](guides/performance.md)).
