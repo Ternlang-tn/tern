@@ -561,6 +561,10 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "path._dir":
         return ["let"]
+    if name == "bitset._ones":
+        return ["let"]
+    if name == "bitset._tz":
+        return ["let"]
     if name == "url._escape":
         return ["let", "let"]
     if name == "url._unescape":
@@ -1207,6 +1211,10 @@ fn is_builtin(name: str) bool:
         return true
     if name == "path._dir":
         return true
+    if name == "bitset._ones":
+        return true
+    if name == "bitset._tz":
+        return true
     if name == "url._escape":
         return true
     if name == "url._unescape":
@@ -1726,6 +1734,10 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "int"], "str")]
     if name == "path._dir":
         return [Spec(["str"], "str")]
+    if name == "bitset._ones":
+        return [Spec(["int"], "int")]
+    if name == "bitset._tz":
+        return [Spec(["int"], "int")]
     if name == "url._escape":
         return [Spec(["str", "int"], "str")]
     if name == "url._unescape":
@@ -1883,6 +1895,10 @@ fn std_template(name: str) str:
         return "tern_path_clean({0}, {1})"
     if name == "path._dir":
         return "tern_path_dir({0})"
+    if name == "bitset._ones":
+        return "((int64_t)__builtin_popcountll((uint64_t)({0})))"
+    if name == "bitset._tz":
+        return "tern_ctz64({0})"
     if name == "url._escape":
         return "tern_url_escape({0}, {1})"
     if name == "url._unescape":

@@ -1312,6 +1312,10 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `compress` | zstd and libdeflate, built in (linked only when imported). `zstd(data, level) str` (one frame; levels 1..19, 3 is the default, up to 22 or negative for faster; clamped), `unzstd(data) Result[str, str]` (every frame in data, with or without its size in the header), `unzstd_max(data, max_out) Result[str, str]` (Err past max_out bytes: for untrusted input), `zstd_bound(n) int`, `error() str`. Any bytes (NULs included); up to 4GB each way; `gzip(data, level) str` (levels 1..12, 6 default, 0 stores), `gunzip(data)` (every member) / `gunzip_max(data, max_out)` (`Result[str, str]`), `zlib`/`unzlib`/`unzlib_max`, `deflate`/`inflate`/`inflate_max` (raw) |
 | `re` | regular expressions, linear time (RE2 syntax: no backreferences or lookaround). `compile(pattern) Result[Regex, str]`, `must(pattern) Regex`; `r.test(s) bool`, `r.full(s) bool`, `r.search(s) Option[Match]`, `r.search_at(s, at)`, `r.find_all(s) [Match]`, `r.count(s) int`, `r.replace_all(s, repl) str` (`$1` `${name}` `$0` `$$`), `r.replace_first(s, repl)`, `r.replace_with(s, fn(Match) str)`, `r.split_all(s) [str]`, `r.names() [str]`; `escape(s) str`, `error() str`. `Match`: `start end text groups starts named`, `m.group(name) str`. Patterns are strings: `"\\d+"` |
 | `flag` | command-line flags into a struct (a field per flag: `min_len` is `--min-len`; the struct's values are the defaults): `cli(name, about) Cli`, `c.flag(field, short, help)`, `c.env(field, var)`, `c.require(field)`, `c.args(text)`, `c.stop_at_args()`, `c.exit_on_help`; `parse(c, &out) Result[[str], str]` (os.args(); returns the positionals), `parse_from(c, args, &out)`, `usage(c, out) str`. Fields: int, float, str, bool (`--x`, `--no-x`, `-abc`), an enum (any case), `[T]` (repeatable), `Option[T]`; `--help` prints the usage and exits 0 |
+| `heap` | binary heap, `T` int/float/str: `min_heap[T]()`, `max_heap[T]()`, `heap_of(xs, max) Heap[T]` (O(n)), `h.push(x)`, `h.pop() Option[T]`, `h.peek() Option[T]`, `h.len()`, `h.is_empty()`, `h.drain() [T]` |
+| `pqueue` | priority queue of any `T` by a priority `P` (int/float/str): `queue[P, T]()` (lowest first), `queue_max[P, T]()`, `q.push(priority, value)`, `q.pop() Option[T]`, `q.peek()`, `q.peek_priority() Option[P]`, `q.len()`, `q.is_empty()` |
+| `deque` | ring-buffer deque: `new[T]()`, `of(xs)`, `d.push_back(x)`, `d.push_front(x)`, `d.pop_back()` / `d.pop_front()` (`Option[T]`), `d.front()`, `d.back()`, `d.at(i) T`, `d.put(i, x)`, `d.len()`, `d.is_empty()`, `d.to_array()`, `d.clear()` |
+| `bitset` | `new(n) Bitset` (grows), `b.set(i)`, `b.unset(i)`, `b.toggle(i)`, `b.has(i) bool`, `b.count()` (popcount), `b.ones() [int]`, `b.size()`, `b.union_with(o)`, `b.intersect_with(o)`, `b.subtract(o)` |
 | `url` | URLs by Go's net/url rules: `parse(text) Result[Url, str]` (`scheme user password host port path raw_query fragment opaque`, plus `raw_path raw_fragment force_query omit_host`), `format(u) str`, `resolve(base, ref: Url) Url`, `join(base, ref: str) Result[str, str]`, `u.host_port()`, `u.request_uri()`, `u.query() Query`; `parse_query(raw) Result[Query, str]`, `new_query()`, `q.get(k) str`, `q.get_all(k) [str]`, `q.has(k)`, `q.add(k, v)`, `q.set(k, v)`, `q.remove(k)`, `encode_query(q) str`, `query_string(pairs: {str: str}) str`; `query_escape`/`query_unescape`, `path_escape`/`path_unescape` (unescapes return `Result`) |
 | `path` | paths as text, `/`-separated (Go's `path` rules): `join(a, b) str`, `join_all(parts) str`, `resolve(base, p) str` (an absolute p wins), `clean(p) str`, `dir(p) str`, `base(p) str`, `split(p) (str, str)`, `ext(p) str` (`".gz"`; none for `.bashrc`), `stem(p) str`, `with_ext(p, ext) str`, `parts(p) [str]`, `is_abs(p) bool`, `abs(p) str`, `rel(base, target) Result[str, str]`, `matches(pattern, name) bool` (`* ? [a-z] [!a-z] \x`), `glob(pattern) [str]` (sorted; `**` is any number of directories; hidden names only for a piece starting with `.`) |
 | `csv` | RFC 4180 CSV, like Go's `encoding/csv`. `parse(text)` (`Result[[[str]], str]`), `records(text)` (`Result[[{str: str}], str]`, the first row is the header), `reader(text) Reader` + `r.next(&row) bool` / `r.err` / `r.line` (one record at a time), `format(rows) str`, `format_row(row) str`; `options() Options` (`sep comment fields lazy_quotes trim_leading_space crlf`), `tsv()`, and `parse_with` / `records_with` / `reader_with` / `format_with` / `format_row_with` taking them; errors name the line and column |
@@ -1723,6 +1727,92 @@ Notes:
 # Standard library source (library/std/)
 
 The comments at the top of each module document it.
+
+## library/std/bitset.tn
+
+```tern
+# bitset: a set of small non-negative ints, one bit each (64 to an int): sieves, visited
+# sets, flags. Setting a bit past the end grows it. The functions that change one take it
+# `mut`, so bs.set(i) is set(&bs, i).
+#
+#   import bitset
+#   bs = bitset.new(1000)
+#   bs.set(42)
+#   bs.has(42)  bs.count()  bs.ones()        # true 1 [42]
+#
+#   bitset.new(n) Bitset    bs.set(i)  bs.unset(i)  bs.toggle(i)  bs.has(i) bool
+#   bs.count() int (bits set)    bs.ones() [int] (the set bits, ascending)    bs.size() int
+#   bs.union_with(o)  bs.intersect_with(o)  bs.subtract(o)    (change bs; o is another Bitset)
+#
+# Counting and listing use the CPU's popcount and count-trailing-zeros (bitset._ones, _tz).
+
+struct Bitset:
+    words: [int]
+
+fn new(n: int) Bitset:
+    w: [int] = []
+    for k in 0..(max(n, 0) + 63) / 64:
+        w.push(0)
+    return Bitset(w)
+
+fn size(b: Bitset) int:
+    return len(b.words) * 64
+
+fn set(b: mut Bitset, i: int):
+    w = i >> 6
+    while w >= len(b.words):
+        b.words.push(0)
+    b.words[w] |= 1 << (i & 63)
+
+fn unset(b: mut Bitset, i: int):
+    w = i >> 6
+    if i >= 0 and w < len(b.words):
+        b.words[w] &= ~(1 << (i & 63))
+
+fn toggle(b: mut Bitset, i: int):
+    w = i >> 6
+    while w >= len(b.words):
+        b.words.push(0)
+    b.words[w] ^= 1 << (i & 63)
+
+fn has(b: Bitset, i: int) bool:
+    w = i >> 6
+    if i < 0 or w >= len(b.words):
+        return false
+    return (b.words[w] >> (i & 63)) & 1 == 1
+
+fn count(b: Bitset) int:
+    n = 0
+    for x in b.words:
+        n += _ones(x)
+    return n
+
+fn ones(b: Bitset) [int]:
+    out: [int] = []
+    for w, x in b.words:
+        v = x
+        while v != 0:
+            out.push(w * 64 + _tz(v))
+            v &= v - 1
+    return out
+
+fn union_with(b: mut Bitset, o: Bitset):
+    while len(b.words) < len(o.words):
+        b.words.push(0)
+    for k, x in o.words:
+        b.words[k] |= x
+
+fn intersect_with(b: mut Bitset, o: Bitset):
+    for k in 0..len(b.words):
+        if k < len(o.words):
+            b.words[k] &= o.words[k]
+        else:
+            b.words[k] = 0
+
+fn subtract(b: mut Bitset, o: Bitset):
+    for k in 0..min(len(b.words), len(o.words)):
+        b.words[k] &= ~o.words[k]
+```
 
 ## library/std/compress/compress.tn
 
@@ -2264,6 +2354,140 @@ fn format_with(rows: [[str]], o: Options) str:
     for row in rows:
         _put_row(&out, row, o)
     return out
+```
+
+## library/std/deque.tn
+
+```tern
+# deque: a double-ended queue: push and pop at either end in O(1) (a queue for BFS, a
+# sliding window, undo history). A value like any other; the functions that change one take
+# it `mut`, so d.push_back(x) is push_back(&d, x).
+#
+#   import deque
+#   d = deque.new[str]()
+#   d.push_back("b")
+#   d.push_front("a")
+#   d.pop_front()                            # Some("a")
+#
+#   deque.new[T]() Deque[T]    deque.of(xs: [T]) Deque[T]
+#   d.push_back(x)  d.push_front(x)  d.pop_back() Option[T]  d.pop_front() Option[T]
+#   d.front() Option[T]  d.back() Option[T]  d.at(i) T (0 is the front)  d.put(i, x)
+#   d.len()  d.is_empty()  d.to_array() [T] (front to back)  d.clear()
+#
+# A ring buffer whose size is a power of two (positions wrap with a mask). Growing doubles
+# it, filling the new half with copies of the values already there (Tern has no empty
+# slots); a slot that was popped keeps its old value until it's written again.
+
+struct Deque[T]:
+    buf: [T]
+    head: int
+    n: int
+
+fn new[T]() Deque[T]:
+    return Deque[T]([], 0, 0)
+
+fn of[T](xs: [T]) Deque[T]:
+    # capacity a power of two (filler copies after the values), so positions wrap with a mask
+    buf = xs
+    cap = 1
+    while cap < len(xs):
+        cap *= 2
+    k = 0
+    while len(buf) < cap:
+        buf.push(xs[k])
+        k += 1
+    return Deque[T](buf, 0, len(xs))
+
+fn len[T](d: Deque[T]) int:
+    return d.n
+
+fn is_empty[T](d: Deque[T]) bool:
+    return d.n == 0
+
+# room for one more: the values in order from 0, then copies of them as filler
+fn _grow[T](d: mut Deque[T]):
+    cap = len(d.buf)
+    if d.n < cap:
+        return
+    if d.n == 0:
+        return
+    nb: [T] = []
+    for k in 0..d.n:
+        nb.push(d.buf[(d.head + k) & (cap - 1)])
+    for k in 0..d.n:
+        nb.push(nb[k])
+    d.buf = nb
+    d.head = 0
+
+fn push_back[T](d: mut Deque[T], x: T):
+    cap = len(d.buf)
+    if d.n == cap:
+        if cap == 0:
+            d.buf.push(x)
+            d.n = 1
+            return
+        _grow(&d)
+        cap = len(d.buf)
+    d.buf[(d.head + d.n) & (cap - 1)] = x
+    d.n += 1
+
+fn push_front[T](d: mut Deque[T], x: T):
+    if d.n == len(d.buf):
+        if d.n == 0:
+            d.buf.push(x)
+            d.n = 1
+            return
+        _grow(&d)
+    d.head = (d.head - 1) & (len(d.buf) - 1)
+    d.buf[d.head] = x
+    d.n += 1
+
+fn pop_front[T](d: mut Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    x = d.buf[d.head]
+    d.head = (d.head + 1) & (len(d.buf) - 1)
+    d.n -= 1
+    return Some(x)
+
+fn pop_back[T](d: mut Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    d.n -= 1
+    return Some(d.buf[(d.head + d.n) & (len(d.buf) - 1)])
+
+fn front[T](d: Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    return Some(d.buf[d.head])
+
+fn back[T](d: Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    return Some(d.buf[(d.head + d.n - 1) & (len(d.buf) - 1)])
+
+fn _slot[T](d: Deque[T], i: int) int:
+    if i < 0 or i >= d.n:
+        panic(f"deque: index {i} is out of range (length {d.n})")
+    return (d.head + i) & (len(d.buf) - 1)
+
+fn at[T](d: Deque[T], i: int) T:
+    return d.buf[_slot(d, i)]
+
+fn put[T](d: mut Deque[T], i: int, x: T):
+    d.buf[_slot(d, i)] = x
+
+fn to_array[T](d: Deque[T]) [T]:
+    out: [T] = []
+    m = len(d.buf) - 1
+    for k in 0..d.n:
+        out.push(d.buf[(d.head + k) & m])
+    return out
+
+fn clear[T](d: mut Deque[T]):
+    d.buf = []
+    d.head = 0
+    d.n = 0
 ```
 
 ## library/std/flag/fields.tn
@@ -3057,6 +3281,178 @@ fn try_open(path: str) Result[File, str]:
     if not f.ok():
         return Err("fs: " + error())
     return Ok(f)
+```
+
+## library/std/heap.tn
+
+```tern
+# heap: a binary heap of ints, floats or strs: smallest first (min_heap) or largest first
+# (max_heap). A heap is a value like any other; push and pop take it `mut`, so h.push(x) is
+# push(&h, x). For values that aren't ordered themselves (structs), use pqueue.
+#
+#   import heap
+#   h = heap.min_heap[int]()
+#   for x in [5, 1, 3]:
+#       h.push(x)
+#   while h.pop() is Some(x): ...            # 1, 3, 5
+#
+#   heap.min_heap[T]() Heap[T]    heap.max_heap[T]() Heap[T]     (T: int, float or str)
+#   heap.heap_of(xs: [T], max: bool) Heap[T]   from an array, in O(n)
+#   h.push(x)    h.pop() Option[T]    h.peek() Option[T]    h.len()    h.is_empty()
+#   h.drain() [T]                      every value, in pop order, leaving h empty
+#
+# Sifting moves a hole and writes each element once, instead of swapping pairs.
+
+struct Heap[T]:
+    items: [T]
+    max: bool
+
+fn min_heap[T: Ord]() Heap[T]:
+    return Heap[T]([], false)
+
+fn max_heap[T: Ord]() Heap[T]:
+    return Heap[T]([], true)
+
+fn heap_of[T: Ord](xs: [T], max: bool) Heap[T]:
+    h = Heap[T](xs, max)
+    i = (len(xs) >> 1) - 1
+    while i >= 0:
+        if max:
+            _down_max(&h.items, i)
+        else:
+            _down_min(&h.items, i)
+        i -= 1
+    return h
+
+fn push[T: Ord](h: mut Heap[T], x: T):
+    h.items.push(x)
+    if h.max:
+        _up_max(&h.items, x)
+    else:
+        _up_min(&h.items, x)
+
+fn pop[T: Ord](h: mut Heap[T]) Option[T]:
+    n = len(h.items)
+    if n == 0:
+        return None
+    top = h.items[0]
+    last = h.items.pop()
+    if n > 1:
+        if h.max:
+            _refill_max(&h.items, last)
+        else:
+            _refill_min(&h.items, last)
+    return Some(top)
+
+# The sifts work on the array itself, one loop for each order: the order is decided once
+# per call, not at every comparison.
+fn _up_min[T: Ord](a: mut [T], x: T):
+    i = len(a) - 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x >= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _up_max[T: Ord](a: mut [T], x: T):
+    i = len(a) - 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x <= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _down_min[T: Ord](a: mut [T], start: int):
+    n = len(a)
+    i = start
+    x = a[i]
+    while true:
+        c = 2 * i + 1
+        if c >= n:
+            break
+        if c + 1 < n and a[c + 1] < a[c]:
+            c += 1
+        if a[c] >= x:
+            break
+        a[i] = a[c]
+        i = c
+    a[i] = x
+
+# After a pop: move the hole at the root down to a leaf, always taking the better child (one
+# comparison a level), then let x (the old last element, usually among the worst) rise from
+# there. Fewer comparisons than sifting x down from the root (Rust's BinaryHeap does this).
+fn _refill_min[T: Ord](a: mut [T], x: T):
+    n = len(a)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and a[c + 1] < a[c]:
+            c += 1
+        a[i] = a[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x >= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _refill_max[T: Ord](a: mut [T], x: T):
+    n = len(a)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and a[c + 1] > a[c]:
+            c += 1
+        a[i] = a[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x <= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _down_max[T: Ord](a: mut [T], start: int):
+    n = len(a)
+    i = start
+    x = a[i]
+    while true:
+        c = 2 * i + 1
+        if c >= n:
+            break
+        if c + 1 < n and a[c + 1] > a[c]:
+            c += 1
+        if a[c] <= x:
+            break
+        a[i] = a[c]
+        i = c
+    a[i] = x
+
+fn peek[T](h: Heap[T]) Option[T]:
+    if len(h.items) == 0:
+        return None
+    return Some(h.items[0])
+
+fn len[T](h: Heap[T]) int:
+    return len(h.items)
+
+fn is_empty[T](h: Heap[T]) bool:
+    return len(h.items) == 0
+
+fn drain[T: Ord](h: mut Heap[T]) [T]:
+    out: [T] = []
+    while pop(&h) is Some(x):
+        out.push(x)
+    return out
 ```
 
 ## library/std/html.tn
@@ -4776,6 +5172,144 @@ fn _same(a: str, a0: int, a1: int, b: str, b0: int, b1: int) bool:
         if a.byte(a0 + k) != b.byte(b0 + k):
             return false
     return true
+```
+
+## library/std/pqueue.tn
+
+```tern
+# pqueue: values of any type, taken out in order of a priority (an int, float or str) given
+# with each: lowest first (queue) or highest first (queue_max). For Dijkstra, schedulers,
+# event loops. The priority comes first, as in Python's heapq tuples. Values with the same
+# priority come out in no particular order.
+#
+#   import pqueue
+#   q = pqueue.queue[int, str]()             # priorities int, values str
+#   q.push(3, "deploy")
+#   q.push(1, "build")
+#   q.pop()                                  # Some("build")
+#
+#   pqueue.queue[P, T]() PriorityQueue[P, T]    pqueue.queue_max[P, T]()
+#   q.push(priority, value)    q.pop() Option[T]    q.peek() Option[T]
+#   q.peek_priority() Option[P]    q.len()    q.is_empty()
+
+struct PriorityQueue[P, T]:
+    prios: [P]
+    vals: [T]
+    max: bool
+
+fn queue[P: Ord, T]() PriorityQueue[P, T]:
+    return PriorityQueue[P, T]([], [], false)
+
+fn queue_max[P: Ord, T]() PriorityQueue[P, T]:
+    return PriorityQueue[P, T]([], [], true)
+
+fn push[P: Ord, T](q: mut PriorityQueue[P, T], priority: P, value: T):
+    q.prios.push(priority)
+    q.vals.push(value)
+    if q.max:
+        _up_max(&q.prios, &q.vals, priority, value)
+    else:
+        _up_min(&q.prios, &q.vals, priority, value)
+
+fn pop[P: Ord, T](q: mut PriorityQueue[P, T]) Option[T]:
+    n = len(q.prios)
+    if n == 0:
+        return None
+    top = q.vals[0]
+    lp = q.prios.pop()
+    lv = q.vals.pop()
+    if n > 1:
+        if q.max:
+            _refill_max(&q.prios, &q.vals, lp, lv)
+        else:
+            _refill_min(&q.prios, &q.vals, lp, lv)
+    return Some(top)
+
+# The sifts work on the two arrays themselves, one loop for each order (decided once per
+# call), moving a hole instead of swapping.
+fn _up_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    i = len(ps) - 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p >= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+fn _up_max[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    i = len(ps) - 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p <= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+# After a pop: the hole at the root goes down to a leaf by the better child (one comparison
+# a level), then (p, v), the old last pair, rises from there (as Rust's BinaryHeap does)
+fn _refill_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    n = len(ps)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and ps[c + 1] < ps[c]:
+            c += 1
+        ps[i] = ps[c]
+        vs[i] = vs[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p >= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+fn _refill_max[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    n = len(ps)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and ps[c + 1] > ps[c]:
+            c += 1
+        ps[i] = ps[c]
+        vs[i] = vs[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p <= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+fn peek[P, T](q: PriorityQueue[P, T]) Option[T]:
+    if len(q.vals) == 0:
+        return None
+    return Some(q.vals[0])
+
+fn peek_priority[P, T](q: PriorityQueue[P, T]) Option[P]:
+    if len(q.prios) == 0:
+        return None
+    return Some(q.prios[0])
+
+fn len[P, T](q: PriorityQueue[P, T]) int:
+    return len(q.prios)
+
+fn is_empty[P, T](q: PriorityQueue[P, T]) bool:
+    return len(q.prios) == 0
 ```
 
 ## library/std/prelude.tn

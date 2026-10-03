@@ -1,0 +1,129 @@
+# deque: a double-ended queue: push and pop at either end in O(1) (a queue for BFS, a
+# sliding window, undo history). A value like any other; the functions that change one take
+# it `mut`, so d.push_back(x) is push_back(&d, x).
+#
+#   import deque
+#   d = deque.new[str]()
+#   d.push_back("b")
+#   d.push_front("a")
+#   d.pop_front()                            # Some("a")
+#
+#   deque.new[T]() Deque[T]    deque.of(xs: [T]) Deque[T]
+#   d.push_back(x)  d.push_front(x)  d.pop_back() Option[T]  d.pop_front() Option[T]
+#   d.front() Option[T]  d.back() Option[T]  d.at(i) T (0 is the front)  d.put(i, x)
+#   d.len()  d.is_empty()  d.to_array() [T] (front to back)  d.clear()
+#
+# A ring buffer whose size is a power of two (positions wrap with a mask). Growing doubles
+# it, filling the new half with copies of the values already there (Tern has no empty
+# slots); a slot that was popped keeps its old value until it's written again.
+
+struct Deque[T]:
+    buf: [T]
+    head: int
+    n: int
+
+fn new[T]() Deque[T]:
+    return Deque[T]([], 0, 0)
+
+fn of[T](xs: [T]) Deque[T]:
+    # capacity a power of two (filler copies after the values), so positions wrap with a mask
+    buf = xs
+    cap = 1
+    while cap < len(xs):
+        cap *= 2
+    k = 0
+    while len(buf) < cap:
+        buf.push(xs[k])
+        k += 1
+    return Deque[T](buf, 0, len(xs))
+
+fn len[T](d: Deque[T]) int:
+    return d.n
+
+fn is_empty[T](d: Deque[T]) bool:
+    return d.n == 0
+
+# room for one more: the values in order from 0, then copies of them as filler
+fn _grow[T](d: mut Deque[T]):
+    cap = len(d.buf)
+    if d.n < cap:
+        return
+    if d.n == 0:
+        return
+    nb: [T] = []
+    for k in 0..d.n:
+        nb.push(d.buf[(d.head + k) & (cap - 1)])
+    for k in 0..d.n:
+        nb.push(nb[k])
+    d.buf = nb
+    d.head = 0
+
+fn push_back[T](d: mut Deque[T], x: T):
+    cap = len(d.buf)
+    if d.n == cap:
+        if cap == 0:
+            d.buf.push(x)
+            d.n = 1
+            return
+        _grow(&d)
+        cap = len(d.buf)
+    d.buf[(d.head + d.n) & (cap - 1)] = x
+    d.n += 1
+
+fn push_front[T](d: mut Deque[T], x: T):
+    if d.n == len(d.buf):
+        if d.n == 0:
+            d.buf.push(x)
+            d.n = 1
+            return
+        _grow(&d)
+    d.head = (d.head - 1) & (len(d.buf) - 1)
+    d.buf[d.head] = x
+    d.n += 1
+
+fn pop_front[T](d: mut Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    x = d.buf[d.head]
+    d.head = (d.head + 1) & (len(d.buf) - 1)
+    d.n -= 1
+    return Some(x)
+
+fn pop_back[T](d: mut Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    d.n -= 1
+    return Some(d.buf[(d.head + d.n) & (len(d.buf) - 1)])
+
+fn front[T](d: Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    return Some(d.buf[d.head])
+
+fn back[T](d: Deque[T]) Option[T]:
+    if d.n == 0:
+        return None
+    return Some(d.buf[(d.head + d.n - 1) & (len(d.buf) - 1)])
+
+fn _slot[T](d: Deque[T], i: int) int:
+    if i < 0 or i >= d.n:
+        panic(f"deque: index {i} is out of range (length {d.n})")
+    return (d.head + i) & (len(d.buf) - 1)
+
+fn at[T](d: Deque[T], i: int) T:
+    return d.buf[_slot(d, i)]
+
+fn put[T](d: mut Deque[T], i: int, x: T):
+    d.buf[_slot(d, i)] = x
+
+fn to_array[T](d: Deque[T]) [T]:
+    out: [T] = []
+    m = len(d.buf) - 1
+    for k in 0..d.n:
+        out.push(d.buf[(d.head + k) & m])
+    return out
+
+fn clear[T](d: mut Deque[T]):
+    d.buf = []
+    d.head = 0
+    d.n = 0

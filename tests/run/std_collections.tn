@@ -1,0 +1,106 @@
+import bitset
+import deque
+import heap
+import pqueue
+
+struct Job:
+    name: str
+    tries: int
+
+fn main():
+    # heap: min and max, from an array, with repeats and negatives
+    h = heap.min_heap[int]()
+    for x in [5, 1, 9, 3, 7, 1, 0, -4]:
+        h.push(x)
+    print(h.len(), h.peek())
+    print(h.drain())
+    print(h.is_empty(), h.peek())
+    print(h.pop())
+    m = heap.heap_of(["pear", "apple", "fig", "kiwi", "fig"], true)
+    print(m.drain())
+    f = heap.heap_of([2.5, -1.0, 9.75], false)
+    print(f.pop(), f.pop(), f.len())
+    # many values: pop order is sorted
+    big = heap.min_heap[int]()
+    x = 7
+    want: [int] = []
+    for i in 0..5000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        v = (x >> 33) % 1000
+        big.push(v)
+        want.push(v)
+    print(big.drain() == want.sorted())
+    mx = heap.heap_of(want, true)
+    print(mx.drain() == want.sorted().reversed())
+
+    # pqueue: values of any type by priority
+    q = pqueue.queue[int, Job]()
+    q.push(3, Job("deploy", 0))
+    q.push(1, Job("build", 0))
+    q.push(2, Job("test", 2))
+    print(q.peek(), q.peek_priority(), q.len())
+    while q.pop() is Some(j):
+        print(j.name, j.tries)
+    print(q.pop(), q.is_empty())
+    qm = pqueue.queue_max[int, str]()
+    for w in ["b", "a", "c"]:
+        qm.push(len(w) * 10 + w.byte(0), w)
+    print(qm.pop(), qm.pop(), qm.pop(), qm.pop())
+
+    # deque: both ends, growing, wrapping around
+    d = deque.new[str]()
+    print(d.pop_front(), d.pop_back(), d.front(), d.is_empty())
+    d.push_back("b")
+    d.push_front("a")
+    d.push_back("c")
+    for i in 0..10:
+        d.push_front(f"f{i}")
+    print(d.len(), d.front(), d.back(), d.at(10))
+    print(d.to_array())
+    a = d.pop_front()
+    b = d.pop_back()
+    c = d.pop_back()
+    print(a, b, c, d.len())
+    d.put(0, "zero")
+    print(d.to_array())
+    d.clear()
+    print(d.len(), d.to_array())
+    w = deque.of([1, 2, 3])
+    for i in 4..20:
+        w.push_back(i)
+        if w.len() > 5:
+            w.pop_front()
+    print(w.to_array(), w.at(0), w.back())
+
+    # bitset
+    bs = bitset.new(100)
+    for i in [0, 3, 63, 64, 99, 200]:
+        bs.set(i)
+    bs.unset(3)
+    bs.unset(100000)
+    bs.toggle(5)
+    print(bs.count(), bs.ones(), bs.has(64), bs.has(3), bs.has(-1), bs.has(5000), bs.size())
+    o = bitset.new(10)
+    o.set(0)
+    o.set(5)
+    o.set(70)
+    u = bs
+    u.union_with(o)
+    i2 = bs
+    i2.intersect_with(o)
+    s = bs
+    s.subtract(o)
+    print(u.ones(), i2.ones(), s.ones(), bs.ones())
+    # a sieve
+    comp = bitset.new(101)
+    for p in 2..11:
+        if not comp.has(p):
+            k = p * p
+            while k <= 100:
+                comp.set(k)
+                k += p
+    primes: [int] = []
+    for n in 2..101:
+        if not comp.has(n):
+            primes.push(n)
+    print(len(primes), primes)

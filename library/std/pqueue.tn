@@ -1,0 +1,133 @@
+# pqueue: values of any type, taken out in order of a priority (an int, float or str) given
+# with each: lowest first (queue) or highest first (queue_max). For Dijkstra, schedulers,
+# event loops. The priority comes first, as in Python's heapq tuples. Values with the same
+# priority come out in no particular order.
+#
+#   import pqueue
+#   q = pqueue.queue[int, str]()             # priorities int, values str
+#   q.push(3, "deploy")
+#   q.push(1, "build")
+#   q.pop()                                  # Some("build")
+#
+#   pqueue.queue[P, T]() PriorityQueue[P, T]    pqueue.queue_max[P, T]()
+#   q.push(priority, value)    q.pop() Option[T]    q.peek() Option[T]
+#   q.peek_priority() Option[P]    q.len()    q.is_empty()
+
+struct PriorityQueue[P, T]:
+    prios: [P]
+    vals: [T]
+    max: bool
+
+fn queue[P: Ord, T]() PriorityQueue[P, T]:
+    return PriorityQueue[P, T]([], [], false)
+
+fn queue_max[P: Ord, T]() PriorityQueue[P, T]:
+    return PriorityQueue[P, T]([], [], true)
+
+fn push[P: Ord, T](q: mut PriorityQueue[P, T], priority: P, value: T):
+    q.prios.push(priority)
+    q.vals.push(value)
+    if q.max:
+        _up_max(&q.prios, &q.vals, priority, value)
+    else:
+        _up_min(&q.prios, &q.vals, priority, value)
+
+fn pop[P: Ord, T](q: mut PriorityQueue[P, T]) Option[T]:
+    n = len(q.prios)
+    if n == 0:
+        return None
+    top = q.vals[0]
+    lp = q.prios.pop()
+    lv = q.vals.pop()
+    if n > 1:
+        if q.max:
+            _refill_max(&q.prios, &q.vals, lp, lv)
+        else:
+            _refill_min(&q.prios, &q.vals, lp, lv)
+    return Some(top)
+
+# The sifts work on the two arrays themselves, one loop for each order (decided once per
+# call), moving a hole instead of swapping.
+fn _up_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    i = len(ps) - 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p >= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+fn _up_max[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    i = len(ps) - 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p <= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+# After a pop: the hole at the root goes down to a leaf by the better child (one comparison
+# a level), then (p, v), the old last pair, rises from there (as Rust's BinaryHeap does)
+fn _refill_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    n = len(ps)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and ps[c + 1] < ps[c]:
+            c += 1
+        ps[i] = ps[c]
+        vs[i] = vs[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p >= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+fn _refill_max[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    n = len(ps)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and ps[c + 1] > ps[c]:
+            c += 1
+        ps[i] = ps[c]
+        vs[i] = vs[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        u = (i - 1) >> 1
+        if p <= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+fn peek[P, T](q: PriorityQueue[P, T]) Option[T]:
+    if len(q.vals) == 0:
+        return None
+    return Some(q.vals[0])
+
+fn peek_priority[P, T](q: PriorityQueue[P, T]) Option[P]:
+    if len(q.prios) == 0:
+        return None
+    return Some(q.prios[0])
+
+fn len[P, T](q: PriorityQueue[P, T]) int:
+    return len(q.prios)
+
+fn is_empty[P, T](q: PriorityQueue[P, T]) bool:
+    return len(q.prios) == 0

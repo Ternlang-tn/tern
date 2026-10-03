@@ -1,0 +1,167 @@
+# heap: a binary heap of ints, floats or strs: smallest first (min_heap) or largest first
+# (max_heap). A heap is a value like any other; push and pop take it `mut`, so h.push(x) is
+# push(&h, x). For values that aren't ordered themselves (structs), use pqueue.
+#
+#   import heap
+#   h = heap.min_heap[int]()
+#   for x in [5, 1, 3]:
+#       h.push(x)
+#   while h.pop() is Some(x): ...            # 1, 3, 5
+#
+#   heap.min_heap[T]() Heap[T]    heap.max_heap[T]() Heap[T]     (T: int, float or str)
+#   heap.heap_of(xs: [T], max: bool) Heap[T]   from an array, in O(n)
+#   h.push(x)    h.pop() Option[T]    h.peek() Option[T]    h.len()    h.is_empty()
+#   h.drain() [T]                      every value, in pop order, leaving h empty
+#
+# Sifting moves a hole and writes each element once, instead of swapping pairs.
+
+struct Heap[T]:
+    items: [T]
+    max: bool
+
+fn min_heap[T: Ord]() Heap[T]:
+    return Heap[T]([], false)
+
+fn max_heap[T: Ord]() Heap[T]:
+    return Heap[T]([], true)
+
+fn heap_of[T: Ord](xs: [T], max: bool) Heap[T]:
+    h = Heap[T](xs, max)
+    i = (len(xs) >> 1) - 1
+    while i >= 0:
+        if max:
+            _down_max(&h.items, i)
+        else:
+            _down_min(&h.items, i)
+        i -= 1
+    return h
+
+fn push[T: Ord](h: mut Heap[T], x: T):
+    h.items.push(x)
+    if h.max:
+        _up_max(&h.items, x)
+    else:
+        _up_min(&h.items, x)
+
+fn pop[T: Ord](h: mut Heap[T]) Option[T]:
+    n = len(h.items)
+    if n == 0:
+        return None
+    top = h.items[0]
+    last = h.items.pop()
+    if n > 1:
+        if h.max:
+            _refill_max(&h.items, last)
+        else:
+            _refill_min(&h.items, last)
+    return Some(top)
+
+# The sifts work on the array itself, one loop for each order: the order is decided once
+# per call, not at every comparison.
+fn _up_min[T: Ord](a: mut [T], x: T):
+    i = len(a) - 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x >= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _up_max[T: Ord](a: mut [T], x: T):
+    i = len(a) - 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x <= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _down_min[T: Ord](a: mut [T], start: int):
+    n = len(a)
+    i = start
+    x = a[i]
+    while true:
+        c = 2 * i + 1
+        if c >= n:
+            break
+        if c + 1 < n and a[c + 1] < a[c]:
+            c += 1
+        if a[c] >= x:
+            break
+        a[i] = a[c]
+        i = c
+    a[i] = x
+
+# After a pop: move the hole at the root down to a leaf, always taking the better child (one
+# comparison a level), then let x (the old last element, usually among the worst) rise from
+# there. Fewer comparisons than sifting x down from the root (Rust's BinaryHeap does this).
+fn _refill_min[T: Ord](a: mut [T], x: T):
+    n = len(a)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and a[c + 1] < a[c]:
+            c += 1
+        a[i] = a[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x >= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _refill_max[T: Ord](a: mut [T], x: T):
+    n = len(a)
+    i = 0
+    c = 1
+    while c < n:
+        if c + 1 < n and a[c + 1] > a[c]:
+            c += 1
+        a[i] = a[c]
+        i = c
+        c = 2 * i + 1
+    while i > 0:
+        p = (i - 1) >> 1
+        if x <= a[p]:
+            break
+        a[i] = a[p]
+        i = p
+    a[i] = x
+
+fn _down_max[T: Ord](a: mut [T], start: int):
+    n = len(a)
+    i = start
+    x = a[i]
+    while true:
+        c = 2 * i + 1
+        if c >= n:
+            break
+        if c + 1 < n and a[c + 1] > a[c]:
+            c += 1
+        if a[c] <= x:
+            break
+        a[i] = a[c]
+        i = c
+    a[i] = x
+
+fn peek[T](h: Heap[T]) Option[T]:
+    if len(h.items) == 0:
+        return None
+    return Some(h.items[0])
+
+fn len[T](h: Heap[T]) int:
+    return len(h.items)
+
+fn is_empty[T](h: Heap[T]) bool:
+    return len(h.items) == 0
+
+fn drain[T: Ord](h: mut Heap[T]) [T]:
+    out: [T] = []
+    while pop(&h) is Some(x):
+        out.push(x)
+    return out

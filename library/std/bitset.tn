@@ -1,0 +1,81 @@
+# bitset: a set of small non-negative ints, one bit each (64 to an int): sieves, visited
+# sets, flags. Setting a bit past the end grows it. The functions that change one take it
+# `mut`, so bs.set(i) is set(&bs, i).
+#
+#   import bitset
+#   bs = bitset.new(1000)
+#   bs.set(42)
+#   bs.has(42)  bs.count()  bs.ones()        # true 1 [42]
+#
+#   bitset.new(n) Bitset    bs.set(i)  bs.unset(i)  bs.toggle(i)  bs.has(i) bool
+#   bs.count() int (bits set)    bs.ones() [int] (the set bits, ascending)    bs.size() int
+#   bs.union_with(o)  bs.intersect_with(o)  bs.subtract(o)    (change bs; o is another Bitset)
+#
+# Counting and listing use the CPU's popcount and count-trailing-zeros (bitset._ones, _tz).
+
+struct Bitset:
+    words: [int]
+
+fn new(n: int) Bitset:
+    w: [int] = []
+    for k in 0..(max(n, 0) + 63) / 64:
+        w.push(0)
+    return Bitset(w)
+
+fn size(b: Bitset) int:
+    return len(b.words) * 64
+
+fn set(b: mut Bitset, i: int):
+    w = i >> 6
+    while w >= len(b.words):
+        b.words.push(0)
+    b.words[w] |= 1 << (i & 63)
+
+fn unset(b: mut Bitset, i: int):
+    w = i >> 6
+    if i >= 0 and w < len(b.words):
+        b.words[w] &= ~(1 << (i & 63))
+
+fn toggle(b: mut Bitset, i: int):
+    w = i >> 6
+    while w >= len(b.words):
+        b.words.push(0)
+    b.words[w] ^= 1 << (i & 63)
+
+fn has(b: Bitset, i: int) bool:
+    w = i >> 6
+    if i < 0 or w >= len(b.words):
+        return false
+    return (b.words[w] >> (i & 63)) & 1 == 1
+
+fn count(b: Bitset) int:
+    n = 0
+    for x in b.words:
+        n += _ones(x)
+    return n
+
+fn ones(b: Bitset) [int]:
+    out: [int] = []
+    for w, x in b.words:
+        v = x
+        while v != 0:
+            out.push(w * 64 + _tz(v))
+            v &= v - 1
+    return out
+
+fn union_with(b: mut Bitset, o: Bitset):
+    while len(b.words) < len(o.words):
+        b.words.push(0)
+    for k, x in o.words:
+        b.words[k] |= x
+
+fn intersect_with(b: mut Bitset, o: Bitset):
+    for k in 0..len(b.words):
+        if k < len(o.words):
+            b.words[k] &= o.words[k]
+        else:
+            b.words[k] = 0
+
+fn subtract(b: mut Bitset, o: Bitset):
+    for k in 0..min(len(b.words), len(o.words)):
+        b.words[k] &= ~o.words[k]

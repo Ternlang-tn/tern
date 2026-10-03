@@ -535,3 +535,26 @@ The vendored libraries are compiled with -mno-outline: Apple clang's machine out
 arm64 even at -O3) had turned libdeflate's hot loops into calls to shared fragments (2 KB
 pieces 16.2 -> 14.4 us). Tried for Tern programs too: bench/guard instruction counts didn't
 move (within 0.25%), so programs keep the default.
+
+## heap, pqueue, deque, bitset (2026-10-02)
+
+`tern run bench/std/run.tn -- collections`, best of 5, load ~3 (ms). Go: container/heap,
+gammazero/deque (no deque in Go's std; the slice idiom with a front insert took 3 minutes),
+bits-and-blooms/bitset. Rust: BinaryHeap (Reverse; tuples for Dijkstra), VecDeque, fixedbitset.
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| heap: 2M pushes, then pop all | 135 | 371 | **116** |
+| Dijkstra, 1000 x 1000 grid | 32.5 | 105 | **31** |
+| deque: window of 1000 over 20M, front push every 16th | 59 | 91 | **50** |
+| bitset sieve to 100M, count, sum | 349 | 434 | **343** |
+| peak RSS | 64 MB | 58 MB | 62 MB |
+
+Tern beats Go everywhere, ties Rust on Dijkstra and the sieve, and is 15-18% behind on heap
+and deque. What it took: sifting on the arrays themselves (`mut [T]` helpers, so the
+copy-on-write check is hoisted out of the loop and stores don't alias the struct's field) with
+a loop per order instead of a min/max test per comparison (236 -> 160 ms); pop by Rust's
+sift-down-to-bottom-then-up (-> 135); the deque's ring a power of two (masks, 69 -> 59). The heap
+is memory-bound: Tern runs 1.8x Rust's instructions (bounds checks, ref decoding) but within ~7%
+of its cycles. Reading `len` after the hoisted uniqueness check (so clang could drop bounds
+checks) made no difference.

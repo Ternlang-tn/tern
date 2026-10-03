@@ -74,6 +74,7 @@
 
 #define TERN_LIKELY(x) __builtin_expect(!!(x), 1)
 #define TERN_UNLIKELY(x) __builtin_expect(!!(x), 0)
+static inline int64_t tern_ctz64(int64_t x) { return x ? __builtin_ctzll((uint64_t)x) : 64; }   // bitset._tz
 
 // Substring search in linear time. Apple's memmem compares the needle at every position,
 // so a long needle that almost matches everywhere ("aaa...ab" in "aaaa...") takes

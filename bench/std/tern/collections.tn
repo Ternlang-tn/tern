@@ -1,0 +1,91 @@
+# heap, pqueue, deque and bitset: the same work as bench/std/go/collections.go (container/heap,
+# a slice queue, bits-and-blooms/bitset) and bench/std/rust/src/bin/collections.rs (BinaryHeap,
+# VecDeque, fixedbitset). ms for each workload.
+import bitset
+import deque
+import heap
+import pqueue
+import time
+
+fn ms(dt: float) int:
+    return int(dt * 1e4)
+
+fn main():
+    # heap: 2M ints from an LCG in, then all out
+    t = time.now()
+    h = heap.min_heap[int]()
+    x = 1
+    for i in 0..2_000_000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        h.push((x >> 33) & 0xffffff)
+    sum = 0
+    prev = -1
+    ordered = true
+    while h.pop() is Some(v):
+        if v < prev:
+            ordered = false
+        prev = v
+        sum += v
+    print(f"heap_ms {ms(time.now() - t)} {sum}")
+    # pqueue: Dijkstra on a 1000 x 1000 grid, edge weights 1..9 from an LCG
+    n = 1000
+    wt: [int] = []
+    for i in 0..n * n:
+        x = x * 6364136223846793005 + 1442695040888963407
+        wt.push(1 + ((x >> 33) & 0x7fffffff) % 9)
+    t = time.now()
+    dist: [int] = []
+    for i in 0..n * n:
+        dist.push(1 << 62)
+    q = pqueue.queue[int, int]()
+    dist[0] = 0
+    q.push(0, 0)
+    while q.peek_priority() is Some(d):
+        u = q.pop().unwrap()
+        if d > dist[u]:
+            continue
+        r = u / n
+        c = u % n
+        for k in 0..4:
+            v = -1
+            if k == 0 and r > 0:
+                v = u - n
+            elif k == 1 and r < n - 1:
+                v = u + n
+            elif k == 2 and c > 0:
+                v = u - 1
+            elif k == 3 and c < n - 1:
+                v = u + 1
+            if v >= 0 and d + wt[v] < dist[v]:
+                dist[v] = d + wt[v]
+                q.push(dist[v], v)
+    print(f"dijkstra_ms {ms(time.now() - t)} {dist[n * n - 1]}")
+    # deque: a sliding window of 1000 over 20M values, and a push at the front every 16th
+    t = time.now()
+    dq = deque.new[int]()
+    acc = 0
+    for i in 0..20_000_000:
+        dq.push_back(i)
+        if i % 16 == 0:
+            dq.push_front(i)
+        if dq.len() > 1000:
+            acc += dq.pop_front().unwrap()
+    print(f"deque_ms {ms(time.now() - t)} {acc + dq.len()}")
+    # bitset: sieve of Eratosthenes to 100M, then count and sum the primes
+    t = time.now()
+    lim = 100_000_000
+    comp = bitset.new(lim + 1)
+    i = 2
+    while i * i <= lim:
+        if not comp.has(i):
+            j = i * i
+            while j <= lim:
+                comp.set(j)
+                j += i
+        i += 1
+    primes = lim + 1 - comp.count() - 2
+    psum = 0
+    for p in 2..lim + 1:
+        if not comp.has(p):
+            psum += p
+    print(f"sieve_ms {ms(time.now() - t)} {primes} {psum} {ordered}")
