@@ -630,3 +630,32 @@ setters, and url.Parts + url.build for several at once. Checked against Go on 20
 URL-like strings: every part, format, resolve, escapes, parse_query; and old vs
 new on 500k parses, 300k random Parts and 400k resolves (only raw_path differs, by design:
 Go's RawPath is the input as written, even when it is not a valid escaping).
+
+## toml (2026-10-03)
+
+`tern run bench/std/run.tn -- toml`: a 9.7 MB Cargo.lock-like file of 40,000 packages from one
+LCG, parsed into a dynamic value (json.Value / map[string]any / toml::Table), decoded into
+structs, and the structs encoded (MB/s of the text); then a 1.2 KB service config (nested
+tables, an inline table, arrays of tables, a date) decoded into a struct 20,000 times. Best of
+5 interleaved runs, load ~3. Go: pelletier/go-toml v2.3 (the fastest Go TOML library); Rust:
+toml 0.9.12 with serde.
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| parse | **378 MB/s** | 170 | 216 |
+| decode into structs | **473 MB/s** | 252 | 244 |
+| encode structs | **398 MB/s** | 205 | 315 |
+| config decode | **4.2 us** | 9.8 | 7.6 |
+| peak RSS | **83 MB** | 91-105 | 294 |
+
+The parser is C (runtime/toml.h): TOML 1.0 into an arena tree, then JSON for the json
+module's decoders and Value. It passes all 709 TOML 1.0 cases of toml-test (valid ones to the
+expected values, invalid ones rejected), checked under ASan/UBSan, plus 6,000 mutated documents
+(no crash) and 4,000 random JSON documents written as TOML and read back by Python's tomllib.
+What it took: the first version ran 305 / 354 / 350 MB/s at 273 MB peak (Go 102). Memory:
+scalar nodes of 16 bytes, JSON written to a string of exactly its size (measured first)
+instead of a doubling buffer plus a copy, arena chunks mapped and unmapped (free() kept them
+resident on macOS), and encode streaming JSON to TOML with no tree (one pass finds where each
+bracket closes; each table is walked once, setting its sub-tables aside): 273 -> 83 MB. Speed:
+no setjmp (it saved the signal mask: a system call per document; errors now return), the
+arena's first 8 KB on the stack, UTF-8 checks and string runs 8 bytes at a time.

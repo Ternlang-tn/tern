@@ -1,0 +1,89 @@
+import json
+import toml
+
+struct Server:
+    host: str
+    port: int
+    tls: bool
+
+struct Dep:
+    name: str
+    version: str
+    features: [str]
+
+struct Config:
+    title: str
+    ratio: float
+    started: str
+    server: Server
+    deps: [Dep]
+    limits: {str: int}
+    owner: Option[str]
+    tags: [str]
+
+fn show(text: str):
+    match toml.parse(text):
+        Ok(v):
+            print(json.dump(v))
+        Err(e):
+            print(e)
+
+fn main():
+    text = """# a config
+title = "demo"           # trailing comment
+ratio = 0.75
+started = 1979-05-27 07:32:00Z
+tags = [
+  "a",
+  "b",   # a trailing comma is fine
+]
+
+[server]
+host = "0.0.0.0"
+port = 8_080
+
+[limits]
+rps = 100
+burst = 0x20
+
+[[deps]]
+name = "serde"
+version = "1.0"
+features = ["derive"]
+
+[[deps]]
+name = 'tokio'
+version = "1"
+"""
+    cfg = Config("", 0.0, "", Server("localhost", 80, true), [], {}, None, [])
+    print(toml.decode(text, &cfg))
+    print(cfg)
+    v = toml.parse(text).unwrap()
+    print(v.field("server").field("port").int_or(0), v.field("deps").at(1).field("name").str_or(""), v.field("started").str_or(""))
+    out = toml.encode(cfg).unwrap()
+    print(out)
+    back = Config("", 0.0, "", Server("", 0, false), [], {}, None, [])
+    print(toml.decode(out, &back), back == cfg)
+
+    # values
+    show("s = \"tab\\there \\u00e9 \\U0001F600\"\nl = 'C:\\path'\nm = \"\"\"\nline 1\nline \\\n   2\"\"\"\nml = '''\nraw \\n'''")
+    show("i = [+99, -17, 0, 1_000, 0xDEAD_beef, 0o755, 0b1101, 9223372036854775807, -9223372036854775808]")
+    show("f = [1.0, -0.01, 5e+22, 1e06, -2E-2, 6.626e-34, 224_617.445_991, 3.1415]")
+    show("special = [inf, -inf, +inf, nan, -nan]")
+    show("b = [true, false]\nd = [1979-05-27T07:32:00Z, 1979-05-27T00:32:00.999999-07:00, 1979-05-27T07:32:00, 1979-05-27, 07:32:00, 00:32:00.5]")
+    show("mixed = [1, \"two\", [3.0], {four = 4}]\nempty = []\nnested = [[1, 2], [\"a\"]]")
+    # keys and tables
+    show("\"quoted key\" = 1\n'literal key' = 2\nbare-key_1 = 3\n\"\" = 4\nphysical.color = \"orange\"\nphysical.shape = \"round\"\nsite.\"google.com\" = true")
+    show("[a.b.c]\nx = 1\n[a]\ny = 2\n[a.b.d]\nz = 3")
+    show("[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true")
+    show("[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"")
+    show("point = { x = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nnone = {}")
+    # errors
+    for bad in ["a = 1\na = 2", "[t]\n[t]", "a = {x = 1}\na.y = 2", "[fruit]\napple.color = \"red\"\n[fruit.apple]", "a = [1,", "a = \"open",
+                "a = 01", "a = 1__000", "a = 9223372036854775808", "a = 1979-02-30", "a = 25:00:00", "a = \"\\q\"", "x = 1 y = 2",
+                "a = { b = 1, }", "a = {\nb = 1}", "[[a]]\n[a]", "a = []\n[[a]]", "a = 1\n[a]", "= 1", "a = \"\\uD800\"", "a = \"x\u{1}y\""]:
+        print(json_quote(bad), "->", toml.parse(bad))
+    # writing
+    print(toml.dump(json.parse("{\"name\": \"x\", \"odd key\": [1, {\"a\": null, \"b\": \"q\\\"\\n\"}], \"n\": null, \"t\": {\"u\": {\"v\": 1}}, \"aot\": [{\"k\": 1}, {\"k\": 2}], \"e\": []}").unwrap()).unwrap())
+    print(toml.encode(5), toml.encode([1, 2]))
+    print(toml.encode({"b": 2, "a": 1}).unwrap())

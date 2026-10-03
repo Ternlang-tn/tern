@@ -1,0 +1,131 @@
+# TOML: the same work as bench/std/go/toml.go (pelletier/go-toml v2) and
+# bench/std/rust/src/bin/toml.rs (the toml crate with serde). A Cargo.lock-like file of 40,000
+# packages from one LCG (~10 MB): parse into a dynamic value (json.Value / map[string]any /
+# toml::Table), decode into structs, encode the structs; MB/s of the text. Then a ~1.5 KB
+# service config decoded into a struct 20,000 times (ns each).
+import time
+import toml
+
+struct Package:
+    name: str
+    version: str
+    source: str
+    checksum: str
+    dependencies: [str]
+
+struct Lock:
+    version: int
+    package: [Package]
+
+struct Tls:
+    cert: str
+    key: str
+
+struct Server:
+    host: str
+    port: int
+    timeout: float
+    tls: Tls
+
+struct Database:
+    url: str
+    pool: int
+    replicas: [str]
+
+struct Route:
+    path: str
+    methods: [str]
+    limit: int
+
+struct Config:
+    title: str
+    started: str
+    server: Server
+    database: Database
+    route: [Route]
+    features: {str: bool}
+
+fn lockfile() str:
+    words = ["serde", "tokio", "core", "util", "derive", "sys", "macros", "impl"]
+    hex = "0123456789abcdef"
+    x = 77
+    s = "version = 4\n\n"
+    for i in 0..40000:
+        x = x * 6364136223846793005 + 1442695040888963407
+        v = (x >> 33) & 0x7fffffff
+        s += "[[package]]\nname = \"pkg" + str(i) + "-" + words[v % 8] + "\"\n"
+        s += "version = \"" + str(v % 10) + "." + str((v / 10) % 20) + "." + str((v / 200) % 30) + "\"\n"
+        s += "source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \""
+        for k in 0..64:
+            x = x * 6364136223846793005 + 1442695040888963407
+            s += hex[((x >> 33) & 0x7fffffff) % 16]
+        s += "\"\n"
+        nd = v % 5
+        if nd > 0:
+            s += "dependencies = [\n"
+            for d in 0..nd:
+                x = x * 6364136223846793005 + 1442695040888963407
+                w = (x >> 33) & 0x7fffffff
+                s += " \"pkg" + str(w % (i + 1))
+                if w % 3 == 0:
+                    s += " " + str(w % 7) + ".0.0"
+                s += "\",\n"
+            s += "]\n"
+        s += "\n"
+    return s
+
+fn config() str:
+    s = "title = \"service\"\nstarted = 2026-10-03T08:00:00Z\n\n[server]\nhost = \"0.0.0.0\"\nport = 8_080\ntimeout = 30.5\ntls = { cert = \"/etc/tls/cert.pem\", key = \"/etc/tls/key.pem\" }\n\n"
+    s += "[database]\nurl = \"postgres://app:secret@db.internal:5432/app?sslmode=require\"\npool = 16\nreplicas = [\"db1.internal:5432\", \"db2.internal:5432\", \"db3.internal:5432\"]\n\n"
+    for i in 0..8:
+        s += "[[route]]\npath = \"/api/v1/resource" + str(i) + "/{id}\"\nmethods = [\"GET\", \"POST\", \"DELETE\"]\nlimit = " + str(100 * (i + 1)) + "\n\n"
+    s += "[features]\n"
+    for i in 0..12:
+        s += "flag_" + str(i) + " = " + ("true" if i % 2 == 0 else "false") + "\n"
+    return s
+
+fn mbps(n: int, bytes: int, dt: float) int:
+    return int(float(n * bytes) / dt / 1e6)
+
+fn main():
+    text = lockfile()
+    print(f"bytes {len(text)}")
+    runs = 5
+    best = 1e9
+    sum = 0
+    for r in 0..runs:
+        t = time.now()
+        v = toml.parse(text).unwrap()
+        best = min(best, time.now() - t)
+        sum += v.field("package").size()
+    print(f"parse_MBps {mbps(1, len(text), best)} {sum}")
+    best = 1e9
+    sum = 0
+    lock = Lock(0, [])
+    for r in 0..runs:
+        t = time.now()
+        l = Lock(0, [])
+        toml.decode(text, &l).unwrap()
+        best = min(best, time.now() - t)
+        sum += len(l.package)
+        for p in l.package:
+            sum += len(p.dependencies)
+        lock = l
+    print(f"decode_MBps {mbps(1, len(text), best)} {sum}")
+    best = 1e9
+    sum = 0
+    for r in 0..runs:
+        t = time.now()
+        out = toml.encode(lock).unwrap()
+        best = min(best, time.now() - t)
+        sum += len(out)
+    print(f"encode_MBps {mbps(1, len(text), best)} {sum}")
+    c = config()
+    n = 20000
+    sum = 0
+    t = time.now()
+    for i in 0..n:
+        cfg = Config("", "", Server("", 0, 0.0, Tls("", "")), Database("", 0, []), [], {})
+        toml.decode(c, &cfg).unwrap()
+        sum += cfg.server.port + len(cfg.route) + len(cfg.features)
+    print(f"config_ns {int((time.now() - t) * 1e9 / float(n))} {sum}")

@@ -1,0 +1,55 @@
+# toml: TOML 1.0 (config files) into a struct or a json.Value, and structs back to TOML.
+#
+#   import toml
+#   struct Server:
+#       host: str
+#       port: int
+#   struct Config:
+#       name: str
+#       server: Server
+#       tags: [str]
+#   cfg = Config("app", Server("localhost", 8080), [])    # defaults: keys the file leaves out keep them
+#   toml.decode(fs.read("app.toml"), &cfg)?               # Err("toml: line 3: key defined twice")
+#   v = toml.parse(text)?                                 # a json.Value: v.field("server").field("port").int_or(80)
+#   text = toml.encode(cfg)?                              # a struct or map as TOML
+#
+#   toml.decode(text, out: mut T) Result[int, str]   fills out, as json.decode does (by field name;
+#                                                    a key the struct lacks is ignored)
+#   toml.parse(text) Result[json.Value, str]         the document as a json.Value (tables are Obj)
+#   toml.encode(value: T) Result[str, str]           a struct or map as TOML: its plain keys, then
+#                                                    [tables] and [[arrays of tables]]
+#   toml.dump(v: json.Value) Result[str, str]        a json.Value (an Obj) as TOML
+#
+# Values: tables are objects (keys in the order written), arrays arrays, strings, integers
+# (64-bit), floats and booleans as in JSON. Dates and times are strings in RFC 3339 form
+# ("1979-05-27T07:32:00Z", "1979-05-27T07:32:00", "1979-05-27", "07:32:00"). inf comes out as
+# a float too big for a double (inf when read as one), nan as null (a field keeps its value).
+# TOML has no null: encode leaves out a None or null.
+import json
+
+fn parse(text: str) Result[json.Value, str]:
+    return json.parse(_to_json(text)?)
+
+fn decode[T](text: str, out: mut T) Result[int, str]:
+    j = _to_json(text)?
+    if not json.decode(j, &out):
+        return Err("toml: a value doesn't fit its field (a string where a number goes, a table where a list goes...)")
+    return Ok(0)
+
+fn encode[T](value: T) Result[str, str]:
+    return _from(json.encode(value))
+
+fn dump(v: json.Value) Result[str, str]:
+    return _from(json.dump(v))
+
+fn _to_json(text: str) Result[str, str]:
+    j = _json(text, false)
+    if j != "" and j.byte(0) == 1:
+        return Err("toml: " + j[1..])
+    return Ok(j)
+
+fn _from(j: str) Result[str, str]:
+    t = _from_json(j)
+    if t != "" and t.byte(0) == 1:
+        return Err("toml: " + t[t.find(": ") + 2..])     # (no line: it is our own JSON)
+    return Ok(t)

@@ -1,0 +1,79 @@
+Ok(0)
+Config{title: "demo", ratio: 0.75, started: "1979-05-27T07:32:00Z", server: Server{host: "0.0.0.0", port: 8080, tls: true}, deps: [Dep{name: "serde", version: "1.0", features: ["derive"]}, Dep{name: "tokio", version: "1", features: []}], limits: {"rps": 100, "burst": 32}, owner: None, tags: ["a", "b"]}
+8080 tokio 1979-05-27T07:32:00Z
+title = "demo"
+ratio = 0.75
+started = "1979-05-27T07:32:00Z"
+tags = ["a", "b"]
+
+[server]
+host = "0.0.0.0"
+port = 8080
+tls = true
+
+[[deps]]
+name = "serde"
+version = "1.0"
+features = ["derive"]
+
+[[deps]]
+name = "tokio"
+version = "1"
+features = []
+
+[limits]
+rps = 100
+burst = 32
+
+Ok(0) true
+{"s":"tab\there é 😀","l":"C:\\path","m":"line 1\nline 2","ml":"raw \\n"}
+{"i":[99,-17,0,1000,3735928559,493,13,9223372036854775807,-9223372036854775808]}
+{"f":[1.0,-0.01,5e+22,1e06,-2E-2,6.626e-34,224617.445991,3.1415]}
+{"special":[1e999,-1e999,1e999,null,null]}
+{"b":[true,false],"d":["1979-05-27T07:32:00Z","1979-05-27T00:32:00.999999-07:00","1979-05-27T07:32:00","1979-05-27","07:32:00","00:32:00.5"]}
+{"mixed":[1,"two",[3.0],{"four":4}],"empty":[],"nested":[[1,2],["a"]]}
+{"quoted key":1,"literal key":2,"bare-key_1":3,"":4,"physical":{"color":"orange","shape":"round"},"site":{"google.com":true}}
+{"a":{"b":{"c":{"x":1},"d":{"z":3}},"y":2}}
+{"fruit":{"apple":{"color":"red","taste":{"sweet":true},"texture":{"smooth":true}}}}
+{"fruits":[{"name":"apple","physical":{"color":"red"},"varieties":[{"name":"red delicious"},{"name":"granny smith"}]},{"name":"banana"}]}
+{"point":{"x":1,"y":2},"animal":{"type":{"name":"pug"}},"none":{}}
+"a = 1\na = 2" -> Err("toml: line 2: key defined twice")
+"[t]\n[t]" -> Err("toml: line 2: table defined twice")
+"a = {x = 1}\na.y = 2" -> Err("toml: line 2: an inline table can't be added to")
+"[fruit]\napple.color = \"red\"\n[fruit.apple]" -> Err("toml: line 3: table already made by dotted keys")
+"a = [1," -> Err("toml: line 1: expected a value")
+"a = \"open" -> Err("toml: line 1: unterminated string")
+"a = 01" -> Err("toml: line 1: leading zeros aren't allowed")
+"a = 1__000" -> Err("toml: line 1: "_" must be between digits")
+"a = 9223372036854775808" -> Err("toml: line 1: integer too big for 64 bits")
+"a = 1979-02-30" -> Err("toml: line 1: date out of range")
+"a = 25:00:00" -> Err("toml: line 1: time out of range")
+"a = \"\\q\"" -> Err("toml: line 1: unknown escape")
+"x = 1 y = 2" -> Err("toml: line 1: expected the end of the line")
+"a = { b = 1, }" -> Err("toml: line 1: no "," after an inline table's last pair")
+"a = {\nb = 1}" -> Err("toml: line 1: an inline table must be on one line")
+"[[a]]\n[a]" -> Err("toml: line 2: key already has a value that isn't a table")
+"a = []\n[[a]]" -> Err("toml: line 2: key already has a value that isn't an array of tables")
+"a = 1\n[a]" -> Err("toml: line 2: key already has a value that isn't a table")
+"= 1" -> Err("toml: line 1: expected a key")
+"a = \"\\uD800\"" -> Err("toml: line 1: \u escape isn't a Unicode scalar value")
+"a = \"x\u0001y\"" -> Err("toml: line 1: control character in a string")
+name = "x"
+"odd key" = [1, { b = "q\"\n" }]
+e = []
+
+[t]
+
+[t.u]
+v = 1
+
+[[aot]]
+k = 1
+
+[[aot]]
+k = 2
+
+Err("toml: only a struct or a map can be a TOML document") Err("toml: only a struct or a map can be a TOML document")
+b = 2
+a = 1
+

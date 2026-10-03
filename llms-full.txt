@@ -1318,6 +1318,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `deque` | ring-buffer deque: `new[T]()`, `of(xs)`, `d.push_back(x)`, `d.push_front(x)`, `d.pop_back()` / `d.pop_front()` (`Option[T]`), `d.front()`, `d.back()`, `d.at(i) T`, `d.put(i, x)`, `d.len()`, `d.is_empty()`, `d.to_array()`, `d.clear()` |
 | `bitset` | `new(n) Bitset` (grows), `b.set(i)`, `b.unset(i)`, `b.toggle(i)`, `b.has(i) bool`, `b.count()` (popcount), `b.ones() [int]`, `b.size()`, `b.union_with(o)`, `b.intersect_with(o)`, `b.subtract(o)` |
 | `url` | URLs by Go's net/url rules: `parse(text) Result[Url, str]`, parts as methods (`u.scheme() user() password() host() port() path() raw_query() fragment() opaque()`, plus `escaped_path() escaped_fragment() raw_path() raw_fragment() force_query() omit_host()`), setters (`u.set_path(p)`, `set_host`, `set_port`, `set_raw_query`, `set_fragment`, `set_scheme`, `set_user`, `set_password`), `u.parts() Parts` / `build(p: Parts) Url` for several at once, `format(u) str`, `resolve(base, ref: Url) Url`, `join(base, ref: str) Result[str, str]`, `u.host_port()`, `u.request_uri()`, `u.query() Query`; `parse_query(raw) Result[Query, str]`, `new_query()`, `q.get(k) str`, `q.get_all(k) [str]`, `q.has(k)`, `q.add(k, v)`, `q.set(k, v)`, `q.remove(k)`, `encode_query(q) str`, `query_string(pairs: {str: str}) str`; `query_escape`/`query_unescape`, `path_escape`/`path_unescape` (unescapes return `Result`) |
+| `toml` | TOML 1.0: `decode(text, &out) Result[int, str]` (fills a struct by field name, like `json.decode`), `parse(text) Result[json.Value, str]`, `encode(value) Result[str, str]` (a struct or map), `dump(v: json.Value) Result[str, str]`; dates and times are RFC 3339 strings; errors name the line |
 | `path` | paths as text, `/`-separated (Go's `path` rules): `join(a, b) str`, `join_all(parts) str`, `resolve(base, p) str` (an absolute p wins), `clean(p) str`, `dir(p) str`, `base(p) str`, `split(p) (str, str)`, `ext(p) str` (`".gz"`; none for `.bashrc`), `stem(p) str`, `with_ext(p, ext) str`, `parts(p) [str]`, `is_abs(p) bool`, `abs(p) str`, `rel(base, target) Result[str, str]`, `matches(pattern, name) bool` (`* ? [a-z] [!a-z] \x`), `glob(pattern) [str]` (sorted; `**` is any number of directories; hidden names only for a piece starting with `.`) |
 | `csv` | RFC 4180 CSV, like Go's `encoding/csv`. `parse(text)` (`Result[[[str]], str]`), `records(text)` (`Result[[{str: str}], str]`, the first row is the header), `reader(text) Reader` + `r.next(&row) bool` / `r.err` / `r.line` (one record at a time), `format(rows) str`, `format_row(row) str`; `options() Options` (`sep comment fields lazy_quotes trim_leading_space crlf`), `tsv()`, and `parse_with` / `records_with` / `reader_with` / `format_with` / `format_row_with` taking them; errors name the line and column |
 | `html` | escaping and templates that escape by default. `escape(s) str`; `render(template, data_json) str`, `render_file(path, data_json) str` (parsed once, reloaded on change; `{{> file}}` includes); `error() str`; Result forms `try_render(template, data_json)`, `try_render_file(path, data_json)` (`Result[str, str]`). Tags: `{{x}}` `{{a.b}}` `{{.}}` escaped, `{{{x}}}` raw, `{{json x}}`, `{{#each xs}}..{{/each}}` with `{{@index}}`, `{{#if x}}..{{else}}..{{/if}}`, `{{#unless x}}`, `{{! comment}}`; data is `json.encode(value)` |
@@ -6330,6 +6331,66 @@ fn dial(host: str, port: int) Result[net.Conn, str]:
             why = why[4..]
         return Err("tls: " + why)
     return Ok(c)
+```
+
+## library/std/toml.tn
+
+```tern
+# toml: TOML 1.0 (config files) into a struct or a json.Value, and structs back to TOML.
+#
+#   import toml
+#   struct Server:
+#       host: str
+#       port: int
+#   struct Config:
+#       name: str
+#       server: Server
+#       tags: [str]
+#   cfg = Config("app", Server("localhost", 8080), [])    # defaults: keys the file leaves out keep them
+#   toml.decode(fs.read("app.toml"), &cfg)?               # Err("toml: line 3: key defined twice")
+#   v = toml.parse(text)?                                 # a json.Value: v.field("server").field("port").int_or(80)
+#   text = toml.encode(cfg)?                              # a struct or map as TOML
+#
+#   toml.decode(text, out: mut T) Result[int, str]   fills out, as json.decode does (by field name;
+#                                                    a key the struct lacks is ignored)
+#   toml.parse(text) Result[json.Value, str]         the document as a json.Value (tables are Obj)
+#   toml.encode(value: T) Result[str, str]           a struct or map as TOML: its plain keys, then
+#                                                    [tables] and [[arrays of tables]]
+#   toml.dump(v: json.Value) Result[str, str]        a json.Value (an Obj) as TOML
+#
+# Values: tables are objects (keys in the order written), arrays arrays, strings, integers
+# (64-bit), floats and booleans as in JSON. Dates and times are strings in RFC 3339 form
+# ("1979-05-27T07:32:00Z", "1979-05-27T07:32:00", "1979-05-27", "07:32:00"). inf comes out as
+# a float too big for a double (inf when read as one), nan as null (a field keeps its value).
+# TOML has no null: encode leaves out a None or null.
+import json
+
+fn parse(text: str) Result[json.Value, str]:
+    return json.parse(_to_json(text)?)
+
+fn decode[T](text: str, out: mut T) Result[int, str]:
+    j = _to_json(text)?
+    if not json.decode(j, &out):
+        return Err("toml: a value doesn't fit its field (a string where a number goes, a table where a list goes...)")
+    return Ok(0)
+
+fn encode[T](value: T) Result[str, str]:
+    return _from(json.encode(value))
+
+fn dump(v: json.Value) Result[str, str]:
+    return _from(json.dump(v))
+
+fn _to_json(text: str) Result[str, str]:
+    j = _json(text, false)
+    if j != "" and j.byte(0) == 1:
+        return Err("toml: " + j[1..])
+    return Ok(j)
+
+fn _from(j: str) Result[str, str]:
+    t = _from_json(j)
+    if t != "" and t.byte(0) == 1:
+        return Err("toml: " + t[t.find(": ") + 2..])     # (no line: it is our own JSON)
+    return Ok(t)
 ```
 
 ## library/std/url/escape.tn

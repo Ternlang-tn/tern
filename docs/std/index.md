@@ -71,6 +71,7 @@ your own modules work.
 | [deque](deque.md) | A double-ended queue: O(1) at both ends (BFS, sliding windows) |
 | [bitset](bitset.md) | A set of small ints, one bit each: sieves, visited sets, flags |
 | [url](url.md) | URLs: parse, build, resolve links, query pairs, escaping (Go's net/url rules) |
+| [toml](toml.md) | TOML 1.0 config files into a struct or a json.Value, and structs back to TOML |
 | [path](path.md) | File paths as text: join, clean, dir / base / ext, relative paths, shell patterns and `**` globs |
 | [csv](csv.md) | Reading and writing CSV (RFC 4180, like Go's encoding/csv): rows, records by column, one record at a time |
 | [compress](compress.md) | zstd, gzip, zlib and deflate of any bytes, with size limits for untrusted input |
@@ -125,7 +126,7 @@ Most modules work everywhere Tern runs. The exceptions depend on the operating s
 
 | Module | macOS / Linux | iOS | Android | WebAssembly |
 |---|---|---|---|---|
-| fmt, math, random, time, json, re, log, crypto, compress, html, csv, path, flag, url, heap, pqueue, deque, bitset, term | yes | yes | yes | yes |
+| fmt, math, random, time, json, re, log, crypto, compress, html, csv, path, flag, url, toml, heap, pqueue, deque, bitset, term | yes | yes | yes | yes |
 | os, fs | yes | yes | yes | yes, inside the directories the host grants |
 | sqlite | yes | yes (SQLite from the SDK) | no (the NDK has no SQLite) | no |
 | migrate | yes | yes | no (uses sqlite) | no |

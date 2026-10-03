@@ -595,6 +595,10 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "url._split":
         return ["let", "let"]
+    if name == "toml._json":
+        return ["let", "let"]
+    if name == "toml._from_json":
+        return ["let"]
     if name == "flag._ref":
         return ["let", "let", "let", "let"]
     if name == "path._name":
@@ -1261,6 +1265,10 @@ fn is_builtin(name: str) bool:
         return true
     if name == "url._split":
         return true
+    if name == "toml._json":
+        return true
+    if name == "toml._from_json":
+        return true
     if name == "flag._ref":
         return true
     if name == "path._name":
@@ -1796,6 +1804,10 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "str"], "str")]
     if name == "url._split":
         return [Spec(["str", "int"], "int")]
+    if name == "toml._json":
+        return [Spec(["str", "bool"], "str")]
+    if name == "toml._from_json":
+        return [Spec(["str"], "str")]
     if name == "flag._ref":
         return [Spec(["str", "str", "int", "int"], "int")]
     if name == "path._name":
@@ -1969,6 +1981,10 @@ fn std_template(name: str) str:
         return "tern_url_resolve_path({0}, {1})"
     if name == "url._split":
         return "tern_url_split({0}, {1})"
+    if name == "toml._json":
+        return "tern_toml_json({0}, {1})"
+    if name == "toml._from_json":
+        return "tern_toml_from_json({0})"
     if name == "flag._ref":
         return "tern_flag_ref({0}, {1}, {2}, {3})"
     if name == "path._name":
