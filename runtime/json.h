@@ -16,18 +16,25 @@ static void str_append_json(Str_t **o, const Str_t *s) {
     str_append_raw(o, "\"", 1);
     uint32_t start = 0, i = 0;
     for (;;) {
-        while (i + 8 <= n) {                     // 8 bytes at a time to the next byte to escape
-            uint64_t x; memcpy(&x, d + i, 8);
-            if (tern_json_esc8(x)) break;
+        while (i + 8 <= n) {                     // 8 ASCII bytes at a time to the next byte to
+            uint64_t x; memcpy(&x, d + i, 8);    // escape or check (non-ASCII)
+            if (tern_json_esc8(x) || (x & 0x8080808080808080ull)) break;
             i += 8;
         }
-        uint32_t lim = i + 8 < n ? i + 8 : n;    // the byte is in these 8 (or in the tail)
-        unsigned char c = 0;
-        for (; i < lim; i++) {
-            c = (unsigned char)d[i];
-            if (c < 0x20 || c == '"' || c == '\\') break;
+        if (i >= n) break;
+        unsigned char c = (unsigned char)d[i];
+        if (c >= 0x80) {                         // a run of non-ASCII characters in one go
+            const unsigned char *p = (const unsigned char *)d + i, *e = (const unsigned char *)d + n;
+            uint32_t k = 1;
+            while (p < e && *p >= 0x80 && (k = tern_utf8_seq(p, (uint32_t)(e - p)))) p += k;
+            i = (uint32_t)(p - (const unsigned char *)d);
+            if (p == e || *p < 0x80) continue;
+            str_append_raw(o, d + start, i - start);      // not well-formed UTF-8: U+FFFD, as
+            str_append_raw(o, "\xEF\xBF\xBD", 3);           // Go's encoder does, so the output is
+            start = ++i;                                   // always valid JSON (RFC 8259)
+            continue;
         }
-        if (i == lim) { if (i >= n) break; continue; }
+        if (c >= 0x20 && c != '"' && c != '\\') { i++; continue; }
         str_append_raw(o, d + start, i - start);
         char esc[8]; int k = 2;
         if (c == '"') memcpy(esc, "\\\"", 2);

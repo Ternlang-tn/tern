@@ -1,0 +1,59 @@
+# web: http.fetch_max bounds the body a response may bring: by Content-Length (before reading
+# it), chunked, and close-delimited; "Connection: close" requests still work end to end
+import http
+import roost
+import net
+import task
+
+fn raw_server(l: net.Listener):
+    while true:
+        c = l.accept()
+        head = ""
+        while true:
+            line = c.read_line()
+            if line == "" or line == "\r\n":
+                break
+            head += line
+        if head.starts_with("GET /chunked"):
+            c.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            for i in 0..20:
+                c.write("400\r\n" + "c" * 1024 + "\r\n")
+            c.write("0\r\n\r\n")
+        elif head.starts_with("GET /close"):
+            c.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + "d" * 20_000)
+        elif head.starts_with("GET /quit"):
+            c.write("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbye")
+            c.close()
+            break
+        c.close()
+
+fn main():
+    r = roost.router()
+    r.get("/n/{n}", fn(req) roost.text("x" * req.param_int("n", 0)))
+    s = roost.start(r, 0)
+    base = f"http://127.0.0.1:{s.port}"
+    res = http.fetch_max(http.request("GET", base + "/n/100"), 1000)
+    print("small", res.status, len(res.body))
+    res = http.fetch_max(http.request("GET", base + "/n/1000"), 1000)
+    print("at the limit", res.status, len(res.body))
+    res = http.fetch_max(http.request("GET", base + "/n/5000000"), 1000)
+    print("too big", res.status, res.body)
+    res = http.fetch(http.request("GET", base + "/n/5000"))
+    print("no limit", res.status, len(res.body))
+    cr = http.request("GET", base + "/n/7")
+    cr.headers = http.header_line("Connection", "close")
+    for i in 0..3:
+        res = http.fetch_max(cr, 100)
+        print("close", res.status, res.body)
+
+    l = net.listen_on("127.0.0.1", 0)
+    raw = f"http://127.0.0.1:{l.port()}"
+    srv = task.spawn(fn() raw_server(l))
+    print("chunked too big", http.fetch_max(http.request("GET", raw + "/chunked"), 4096).status)
+    print("chunked fits", len(http.fetch_max(http.request("GET", raw + "/chunked"), 30_000).body))
+    print("close-delimited too big", http.fetch_max(http.request("GET", raw + "/close"), 4096).status)
+    print("close-delimited fits", len(http.fetch_max(http.request("GET", raw + "/close"), 30_000).body))
+    print(http.get(raw + "/quit").body)
+    srv.join()
+    l.stop()
+    s.stop()

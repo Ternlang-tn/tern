@@ -685,12 +685,39 @@ static Str_t *str_url_decode(const Str_t *s) {
     out->len = n;
     return out;
 }
+// The length of the well-formed UTF-8 sequence at p (1-4), or 0 if it isn't one: no
+// overlong forms, surrogates or code points past U+10FFFF (RFC 3629). p[0] >= 0x80.
+static inline uint32_t tern_utf8_seq(const unsigned char *p, uint32_t n) {
+    unsigned char c = p[0];
+    if (c >= 0xC2 && c <= 0xDF) return n >= 2 && (p[1] & 0xC0) == 0x80 ? 2 : 0;
+    if (c >= 0xE0 && c <= 0xEF) {
+        if (n < 3 || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) return 0;
+        if (c == 0xE0 && p[1] < 0xA0) return 0;              // overlong
+        if (c == 0xED && p[1] > 0x9F) return 0;              // a surrogate
+        return 3;
+    }
+    if (c >= 0xF0 && c <= 0xF4) {
+        if (n < 4 || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80 || (p[3] & 0xC0) != 0x80) return 0;
+        if (c == 0xF0 && p[1] < 0x90) return 0;              // overlong
+        if (c == 0xF4 && p[1] > 0x8F) return 0;              // past U+10FFFF
+        return 4;
+    }
+    return 0;
+}
 static Str_t *str_json_quote(const Str_t *s) {       // "...", escaped for JSON
     Str_t *out = str_new(s->len + 2);
     str_append_raw(&out, "\"", 1);
     uint32_t start = 0;
     for (uint32_t i = 0; i < s->len; i++) {
         unsigned char c = (unsigned char)s->data[i];
+        if (c >= 0x80) {                    // valid UTF-8 as is; a stray byte becomes U+FFFD
+            uint32_t k = tern_utf8_seq((const unsigned char *)s->data + i, s->len - i);
+            if (k) { i += k - 1; continue; }
+            str_append_raw(&out, s->data + start, i - start);
+            str_append_raw(&out, "\xEF\xBF\xBD", 3);
+            start = i + 1;
+            continue;
+        }
         if (c >= 0x20 && c != '"' && c != '\\') continue;
         str_append_raw(&out, s->data + start, i - start);
         char esc[8]; int n;

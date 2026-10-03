@@ -1,0 +1,2 @@
+2: error: `key` is a parameter twice: give each parameter its own name
+1 error(s); not compiled.

@@ -417,6 +417,9 @@ fn parse_fn_head(p: mut Parser) FnHead:
     while not at(p, ")"):
         pline = p.toks[p.i].line
         pname = eat_kind(&p, "name").val
+        for q in params:
+            if q.name == pname and pname != "_":
+                fail(pline, f"`{pname}` is a parameter twice: give each parameter its own name")
         eat(&p, ":")
         mode = "let"
         if accept(&p, "mut"):
@@ -879,6 +882,9 @@ fn parse_lambda(p: mut Parser, line: int) Expr:
     while not at(p, ")"):
         pline = p.toks[p.i].line
         pname = eat_kind(&p, "name").val
+        for q in params:
+            if q.name == pname and pname != "_":
+                fail(pline, f"`{pname}` is a parameter twice: give each parameter its own name")
         mode = ""
         ty = ""
         if accept(&p, ":"):

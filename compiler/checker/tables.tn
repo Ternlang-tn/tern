@@ -333,6 +333,8 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "http._fetch":
         return ["let", "let", "let", "let", "let"]
+    if name == "http._fetch_max":
+        return ["let", "let", "let", "let", "let", "let"]
     if name == "http._gzip":
         return ["let"]
     if name == "http._log":
@@ -1039,7 +1041,7 @@ fn is_builtin(name: str) bool:
         return true
     if name == "http.forward":
         return true
-    if name == "http._fetch":
+    if name == "http._fetch" or name == "http._fetch_max":
         return true
     if name == "http._gzip":
         return true
@@ -1620,6 +1622,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["http.Stream", "chan[str]"], "bool")]
     if name == "http._fetch":
         return [Spec(["str", "str", "str", "str", "int"], "http.Response")]
+    if name == "http._fetch_max":
+        return [Spec(["str", "str", "str", "str", "int", "int"], "http.Response")]
     if name == "http._gzip":
         return [Spec(["str"], "str")]
     if name == "http._log":
@@ -2274,7 +2278,9 @@ fn std_template(name: str) str:
     if name == "http.forward":                # a builtin, so only programs that call it declare chan[str] (and turn on tasks)
         return "({{ Shttp__Stream_t _s = {0}; web_sse_forward(_s.fd, _s.gen, {1}, {line}); }})"
     if name == "http._fetch":
-        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}); (Shttp__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
+        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}, 0); (Shttp__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
+    if name == "http._fetch_max":
+        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}, {5}); (Shttp__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
     if name == "http._gzip":
         return "web_gzip({0})"
     if name == "http._log":

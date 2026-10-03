@@ -1,0 +1,10 @@
+ascii {"s":"plain \"quoted\" \\ text\n"} "plain \"quoted\" \\ text\n"
+valid {"s":"héllo wörld — 日本語 🙂 and more ascii after it"} "héllo wörld — 日本語 🙂 and more ascii after it"
+cut {"s":"日�"} "日�"
+latin1 {"s":"caf� ok"} "caf� ok"
+overlong {"s":"��x"} "��x"
+surrogate {"s":"���y"} "���y"
+past max {"s":"����"} "����"
+long run {"s":"abcdefghij�klmnopqrstuvwxyz��"} "abcdefghij�klmnopqrstuvwxyz��"
+tail {"s":"0123456789abcdef��"} "0123456789abcdef��"
+round trip true 5

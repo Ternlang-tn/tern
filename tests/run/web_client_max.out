@@ -1,0 +1,12 @@
+small 200 100
+at the limit 200 1000
+too big 0 the response body is larger than the limit
+no limit 200 5000
+close 200 xxxxxxx
+close 200 xxxxxxx
+close 200 xxxxxxx
+chunked too big 0
+chunked fits 20480
+close-delimited too big 0
+close-delimited fits 20000
+bye

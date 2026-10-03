@@ -1,0 +1,6 @@
+# a parameter name used twice is an error (the second would silently shadow the first)
+fn answer(key: int, kind: str, key: str) str:
+    return kind + key
+
+fn main():
+    print(answer(1, "x", "y"))

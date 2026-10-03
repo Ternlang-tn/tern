@@ -2497,7 +2497,10 @@ static int web_cfill(int fd, char **buf, size_t *len, size_t *cap, size_t need, 
     }
     return 1;
 }
-static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hdrs, const Str_t *body, int64_t timeout_ms) {
+// max_body > 0: fail once the response body would pass max_body bytes (before reading it,
+// when Content-Length says so), so a client fetching untrusted URLs keeps its memory bounded.
+// A request that says "Connection: close" never leaves its connection in the pool.
+static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hdrs, const Str_t *body, int64_t timeout_ms, int64_t max_body) {
     if (TERN_UNLIKELY(!__atomic_load_n(&tern_async_on, __ATOMIC_ACQUIRE))) tern_async_start();
     if (timeout_ms <= 0) timeout_ms = 30000;
     int64_t deadline = web_mono_ms() + timeout_ms;
@@ -2536,6 +2539,20 @@ static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hd
         if (hdrs->data[hdrs->len - 1] != '\n') str_append_raw(&req, "\r\n", 2);
     }
     bool is_head = method->len == 4 && memcmp(method->data, "HEAD", 4) == 0;
+    bool req_close = false;
+    for (const char *p = hdrs->data, *e = p + hdrs->len; p < e;) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(e - p));
+        const char *le = nl ? nl : e;
+        const char *cl = (const char *)memchr(p, ':', (size_t)(le - p));
+        if (cl && web_ieq(p, (size_t)(cl - p), "connection")) {
+            const char *v = cl + 1, *ve = le;
+            while (v < ve && *v == ' ') v++;
+            while (ve > v && (ve[-1] == '\r' || ve[-1] == ' ')) ve--;
+            if (web_ieq(v, (size_t)(ve - v), "close")) req_close = true;
+        }
+        p = le + 1;
+    }
+    size_t limit = max_body > 0 ? (size_t)max_body : (size_t)1 << 31;
     if (body->len || !(method->len == 3 && memcmp(method->data, "GET", 3) == 0) && !is_head) {
         str_append_raw(&req, "Content-Length: ", 16);
         str_append_int(&req, body->len);
@@ -2608,17 +2625,24 @@ static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hd
             }
             p = e + 2;
         }
+        if (req_close) keep = false;
+        if (has_clen && clen > limit && !is_head && status != 204 && status != 304 && status >= 200) {
+            tern_net_close(fd);
+            rl_s(ct); rl_s(hd); rl_s(req); free(buf);
+            return web_cerr("the response body is larger than the limit%s", "");
+        }
         Str_t *b = TERN_EMPTY_STR;
-        bool ok = true;
+        bool ok = true, big = false;
         size_t consumed = head;
         if (is_head || status == 204 || status == 304 || status < 200) {
             consumed = head;
         } else if (chunked) {
             for (;;) {
                 size_t used = 0;
-                int dst = web_dechunk(buf + head, len - head, (size_t)1 << 31, &b, &used);
+                int dst = web_dechunk(buf + head, len - head, limit, &b, &used);
                 if (dst == 1) { consumed = head + used; break; }
-                if (dst < 0) { ok = false; break; }
+                if (dst < 0) { ok = false; big = dst == -2; break; }
+                if (len - head > limit + 65536) { ok = false; big = true; break; }
                 int fst = web_cfill(fd, &buf, &len, &cap, len + 1, deadline);
                 if (fst <= 0) { ok = false; break; }
             }
@@ -2631,13 +2655,14 @@ static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hd
                 int fst = web_cfill(fd, &buf, &len, &cap, len + 1, deadline);
                 if (fst < 0) { ok = false; break; }
                 if (fst == 0) break;
+                if (len - head > limit) { ok = false; big = true; break; }
             }
             if (ok) { b = str_from(buf + head, (int64_t)(len - head)); consumed = len; }
         }
         if (!ok) {
             tern_net_close(fd);
             rl_s(ct); rl_s(hd); rl_s(b); rl_s(req); free(buf);
-            return web_cerr("the response ended early or timed out%s", "");
+            return web_cerr(big ? "the response body is larger than the limit%s" : "the response ended early or timed out%s", "");
         }
         if (keep && len == consumed) {
             web_pool_put(key, fd);

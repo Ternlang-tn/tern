@@ -1,0 +1,24 @@
+# json: strings are always encoded as valid UTF-8: well-formed sequences pass through, a byte
+# that isn't part of one (a cut-off character, Latin-1 text, an overlong form, a surrogate)
+# becomes U+FFFD, as Go's encoder does. json_quote() does the same.
+import json
+
+struct Row:
+    s: str
+
+fn show(label: str, s: str):
+    print(label, json.encode(Row(s)), s.json_quote())
+
+fn main():
+    show("ascii", "plain \"quoted\" \\ text\n")
+    show("valid", "héllo wörld — 日本語 🙂 and more ascii after it")
+    show("cut", "日本"[..4])
+    show("latin1", "caf" + chr(0xE9) + " ok")
+    show("overlong", chr(0xC0) + chr(0xAF) + "x")
+    show("surrogate", chr(0xED) + chr(0xA0) + chr(0x80) + "y")
+    show("past max", chr(0xF4) + chr(0x90) + chr(0x80) + chr(0x80))
+    show("long run", "abcdefghij" + chr(0xFF) + "klmnopqrstuvwxyz" + chr(0x80) + chr(0x80))
+    show("tail", "0123456789abcdef" + chr(0xE2) + chr(0x82))
+    back = Row("")
+    json.decode(json.encode(Row("a" + chr(0xFF) + "b")), &back)
+    print("round trip", back.s == "a\xef\xbf\xbdb", len(back.s))

@@ -75,6 +75,9 @@
 #   http.fetch(ClientRequest(method, url, headers, body, timeout_ms, redirects)) Response
 #   http.request(method, url) ClientRequest   (30s timeout, follows 5 redirects)
 #   http.try_get(url) / try_fetch(cr) Result[Response, str]   (Err: no response at all)
+#   http.fetch_max(cr, max_body) Response   fails (status 0) past max_body bytes of body: for
+#                                   untrusted URLs. "Connection: close" in cr.headers keeps the
+#                                   connection out of the pool (one-off hosts, crawlers)
 #   http.header_line(name, value) str    http.failed(res) bool    http.url_encode(s) str
 #
 # For middleware:
@@ -529,13 +532,19 @@ fn _resolve(base: str, loc: str) str:
     return cut[..i + 1] + loc
 
 fn fetch(cr: ClientRequest) Response:
+    return fetch_max(cr, 0)
+
+# fetch, failing (status 0) once a response body would pass max_body bytes (0: no limit), for
+# URLs you don't control: memory stays bounded however big the page (a Content-Length over
+# the limit fails before any of the body is read)
+fn fetch_max(cr: ClientRequest, max_body: int) Response:
     method = cr.method
     url = cr.url
     body = cr.body
     headers = cr.headers
     hops = 0
     while true:
-        res = _fetch(method, url, headers, body, cr.timeout_ms)
+        res = _fetch_max(method, url, headers, body, cr.timeout_ms, max_body)
         if res.status < 300 or res.status >= 400 or res.status == 304 or hops >= cr.redirects:
             return res
         loc = _header(res.headers, "location")
