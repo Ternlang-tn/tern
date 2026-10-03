@@ -522,10 +522,19 @@ static void str_append_slice(Str_t **p, const Str_t *x, int64_t lo, int64_t hi, 
     tern_range(&lo, &hi, x->len, line);
     str_append_raw(p, x->data + lo, hi - lo);
 }
+static inline const char *tern_find_byte(const char *p, const char *e, char c);
+// sub in p[0..n): a one-byte sub in a short string with tern_find_byte (8-byte loads from p, no
+// call). glibc's memchr starts with an aligned 16-byte load, and a string's bytes start 8 into
+// its block, so on a string just written (a split piece: `k = line.find(",")` per line) the load
+// straddled the store and waited for it to reach the cache.
+static inline const char *tern_find_sub(const char *p, size_t n, const Str_t *sub) {
+    if (sub->len == 1 && n <= 32) return tern_find_byte(p, p + n, sub->data[0]);
+    return (const char *)memmem(p, n, sub->data, sub->len);
+}
 static int64_t str_find(const Str_t *s, const Str_t *sub) {
     if (sub->len == 0) return 0;
     if (sub->len > s->len) return -1;
-    const char *p = (const char *)memmem(s->data, s->len, sub->data, sub->len);
+    const char *p = tern_find_sub(s->data, s->len, sub);
     return p ? (int64_t)(p - s->data) : -1;
 }
 // s[lo..hi].find(sub), .starts_with(p), .ends_with(p), without building the substring
@@ -533,7 +542,7 @@ static int64_t str_find_in(const Str_t *s, int64_t lo, int64_t hi, const Str_t *
     tern_range(&lo, &hi, s->len, line);
     if (sub->len == 0) return 0;
     if (sub->len > hi - lo) return -1;
-    const char *p = (const char *)memmem(s->data + lo, (size_t)(hi - lo), sub->data, sub->len);
+    const char *p = tern_find_sub(s->data + lo, (size_t)(hi - lo), sub);
     return p ? (int64_t)(p - (s->data + lo)) : -1;
 }
 static bool str_starts_in(const Str_t *s, int64_t lo, int64_t hi, const Str_t *p, int line) {
@@ -549,7 +558,7 @@ static int64_t str_find_from(const Str_t *s, const Str_t *sub, int64_t start) {
     if (start < 0 || start > (int64_t)s->len) return -1;
     if (sub->len == 0) return start;
     if (sub->len > s->len - start) return -1;
-    const char *p = (const char *)memmem(s->data + start, s->len - start, sub->data, sub->len);
+    const char *p = tern_find_sub(s->data + start, s->len - start, sub);
     return p ? (int64_t)(p - s->data) : -1;
 }
 static inline bool str_contains(const Str_t *s, const Str_t *sub) { return str_find(s, sub) >= 0; }
@@ -906,12 +915,15 @@ static inline void str_set_piece(Str_t **w, const char *p, int64_t n, const char
     *w = str_from(p, n);             // "" and one-byte strings are shared, immortal ones
 }
 
-// A [str] slot about to hold p[0..n): its own string reused when nothing else holds it and it
-// has room (a row read record after record allocates nothing), else a new one of n bytes.
-static inline void str_put_piece(Str_t **w, const char *p, int64_t n) {
+// A [str] slot about to hold p[0..n), where p..e is readable: its own string reused when nothing
+// else holds it and it has room (a row read record after record allocates nothing), else a new
+// one of n bytes. (str_piece_cpy's one 16-byte copy: fields used as map keys, -25% in a Linux VM)
+static inline void str_put_piece(Str_t **w, const char *p, int64_t n, const char *e) {
     Str_t *s = *w;
-    if (TERN_LIKELY(n > 1 && tern_is_unique(&s->rc) && str_cap(s) >= n)) {
-        tern_cpy(s->data, p, (size_t)n);
+    int64_t cap;
+    if (TERN_LIKELY(n > 1 && tern_is_unique(&s->rc) && (cap = str_cap(s)) >= n)) {
+        if (cap >= 16) str_piece_cpy(s->data, p, n, e);
+        else tern_cpy(s->data, p, (size_t)n);
         s->len = (uint32_t)n;
         return;
     }
@@ -927,7 +939,7 @@ static void str_set_slice(tern_ref *slot, const Str_t *s, int64_t lo, int64_t hi
         rl_s(w);
         return;
     }
-    str_put_piece(&w, s->data + lo, hi - lo);
+    str_put_piece(&w, s->data + lo, hi - lo, s->data + s->len);
     *slot = tern_enc(w);
 }
 // xs = s[lo..hi].split(sep) on a [str] variable (cgen.tn assign_in): when nothing else holds
@@ -966,13 +978,16 @@ static void str_split_into(StrArr_t **dst, Str_t *s, int64_t lo, int64_t hi, con
     }
     char c = sep->data[0];
     const char *d = s->data + lo, *e = s->data + hi, *q = d, *p;
+    // readable to the end of s's block (spare room included), so a short line's pieces still
+    // get str_piece_cpy's one 16-byte copy; a literal (rc < 0) has no block around it
+    const char *re = s->data + (s->rc >= 0 ? str_cap(s) : (int64_t)s->len);
     uint32_t k = 0;
     for (;;) {
         p = tern_find_byte(q, e, c);
         const char *end = p ? p : e;
         if (k < a->len) {
             Str_t *w = (Str_t *)tern_dec(a->data[k]);   // (never s itself: it's held twice now)
-            str_put_piece(&w, q, end - q);
+            str_put_piece(&w, q, end - q, re);
             a->data[k] = tern_enc(w);
         } else {
             a = strarr_push(a, str_from(q, end - q));
@@ -1042,10 +1057,10 @@ static inline const char *tern_csv_scan(const char *p, const char *e, const char
     return tern_find3(p, e, c, '"', '\n');
 }
 // csv's field k of *a set to p[0..n), into the string already there when it can
-static inline void tern_csv_set(StrArr_t **a, uint32_t k, const char *p, int64_t n) {
+static inline void tern_csv_set(StrArr_t **a, uint32_t k, const char *p, int64_t n, const char *e) {
     if (k < (*a)->len) {
         Str_t *w = (Str_t *)tern_dec((*a)->data[k]);
-        str_put_piece(&w, p, n);
+        str_put_piece(&w, p, n, e);
         (*a)->data[k] = tern_enc(w);
     } else {
         *a = strarr_push(*a, str_from(p, n));
@@ -1054,8 +1069,8 @@ static inline void tern_csv_set(StrArr_t **a, uint32_t k, const char *p, int64_t
 // a piece of a quoted field: set (first) or added to field k, with \r\n read as \n
 static inline void tern_csv_piece(StrArr_t **a, uint32_t k, const char *p, int64_t n, bool first) {
     const char *e = p + n, *r = memchr(p, '\r', (size_t)n);
-    if (!r && first) { tern_csv_set(a, k, p, n); return; }
-    if (first) tern_csv_set(a, k, p, 0);
+    if (!r && first) { tern_csv_set(a, k, p, n, e); return; }
+    if (first) tern_csv_set(a, k, p, 0, e);
     Str_t *w = (Str_t *)tern_dec((*a)->data[k]);
     for (; r; r = memchr(r + 1, '\r', (size_t)(e - r - 1))) {
         if (r + 1 < e && r[1] == '\n') {
@@ -1256,7 +1271,7 @@ static int64_t tern_csv_record(const Str_t *s, int64_t pos, int64_t sep, StrArr_
             if (f < e && *f == '"') { *row = a; return -1; }
             const char *end = f;
             if (end > p && end[-1] == '\r' && (f == e || *f == '\n')) end--;
-            tern_csv_set(&a, k, p, end - p);
+            tern_csv_set(&a, k, p, end - p, e);
             p = f;
         }
         k++;
