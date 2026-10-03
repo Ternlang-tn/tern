@@ -123,6 +123,19 @@ static inline void str_append_raw(Str_t **p, const char *d, int64_t n) {
 }
 static inline void str_append(Str_t **p, const Str_t *x) { str_append_raw(p, x->data, x->len); }
 // a + b + c + ...: one string of the right size, each piece copied once
+// n bytes from p to q when n is small: overlapping 8- or 4-byte moves instead of a memcpy call
+// (a concatenation's pieces are mostly a few bytes: ":", "//", a word)
+static inline void tern_copy_small(char *q, const char *p, uint32_t n) {
+    if (n >= 8) {
+        uint64_t a, b; memcpy(&a, p, 8); memcpy(&b, p + n - 8, 8);
+        memcpy(q, &a, 8); memcpy(q + n - 8, &b, 8);
+    } else if (n >= 4) {
+        uint32_t a, b; memcpy(&a, p, 4); memcpy(&b, p + n - 4, 4);
+        memcpy(q, &a, 4); memcpy(q + n - 4, &b, 4);
+    } else if (n) {
+        q[0] = p[0]; q[n / 2] = p[n / 2]; q[n - 1] = p[n - 1];
+    }
+}
 static Str_t *str_concat_n(int n, const Str_t *const *xs) {
     int64_t total = 0;
     for (int i = 0; i < n; i++) total += xs[i]->len;
@@ -130,7 +143,12 @@ static Str_t *str_concat_n(int n, const Str_t *const *xs) {
     if (TERN_UNLIKELY(total > (int64_t)UINT32_MAX)) tern_panic(0, "string too long (over 4GB)");
     Str_t *s = str_new(total);
     char *q = s->data;
-    for (int i = 0; i < n; i++) { memcpy(q, xs[i]->data, xs[i]->len); q += xs[i]->len; }
+    for (int i = 0; i < n; i++) {
+        uint32_t l = xs[i]->len;
+        if (l <= 16) tern_copy_small(q, xs[i]->data, l);
+        else memcpy(q, xs[i]->data, l);
+        q += l;
+    }
     s->len = (uint32_t)total;
     return s;
 }
