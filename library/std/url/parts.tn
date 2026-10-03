@@ -1,0 +1,409 @@
+# url: the parts of a URL one by one (Parts), and the general parse into them: what
+# url.parse falls back to when a URL isn't already written the way format writes it, and
+# what url.build turns back into a Url.
+
+struct Parts:
+    scheme: str
+    opaque: str
+    user: str
+    password: str
+    host: str
+    port: int
+    path: str
+    raw_path: str
+    raw_query: str
+    force_query: bool             # a "?" with nothing after it
+    fragment: str
+    raw_fragment: str             # the fragment as written, when format would write it otherwise
+    omit_host: bool
+
+fn _empty() Parts:
+    return Parts("", "", "", "", "", 0, "", "", "", false, "", "", false)
+
+# Positions in raw, and a slice only for each part kept (a slice is a copy).
+fn _parse_parts(raw: str) Result[Parts, str]:
+    sc = _scan(raw)               # control bytes, the "#", and whether any "%" comes before it
+    if sc < 0:
+        return Err("invalid control character")
+    u = _empty()
+    end = sc / 2 - 1
+    pct = sc % 2 == 1
+    if end < len(raw):
+        f = raw[end + 1..]
+        u.fragment = _part(f, FRAGMENT)?
+        if _escape(u.fragment, FRAGMENT) != f:
+            u.raw_fragment = f
+    if end == 1 and raw.byte(0) == 42:
+        u.path = "*"
+        return Ok(u)
+    k = _split(raw, end)
+    if k < 0:
+        _parse_rest(&u, raw, end, pct)?
+        return Ok(u)
+    # (the usual URL: _split found its parts in one pass)
+    m = 4095
+    se = k & m
+    h0 = (k >> 12) & m
+    h1 = (k >> 24) & m
+    p0 = (k >> 36) & m
+    pend = (k >> 48) & m
+    pos = 0
+    if se > 0:
+        u.scheme = _scheme(raw, se)
+        pos = se + 1
+    if pend < end:
+        if pend == end - 1:
+            u.force_query = true
+        else:
+            u.raw_query = raw[pend + 1..end]
+    if p0 >= pos + 2:
+        if (k >> 60) & 1 == 1:
+            info = raw[pos + 2..h0 - 1]
+            c = info.find(":")
+            if c < 0:
+                u.user = info
+            else:
+                u.user = info[..c]
+                u.password = info[c + 1..]
+        u.host = raw[h0..h1]
+        for i in h1 + 1..p0:
+            u.port = u.port * 10 + raw.byte(i) - 48
+    elif se > 0 and pos < pend and raw.byte(pos) == 47:
+        u.omit_host = true
+    rest = raw[p0..pend]
+    u.path = rest
+    if (k >> 61) & 1 == 0:
+        if pct:
+            u.path = _part(rest, PATH)?
+        if _escape(u.path, PATH) != rest:
+            u.raw_path = rest
+    return Ok(u)
+
+# _parse from the scheme on, for what _split leaves to it
+fn _parse_rest(u: mut Parts, raw: str, end: int, pct: bool) Result[int, str]:
+    # scheme: a letter, then letters, digits, + - . up to a ":"
+    pos = 0
+    for i in 0..end:
+        c = raw.byte(i)
+        if (c >= 97 and c <= 122) or (c >= 65 and c <= 90):
+            continue
+        if (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46:
+            if i == 0:
+                break
+            continue
+        if c == 58:
+            if i == 0:
+                return Err("missing scheme before \":\"")
+            u.scheme = _scheme(raw, i)
+            pos = i + 1
+        break
+    pend = end                    # where the path ends: the "?" or the end
+    q = raw.find_from("?", pos)
+    if q >= 0 and q < end:
+        pend = q
+        if q == end - 1:
+            u.force_query = true
+        else:
+            u.raw_query = raw[q + 1..end]
+    slash = pos < pend and raw.byte(pos) == 47
+    if not slash:
+        if u.scheme != "":
+            u.opaque = raw[pos..pend]
+            return Ok(0)
+        seg = raw.find_from("/", pos)
+        if seg < 0 or seg > pend:
+            seg = pend
+        c = raw.find_from(":", pos)
+        if c >= 0 and c < seg:
+            return Err("first path segment cannot contain a colon")
+    p0 = pos
+    two = slash and pos + 1 < pend and raw.byte(pos + 1) == 47
+    if two and (u.scheme != "" or not (pos + 2 < pend and raw.byte(pos + 2) == 47)):
+        a0 = pos + 2
+        a1 = raw.find_from("/", a0)
+        if a1 < 0 or a1 > pend:
+            a1 = pend
+        _authority(&u, raw, a0, a1)?
+        p0 = a1
+    elif u.scheme != "" and slash:
+        u.omit_host = true
+    rest = raw[p0..pend]
+    u.path = rest
+    if pct:
+        u.path = _part(rest, PATH)?
+    if _escape(u.path, PATH) != rest:
+        u.raw_path = rest
+    return Ok(0)
+
+# raw[..i] lowered; "http" and "https" without a copy
+fn _scheme(raw: str, i: int) str:
+    if i == 5 and _lower_is(raw, "https"):
+        return "https"
+    if i == 4 and _lower_is(raw, "http"):
+        return "http"
+    return raw[..i].lower()
+
+fn _lower_is(raw: str, lit: str) bool:
+    for k in 0..len(lit):
+        if raw.byte(k) | 32 != lit.byte(k):
+            return false
+    return true
+
+fn _part(s: str, mode: int) Result[str, str]:
+    if mode != HOST and mode != ZONE and not s.contains("%"):
+        return Ok(s)
+    b = _bad(s, mode)
+    if b >= 0:
+        return Err(_bad_message(s, b, mode).strip_prefix("url: "))
+    return Ok(_unescape(s, mode))
+
+# raw[a0..a1] is the authority: [user[:password]@]host[:port]
+fn _authority(u: mut Parts, raw: str, a0: int, a1: int) Result[int, str]:
+    h0 = a0
+    at = raw.find_from("@", a0)
+    if at >= 0 and at < a1:
+        at = a1 - 1
+        while raw.byte(at) != 64:
+            at -= 1
+        info = raw[a0..at]
+        if not _valid_userinfo(info):
+            return Err("invalid user or password")
+        c = info.find(":")
+        if c < 0:
+            u.user = _part(info, USER)?
+        else:
+            u.user = _part(info[..c], USER)?
+            u.password = _part(info[c + 1..], USER)?
+        h0 = at + 1
+    hp = _host(raw[h0..a1])?
+    # host and port (Go's Hostname / Port)
+    colon = hp.find(":")
+    if colon >= 0:
+        colon = _last(hp, 58)
+    if colon >= 0 and _valid_port(hp[colon..]):
+        port = 0
+        for k in colon + 1..len(hp):
+            port = port * 10 + hp.byte(k) - 48
+            if port > 65535:
+                return Err(f"invalid port \"{hp[colon + 1..]}\"")
+        u.port = port
+        hp = hp[..colon]
+    if hp.starts_with("[") and hp.ends_with("]"):
+        hp = hp[1..len(hp) - 1]
+    elif hp.contains(":"):
+        return Err(f"invalid host \"{hp}\" (an IPv6 address goes in brackets: [::1])")
+    u.host = hp
+    return Ok(0)
+
+# index of the last byte c in s (-1 if none)
+fn _last(s: str, c: int) int:
+    i = len(s) - 1
+    while i >= 0 and s.byte(i) != c:
+        i -= 1
+    return i
+
+# ":" then digits (or nothing at all)
+fn _valid_port(p: str) bool:
+    if p == "":
+        return true
+    if p.byte(0) != 58:
+        return false
+    for i in 1..len(p):
+        c = p.byte(i)
+        if c < 48 or c > 57:
+            return false
+    return true
+
+fn _host(h: str) Result[str, str]:
+    if h.contains("["):
+        # an IP literal: "[v6]" or "[v6%25zone]", then maybe ":port" (Go also takes text before
+        # the "[" and drops it; that's an error here)
+        e = -1
+        for k in 0..len(h):
+            if h.byte(k) == 93:
+                e = k
+        if e < 0:
+            return Err("missing \"]\" in host")
+        if not h.starts_with("[") or h[1..e].contains("["):
+            return Err("\"[\" must start the host")
+        if not _valid_port(h[e + 1..]):
+            return Err(f"invalid port \"{h[e + 1..]}\" after host")
+        name = h[1..e]
+        z = name.find("%25")
+        ip = ""
+        if z >= 0:
+            ip = _part(name[..z], HOST)? + _part(name[z..], ZONE)?
+        else:
+            ip = _part(name, HOST)?
+        if not _ipv6(ip):
+            return Err(f"invalid IPv6 address \"{ip}\" in host")
+        return Ok("[" + ip + "]" + _part(h[e + 1..], HOST)?)
+    i = h.find(":")
+    if i >= 0:
+        i = _last(h, 58)
+    if i >= 0 and not _valid_port(h[i..]):
+        return Err(f"invalid port \"{h[i..]}\" after host")
+    return _part(h, HOST)
+
+# An IPv6 address as Go's netip reads it (eight groups of hex, one "::", an IPv4 tail, a
+# "%zone" that isn't empty); IPv4 alone isn't one.
+fn _ipv6(s: str) bool:
+    a = s
+    z = s.find("%")
+    if z >= 0:
+        if z == len(s) - 1:
+            return false
+        a = s[..z]
+    if not a.contains(":"):
+        return false
+    groups = 0
+    gap = false
+    i = 0
+    n = len(a)
+    if a.starts_with("::"):
+        gap = true
+        i = 2
+        if n == 2:
+            return true
+    elif a.starts_with(":"):
+        return false
+    while i < n:
+        # one group, or an IPv4 tail
+        j = i
+        while j < n and a.byte(j) != 58:
+            j += 1
+        g = a[i..j]
+        if g.contains("."):
+            if j != n or not _ipv4(g):
+                return false
+            groups += 2
+            break
+        if len(g) == 0 or len(g) > 4:
+            return false
+        for k in 0..len(g):
+            c = g.byte(k) | 32
+            if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)):
+                return false
+        groups += 1
+        if j == n:
+            break
+        if j + 1 < n and a.byte(j + 1) == 58:
+            if gap:
+                return false
+            gap = true
+            i = j + 2
+            if i == n:
+                break
+        else:
+            if j + 1 == n:
+                return false
+            i = j + 1
+    if gap:
+        return groups < 8
+    return groups == 8
+
+fn _ipv4(s: str) bool:
+    parts = s.split(".")
+    if len(parts) != 4:
+        return false
+    for p in parts:
+        if p == "" or len(p) > 3 or (len(p) > 1 and p.byte(0) == 48):
+            return false
+        for k in 0..len(p):
+            if p.byte(k) < 48 or p.byte(k) > 57:
+                return false
+        if p.to_int(256) > 255:
+            return false
+    return true
+
+fn _valid_userinfo(s: str) bool:
+    for i in 0..len(s):
+        c = s.byte(i)
+        if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57):
+            continue
+        if not "-._:~!$&'()*+,;=%@".contains(s[i]):
+            return false
+    return true
+
+# ---------------------------------------------------------------- back to text
+
+fn _esc_fragment(u: Parts) str:
+    if u.raw_fragment != "" and _valid_encoded(u.raw_fragment, FRAGMENT) and _bad(u.raw_fragment, FRAGMENT) < 0 and _unescape(u.raw_fragment, FRAGMENT) == u.fragment:
+        return u.raw_fragment
+    return _escape(u.fragment, FRAGMENT)
+
+fn _bracketed(host: str) str:
+    if host.contains(":"):
+        return "[" + host + "]"
+    return host
+
+# The path as it goes in the URL: raw_path when it says the same as path, else path escaped.
+fn _esc_path(u: Parts) str:
+    if u.raw_path != "" and _valid_encoded(u.raw_path, PATH) and _bad(u.raw_path, PATH) < 0 and _unescape(u.raw_path, PATH) == u.path:
+        return u.raw_path
+    if u.path == "*":
+        return "*"
+    return _escape(u.path, PATH)
+
+fn _valid_encoded(s: str, mode: int) bool:
+    for i in 0..len(s):
+        if "!$&'()*+,;=:@[]%".contains(s[i]):
+            continue
+        if _escape(s[i], mode) != s[i]:
+            return false
+    return true
+
+# ---------------------------------------------------------------- references
+
+fn _resolve_parts(base: Parts, ref: Parts) Parts:
+    u = ref
+    if ref.scheme == "":
+        u.scheme = base.scheme
+    if ref.scheme != "" or ref.host != "" or ref.port > 0 or ref.user != "" or ref.password != "":
+        _set_path(&u, _resolve_path(_esc_path(ref), ""))
+        return u
+    if ref.opaque != "":
+        u.user = ""
+        u.password = ""
+        u.host = ""
+        u.port = 0
+        u.path = ""
+        u.raw_path = ""
+        return u
+    if ref.path == "" and not ref.force_query and ref.raw_query == "":
+        u.raw_query = base.raw_query
+        if ref.fragment == "":
+            u.fragment = base.fragment
+            u.raw_fragment = base.raw_fragment
+    if ref.path == "" and base.opaque != "":
+        u.opaque = base.opaque
+        u.user = ""
+        u.password = ""
+        u.host = ""
+        u.port = 0
+        u.path = ""
+        u.raw_path = ""
+        return u
+    u.host = base.host
+    u.port = base.port
+    u.user = base.user
+    u.password = base.password
+    if base.raw_path == "" and ref.raw_path == "" and base.path != "*" and ref.path != "*":
+        # both written as escape() writes them, which never adds or drops a "/" or ".": the
+        # decoded paths resolve to the decoded answer
+        u.path = _resolve_path(base.path, ref.path)
+        u.raw_path = ""
+    else:
+        _set_path(&u, _resolve_path(_esc_path(base), _esc_path(ref)))
+    return u
+
+fn _set_path(u: mut Parts, p: str):
+    if _bad(p, PATH) >= 0:
+        return
+    u.path = _unescape(p, PATH)
+    u.raw_path = ""
+    if _escape(u.path, PATH) != p:
+        u.raw_path = p
+
+# RFC 3986 5.2: merge ref onto base's directory and drop "." and ".." (_resolve_path, in
+# runtime/url.h, is Go's resolvePath step for step: where its slashes go is part of the answer)

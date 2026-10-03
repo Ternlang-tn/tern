@@ -52,7 +52,7 @@ fn main():
         for s in raw:
             match url.parse(s):
                 Ok(u):
-                    sum += len(u.host) + len(u.path) + len(u.raw_query) + u.port
+                    sum += len(u.host()) + len(u.path()) + len(u.raw_query()) + u.port()
                     out.push(u)
                 Err(e):
                     sum -= 1
@@ -85,6 +85,6 @@ fn main():
     t = time.now()
     for r in 0..runs:
         for u in parsed:
-            e = url.query_escape(u.path)
+            e = url.query_escape(u.path())
             sum += len(e) + len(url.query_unescape(e).unwrap_or(""))
     print(f"escape_ns {ns(n * runs, time.now() - t)} {sum}")

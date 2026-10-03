@@ -1,15 +1,17 @@
 # url
 
 The `url` module parses, builds and resolves URLs and escapes their parts, by the rules of
-Go's `net/url` (RFC 3986). Parsing gives a `Url` struct whose parts are decoded (the path,
-user and fragment); the query stays as written until you ask for its pairs.
+Go's `net/url` (RFC 3986). A `Url` is its text, written the way `format` writes it, plus
+where each part is: you read the parts with methods (`u.host()`, `u.path()`), decoded where
+that applies (the path, user and fragment), and change them with setters. The query stays as
+written until you ask for its pairs.
 
 ```tern
 import url
 
 fn main():
     u = url.parse("https://ada@example.com:8443/docs/a%20b?q=tern&tag=x&tag=y#intro").unwrap()
-    print(u.scheme, u.user, u.host, u.port, u.path, u.raw_query, u.fragment)
+    print(u.scheme(), u.user(), u.host(), u.port(), u.path(), u.raw_query(), u.fragment())
     q = u.query()
     print(q.get("q"), q.get_all("tag"), q.has("page"))
     print(url.format(u))
@@ -28,11 +30,16 @@ Ok("https://example.com/docs/api?v=2")
 ```text
 fn parse(text: str) Result[Url, str]          a URL, absolute or relative
 fn format(u: Url) str                         u as text, escaped where needed
+fn build(p: Parts) Url                        a Url from its parts (escaping them)
+fn parts(u: Url) Parts                        every part, decoded, to change and build again
+fn set_path(u: mut Url, path: str)            and set_scheme, set_user, set_password, set_host,
+                                              set_port (int), set_raw_query, set_fragment
 fn resolve(base: Url, ref: Url) Url           ref resolved against base (RFC 3986 section 5)
 fn join(base: str, ref: str) Result[str, str] the same for text: a link found on a page
 fn host_port(u: Url) str                      "example.com:8443", "[::1]:80", "example.com"
 fn request_uri(u: Url) str                    an HTTP request line's target: "/docs/a%20b?q=tern"
-fn escaped_path(u: Url) str                   the path as format writes it
+fn escaped_path(u: Url) str                   the path as the text has it
+fn escaped_fragment(u: Url) str               the fragment as the text has it
 fn query(u: Url) Query                        the query's pairs (badly escaped ones are skipped)
 
 fn parse_query(raw: str) Result[Query, str]   "a=1&b=x+y" as pairs
@@ -54,42 +61,67 @@ fn path_unescape(s: str) Result[str, str]
 
 ## The parts
 
-| Field | `https://ada:pw@example.com:8443/a%20b?q=1#top` |
+| Method | `https://ada:pw@example.com:8443/a%20b?q=1#top` |
 |---|---|
-| `scheme` | `"https"` (always lower case) |
-| `user`, `password` | `"ada"`, `"pw"` (decoded) |
-| `host` | `"example.com"` (an IPv6 address without its brackets: `"::1"`) |
-| `port` | `8443` (`0` when the URL has none) |
-| `path` | `"/a b"` (decoded) |
-| `raw_query` | `"q=1"` (as written; `u.query()` decodes it) |
-| `fragment` | `"top"` (decoded) |
-| `opaque` | what follows `scheme:` when it is neither `//` nor a path: `mailto:ada@x.org` has `"ada@x.org"` |
+| `u.scheme()` | `"https"` (lower case when parsed) |
+| `u.user()`, `u.password()` | `"ada"`, `"pw"` (decoded) |
+| `u.host()` | `"example.com"` (an IPv6 address without its brackets: `"::1"`) |
+| `u.port()` | `8443` (`0` when the URL has none) |
+| `u.path()` | `"/a b"` (decoded); `u.escaped_path()` is `"/a%20b"` |
+| `u.raw_query()` | `"q=1"` (as written; `u.query()` decodes it) |
+| `u.fragment()` | `"top"` (decoded) |
+| `u.opaque()` | what follows `scheme:` when it is neither `//` nor a path: `mailto:ada@x.org` has `"ada@x.org"` |
 
-`raw_path` and `raw_fragment` hold those parts as written when that isn't how `format` would
-write them (`/a%2Fb` decodes to `/a/b`, but must go back out as `%2F`), and `force_query`,
-`omit_host` remember a lone `?` and `scheme:/path` without `//`, so that `format(parse(s))`
-gives `s` back for any URL Go's `url.Parse` accepts, apart from these: a port above 65535,
-a `:` in a host outside brackets, and text before a `[` in the host are errors here, and an
-empty or zero port (`x:/`, `x:0`), user (`@x`) or password (`u:@x`) is dropped.
+`u.raw_path()` and `u.raw_fragment()` give those parts as the text has them when that isn't
+how escaping the decoded part would write them (`/a%2Fb` decodes to `/a/b`, but must stay
+`%2F`), else `""`; `u.force_query()` and `u.omit_host()` tell a lone `?` and `scheme:/path`
+without `//`. `format(parse(s))` is `s` for any URL Go's `url.Parse` accepts, apart from
+these: a port above 65535, a `:` in a host outside brackets, and text before a `[` in the
+host are errors here; a scheme comes out in lower case, an empty or zero port (`x:/`, `x:0`),
+user (`@x`) or password (`u:@x`) is dropped, a port loses its leading zeros, and what must be
+escaped is (`/a b` becomes `/a%20b`).
 
-To build a URL, parse its fixed part and set the rest; `format` escapes what needs it:
+To change a part, call its setter; `format` escapes what needs it:
 
 ```tern
 import url
 
 fn main():
     u = url.parse("https://api.example.com").unwrap()
-    u.path = "/v1/search results"
+    u.set_path("/v1/search results")
     q = url.new_query()
     q.add("q", "tern & go")
     q.add("page", "2")
-    u.raw_query = url.encode_query(q)
+    u.set_raw_query(url.encode_query(q))
     print(url.format(u))
 ```
 
 ```output
 https://api.example.com/v1/search%20results?q=tern+%26+go&page=2
 ```
+
+Each setter writes the text again. To change several parts at once, or to make a URL with
+no text to start from, fill in a `url.Parts` (fields `scheme opaque user password host port
+path raw_path raw_query force_query fragment raw_fragment omit_host`) and `build` it:
+
+```tern
+import url
+
+fn main():
+    p = url.parse("http://example.com/a?x=1").unwrap().parts()
+    p.scheme = "https"
+    p.port = 8443
+    p.path = "/b c"
+    print(url.format(url.build(p)))
+    print(url.format(url.build(url.Parts("http", "", "", "", "::1", 8080, "/", "", "", false, "", "", false))))
+```
+
+```output
+https://example.com:8443/b%20c?x=1
+http://[::1]:8080/
+```
+
+Print a Url with `url.format(u)` (or `u.parts()`): `print(u)` shows its text and positions.
 
 ## Errors
 
@@ -157,20 +189,25 @@ lang=en&q=a%26b
 
 `bench/std` does the same work with Go's `net/url` and Rust's `url` crate (WHATWG URLs, which
 also normalizes) on a million generated URLs with paths, queries, some escapes, ports, user
-info and fragments:
+info and fragments. For `parse` each program also reads the host, path, query and port.
 
 | ns per URL | Tern | Go | Rust |
 |---|---|---|---|
-| `parse` | **227** | 299 | **227** |
-| `format` | 91 | 154 | **25** |
-| `resolve` + `format` | 206 | 501 | **119** |
-| `query()`, every pair | **84** | 183 | 106 |
-| `query_escape` + unescape | **67** | 185 | 256 |
-| peak memory (1M parsed) | **455 MB** | 537 MB | 494 MB |
+| `parse` | **195** | 320 | 238 |
+| `format` | **4** | 162 | 26 |
+| `resolve` + `format` | **94** | 534 | 124 |
+| `query()`, every pair | **93** | 189 | 110 |
+| `query_escape` + unescape | **90** | 200 | 271 |
+| peak memory (1M parsed) | **238 MB** | 529 MB | 496 MB |
 
-Rust's `Url` is the URL's text plus the positions of its parts, so writing one out is a
-copy and `join` is a parse; a Tern `Url` is a struct of its parts, which you read and set as
-fields. Escaping is C in the runtime, with a table per kind of part; a part with nothing to
-change comes back without a copy. The answers agree with Go's on 200,000 random URL-like
-strings, for every field, `format`, `resolve`, both escapes and unescapes, and
-`parse_query`, except for the differences listed above.
+(`format` is a string Tern already has, shared; Rust's `to_string` copies its text.)
+
+A `Url` is its text and five ints of positions, like Rust's. Parsing a URL already written the
+way `format` writes it (the scheme in lower case, nothing that must be escaped or dropped)
+finds the positions in one pass in C and keeps the string it was given, so a parsed URL costs
+48 bytes over its text and `format` hands back that text. Any other URL is parsed part by part
+and written once. Resolving a link with no scheme or host joins the base's text up to its
+path, the merged path (C, in one pass), and the link's query and fragment. Escaping is C with
+a table per kind of part; a part with nothing to change comes back without a copy. The answers
+agree with Go's on 200,000 random URL-like strings, for every part, `format`, `resolve`, both
+escapes and unescapes, and `parse_query`, except for the differences listed above.

@@ -1,4 +1,4 @@
-url.Url{scheme: "https", opaque: "", user: "ada", password: "pw", host: "Example.com", port: 8443, path: "/a b/c", raw_path: "", raw_query: "q=1&tag=x&tag=y", force_query: false, fragment: "top", raw_fragment: "", omit_host: false}
+url.Parts{scheme: "https", opaque: "", user: "ada", password: "pw", host: "Example.com", port: 8443, path: "/a b/c", raw_path: "", raw_query: "q=1&tag=x&tag=y", force_query: false, fragment: "top", raw_fragment: "", omit_host: false}
 https://ada:pw@Example.com:8443/a%20b/c?q=1&tag=x&tag=y#top Example.com:8443 /a%20b/c?q=1&tag=x&tag=y /a%20b/c
 x ["x", "y"] true false true
 "HTTP://x.org" -> "http://x.org" | http   x.org 0 ""    
@@ -12,7 +12,7 @@ x ["x", "y"] true false true
 "rel/a:b" -> "rel/a:b" |     0 "rel/a:b"    
 "./a:b" -> "./a:b" |     0 "./a:b"    
 "http://x/a%2Fb" -> "http://x/a%2Fb" | http   x 0 "/a/b" /a%2Fb   
-"http://x/a b" -> "http://x/a%20b" | http   x 0 "/a b" /a b   
+"http://x/a b" -> "http://x/a%20b" | http   x 0 "/a b"    
 "http://x?" -> "http://x?" | http   x 0 ""    
 "http://x#a[b]" -> "http://x#a[b]" | http   x 0 ""   a[b] 
 "*" -> "*" |     0 "*"    
@@ -74,4 +74,15 @@ tag=a%26b&tag=c&name=x+y ["a&b", "c"]
 name=x+y a=%C3%A9&m=a%3Db&z=1
 a+b%2Fc%3Fd%26e%3D%C3%A9 a%20b%2Fc%3Fd&e=%C3%A9
 Ok("a b/é") Ok("a+b/") Err("url: invalid escape "%zz"") Err("url: invalid escape "%4"")
-https://api.example.com:8443/v1/search%20results?q=tern+lang
+https://api.example.com:8443/v1/search%20results?q=tern+lang /v1/search results /v1/search%20results
+http://[::1]:8080/a%20b?#x%20y ::1 8080 "a b" true x y
+./a:b?#x%20y "a:b"
+"https://x/a%2Fb/c" "https://x/a%2Fb/c" "/a%2Fb/c" "" false
+"http://x/%41" "http://x/%41" "/%41" "" false
+"*" "*" "" "" false
+"*?q" "*?q" "*" "" false
+"http://x/a?" "http://x/a?" "" "" true
+"http://x/#" "http://x/" "" "" false
+"http://x#a%2Fb" "http://x#a%2Fb" "" "a%2Fb" false
+https://b%20c:p%40ss@[::1]:81/p?q=1 b c p@ss ::1
+https://b%20c:p%40ss@example.com/p https://b%20c:p%40ss@example.com/x?y#z

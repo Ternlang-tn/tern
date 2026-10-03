@@ -589,6 +589,8 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "url._resolve_path":
         return ["let", "let"]
+    if name == "url._split":
+        return ["let", "let"]
     if name == "flag._memo":
         return ["let"]
     if name == "flag._ref":
@@ -1253,6 +1255,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "url._resolve_path":
         return true
+    if name == "url._split":
+        return true
     if name == "flag._memo":
         return true
     if name == "flag._ref":
@@ -1790,6 +1794,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str"], "int")]
     if name == "url._resolve_path":
         return [Spec(["str", "str"], "str")]
+    if name == "url._split":
+        return [Spec(["str", "int"], "int")]
     if name == "flag._memo":
         return [Spec(["str"], "str")]
     if name == "flag._ref":
@@ -1965,6 +1971,8 @@ fn std_template(name: str) str:
         return "tern_url_scan({0})"
     if name == "url._resolve_path":
         return "tern_url_resolve_path({0}, {1})"
+    if name == "url._split":
+        return "tern_url_split({0}, {1})"
     if name == "flag._memo":
         return "tern_memo_get({0})"
     if name == "flag._ref":

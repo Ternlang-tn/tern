@@ -16,7 +16,7 @@ fn parse_query(raw: str) Result[Query, str]:
 
 fn query(u: Url) Query:
     q = Query([], [])
-    _pairs(u.raw_query, &q, false).unwrap_or(0)
+    _pairs(raw_query(u), &q, false).unwrap_or(0)
     return q
 
 fn _pairs(raw: str, q: mut Query, strict: bool) Result[int, str]:

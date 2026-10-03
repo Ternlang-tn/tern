@@ -1,0 +1,40 @@
+# url: references (RFC 3986 section 5), as Go's ResolveReference.
+
+fn resolve(base: Url, ref: Url) Url:
+    bf = _hi(base._pf)
+    rf = _hi(ref._pf)
+    bp = escaped_path(base)
+    # a link with no scheme, authority or opaque part (what pages hold), against a base with
+    # a "//" or no scheme whose path starts at a "/" (nothing written before it): the base's
+    # text up to its path, the merged path, then the query and fragment
+    if _lo(ref._sp) == 0 and _lo(ref._host) == _hi(ref._host) and (rf & (_OPAQUE | _USER)) == 0 and _lo(ref._pf) == 0 and not ref._text.starts_with("//") and (bf & (_OPAQUE | _OMIT_HOST)) == 0 and (bp == "" or bp.byte(0) == 47) and (_lo(base._sp) == 0 or base._text[_after_scheme(base)..].starts_with("//")):
+        rp = escaped_path(ref)
+        ps = _hi(base._sp)
+        p = _resolve_path(bp, rp)
+        rest = ref._text[_lo(ref._qf)..]
+        if rp == "" and _lo(ref._qf) == _hi(ref._qf):
+            # no path and no "?": the base's query, and its fragment unless ref has one
+            rq = raw_query(base)
+            rest = ""
+            if rq != "":
+                rest = "?" + rq
+            f = escaped_fragment(ref)
+            if f == "":
+                f = escaped_fragment(base)
+            if f != "":
+                rest += "#" + f
+        t = base._text[..ps] + p + rest
+        q = ps + len(p)
+        h = rest.find("#")
+        if h < 0:
+            h = len(rest)
+        return Url(t, base._sp, base._host, q | (q + h) << 32, base._ua, base._pf)
+    return build(_resolve_parts(parts(base), parts(ref)))
+
+fn join(base: str, ref: str) Result[str, str]:
+    b = parse(base)?
+    r = parse(ref)?
+    return Ok(format(resolve(b, r)))
+
+# RFC 3986 5.2: merge ref onto base's directory and drop "." and ".." (_resolve_path, in
+# runtime/url.h, is Go's resolvePath step for step: where its slashes go is part of the answer)

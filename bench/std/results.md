@@ -578,3 +578,36 @@ Dropping bounds checks in the sift loops (by hand, in the C) saved 3.5% on the b
 not pursued once the 4-ary heap led. Tried and dropped: growing the deque by 1.5x instead of
 2x (wrap by compare, not mask): 4 MB less, 5% slower; checking bounds before the uniqueness
 check: slower.
+
+## url (2026-10-03)
+
+`tern run bench/std/run.tn -- url`: a million generated URLs (paths, queries, some escapes,
+ports, user info, fragments), ns per URL, best of 5 interleaved runs. Go: net/url; Rust: the
+url crate (WHATWG, which also normalizes), with form_urlencoded for queries and escapes.
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| parse (and read host, path, query, port) | **195** | 320 | 238 |
+| format | **4** | 162 | 26 |
+| resolve + format | **94** | 534 | 124 |
+| query pairs | **93** | 189 | 110 |
+| query_escape + unescape | **90** | 200 | 271 |
+| peak RSS | **238 MB** | 529 MB | 496 MB |
+
+Cycles per URL (load-independent, `/usr/bin/time -l`): parse 819 vs Rust 999, format 20 vs
+105, resolve 393 vs 516, query 384 vs 462, escape 382 vs 1049.
+
+The Url used to be a struct of decoded parts: format was 91 ns, resolve 206, and on a small
+set that fits in cache format already matched Rust (91 vs 93 cycles). At a million URLs each
+format touched five separate string blocks where Rust touches one. Now a Url is its text plus
+five ints of positions, like Rust's: parse finds the positions in one C pass (url._split) and,
+when the text is already written as format would write it (lower-case scheme, nothing to
+escape or drop), keeps the caller's string, so a parsed URL costs 48 bytes and format returns
+the text itself (Rust's to_string copies). Other URLs go through the part-by-part parser and
+are written once. resolve for a link with no scheme or host joins the base's text up to its
+path with the merged path (url._resolve_path: one pass, each segment copied while it is
+scanned) and the link's query and fragment. Parts are methods now (u.host(), u.path()) with
+setters, and url.Parts + url.build for several at once. Checked against Go on toml-test-style
+fuzzing: 200k random strings, every part, format, resolve, escapes, parse_query; and old vs
+new on 500k parses, 300k random Parts and 400k resolves (only raw_path differs, by design:
+Go's RawPath is the input as written, even when it is not a valid escaping).

@@ -3,13 +3,13 @@ import url
 fn show(s: str):
     match url.parse(s):
         Ok(u):
-            print(json_quote(s), "->", json_quote(url.format(u)), "|", u.scheme, u.user, u.password, u.host, u.port, json_quote(u.path), u.raw_path, u.raw_query, u.fragment, u.opaque)
+            print(json_quote(s), "->", json_quote(url.format(u)), "|", u.scheme(), u.user(), u.password(), u.host(), u.port(), json_quote(u.path()), u.raw_path(), u.raw_query(), u.fragment(), u.opaque())
         Err(e):
             print(json_quote(s), "-> Err:", e)
 
 fn main():
     u = url.parse("https://ada:pw@Example.com:8443/a%20b/c?q=1&tag=x&tag=y#top").unwrap()
-    print(u)
+    print(u.parts())
     print(url.format(u), u.host_port(), u.request_uri(), u.escaped_path())
     q = u.query()
     print(q.get("tag"), q.get_all("tag"), q.has("q"), q.has("z"), q.get("z") == "")
@@ -47,7 +47,31 @@ fn main():
     print(url.query_unescape("a+b%2F%C3%A9"), url.path_unescape("a+b%2F"), url.path_unescape("a%zz"), url.query_unescape("%4"))
     # building one by hand: parse a base and change it
     b = url.parse("https://api.example.com").unwrap()
-    b.path = "/v1/search results"
-    b.raw_query = url.encode_query(url.parse_query("q=tern lang").unwrap_or(url.new_query()))
-    b.port = 8443
-    print(url.format(b))
+    b.set_path("/v1/search results")
+    b.set_raw_query(url.encode_query(url.parse_query("q=tern lang").unwrap_or(url.new_query())))
+    b.set_port(8443)
+    print(url.format(b), b.path(), b.escaped_path())
+    # or from parts
+    p = url.Parts("http", "", "", "", "::1", 8080, "a b", "", "", true, "x y", "", false)
+    c = url.build(p)
+    print(url.format(c), c.host(), c.port(), json_quote(c.path()), c.force_query(), c.fragment())
+    p.scheme = ""
+    p.host = ""
+    p.port = 0
+    p.path = "a:b"
+    print(url.format(url.build(p)), json_quote(url.build(p).path()))
+    for s in ["https://x/a%2Fb/c", "http://x/%41", "*", "*?q", "http://x/a?", "http://x/#", "http://x#a%2Fb"]:
+        v = url.parse(s).unwrap()
+        print(json_quote(s), json_quote(url.format(v)), json_quote(v.raw_path()), json_quote(v.raw_fragment()), v.force_query())
+    # each setter
+    d = url.parse("http://ada:pw@h.com:81/p?q=1#f").unwrap()
+    d.set_scheme("https")
+    d.set_user("b c")
+    d.set_password("p@ss")
+    d.set_host("::1")
+    d.set_fragment("")
+    print(url.format(d), d.user(), d.password(), d.host())
+    d.set_host("example.com")
+    d.set_port(0)
+    d.set_raw_query("")
+    print(url.format(d), url.format(url.resolve(d, url.parse("../x?y#z").unwrap())))

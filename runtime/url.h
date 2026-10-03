@@ -132,33 +132,39 @@ static Str_t *tern_url_resolve_path(const Str_t *base, const Str_t *ref) {
         pre = base->data; pn = (uint32_t)(i + 1);
         full = ref->data; fn = ref->len;
     } else { full = ref->data; fn = ref->len; }
-    if (pn + fn == 0) return TERN_EMPTY_STR;
-    Str_t *o = str_new((int64_t)pn + fn + 2);
+    uint32_t total = pn + fn;
+    if (total == 0) return TERN_EMPTY_STR;
+    Str_t *o = str_new((int64_t)total + 2);
     char *d = o->data;
     int64_t w = 0;
     d[w++] = '/';
     bool first = true;
-    // the elements of pre + full (base's directory, then ref), split at "/"
-    uint32_t total = pn + fn, start = 0;
-    for (uint32_t k = 0; k <= total; k++) {
-        char c = k < total ? (k < pn ? pre[k] : full[k - pn]) : '/';
-        if (c != '/') continue;
-        uint32_t el = k - start;            // the element is [start, k), maybe across pre and full
-        bool dot = el == 1 && (start < pn ? pre[start] : full[start - pn]) == '.';
-        bool dotdot = el == 2 && (start < pn ? pre[start] : full[start - pn]) == '.' &&
-                      (start + 1 < pn ? pre[start + 1] : full[start + 1 - pn]) == '.';
-        if (dot) { first = false; }
+    // the elements of base's directory (pre ends with "/", so no element spans the two),
+    // then of ref; each is written where it would go ("/" first unless it is the first)
+    // while finding its end, and "." and ".." then don't move w
+    const char *in = pn ? pre : full;
+    uint32_t n = pn ? pn - 1 : fn, start = 0;
+    bool last = !pn;
+    for (;;) {
+        int64_t at = w + (first ? 0 : 1);
+        d[w] = '/';
+        uint32_t k = start;
+        while (k < n && in[k] != '/') { d[at + (k - start)] = in[k]; k++; }
+        uint32_t el = k - start;
+        bool dot = el == 1 && in[start] == '.';
+        bool dotdot = el == 2 && in[start] == '.' && in[start + 1] == '.';
+        if (dot) first = false;
         else if (dotdot) {
             int64_t j = w - 1;
             while (j >= 1 && d[j] != '/') j--;
             if (j < 1) { w = 1; first = true; }
             else w = j;
-        } else {
-            if (!first) d[w++] = '/';
-            for (uint32_t q = start; q < k; q++) d[w++] = q < pn ? pre[q] : full[q - pn];
-            first = false;
+        } else { w = at + el; first = false; }
+        if (k == n) {
+            if (!last) { in = full; n = fn; start = 0; last = true; continue; }
+            if (dot || dotdot) d[w++] = '/';
+            break;
         }
-        if (k == total && (dot || dotdot)) d[w++] = '/';
         start = k + 1;
     }
     if (w > 1 && d[1] == '/') { memmove(d, d + 1, (size_t)(w - 1)); w--; }
@@ -191,4 +197,114 @@ static int64_t tern_url_scan(const Str_t *s) {
     }
     if (h < 0) h = n;
     return (h + 1) * 2 + (pct ? 1 : 0);
+}
+
+// url._split(raw, end): where the parts of raw[..end] (end: the "#" or the length) are, for
+// the URLs parse sees most, in one pass: 12 bits each of the scheme's ":" (0: none), the
+// host's start and end, the path's start (past the authority) and end (the "?" or end); bit
+// 60: user info before an "@"; bit 61: a path with nothing to unescape that format writes as
+// it is; bit 62: raw is already the URL as format writes it (scheme in lower case, nothing
+// format would escape or drop, the fragment too), so a Url can keep raw itself as its text.
+// -1 for anything else (an IP literal, a "%" in the authority, an opaque URL, anything over
+// 4 KB, any error): parse then takes its general path.
+static bool tern_url_canon_part(const unsigned char *p, int64_t a, int64_t b, const uint8_t *t, int *bad) {
+    bool ok = true;
+    for (int64_t i = a; i < b; i++) {
+        unsigned char c = p[i];
+        if (c == '%') {
+            if (i + 2 >= b || tern_url_unhex(p[i + 1]) < 0 || tern_url_unhex(p[i + 2]) < 0) { *bad = 1; return false; }
+            i += 2;
+        } else if (t[c]) {
+            // format keeps these as written (url.tn _valid_encoded)
+            switch (c) {
+            case '!': case '$': case '&': case '\'': case '(': case ')': case '*': case '+': case ',':
+            case ';': case '=': case ':': case '@': case '[': case ']': break;
+            default: ok = false;
+            }
+        }
+    }
+    return ok;
+}
+static int64_t tern_url_split(const Str_t *s, int64_t end) {
+    const unsigned char *p = (const unsigned char *)s->data;
+    int64_t len = s->len;
+    if (len >= 4096 || end > len) return -1;
+    int64_t se = 0, pos = 0;
+    bool canon = true;
+    for (int64_t i = 0; i < end; i++) {
+        unsigned char c = p[i], l = c | 32;
+        if (l >= 'a' && l <= 'z') { if (c != l) canon = false; continue; }
+        if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') { if (i == 0) break; continue; }
+        if (c == ':') { if (i == 0) return -1; se = i; pos = i + 1; }
+        break;
+    }
+    if (!se) canon = true;                                  // (no scheme: nothing was lowered)
+    const unsigned char *qm = memchr(p + pos, '?', (size_t)(end - pos));
+    int64_t pend = qm ? qm - p : end;
+    bool slash = pos < pend && p[pos] == '/';
+    if (!slash) {
+        if (se) return -1;                                  // opaque
+        for (int64_t i = pos; i < pend && p[i] != '/'; i++)
+            if (p[i] == ':') return -1;                     // (an error)
+    }
+    int64_t h0 = 0, h1 = 0, p0 = pos, user = 0;
+    bool two = slash && pos + 1 < pend && p[pos + 1] == '/';
+    if (two && (se || !(pos + 2 < pend && p[pos + 2] == '/'))) {
+        int64_t a0 = pos + 2, a1 = a0;
+        while (a1 < pend && p[a1] != '/') a1++;
+        int64_t at = a1 - 1;
+        while (at >= a0 && p[at] != '@') at--;
+        h0 = a0;
+        bool has_user = false;
+        if (at >= a0) {
+            static const char ok[] = "-._:~!$&'()*+,;=@";
+            const uint8_t *tu = tern_url_tab(5);
+            int64_t colon = -1;
+            for (int64_t i = a0; i < at; i++) {
+                unsigned char c = p[i], l = c | 32;
+                if ((l >= 'a' && l <= 'z') || (c >= '0' && c <= '9')) continue;
+                if (!c || !strchr(ok, c)) return -1;
+                if (c == ':' && colon < 0) colon = i;
+                else if (tu[c]) canon = false;              // ("@", or a second ":")
+            }
+            // an empty user and password, or an empty password, are dropped
+            int64_t ue = colon >= 0 ? colon : at;
+            has_user = ue > a0 || (colon >= 0 && at > colon + 1);
+            if (!has_user || (colon >= 0 && at == colon + 1)) canon = false;
+            user = 1;
+            h0 = at + 1;
+        }
+        const uint8_t *th = tern_url_tab(3);
+        int64_t colon = -1;
+        for (int64_t i = h0; i < a1; i++) {
+            unsigned char c = p[i];
+            if (c == ':') { if (colon >= 0) return -1; colon = i; }
+            else if (c == '%' || c == '[' || (c < 0x80 && th[c])) return -1;
+            else if (c >= 0x80) canon = false;
+        }
+        h1 = a1;
+        int64_t port = 0;
+        if (colon >= 0) {
+            for (int64_t i = colon + 1; i < a1; i++) {
+                if (p[i] < '0' || p[i] > '9') return -1;
+                port = port * 10 + (p[i] - '0');
+                if (port > 65535) return -1;
+            }
+            if (port == 0 || p[colon + 1] == '0') canon = false;   // dropped, or written without its 0s
+            h1 = colon;
+        }
+        if (h1 == h0 && port == 0 && !has_user && a1 == pend) canon = false;   // "x://": no "//" back
+        p0 = a1;
+    }
+    const uint8_t *tp = tern_url_tab(1);
+    int64_t plain = 1;
+    for (int64_t i = p0; i < pend; i++)
+        if (tp[p[i]]) { plain = 0; break; }                  // ("%" escapes too)
+    int bad = 0;
+    if (!plain && !tern_url_canon_part(p, p0, pend, tp, &bad)) canon = false;
+    if (end < len) {
+        if (end + 1 == len || !tern_url_canon_part(p, end + 1, len, tern_url_tab(7), &bad)) canon = false;
+    }
+    if (bad) return -1;
+    return se | h0 << 12 | h1 << 24 | p0 << 36 | pend << 48 | user << 60 | plain << 61 | (int64_t)canon << 62;
 }
