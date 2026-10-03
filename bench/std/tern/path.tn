@@ -1,0 +1,112 @@
+# Path handling: the same work as bench/std/go/path.go (path, path/filepath, doublestar) and
+# bench/std/rust/src/bin/path.rs (std::path, path-clean, pathdiff, glob). 1M paths from one
+# LCG, a quarter of them with "./", "../" or "//" to clean; ns per path for each operation,
+# and the time for a "**/*.tn" glob over a 20,000-file tree.
+import fs
+import path
+import time
+
+fn paths(n: int) [str]:
+    words = ["alpha", "beta", "gamma", "delta", "src", "lib", "test", "docs"]
+    exts = [".tn", ".tar.gz", "", ".md"]
+    x = 12345
+    out: [str] = []
+    for i in 0..n:
+        x = x * 6364136223846793005 + 1442695040888963407
+        v = (x >> 33) & 0x7fffffff
+        depth = 2 + v % 6
+        dirty = (v / 16) % 4 == 0
+        s = ""
+        if (v / 8) % 2 == 0:
+            s = "/"
+        for d in 0..depth:
+            x = x * 6364136223846793005 + 1442695040888963407
+            v = (x >> 33) & 0x7fffffff
+            if d > 0:
+                s += "/"
+            if dirty:
+                k = v % 7
+                if k == 0:
+                    s += "./"
+                elif k == 1:
+                    s += "../"
+                elif k == 2:
+                    s += "/"
+            s += words[(v / 8) % 8] + str((v / 64) % 100)
+        x = x * 6364136223846793005 + 1442695040888963407
+        v = (x >> 33) & 0x7fffffff
+        s += exts[v % 4]
+        if dirty and v % 3 == 0:
+            s += "/"
+        out.push(s)
+    return out
+
+fn ns(n: int, dt: float) int:
+    return int(dt * 1e9 / float(n))
+
+fn main():
+    n = 1_000_000
+    ps = paths(n)
+    runs = 3
+    cs: [str] = []
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        out: [str] = []
+        for p in ps:
+            c = path.clean(p)
+            sum += len(c)
+            out.push(c)
+        cs = out
+    print(f"clean_ns {ns(n * runs, time.now() - t)} {sum}")
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for p in cs:
+            sum += len(path.dir(p)) + len(path.base(p)) + len(path.ext(p)) + len(path.stem(p))
+    print(f"split_ns {ns(n * runs, time.now() - t)} {sum}")
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for i in 0..n:
+            sum += len(path.join(cs[i], cs[(i + 1) % n].strip_prefix("/")))
+    print(f"join_ns {ns(n * runs, time.now() - t)} {sum}")
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for i in 0..n:
+            if path.rel(cs[i], cs[(i * 7 + 3) % n]) is Ok(x):
+                sum += len(x)
+    print(f"rel_ns {ns(n * runs, time.now() - t)} {sum}")
+    pats = ["*.tn", "src*.*", "[a-d]*[0-9].md", "*a*l*0*"]
+    names: [str] = []
+    for p in cs:
+        names.push(path.base(p))
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for pat in pats:
+            for s in names:
+                if path.matches(pat, s):
+                    sum += 1
+    print(f"match_ns {ns(n * runs * len(pats), time.now() - t)} {sum}")
+    root = fs.temp_dir("pathbench")
+    for i in 0..20000:
+        d = f"{root}/d{i % 50}/e{(i / 50) % 20}"
+        if i < 1000:
+            fs.mkdir(f"{root}/d{i % 50}")
+            fs.mkdir(d)
+        ext = ".md"
+        if i % 3 != 0:
+            ext = ".tn"
+        fs.write(f"{d}/f{i}{ext}", "")
+    best = 1e9
+    count = 0
+    for r in 0..5:
+        t = time.now()
+        count = len(path.glob(root + "/**/*.tn"))
+        dt = time.now() - t
+        if dt < best:
+            best = dt
+    print(f"glob_ms {int(best * 1e4)} {count}")
+    fs.remove_all(root)

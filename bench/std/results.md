@@ -461,3 +461,26 @@ parks once and is woken once, and the flusher yields once per batch. The single 
 server thread is close to its limit at ~1M SET/GET per second, so there the CPU row is the
 client comparison. go-redis doesn't pipeline across goroutines, so on one thread its 256
 goroutines wait on 16 connections' round trips.
+
+## path (2026-10-02)
+
+`tern run bench/std/run.tn -- path`: 1M paths from one LCG (a quarter with `./`, `../` or `//`), ns per
+path; glob over a 20,000-file tree (1,050 directories). Go: `path`, `path/filepath.Rel`,
+`doublestar.FilepathGlob`. Rust: `std::path`, `path-clean`, `pathdiff`, `glob` (patterns compiled
+once). Best of 3 interleaved runs, load ~8; checksums equal to Go's (Rust's `parent`/`extension`
+and `pathdiff` differ slightly in what they return, so theirs differ).
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| clean | **37 ns** | 74 ns | 199 ns |
+| dir+base+ext+stem | **45 ns** | 61 ns | 50 ns |
+| join (cleaned) | **46 ns** | 138 ns | 452 ns |
+| rel | **120 ns** | 168 ns | 188 ns |
+| match | **17 ns** | 62 ns | 28 ns |
+| glob `**/*.tn` | **17.4 ms** | 40.4 ms | 19.5 ms |
+| peak RSS | **122 MB** | 216 MB | 232 MB |
+
+What it took: clean / dir / base / stem in C (runtime/strings.h; a clean path is detected with
+8-byte SWAR and shared, not copied), rel as Go's one-pass name compare instead of two `parts`
+arrays (289 -> 120 ns), and for glob a new `fs.list_marked` (readdir's d_type, so no stat per
+name: 68.7 -> 32 ms) plus listing each directory once for `**` followed by a pattern (-> 17.4 ms).

@@ -97,6 +97,39 @@ static StrArr_t *tern_fs_list(const Str_t *path) {
     closedir(d);
     return out;
 }
+// fs.list_marked: fs.list with "/" after each directory's name, from the entry's d_type (a stat
+// only for a symlink or a file system that doesn't say, so symlinks to directories count).
+static StrArr_t *tern_fs_list_marked(const Str_t *path) {
+    StrArr_t *out = (StrArr_t *)tern_base;
+    char *p = tern_cstr(path);
+    DIR *d = opendir(p);
+    if (!d) { tern_fs_fail("can't list", p); free(p); return out; }
+    tern_fs_err[0] = 0;
+    size_t pl = strlen(p);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
+        size_t n = strlen(e->d_name);
+        bool dir = false;
+#ifdef DT_DIR
+        if (e->d_type == DT_DIR) dir = true;
+        else if (e->d_type == DT_LNK || e->d_type == DT_UNKNOWN)
+#endif
+        {
+            char *full = malloc(pl + n + 2);
+            memcpy(full, p, pl); full[pl] = '/'; memcpy(full + pl + 1, e->d_name, n + 1);
+            struct stat st;
+            dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+            free(full);
+        }
+        Str_t *s = str_from(e->d_name, (int64_t)n + dir);
+        if (dir) s->data[n] = '/';
+        out = strarr_push(out, s);
+    }
+    free(p);
+    closedir(d);
+    return out;
+}
 static Str_t *tern_os_env(const Str_t *name, Str_t *dflt) {
     char *n = tern_cstr(name);
     const char *v = getenv(n);

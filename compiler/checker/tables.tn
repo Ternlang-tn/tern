@@ -193,6 +193,8 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "fs.list":
         return ["let"]
+    if name == "fs.list_marked":
+        return ["let"]
     if name == "os.env":
         return ["let", "let"]
     if name == "os.args":
@@ -551,6 +553,12 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "csv._record":
         return ["let", "let", "let", "inout", "inout"]
+    if name == "path._clean":
+        return ["let", "let"]
+    if name == "path._dir":
+        return ["let"]
+    if name == "path._name":
+        return ["let", "let"]
     if name == "net._refill":
         return ["let", "inout", "let", "let"]
     if name == "task._id":
@@ -810,6 +818,8 @@ fn is_builtin(name: str) bool:
     if name == "fs.mkdir":
         return true
     if name == "fs.list":
+        return true
+    if name == "fs.list_marked":
         return true
     if name == "os.env":
         return true
@@ -1169,6 +1179,12 @@ fn is_builtin(name: str) bool:
         return true
     if name == "csv._record":
         return true
+    if name == "path._clean":
+        return true
+    if name == "path._dir":
+        return true
+    if name == "path._name":
+        return true
     if name == "net._refill":
         return true
     if name == "task._id":
@@ -1303,6 +1319,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
     if name == "fs.mkdir":
         return [Spec(["str"], "bool")]
     if name == "fs.list":
+        return [Spec(["str"], "[str]")]
+    if name == "fs.list_marked":
         return [Spec(["str"], "[str]")]
     if name == "os.env":
         return [Spec(["str", "str"], "str")]
@@ -1660,6 +1678,12 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "bool")]
     if name == "csv._record":
         return [Spec(["str", "int", "int", "[str]", "int"], "int")]
+    if name == "path._clean":
+        return [Spec(["str", "int"], "str")]
+    if name == "path._dir":
+        return [Spec(["str"], "str")]
+    if name == "path._name":
+        return [Spec(["str", "bool"], "str")]
     if name == "net._refill":
         return [Spec(["int", "str", "int", "int"], "int")]
     if name == "task._id":
@@ -1793,6 +1817,14 @@ fn std_template(name: str) str:
         return "tern_fs_mkdir({0})"
     if name == "fs.list":
         return "((As_t*)tern_fs_list({0}))"
+    if name == "fs.list_marked":
+        return "((As_t*)tern_fs_list_marked({0}))"
+    if name == "path._clean":
+        return "tern_path_clean({0}, {1})"
+    if name == "path._dir":
+        return "tern_path_dir({0})"
+    if name == "path._name":
+        return "tern_path_name({0}, {1})"
     if name == "os.env":
         return "tern_os_env({0}, {1})"
     if name == "os.args":

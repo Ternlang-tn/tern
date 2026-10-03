@@ -1,0 +1,54 @@
+import fs
+import path
+
+fn show_rel(base: str, target: str):
+    match path.rel(base, target):
+        Ok(r):
+            print(f"rel({base}, {target}) = {r}")
+        Err(e):
+            print(e)
+
+fn main():
+    # joining
+    print(path.join("assets", "img/logo.png"), path.join("/a", "/b"), path.join("", "x"), path.join("a/", ""))
+    print(path.join_all(["a", "", "b/", "../c"]), path.join_all([]), path.resolve("/a", "/b"), path.resolve("/a", "b/./c"))
+    # cleaning
+    for p in ["a//b/./c/../d/", "", ".", "./", "/", "//", "../../x/..", "/../x", "a/../..", "x/./", "/a/b/../../.."]:
+        print(f"clean({p}) = {path.clean(p)}")
+    # pieces
+    for p in ["assets/img/logo.png", "a/b/", "x.tar.gz", ".bashrc", "/", "", "dir/.hidden.txt", "noext"]:
+        print(f"{p}: dir={path.dir(p)} base={path.base(p)} ext={path.ext(p)} stem={path.stem(p)} parts=", path.parts(p))
+    print(path.split("a/b.txt"), path.split("b"), path.split("/"))
+    print(path.with_ext("a/b.md", ".html"), path.with_ext("a/b", ".o"), path.with_ext("a/b.tar.gz", ""), path.with_ext("a.d/b", ".x"))
+    print(path.is_abs("/x"), path.is_abs("x"), path.abs("/x/../y"), path.abs("q") == path.join(path.abs("."), "q"))
+    # relative paths
+    show_rel("/srv/app", "/srv/app/static/x.css")
+    show_rel("a/b", "a/c/d")
+    show_rel("a/b", "a/b")
+    show_rel(".", "x/y")
+    show_rel("../a", "../b")
+    show_rel("a", "/b")
+    show_rel("../a", "b")
+    # matching
+    cases = [("*.tn", "a.tn"), ("*.tn", "d/a.tn"), ("*", ""), ("a*b*c", "aXbYbZc"), ("[a-c]?x", "bzx"),
+             ("[!a-c]*", "b"), ("[^a-c]*", "d1"), ("[]x]", "]"), ("[-a]", "-"), ("a[", "a["), ("\\*", "*"),
+             ("\\*", "x"), ("?", "/"), ("a\\", "a")]
+    for c in cases:
+        print(f"matches({c.0}, {c.1}) = {path.matches(c.0, c.1)}")
+    # glob
+    d = fs.temp_dir("pathtest")
+    if d == "":                  # WebAssembly: no temp dir, so a scratch dir here
+        d = "std_path_glob.tmp"
+        fs.remove_all(d)
+        fs.mkdir(d)
+    for f in ["a.tn", "b.txt", "src/c.tn", "src/deep/d.tn", "src/deep/e.md", ".git/x.tn", "src/.cache/y.tn", "[x].tn"]:
+        full = path.join(d, f)
+        fs.mkdir(path.dir(full))
+        fs.mkdir(path.dir(path.dir(full)))
+        fs.write(full, "")
+    for pat in ["*.tn", "**/*.tn", "src/**/*.tn", "src/*", "*/deep/*", ".git/*", "**/.cache/*", "\\[x\\].tn", "src/deep", "nope/*", "**", "**/deep/*.tn", "src/**/*", "**/**/*.tn", "**/*", "**/.git/*", "src/**/deep/*.md"]:
+        got: [str] = []
+        for p in path.glob(path.join(d, pat)):
+            got.push(path.rel(d, p).unwrap_or("?"))
+        print(f"glob({pat}) =", got)
+    fs.remove_all(d)

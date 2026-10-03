@@ -1,0 +1,62 @@
+assets/img/logo.png /a/b x a
+a/c . /b /a/b/c
+clean(a//b/./c/../d/) = a/b/d
+clean() = .
+clean(.) = .
+clean(./) = .
+clean(/) = /
+clean(//) = /
+clean(../../x/..) = ../..
+clean(/../x) = /x
+clean(a/../..) = ..
+clean(x/./) = x
+clean(/a/b/../../..) = /
+assets/img/logo.png: dir=assets/img base=logo.png ext=.png stem=logo parts= ["assets", "img", "logo.png"]
+a/b/: dir=a/b base=b ext= stem=b parts= ["a", "b"]
+x.tar.gz: dir=. base=x.tar.gz ext=.gz stem=x.tar parts= ["x.tar.gz"]
+.bashrc: dir=. base=.bashrc ext= stem=.bashrc parts= [".bashrc"]
+/: dir=/ base=/ ext= stem=/ parts= ["/"]
+: dir=. base=. ext= stem=. parts= []
+dir/.hidden.txt: dir=dir base=.hidden.txt ext=.txt stem=.hidden parts= ["dir", ".hidden.txt"]
+noext: dir=. base=noext ext= stem=noext parts= ["noext"]
+("a/", "b.txt") ("", "b") ("/", "")
+a/b.html a/b.o a/b.tar a.d/b.x
+true false /y true
+rel(/srv/app, /srv/app/static/x.css) = static/x.css
+rel(a/b, a/c/d) = ../c/d
+rel(a/b, a/b) = .
+rel(., x/y) = x/y
+rel(../a, ../b) = ../b
+path: can't make /b relative to a
+path: can't make b relative to ../a
+matches(*.tn, a.tn) = true
+matches(*.tn, d/a.tn) = false
+matches(*, ) = true
+matches(a*b*c, aXbYbZc) = true
+matches([a-c]?x, bzx) = true
+matches([!a-c]*, b) = false
+matches([^a-c]*, d1) = true
+matches([]x], ]) = true
+matches([-a], -) = true
+matches(a[, a[) = false
+matches(\*, *) = true
+matches(\*, x) = false
+matches(?, /) = false
+matches(a\, a) = false
+glob(*.tn) = ["[x].tn", "a.tn"]
+glob(**/*.tn) = ["[x].tn", "a.tn", "src/c.tn", "src/deep/d.tn"]
+glob(src/**/*.tn) = ["src/c.tn", "src/deep/d.tn"]
+glob(src/*) = ["src/c.tn", "src/deep"]
+glob(*/deep/*) = ["src/deep/d.tn", "src/deep/e.md"]
+glob(.git/*) = [".git/x.tn"]
+glob(**/.cache/*) = ["src/.cache/y.tn"]
+glob(\[x\].tn) = ["[x].tn"]
+glob(src/deep) = ["src/deep"]
+glob(nope/*) = []
+glob(**) = [".", "src", "src/deep"]
+glob(**/deep/*.tn) = ["src/deep/d.tn"]
+glob(src/**/*) = ["src/c.tn", "src/deep", "src/deep/d.tn", "src/deep/e.md"]
+glob(**/**/*.tn) = ["[x].tn", "a.tn", "src/c.tn", "src/deep/d.tn"]
+glob(**/*) = ["[x].tn", "a.tn", "b.txt", "src", "src/c.tn", "src/deep", "src/deep/d.tn", "src/deep/e.md"]
+glob(**/.git/*) = [".git/x.tn"]
+glob(src/**/deep/*.md) = ["src/deep/e.md"]

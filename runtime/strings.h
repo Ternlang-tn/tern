@@ -1044,6 +1044,104 @@ static inline void tern_csv_piece(StrArr_t **a, uint32_t k, const char *p, int64
 // strings reused when nothing else holds them; the position after it, and *line moved past its
 // line breaks. -1 (nothing changed but *row) for anything else, a quote where one can't be or
 // a quoted field never closed: csv.tn reads the record again and says where.
+// path._clean(p, n): path.clean of p's first n bytes (Go's path.Clean). A clean prefix comes back
+// without a copy when it is all of p; others are rebuilt in one pass, names copied with memmove.
+static bool tern_path_is_clean(const char *s, int64_t n) {
+    if (n <= 1) return n == 1;
+    if (s[n - 1] == '/') return false;
+    // one pass: clean unless a name starts with "." or is empty (then decide name by name)
+    bool odd = s[0] == '.';
+    int64_t i0 = 0;
+    // 8 bytes at a time: a "/" whose next byte is "/" or "." (a stray hit only means the slow check)
+    for (; !odd && i0 + 9 <= n; i0 += 8) {
+        uint64_t x, y;
+        memcpy(&x, s + i0, 8); memcpy(&y, s + i0 + 1, 8);
+        const uint64_t lo = 0x0101010101010101ull, hi = 0x8080808080808080ull;
+        uint64_t a = x ^ (lo * '/'), b = y ^ (lo * '/'), c = y ^ (lo * '.');
+        uint64_t za = (a - lo) & ~a & hi, zb = (b - lo) & ~b & hi, zc = (c - lo) & ~c & hi;
+        if (za & (zb | zc)) odd = true;
+    }
+    for (int64_t i = i0; !odd && i + 1 < n; i++)
+        if (s[i] == '/' && (s[i + 1] == '/' || s[i + 1] == '.')) odd = true;
+    if (!odd) return true;
+    int64_t i = s[0] == '/';
+    bool rooted = i == 1, real = false;
+    while (i < n) {
+        int64_t j = i;
+        while (j < n && s[j] != '/') j++;
+        int64_t w = j - i;
+        if (w == 0) return false;
+        if (s[i] == '.') {
+            if (w == 1) return false;
+            if (w == 2 && s[i + 1] == '.') { if (real || rooted) return false; }
+            else real = true;
+        } else real = true;
+        i = j + 1;
+    }
+    return true;
+}
+static Str_t *tern_path_clean(Str_t *p, int64_t n) {
+    if (n > (int64_t)p->len) n = p->len;
+    if (n <= 0) return tern_chars['.'];
+    const char *s = p->data;
+    if (tern_path_is_clean(s, n)) {
+        if (n == (int64_t)p->len) return str_share(p);
+        return str_from(s, n);
+    }
+    Str_t *o = str_new(n + 1);
+    char *b = o->data;
+    bool rooted = s[0] == '/';
+    int64_t r = 0, w = 0, dotdot = 0;
+    if (rooted) { b[w++] = '/'; r = 1; dotdot = 1; }
+    while (r < n) {
+        if (s[r] == '/') r++;
+        else if (s[r] == '.' && (r + 1 == n || s[r + 1] == '/')) r++;
+        else if (s[r] == '.' && s[r + 1] == '.' && (r + 2 == n || s[r + 2] == '/')) {
+            r += 2;
+            if (w > dotdot) {
+                w--;
+                while (w > dotdot && b[w] != '/') w--;
+            } else if (!rooted) {
+                if (w > 0) b[w++] = '/';
+                b[w++] = '.'; b[w++] = '.';
+                dotdot = w;
+            }
+        } else {
+            if ((rooted && w != 1) || (!rooted && w != 0)) b[w++] = '/';
+            const char *e = memchr(s + r, '/', (size_t)(n - r));
+            int64_t j = e ? e - s : n;
+            memmove(b + w, s + r, (size_t)(j - r));
+            w += j - r;
+            r = j;
+        }
+    }
+    if (w == 0) { rl_s(o); return tern_chars['.']; }
+    if (w == 1) { Str_t *c = tern_chars[(unsigned char)b[0]]; rl_s(o); return c; }
+    o->len = (uint32_t)w;
+    return o;
+}
+// path.dir: everything before the last "/", cleaned ("." without one, "/" for "/x")
+static Str_t *tern_path_dir(Str_t *p) {
+    int64_t i = (int64_t)p->len - 1;
+    while (i >= 0 && p->data[i] != '/') i--;
+    if (i < 0) return tern_chars['.'];
+    if (i == 0) return tern_chars['/'];
+    return tern_path_clean(p, i);
+}
+// path.base / path.stem: the last name (trailing "/" ignored), and that name without its extension
+static Str_t *tern_path_name(Str_t *p, bool stem) {
+    int64_t e = p->len;
+    if (e == 0) return tern_chars['.'];
+    const char *s = p->data;
+    while (e > 0 && s[e - 1] == '/') e--;
+    if (e == 0) return tern_chars['/'];
+    int64_t i = e - 1, dot = -1;
+    for (; i >= 0 && s[i] != '/'; i--)
+        if (stem && dot < 0 && s[i] == '.') dot = i;
+    int64_t end = stem && dot > i + 1 ? dot : e;
+    if (i < 0 && end == (int64_t)p->len) return str_share(p);
+    return str_from(s + i + 1, end - i - 1);
+}
 static int64_t tern_csv_record(const Str_t *s, int64_t pos, int64_t sep, StrArr_t **row, int64_t *line) {
     const char *d = s->data, *e = d + s->len, *p = d + pos;
     char c = (char)sep;

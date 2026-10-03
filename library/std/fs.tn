@@ -3,6 +3,7 @@
 #   fs.write(path, text) bool    fs.append(path, text) bool
 #   fs.exists(path) bool     fs.remove(path) bool    fs.rename(from, to) bool
 #   fs.list(dir) [str]       fs.mkdir(path) bool
+#   fs.list_marked(dir) [str]   fs.list with "/" after each directory's name (no stat per name)
 #   fs.stat(path) Info       Info fields: exists, is_dir, size (bytes), modified (seconds since
 #                            1970, like time.now()); exists is false if it can't be read
 #   fs.walk(dir) [str]       every file below dir (not the directories), as dir/sub/name, sorted

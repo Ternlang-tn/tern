@@ -1,0 +1,403 @@
+# path: file paths as text (joining, splitting, cleaning, extensions, relative paths, globs).
+# Paths use "/" (as on Linux, macOS and WebAssembly); nothing here touches the disk except
+# path.abs (the working directory) and path.glob (lists directories).
+#
+#   import path
+#   p = path.join("assets", "img/logo.png")       # "assets/img/logo.png"
+#   path.dir(p)  path.base(p)  path.ext(p)         # "assets/img"  "logo.png"  ".png"
+#   path.stem(p)  path.with_ext(p, ".webp")        # "logo"  "assets/img/logo.webp"
+#   path.clean("a//b/./c/../d/")                   # "a/b/d"
+#   path.rel("/srv/app", "/srv/app/static/x.css")? # "static/x.css"
+#   for f in path.glob("src/**/*.tn"): ...         # every .tn file below src, sorted
+#
+#   path.join(a, b) str          a and b with one "/" between, cleaned ("" parts are skipped);
+#                                like Go's filepath.Join: join("/a", "/b") is "/a/b"
+#   path.join_all(parts) str     the same for any number of parts
+#   path.resolve(base, p) str    p if it's absolute, else join(base, p) (like Python's
+#                                os.path.join and Node's path.resolve with two arguments)
+#   path.clean(p) str            the shortest equal path: one "/" between names, no "." names,
+#                                "a/.." removed, no trailing "/"; "" becomes "."; ".." that go
+#                                above the start stay ("../x"), above "/" are dropped ("/x")
+#   path.dir(p) str              everything before the last name, cleaned: "a/b" -> "a",
+#                                "a" -> ".", "/a" -> "/"
+#   path.base(p) str             the last name, trailing "/" ignored: "a/b/" -> "b", "" -> ".",
+#                                "/" -> "/"
+#   path.split(p) (str, str)     (everything up to and including the last "/", the rest):
+#                                "a/b.txt" -> ("a/", "b.txt"); joined back they are p
+#   path.ext(p) str              the extension of the last name, with its dot: ".gz" for
+#                                "x.tar.gz"; "" when there is none (".bashrc" has none)
+#   path.stem(p) str             the last name without its extension: "x.tar" for "x.tar.gz"
+#   path.with_ext(p, ext) str    p with its extension replaced (or added): with_ext("a/b.md",
+#                                ".html") == "a/b.html"; ext "" removes it
+#   path.parts(p) [str]          the names in clean(p): "/a/b" -> ["/", "a", "b"], "." -> []
+#   path.is_abs(p) bool          starts with "/"
+#   path.abs(p) str              resolve(os.cwd(), p), cleaned
+#   path.rel(base, target) Result[str, str]
+#                                a path that is target when joined to base: rel("a/b", "a/c/d")
+#                                == Ok("../c/d"); Err when one is absolute and the other isn't
+#                                (or base climbs out with ".." where target doesn't)
+#   path.matches(pattern, name) bool
+#                                shell-style match of the whole name: * (any run of bytes but
+#                                "/"), ? (one byte but "/"), [abc] [a-z] [!a-z] (one byte in /
+#                                not in the set), \x (x itself); a malformed pattern is false
+#   path.glob(pattern) [str]     the existing paths that match, sorted; each "/"-separated piece
+#                                is a matches() pattern, and a piece that is just ** matches any
+#                                number of directories (zero included). Names starting with "."
+#                                match only a piece that starts with "." (so ** skips .git).
+#                                "src/**/*.tn", "/etc/*.conf", "docs/[a-c]*.md"
+
+import fs
+import os
+
+fn join(a: str, b: str) str:
+    if a == "":
+        return clean(b)
+    if b == "":
+        return clean(a)
+    return clean(a + "/" + b)
+
+fn join_all(parts: [str]) str:
+    s = ""
+    for p in parts:
+        if p != "":
+            if s == "":
+                s = p
+            else:
+                s += "/" + p
+    return clean(s)
+
+fn resolve(base: str, p: str) str:
+    if p.starts_with("/"):
+        return clean(p)
+    return join(base, p)
+
+fn is_abs(p: str) bool:
+    return p.starts_with("/")
+
+fn abs(p: str) str:
+    return resolve(os.cwd(), p)
+
+# clean in C (runtime/strings.h): an already-clean p comes back as it is
+fn clean(p: str) str:
+    return _clean(p, len(p))
+
+fn _last_slash(p: str) int:
+    i = len(p) - 1
+    while i >= 0 and p.byte(i) != 47:
+        i -= 1
+    return i
+
+fn split(p: str) (str, str):
+    i = _last_slash(p)
+    return (p[..i + 1], p[i + 1..])
+
+fn dir(p: str) str:
+    return _dir(p)
+
+fn base(p: str) str:
+    return _name(p, false)
+
+# Where the extension's dot is in p (-1 if none): after the last "/", not the name's first byte.
+fn _ext_at(p: str) int:
+    i = len(p) - 1
+    while i >= 0:
+        c = p.byte(i)
+        if c == 47:
+            return -1
+        if c == 46:
+            if i == 0 or p.byte(i - 1) == 47:
+                return -1
+            return i
+        i -= 1
+    return -1
+
+fn ext(p: str) str:
+    i = _ext_at(p)
+    if i < 0:
+        return ""
+    return p[i..]
+
+fn stem(p: str) str:
+    return _name(p, true)
+
+fn with_ext(p: str, e: str) str:
+    i = _ext_at(p)
+    if i < 0:
+        return p + e
+    return p[..i] + e
+
+fn parts(p: str) [str]:
+    c = clean(p)
+    out: [str] = []
+    if c == ".":
+        return out
+    if c.starts_with("/"):
+        out.push("/")
+        c = c[1..]
+        if c == "":
+            return out
+    for name in c.split("/"):
+        out.push(name)
+    return out
+
+fn rel(base_path: str, target: str) Result[str, str]:
+    b = clean(base_path)
+    t = clean(target)
+    if b == t:
+        return Ok(".")
+    if is_abs(b) != is_abs(t):
+        return Err(f"path: can't make {target} relative to {base_path}")
+    if b == ".":
+        b = ""
+    if t == ".":
+        t = ""
+    # skip the names they share, one at a time (Go's filepath.Rel)
+    bl = len(b)
+    tl = len(t)
+    b0 = 0
+    bi = 0
+    t0 = 0
+    ti = 0
+    while true:
+        while bi < bl and b.byte(bi) != 47:
+            bi += 1
+        while ti < tl and t.byte(ti) != 47:
+            ti += 1
+        if not _same(b, b0, bi, t, t0, ti):
+            break
+        if bi < bl:
+            bi += 1
+        if ti < tl:
+            ti += 1
+        b0 = bi
+        t0 = ti
+        if b0 >= bl and t0 >= tl:
+            break
+    if bi - b0 == 2 and b.byte(b0) == 46 and b.byte(b0 + 1) == 46:
+        return Err(f"path: can't make {target} relative to {base_path}")
+    if b0 < bl:
+        out = ".."
+        for k in b0..bl:
+            if b.byte(k) == 47:
+                out += "/.."
+        if t0 < tl:
+            out += "/" + t[t0..]
+        return Ok(out)
+    return Ok(t[t0..])
+
+fn _same(a: str, a0: int, a1: int, b: str, b0: int, b1: int) bool:
+    if a1 - a0 != b1 - b0:
+        return false
+    for k in 0..a1 - a0:
+        if a.byte(a0 + k) != b.byte(b0 + k):
+            return false
+    return true
+
+# ---------------------------------------------------------------- matching
+
+fn matches(pattern: str, name: str) bool:
+    return _match(pattern, 0, name, 0)
+
+# Iterative * with one backtrack point (linear for patterns with a single *, and never
+# exponential: a later * replaces the earlier backtrack point).
+fn _match(pat: str, p0: int, s: str, s0: int) bool:
+    p = p0
+    i = s0
+    star_p = -1
+    star_i = 0
+    np = len(pat)
+    ns = len(s)
+    while true:
+        if p < np:
+            c = pat.byte(p)
+            if c == 42:
+                star_p = p
+                star_i = i
+                p += 1
+                continue
+            if i < ns:
+                ch = s.byte(i)
+                if c == 63:
+                    if ch != 47:
+                        p += 1
+                        i += 1
+                        continue
+                elif c == 91:
+                    end = _class_end(pat, p)
+                    if end < 0:
+                        return false
+                    if ch != 47 and _in_class(pat, p + 1, end, ch):
+                        p = end + 1
+                        i += 1
+                        continue
+                elif c == 92:
+                    if p + 1 >= np:
+                        return false
+                    if pat.byte(p + 1) == ch:
+                        p += 2
+                        i += 1
+                        continue
+                elif c == ch:
+                    p += 1
+                    i += 1
+                    continue
+            elif c == 91 and _class_end(pat, p) < 0:
+                return false
+        elif i == ns:
+            return true
+        # mismatch: let the last * take one more byte (never a "/")
+        if star_p < 0 or star_i >= ns or s.byte(star_i) == 47:
+            return false
+        star_i += 1
+        p = star_p + 1
+        i = star_i
+    return false
+
+# Index of the "]" closing the class that starts at pat[p] == "[", or -1.
+fn _class_end(pat: str, p: int) int:
+    j = p + 1
+    n = len(pat)
+    if j < n and (pat.byte(j) == 33 or pat.byte(j) == 94):
+        j += 1
+    if j < n and pat.byte(j) == 93:          # "]" first is a member
+        j += 1
+    while j < n:
+        c = pat.byte(j)
+        if c == 92:
+            j += 2
+            continue
+        if c == 93:
+            return j
+        j += 1
+    return -1
+
+fn _in_class(pat: str, a: int, end: int, ch: int) bool:
+    neg = false
+    j = a
+    if j < end and (pat.byte(j) == 33 or pat.byte(j) == 94):
+        neg = true
+        j += 1
+    found = false
+    first = true
+    while j < end:
+        lo = pat.byte(j)
+        if lo == 92 and j + 1 < end:
+            j += 1
+            lo = pat.byte(j)
+        elif lo == 93 and not first:
+            break
+        first = false
+        j += 1
+        hi = lo
+        if j + 1 < end and pat.byte(j) == 45:
+            j += 1
+            hi = pat.byte(j)
+            if hi == 92 and j + 1 < end:
+                j += 1
+                hi = pat.byte(j)
+            j += 1
+        if ch >= lo and ch <= hi:
+            found = true
+    return found != neg
+
+fn _has_meta(s: str) bool:
+    for i in 0..len(s):
+        c = s.byte(i)
+        if c == 42 or c == 63 or c == 91 or c == 92:
+            return true
+    return false
+
+# The piece with its "\" escapes removed (a piece with no * ? [ is a plain name).
+fn _unescape(s: str) str:
+    if not s.contains("\\"):
+        return s
+    out = ""
+    i = 0
+    while i < len(s):
+        if s.byte(i) == 92 and i + 1 < len(s):
+            i += 1
+        out += s[i]
+        i += 1
+    return out
+
+fn glob(pattern: str) [str]:
+    out: [str] = []
+    if pattern == "":
+        return out
+    pieces: [str] = []
+    for piece in pattern.split("/"):
+        if piece != "" and piece != ".":
+            pieces.push(piece)
+    start = "."
+    if pattern.starts_with("/"):
+        start = "/"
+    _glob(start, pieces, 0, &out)
+    out = out.sort_by(fn(x) x)
+    if pattern.find_from("**", pattern.find("**") + 2) < 0:
+        return out
+    # two ** can reach a path more than one way
+    once: [str] = []
+    for p in out:
+        if len(once) == 0 or once[len(once) - 1] != p:
+            once.push(p)
+    return once
+
+fn _child(d: str, name: str) str:
+    if d == ".":
+        return name
+    if d == "/":
+        return "/" + name
+    return d + "/" + name
+
+# names in list_marked(d) end in "/" for a directory
+fn _glob(d: str, pieces: [str], k: int, out: mut [str]):
+    if k == len(pieces):
+        if d != "." and d != "/":
+            out.push(d)
+        return
+    piece = pieces[k]
+    last = k + 1 == len(pieces)
+    if piece == "**":
+        if k + 1 < len(pieces) and pieces[k + 1] != "**" and pieces[k + 1] != ".." and _has_meta(pieces[k + 1]):
+            _glob_star_star(d, pieces, k, &out)
+            return
+        _glob(d, pieces, k + 1, &out)
+        for name in fs.list_marked(d):
+            if name.byte(len(name) - 1) == 47 and name.byte(0) != 46:
+                _glob(_child(d, name[..len(name) - 1]), pieces, k, &out)
+        return
+    if piece == ".." or not _has_meta(piece):
+        c = _child(d, _unescape(piece))
+        info = fs.stat(c)
+        if info.exists and (last or info.is_dir):
+            _glob(c, pieces, k + 1, &out)
+        return
+    dot_ok = piece.byte(0) == 46
+    for name in fs.list_marked(d):
+        if name.byte(0) == 46 and not dot_ok:
+            continue
+        is_dir = name.byte(len(name) - 1) == 47
+        if not last and not is_dir:
+            continue
+        nm = name
+        if is_dir:
+            nm = name[..len(name) - 1]
+        if matches(piece, nm):
+            _glob(_child(d, nm), pieces, k + 1, &out)
+
+# "**" followed by a pattern piece: one listing of d serves both (the next piece matched here,
+# and the directories ** goes down into)
+fn _glob_star_star(d: str, pieces: [str], k: int, out: mut [str]):
+    piece = pieces[k + 1]
+    dot_ok = piece.byte(0) == 46
+    last = k + 2 == len(pieces)
+    for name in fs.list_marked(d):
+        is_dir = name.byte(len(name) - 1) == 47
+        nm = name
+        if is_dir:
+            nm = name[..len(name) - 1]
+        hidden = name.byte(0) == 46
+        if (last or is_dir) and (dot_ok or not hidden) and matches(piece, nm):
+            _glob(_child(d, nm), pieces, k + 2, &out)
+        if is_dir and not hidden:
+            _glob_star_star(_child(d, nm), pieces, k, &out)
