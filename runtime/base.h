@@ -99,19 +99,18 @@
 #endif
 #endif
 #if defined(__APPLE__) || defined(TERN_MEMMEM_PAIR)
-// how common a byte is in text and code (higher: more), to pick a rare one to memchr for
-static inline uint8_t tern_byte_rank(uint8_t c) {
-    if (c == ' ') return 255;
-    if (c == 'e') return 250;
-    if (c == 't' || c == 'a' || c == 'o' || c == 'i' || c == 'n') return 240;
-    if (c == 's' || c == 'r' || c == 'h' || c == 'l' || c == 'd') return 230;
-    if (c == '\n' || c == '\t') return 225;
-    if (c >= 'a' && c <= 'z') return 200;
-    if (c == '(' || c == ')' || c == '.' || c == ',' || c == ';' || c == '=' || c == '"' || c == '\'') return 190;
-    if (c >= 'A' && c <= 'Z') return 150;
-    if (c >= '0' && c <= '9') return 140;
-    return c < 128 ? 100 : 50;
-}
+// how common a byte is in text and code (higher: more), to pick a rare one to memchr for: a
+// table (a chain of tests here was 15% of a flag parse, run for every needle byte of every find)
+static const uint8_t tern_byte_ranks[256] = {
+    [0 ... 127] = 100, [128 ... 255] = 50,
+    ['0' ... '9'] = 140, ['A' ... 'Z'] = 150,
+    ['(' ... ')'] = 190, ['.'] = 190, [','] = 190, [';'] = 190, ['='] = 190, ['"'] = 190, ['\''] = 190,
+    ['\n'] = 225, ['\t'] = 225, ['a' ... 'z'] = 200,
+    ['s'] = 230, ['r'] = 230, ['h'] = 230, ['l'] = 230, ['d'] = 230,
+    ['t'] = 240, ['a'] = 240, ['o'] = 240, ['i'] = 240, ['n'] = 240,
+    ['e'] = 250, [' '] = 255,
+};
+static inline uint8_t tern_byte_rank(uint8_t c) { return tern_byte_ranks[c]; }
 #ifdef TERN_MEMMEM_PAIR
 // (2 <= mn <= hn) candidates where both bytes match, 16 positions as 16 bits (or nibbles)
 #if defined(__aarch64__)
