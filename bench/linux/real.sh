@@ -22,8 +22,12 @@ need cargo "curl https://sh.rustup.rs -sSf | sh"
 
 echo "== building bin/tern (from bootstrap/ternc.c if the copied one doesn't run here)"
 rm -f bin/tern.new
-./install.sh "$root/bin" >/dev/null
+./install.sh "$(mktemp -d)" >/dev/null       # (the argument is only where it puts a link to bin/tern)
 export PATH="$root/bin:$PATH"
+
+echo "== fetching the Rust crates and Go modules (the benchmark runners build offline)"
+for d in bench/rust bench/std/rust bench/maps/rust; do (cd "$d" && cargo fetch -q); done
+for d in bench/go bench/std/go; do (cd "$d" && go mod download); done
 
 mkdir -p bench/linux/out
 out="bench/linux/out/real-$(uname -m)-$(date +%Y%m%d-%H%M).md"
@@ -41,7 +45,7 @@ run() {     # a heading, then the command's output, into the results file
     echo "## $1" | tee -a "$out"
     echo | tee -a "$out"
     shift
-    "$@" 2>&1 | tee -a "$out"
+    "$@" 2>&1 | tee -a "$out" || echo "(failed: $*)" | tee -a "$out"     # (the other sections still run)
     echo | tee -a "$out"
 }
 
