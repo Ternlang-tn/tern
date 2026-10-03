@@ -85,13 +85,15 @@ fn build(root: str) str:
             parts.push(f"Output:\n\n```output\n{read(root, expected)}```\n")
     return "\n".join(parts)
 
-# the names of the .tn modules in dir (without .tn), sorted
+# the names of the modules in dir, sorted: NAME.tn files, and directories of them (std/flag/)
 fn modules(root: str, dir: str) [str]:
     names: [str] = []
     for n in fs.list(root + "/" + dir).sort_by(fn(x) x):
         if n.ends_with(".tn") and n != "prelude.tn":
             names.push(n[..len(n) - 3])
-    return names
+        elif fs.stat(root + "/" + dir + "/" + n).is_dir:
+            names.push(n)
+    return names.sort_by(fn(x) x)
 
 fn packages(root: str) [str]:
     names: [str] = []

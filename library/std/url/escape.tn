@@ -1,0 +1,32 @@
+# url: escaping (runtime/url.h, by Go's net/url rules).
+
+const PATH = 1
+const SEGMENT = 2
+const HOST = 3
+const ZONE = 4
+const USER = 5
+const QUERY = 6
+const FRAGMENT = 7
+
+fn query_escape(s: str) str:
+    return _escape(s, QUERY)
+
+fn path_escape(s: str) str:
+    return _escape(s, SEGMENT)
+
+fn query_unescape(s: str) Result[str, str]:
+    return _unescape_as(s, QUERY)
+
+fn path_unescape(s: str) Result[str, str]:
+    return _unescape_as(s, SEGMENT)
+
+fn _unescape_as(s: str, mode: int) Result[str, str]:
+    b = _bad(s, mode)
+    if b >= 0:
+        return Err(_bad_message(s, b, mode))
+    return Ok(_unescape(s, mode))
+
+fn _bad_message(s: str, b: int, mode: int) str:
+    if s.byte(b) == 37:
+        return f"url: invalid escape \"{s[b..min(b + 3, len(s))]}\""
+    return f"url: invalid character \"{s[b]}\" in host name"

@@ -557,6 +557,16 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "path._dir":
         return ["let"]
+    if name == "url._escape":
+        return ["let", "let"]
+    if name == "url._unescape":
+        return ["let", "let"]
+    if name == "url._bad":
+        return ["let", "let"]
+    if name == "url._scan":
+        return ["let"]
+    if name == "url._resolve_path":
+        return ["let", "let"]
     if name == "flag._memo":
         return ["let"]
     if name == "flag._ref":
@@ -1189,6 +1199,16 @@ fn is_builtin(name: str) bool:
         return true
     if name == "path._dir":
         return true
+    if name == "url._escape":
+        return true
+    if name == "url._unescape":
+        return true
+    if name == "url._bad":
+        return true
+    if name == "url._scan":
+        return true
+    if name == "url._resolve_path":
+        return true
     if name == "flag._memo":
         return true
     if name == "flag._ref":
@@ -1694,6 +1714,16 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "int"], "str")]
     if name == "path._dir":
         return [Spec(["str"], "str")]
+    if name == "url._escape":
+        return [Spec(["str", "int"], "str")]
+    if name == "url._unescape":
+        return [Spec(["str", "int"], "str")]
+    if name == "url._bad":
+        return [Spec(["str", "int"], "int")]
+    if name == "url._scan":
+        return [Spec(["str"], "int")]
+    if name == "url._resolve_path":
+        return [Spec(["str", "str"], "str")]
     if name == "flag._memo":
         return [Spec(["str"], "str")]
     if name == "flag._ref":
@@ -1841,6 +1871,16 @@ fn std_template(name: str) str:
         return "tern_path_clean({0}, {1})"
     if name == "path._dir":
         return "tern_path_dir({0})"
+    if name == "url._escape":
+        return "tern_url_escape({0}, {1})"
+    if name == "url._unescape":
+        return "tern_url_unescape({0}, {1})"
+    if name == "url._bad":
+        return "tern_url_bad({0}, {1})"
+    if name == "url._scan":
+        return "tern_url_scan({0})"
+    if name == "url._resolve_path":
+        return "tern_url_resolve_path({0}, {1})"
     if name == "flag._memo":
         return "tern_memo_get({0})"
     if name == "flag._ref":

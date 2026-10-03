@@ -1,0 +1,53 @@
+import url
+
+fn show(s: str):
+    match url.parse(s):
+        Ok(u):
+            print(json_quote(s), "->", json_quote(url.format(u)), "|", u.scheme, u.user, u.password, u.host, u.port, json_quote(u.path), u.raw_path, u.raw_query, u.fragment, u.opaque)
+        Err(e):
+            print(json_quote(s), "-> Err:", e)
+
+fn main():
+    u = url.parse("https://ada:pw@Example.com:8443/a%20b/c?q=1&tag=x&tag=y#top").unwrap()
+    print(u)
+    print(url.format(u), u.host_port(), u.request_uri(), u.escaped_path())
+    q = u.query()
+    print(q.get("tag"), q.get_all("tag"), q.has("q"), q.has("z"), q.get("z") == "")
+
+    for s in ["HTTP://x.org", "mailto:ada@x.org", "http://[::1]:80/x", "http://[fe80::1%25en0]/", "file:///etc/hosts",
+              "//host/p", "news:/x", "/rel/path?a", "rel/a:b", "./a:b", "http://x/a%2Fb", "http://x/a b",
+              "http://x?", "http://x#a[b]", "*", "", "http://x:/", "http://@x/", "?only=query", "#only"]:
+        show(s)
+    # errors
+    for s in ["http://x/%zz", "http://x:99999/", "http://x:8a/", "a:b/c:d", "1http://x", ":nope",
+              "http://x\ny", "http://[::1", "http://ab[::1]/", "http://[1.2.3.4]/", "http://1::2/", "http://x%41/"]:
+        show(s)
+
+    # RFC 3986 5.4: resolving against http://a/b/c/d;p?q
+    base = url.parse("http://a/b/c/d;p?q").unwrap()
+    refs = ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", "g?y#s", ";x", "g;x", "",
+            ".", "./", "..", "../", "../g", "../..", "../../", "../../g", "../../../g", "/./g", "/../g",
+            "g.", ".g", "g..", "..g", "./../g", "./g/.", "g/./h", "g/../h", "g;x=1/./y", "g;x=1/../y"]
+    for r in refs:
+        print(json_quote(r), "->", url.format(url.resolve(base, url.parse(r).unwrap())))
+    print(url.join("https://x.dev/docs/a/", "../b?v=2"), url.join("https://x.dev/", "%zz"))
+
+    # queries
+    print(url.parse_query("a=1&b=x+y&c=%41&d&&e="), url.parse_query("a=1;b=2"), url.parse_query("a=%zz"))
+    q2 = url.new_query()
+    q2.add("name", "Ada Lovelace")
+    q2.add("tag", "a&b")
+    q2.add("tag", "c")
+    q2.set("name", "x y")
+    print(url.encode_query(q2), q2.get_all("tag"))
+    q2.remove("tag")
+    print(url.encode_query(q2), url.query_string({"z": "1", "a": "é", "m": "a=b"}))
+    # escaping
+    print(url.query_escape("a b/c?d&e=é"), url.path_escape("a b/c?d&e=é"))
+    print(url.query_unescape("a+b%2F%C3%A9"), url.path_unescape("a+b%2F"), url.path_unescape("a%zz"), url.query_unescape("%4"))
+    # building one by hand: parse a base and change it
+    b = url.parse("https://api.example.com").unwrap()
+    b.path = "/v1/search results"
+    b.raw_query = url.encode_query(url.parse_query("q=tern lang").unwrap_or(url.new_query()))
+    b.port = 8443
+    print(url.format(b))

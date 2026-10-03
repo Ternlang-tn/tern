@@ -65,6 +65,7 @@ your own modules work.
 | [log](log.md) | Leveled, structured logs (logfmt, JSON or text) on stderr |
 | [crypto](crypto.md) | SHA-2, HMAC, Argon2id password hashing, PBKDF2, secure random, base64, hex, UUIDs |
 | [flag](flag.md) | Command-line flags into a struct: types from the fields, defaults from its values, `--help` written for you |
+| [url](url.md) | URLs: parse, build, resolve links, query pairs, escaping (Go's net/url rules) |
 | [path](path.md) | File paths as text: join, clean, dir / base / ext, relative paths, shell patterns and `**` globs |
 | [csv](csv.md) | Reading and writing CSV (RFC 4180, like Go's encoding/csv): rows, records by column, one record at a time |
 | [compress](compress.md) | zstd compression of any bytes: fast, with a size limit for untrusted input |
@@ -119,7 +120,7 @@ Most modules work everywhere Tern runs. The exceptions depend on the operating s
 
 | Module | macOS / Linux | iOS | Android | WebAssembly |
 |---|---|---|---|---|
-| fmt, math, random, time, json, re, log, crypto, compress, html, csv, path, flag | yes | yes | yes | yes |
+| fmt, math, random, time, json, re, log, crypto, compress, html, csv, path, flag, url | yes | yes | yes | yes |
 | os, fs | yes | yes | yes | yes, inside the directories the host grants |
 | sqlite | yes | yes (SQLite from the SDK) | no (the NDK has no SQLite) | no |
 | migrate | yes | yes | no (uses sqlite) | no |

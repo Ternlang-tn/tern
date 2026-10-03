@@ -39,6 +39,7 @@
 - [fs](std/fs.md)
 - [path](std/path.md)
 - [flag](std/flag.md)
+- [url](std/url.md)
 - [json](std/json.md)
 - [re](std/re.md)
 - [http](std/http.md)

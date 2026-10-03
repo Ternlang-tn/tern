@@ -2174,6 +2174,7 @@ dependencies = [
  "clap",
  "csv",
  "deadpool-postgres",
+ "form_urlencoded",
  "futures",
  "glob",
  "hex",
@@ -2191,6 +2192,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tokio-postgres",
+ "url",
 ]
 
 [[package]]

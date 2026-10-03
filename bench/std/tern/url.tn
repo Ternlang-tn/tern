@@ -1,0 +1,90 @@
+# URL handling: the same work as bench/std/go/url.go (net/url) and bench/std/rust/src/bin/url.rs
+# (the url crate, WHATWG: it also normalizes). 1M URLs from one LCG (paths, queries, some
+# escapes, ports, user info, fragments); ns per URL for each operation.
+import time
+import url
+
+fn urls(n: int) [str]:
+    hosts = ["example.com", "api.example.com", "localhost", "cdn.x.dev", "[::1]", "10.0.0.7"]
+    words = ["users", "orders", "a b", "items", "search", "v2", "caf%C3%A9", "docs"]
+    keys = ["q", "page", "sort", "tag", "id"]
+    x = 99
+    out: [str] = []
+    for i in 0..n:
+        x = x * 6364136223846793005 + 1442695040888963407
+        v = (x >> 33) & 0x7fffffff
+        s = "https://"
+        if v % 2 == 0:
+            s = "http://"
+        if v % 11 == 0:
+            s += "ada:pw@"
+        s += hosts[(v / 2) % 6]
+        if v % 5 == 0:
+            s += ":" + str(8000 + v % 1000)
+        depth = 1 + (v / 16) % 4
+        for d in 0..depth:
+            x = x * 6364136223846793005 + 1442695040888963407
+            w = (x >> 33) & 0x7fffffff
+            s += "/" + words[w % 8].replace(" ", "%20") + str(w % 100)
+        nq = (v / 64) % 4
+        for k in 0..nq:
+            x = x * 6364136223846793005 + 1442695040888963407
+            w = (x >> 33) & 0x7fffffff
+            s += "&" if k > 0 else "?"
+            s += keys[w % 5] + "=" + words[(w / 8) % 8].replace(" ", "+") + str(w % 1000)
+        if v % 7 == 0:
+            s += "#section-" + str(v % 10)
+        out.push(s)
+    return out
+
+fn ns(n: int, dt: float) int:
+    return int(dt * 1e9 / float(n))
+
+fn main():
+    n = 1_000_000
+    raw = urls(n)
+    runs = 3
+    parsed: [url.Url] = []
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        out: [url.Url] = []
+        for s in raw:
+            match url.parse(s):
+                Ok(u):
+                    sum += len(u.host) + len(u.path) + len(u.raw_query) + u.port
+                    out.push(u)
+                Err(e):
+                    sum -= 1
+        parsed = out
+    print(f"parse_ns {ns(n * runs, time.now() - t)} {sum}")
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for u in parsed:
+            sum += len(url.format(u))
+    print(f"format_ns {ns(n * runs, time.now() - t)} {sum}")
+    refs = ["../up", "next?page=2", "/abs/path", "#frag", "./a/./b/../c"]
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for i, u in parsed:
+            ref = url.parse(refs[i % 5]).unwrap()
+            sum += len(url.format(url.resolve(u, ref)))
+    print(f"resolve_ns {ns(n * runs, time.now() - t)} {sum}")
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for u in parsed:
+            q = u.query()
+            sum += len(q.keys)
+            for v in q.vals:
+                sum += len(v)
+    print(f"query_ns {ns(n * runs, time.now() - t)} {sum}")
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        for u in parsed:
+            e = url.query_escape(u.path)
+            sum += len(e) + len(url.query_unescape(e).unwrap_or(""))
+    print(f"escape_ns {ns(n * runs, time.now() - t)} {sum}")

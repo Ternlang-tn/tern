@@ -1,0 +1,104 @@
+# url: queries ("a=1&b=x+y"), as pairs in the order given (a key may repeat).
+
+struct Query:
+    keys: [str]
+    vals: [str]
+
+fn new_query() Query:
+    return Query([], [])
+
+# Go's ParseQuery: pairs split at "&", "=" between key and value, both query-unescaped; an
+# empty piece is skipped, a ";" is an error (it was a separator once, and servers disagree).
+fn parse_query(raw: str) Result[Query, str]:
+    q = Query([], [])
+    _pairs(raw, &q, true)?
+    return Ok(q)
+
+fn query(u: Url) Query:
+    q = Query([], [])
+    _pairs(u.raw_query, &q, false).unwrap_or(0)
+    return q
+
+fn _pairs(raw: str, q: mut Query, strict: bool) Result[int, str]:
+    if raw == "":
+        return Ok(0)
+    for piece in raw.split("&"):
+        if piece == "":
+            continue
+        if piece.contains(";"):
+            if strict:
+                return Err("url: invalid \";\" in query (use \"&\" between pairs)")
+            continue
+        k = piece
+        v = ""
+        e = piece.find("=")
+        if e >= 0:
+            k = piece[..e]
+            v = piece[e + 1..]
+        bk = _bad(k, QUERY)
+        bv = _bad(v, QUERY)
+        if bk >= 0 or bv >= 0:
+            if strict:
+                if bk >= 0:
+                    return Err(_bad_message(k, bk, QUERY))
+                return Err(_bad_message(v, bv, QUERY))
+            continue
+        q.keys.push(_unescape(k, QUERY))
+        q.vals.push(_unescape(v, QUERY))
+    return Ok(len(q.keys))
+
+fn get(q: Query, key: str) str:
+    for i, k in q.keys:
+        if k == key:
+            return q.vals[i]
+    return ""
+
+fn get_all(q: Query, key: str) [str]:
+    out: [str] = []
+    for i, k in q.keys:
+        if k == key:
+            out.push(q.vals[i])
+    return out
+
+fn has(q: Query, key: str) bool:
+    for k in q.keys:
+        if k == key:
+            return true
+    return false
+
+fn add(q: mut Query, key: str, value: str):
+    q.keys.push(key)
+    q.vals.push(value)
+
+fn set(q: mut Query, key: str, value: str):
+    remove(&q, key)
+    add(&q, key, value)
+
+fn remove(q: mut Query, key: str):
+    if not has(q, key):
+        return
+    ks: [str] = []
+    vs: [str] = []
+    for i, k in q.keys:
+        if k != key:
+            ks.push(k)
+            vs.push(q.vals[i])
+    q.keys = ks
+    q.vals = vs
+
+fn encode_query(q: Query) str:
+    s = ""
+    for i, k in q.keys:
+        if i > 0:
+            s += "&"
+        s += _escape(k, QUERY)
+        s += "="
+        s += _escape(q.vals[i], QUERY)
+    return s
+
+# {key: value} as a query, keys sorted
+fn query_string(pairs: {str: str}) str:
+    q = Query([], [])
+    for k in pairs.keys().sort_by(fn(x) x):
+        add(&q, k, pairs[k])
+    return encode_query(q)

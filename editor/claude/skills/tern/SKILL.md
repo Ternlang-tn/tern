@@ -70,7 +70,7 @@ the directory's name), tests are `*_test.tn`.
 
 Standard library (`import NAME`): fs, os, json, fmt, math, random, time, re, log, testing,
 task (async tasks, channels, shared state), net, http (server + client), tls, crypto
-(hashes, HMAC, password hashing, random bytes), compress (zstd), html, csv, path (join, clean, ext, rel, glob), flag (command-line flags into a struct).
+(hashes, HMAC, password hashing, random bytes), compress (zstd), html, csv, path (join, clean, ext, rel, glob), flag (command-line flags into a struct), url (parse, resolve, query pairs, escaping).
 
 First-party packages (also just `import NAME`, nothing to install): sqlite, web (router,
 middleware, WebSockets, SSE, static files, validation, HTTP client), pg (PostgreSQL), redis,
