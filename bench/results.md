@@ -31,6 +31,28 @@ fib with the lock-free Chase-Lev scheduler (a tie with rayon).
 
 load average 3.7 on 14 cores; best and median of 7 interleaved runs
 
+## Re-run 2026-10-02 (load average 2.7 -> 4.1; medians of 5 interleaved runs)
+
+After the split, map, allocator and f-string work of 2026-10-02 (HEAD 575bdeb). Tern leads or
+ties Rust on every benchmark and leads Go on every one:
+
+| | Tern | best Rust | Go |
+|---|---|---|---|
+| tasks | 25 ms | 25 ms (rayon) | 36 ms (batched) |
+| fib | 114 ms | 115 ms (rayon::join) | 168 ms |
+| nbody | **896 ms** | 982 ms | 2,671 ms |
+| sieve | **229 ms**, 25 MB | 642 ms (Vec<bool>, 192 MB) | 723 ms |
+| trees | **326 ms**, 99 MB | 343 ms, **96 MB** (mimalloc) | 1,559 ms, 166 MB |
+| words | **122 ms**, 40 MB | 166 ms, 40 MB (foldhash) | 207 ms, 199 MB |
+| lines | **118 ms**, 55 MB | 192 ms, 57 MB | 370 ms, 257 MB |
+| intmap | **69 ms**, 67 MB | 106 ms, 142 MB (foldhash) | 621 ms, 121 MB |
+| sort | **169 ms**, 118 MB | 255 ms, 189 MB | 1,870 ms, 167 MB |
+| json | **172 ms**, 107 MB | 249 ms, 194 MB (serde) | 809 ms, 303 MB |
+
+The one row where Rust uses less of anything is trees' memory (96 vs 99 MB: Tern's 64-bit
+references, see below). `--portable` builds (the heap through thread-local storage, for
+embedding) are within 0-12% of the default ones.
+
 ## 64-bit references (2026-09-29)
 
 Stored references (inside arrays, structs, maps) went from 32-bit offsets in 8-byte units
