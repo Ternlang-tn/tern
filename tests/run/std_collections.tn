@@ -104,3 +104,96 @@ fn main():
         if not comp.has(n):
             primes.push(n)
     print(len(primes), primes)
+
+    # many sizes against a model: heaps built by pushes and from arrays, in both orders, with
+    # pops in between; pqueues keep each value with its priority
+    seed = 11
+    bad = 0
+    for size in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 20, 21, 64, 65, 85, 86, 300, 1000]:
+        xs: [int] = []
+        for i in 0..size:
+            seed = seed * 6364136223846793005 + 1442695040888963407
+            xs.push((seed >> 33) % 50)
+        up = xs.sorted()
+        ha = heap.heap_of(xs, false)
+        hb = heap.heap_of(xs, true)
+        if ha.drain() != up or hb.drain() != up.reversed():
+            bad += 1
+        mn = heap.min_heap[int]()
+        mx = heap.max_heap[int]()
+        pq = pqueue.queue[int, int]()
+        pm = pqueue.queue_max[int, int]()
+        for v in xs:
+            mn.push(v)
+            mx.push(v)
+            pq.push(v, v + 1000)
+            pm.push(v, v + 1000)
+        lo: [int] = []
+        hi: [int] = []
+        while pq.pop() is Some(v):
+            lo.push(v - 1000)
+        while pm.pop() is Some(v):
+            hi.push(v - 1000)
+        if mn.drain() != up or mx.drain() != up.reversed() or lo != up or hi != up.reversed():
+            bad += 1
+        # pushes and pops interleaved: every pop is the smallest of what is in
+        h2 = heap.min_heap[int]()
+        model: [int] = []
+        for i, v in xs:
+            h2.push(v)
+            model.push(v)
+            if i % 3 == 2:
+                model = model.sorted()
+                least = model[0]
+                model = model[1..]
+                if h2.pop() != Some(least):
+                    bad += 1
+        if h2.drain() != model.sorted():
+            bad += 1
+    print("heaps vs model:", bad)
+    # a deque driven from both ends against an array, through many growths and wraps
+    dm = deque.new[int]()
+    arr: [int] = []
+    dbad = 0
+    for i in 0..3000:
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        r = (seed >> 33) % 7
+        if r < 2:
+            dm.push_back(i)
+            arr.push(i)
+        elif r < 4:
+            dm.push_front(i)
+            front = [i]
+            front.extend(arr)
+            arr = front
+        elif r == 4 and len(arr) > 0:
+            if dm.pop_front() != Some(arr[0]):
+                dbad += 1
+            arr = arr[1..]
+        elif r == 5 and len(arr) > 0:
+            if dm.pop_back() != Some(arr[len(arr) - 1]):
+                dbad += 1
+            arr.pop()
+        if i % 97 == 0 and (dm.to_array() != arr or dm.len() != len(arr)):
+            dbad += 1
+    if dm.to_array() != arr or (len(arr) > 0 and dm.at(len(arr) / 2) != arr[len(arr) / 2]):
+        dbad += 1
+    print("deque vs model:", dbad, len(arr))
+    # a big heap and queue give their arrays back when emptied, and work after
+    bh = heap.max_heap[int]()
+    bq = pqueue.queue[int, str]()
+    for round in 0..2:
+        for i in 0..5000:
+            bh.push(i % 777)
+            bq.push(i % 333, str(i % 333))
+        top = bh.pop()
+        n1 = 1
+        while bh.pop() is Some(v):
+            n1 += 1
+        n2 = 0
+        last = ""
+        while bq.pop() is Some(s):
+            n2 += 1
+            last = s
+        empty = bh.is_empty() and bq.is_empty()
+        print(round, top, n1, n2, last, empty, bh.pop(), bq.peek())

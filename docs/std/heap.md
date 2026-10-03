@@ -1,6 +1,6 @@
 # heap
 
-The `heap` module is a binary heap of ints, floats or strings: `pop` gives the smallest
+The `heap` module is a heap of ints, floats or strings: `pop` gives the smallest
 value first (`min_heap`) or the largest (`max_heap`). Use it for the k smallest of a stream,
 merging sorted lists, or any "next lowest" loop. For values that aren't ordered themselves,
 such as structs, use [pqueue](pqueue.md).
@@ -45,10 +45,12 @@ fn drain[T: Ord](h: mut Heap[T]) [T]          every value in pop order, leaving 
 `T` is `int`, `float` or `str`. A heap is a value like any other: `h2 = h` copies it, and
 the functions that change one take it `mut`, so `h.push(x)` is `push(&h, x)`.
 
-## Speed
+## How it works, and speed
 
-`pop` moves the hole at the top down to a leaf by the better child, one comparison a level,
-then lets the old last value rise (as Rust's `BinaryHeap` does). `bench/std` pushes 2 million
-ints and pops them all: Tern 135 ms, Rust's `BinaryHeap` 116 ms, Go's `container/heap` 371 ms.
-The work is mostly cache misses, where both spend about the same cycles; Tern runs more
-instructions (bounds and copy-on-write checks).
+The heap is 4-ary: each value has up to four children, side by side in memory. That halves
+the levels of a binary heap, so `pop`, which moves the hole at the top down to a leaf by the
+best child and then lets the old last value rise, takes about half the cache misses. A heap
+that has held 4096 values or more gives its memory back when `pop` empties it.
+
+`bench/std` pushes 2 million ints and pops them all: Tern 115 ms, Rust's `BinaryHeap` (binary)
+129 ms, Go's `container/heap` 411 ms.

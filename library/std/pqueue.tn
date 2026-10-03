@@ -17,26 +17,37 @@ struct PriorityQueue[P, T]:
     prios: [P]
     vals: [T]
     max: bool
+    big: bool       # has held _BIG values: when it empties, its arrays are let go
 
 fn queue[P: Ord, T]() PriorityQueue[P, T]:
-    return PriorityQueue[P, T]([], [], false)
+    return PriorityQueue[P, T]([], [], false, false)
 
 fn queue_max[P: Ord, T]() PriorityQueue[P, T]:
-    return PriorityQueue[P, T]([], [], true)
+    return PriorityQueue[P, T]([], [], true, false)
 
 fn push[P: Ord, T](q: mut PriorityQueue[P, T], priority: P, value: T):
     q.prios.push(priority)
     q.vals.push(value)
+    if len(q.prios) == _BIG:
+        q.big = true
     if q.max:
         _up_max(&q.prios, &q.vals, priority, value)
     else:
         _up_min(&q.prios, &q.vals, priority, value)
+
+# A queue that has grown big gives its memory back when pop empties it, as heap does.
+const _BIG = 4096
 
 fn pop[P: Ord, T](q: mut PriorityQueue[P, T]) Option[T]:
     n = len(q.prios)
     if n == 0:
         return None
     top = q.vals[0]
+    if n == 1 and q.big:
+        q.prios = []
+        q.vals = []
+        q.big = false
+        return Some(top)
     lp = q.prios.pop()
     lv = q.vals.pop()
     if n > 1:
@@ -47,11 +58,50 @@ fn pop[P: Ord, T](q: mut PriorityQueue[P, T]) Option[T]:
     return Some(top)
 
 # The sifts work on the two arrays themselves, one loop for each order (decided once per
-# call), moving a hole instead of swapping.
+# call), moving a hole instead of swapping. The heap is 4-ary (children of i at 4i+1 .. 4i+4),
+# as in heap.tn: half the levels of a binary heap. After a pop the hole at the root goes down
+# to a leaf by the best child, then (p, v), the old last pair, rises from there.
 fn _up_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
     i = len(ps) - 1
     while i > 0:
-        u = (i - 1) >> 1
+        u = (i - 1) >> 2
+        if p >= ps[u]:
+            break
+        ps[i] = ps[u]
+        vs[i] = vs[u]
+        i = u
+    ps[i] = p
+    vs[i] = v
+
+fn _refill_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
+    n = len(ps)
+    i = 0
+    c = 1
+    while c + 3 < n:
+        m = c
+        if ps[c + 1] < ps[c]:
+            m = c + 1
+        m2 = c + 2
+        if ps[c + 3] < ps[c + 2]:
+            m2 = c + 3
+        if ps[m2] < ps[m]:
+            m = m2
+        ps[i] = ps[m]
+        vs[i] = vs[m]
+        i = m
+        c = 4 * i + 1
+    if c < n:
+        m = c
+        k = c + 1
+        while k < n:
+            if ps[k] < ps[m]:
+                m = k
+            k += 1
+        ps[i] = ps[m]
+        vs[i] = vs[m]
+        i = m
+    while i > 0:
+        u = (i - 1) >> 2
         if p >= ps[u]:
             break
         ps[i] = ps[u]
@@ -63,31 +113,8 @@ fn _up_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
 fn _up_max[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
     i = len(ps) - 1
     while i > 0:
-        u = (i - 1) >> 1
+        u = (i - 1) >> 2
         if p <= ps[u]:
-            break
-        ps[i] = ps[u]
-        vs[i] = vs[u]
-        i = u
-    ps[i] = p
-    vs[i] = v
-
-# After a pop: the hole at the root goes down to a leaf by the better child (one comparison
-# a level), then (p, v), the old last pair, rises from there (as Rust's BinaryHeap does)
-fn _refill_min[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
-    n = len(ps)
-    i = 0
-    c = 1
-    while c < n:
-        if c + 1 < n and ps[c + 1] < ps[c]:
-            c += 1
-        ps[i] = ps[c]
-        vs[i] = vs[c]
-        i = c
-        c = 2 * i + 1
-    while i > 0:
-        u = (i - 1) >> 1
-        if p >= ps[u]:
             break
         ps[i] = ps[u]
         vs[i] = vs[u]
@@ -99,15 +126,31 @@ fn _refill_max[P: Ord, T](ps: mut [P], vs: mut [T], p: P, v: T):
     n = len(ps)
     i = 0
     c = 1
-    while c < n:
-        if c + 1 < n and ps[c + 1] > ps[c]:
-            c += 1
-        ps[i] = ps[c]
-        vs[i] = vs[c]
-        i = c
-        c = 2 * i + 1
+    while c + 3 < n:
+        m = c
+        if ps[c + 1] > ps[c]:
+            m = c + 1
+        m2 = c + 2
+        if ps[c + 3] > ps[c + 2]:
+            m2 = c + 3
+        if ps[m2] > ps[m]:
+            m = m2
+        ps[i] = ps[m]
+        vs[i] = vs[m]
+        i = m
+        c = 4 * i + 1
+    if c < n:
+        m = c
+        k = c + 1
+        while k < n:
+            if ps[k] > ps[m]:
+                m = k
+            k += 1
+        ps[i] = ps[m]
+        vs[i] = vs[m]
+        i = m
     while i > 0:
-        u = (i - 1) >> 1
+        u = (i - 1) >> 2
         if p <= ps[u]:
             break
         ps[i] = ps[u]

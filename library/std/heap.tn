@@ -1,4 +1,4 @@
-# heap: a binary heap of ints, floats or strs: smallest first (min_heap) or largest first
+# heap: a heap of ints, floats or strs: smallest first (min_heap) or largest first
 # (max_heap). A heap is a value like any other; push and pop take it `mut`, so h.push(x) is
 # push(&h, x). For values that aren't ordered themselves (structs), use pqueue.
 #
@@ -13,21 +13,22 @@
 #   h.push(x)    h.pop() Option[T]    h.peek() Option[T]    h.len()    h.is_empty()
 #   h.drain() [T]                      every value, in pop order, leaving h empty
 #
-# Sifting moves a hole and writes each element once, instead of swapping pairs.
+# A 4-ary heap; sifting moves a hole and writes each element once, instead of swapping pairs.
 
 struct Heap[T]:
     items: [T]
     max: bool
+    big: bool       # has held _BIG values: when it empties, its array is let go
 
 fn min_heap[T: Ord]() Heap[T]:
-    return Heap[T]([], false)
+    return Heap[T]([], false, false)
 
 fn max_heap[T: Ord]() Heap[T]:
-    return Heap[T]([], true)
+    return Heap[T]([], true, false)
 
 fn heap_of[T: Ord](xs: [T], max: bool) Heap[T]:
-    h = Heap[T](xs, max)
-    i = (len(xs) >> 1) - 1
+    h = Heap[T](xs, max, len(xs) >= _BIG)
+    i = (len(xs) - 2) >> 2
     while i >= 0:
         if max:
             _down_max(&h.items, i)
@@ -38,16 +39,27 @@ fn heap_of[T: Ord](xs: [T], max: bool) Heap[T]:
 
 fn push[T: Ord](h: mut Heap[T], x: T):
     h.items.push(x)
+    if len(h.items) == _BIG:
+        h.big = true
     if h.max:
         _up_max(&h.items, x)
     else:
         _up_min(&h.items, x)
+
+# A heap that has grown big gives its memory back when pop empties it (an array keeps its
+# capacity otherwise); a small one keeps it, so a heap that keeps emptying and refilling
+# doesn't allocate each time.
+const _BIG = 4096
 
 fn pop[T: Ord](h: mut Heap[T]) Option[T]:
     n = len(h.items)
     if n == 0:
         return None
     top = h.items[0]
+    if n == 1 and h.big:
+        h.items = []
+        h.big = false
+        return Some(top)
     last = h.items.pop()
     if n > 1:
         if h.max:
@@ -57,22 +69,18 @@ fn pop[T: Ord](h: mut Heap[T]) Option[T]:
     return Some(top)
 
 # The sifts work on the array itself, one loop for each order: the order is decided once
-# per call, not at every comparison.
+# per call, not at every comparison. The heap is 4-ary (children of i at 4i+1 .. 4i+4): half
+# the levels of a binary heap, and a node's children sit side by side in memory, so a pop
+# that walks down to a leaf takes about half the cache misses.
+#
+# After a pop the hole at the root moves down to a leaf, always taking the best child, then
+# x (the old last element, usually among the worst) rises from there: fewer comparisons than
+# sifting x down from the root (Rust's BinaryHeap does the same on its binary heap).
 fn _up_min[T: Ord](a: mut [T], x: T):
     i = len(a) - 1
     while i > 0:
-        p = (i - 1) >> 1
+        p = (i - 1) >> 2
         if x >= a[p]:
-            break
-        a[i] = a[p]
-        i = p
-    a[i] = x
-
-fn _up_max[T: Ord](a: mut [T], x: T):
-    i = len(a) - 1
-    while i > 0:
-        p = (i - 1) >> 1
-        if x <= a[p]:
             break
         a[i] = a[p]
         i = p
@@ -83,50 +91,61 @@ fn _down_min[T: Ord](a: mut [T], start: int):
     i = start
     x = a[i]
     while true:
-        c = 2 * i + 1
+        c = 4 * i + 1
         if c >= n:
             break
-        if c + 1 < n and a[c + 1] < a[c]:
-            c += 1
-        if a[c] >= x:
+        m = c
+        k = c + 1
+        e = c + 4
+        if e > n:
+            e = n
+        while k < e:
+            if a[k] < a[m]:
+                m = k
+            k += 1
+        if a[m] >= x:
             break
-        a[i] = a[c]
-        i = c
+        a[i] = a[m]
+        i = m
     a[i] = x
 
-# After a pop: move the hole at the root down to a leaf, always taking the better child (one
-# comparison a level), then let x (the old last element, usually among the worst) rise from
-# there. Fewer comparisons than sifting x down from the root (Rust's BinaryHeap does this).
 fn _refill_min[T: Ord](a: mut [T], x: T):
     n = len(a)
     i = 0
     c = 1
-    while c < n:
-        if c + 1 < n and a[c + 1] < a[c]:
-            c += 1
-        a[i] = a[c]
-        i = c
-        c = 2 * i + 1
+    while c + 3 < n:
+        m = c
+        if a[c + 1] < a[c]:
+            m = c + 1
+        m2 = c + 2
+        if a[c + 3] < a[c + 2]:
+            m2 = c + 3
+        if a[m2] < a[m]:
+            m = m2
+        a[i] = a[m]
+        i = m
+        c = 4 * i + 1
+    if c < n:
+        m = c
+        k = c + 1
+        while k < n:
+            if a[k] < a[m]:
+                m = k
+            k += 1
+        a[i] = a[m]
+        i = m
     while i > 0:
-        p = (i - 1) >> 1
+        p = (i - 1) >> 2
         if x >= a[p]:
             break
         a[i] = a[p]
         i = p
     a[i] = x
 
-fn _refill_max[T: Ord](a: mut [T], x: T):
-    n = len(a)
-    i = 0
-    c = 1
-    while c < n:
-        if c + 1 < n and a[c + 1] > a[c]:
-            c += 1
-        a[i] = a[c]
-        i = c
-        c = 2 * i + 1
+fn _up_max[T: Ord](a: mut [T], x: T):
+    i = len(a) - 1
     while i > 0:
-        p = (i - 1) >> 1
+        p = (i - 1) >> 2
         if x <= a[p]:
             break
         a[i] = a[p]
@@ -138,15 +157,55 @@ fn _down_max[T: Ord](a: mut [T], start: int):
     i = start
     x = a[i]
     while true:
-        c = 2 * i + 1
+        c = 4 * i + 1
         if c >= n:
             break
-        if c + 1 < n and a[c + 1] > a[c]:
-            c += 1
-        if a[c] <= x:
+        m = c
+        k = c + 1
+        e = c + 4
+        if e > n:
+            e = n
+        while k < e:
+            if a[k] > a[m]:
+                m = k
+            k += 1
+        if a[m] <= x:
             break
-        a[i] = a[c]
-        i = c
+        a[i] = a[m]
+        i = m
+    a[i] = x
+
+fn _refill_max[T: Ord](a: mut [T], x: T):
+    n = len(a)
+    i = 0
+    c = 1
+    while c + 3 < n:
+        m = c
+        if a[c + 1] > a[c]:
+            m = c + 1
+        m2 = c + 2
+        if a[c + 3] > a[c + 2]:
+            m2 = c + 3
+        if a[m2] > a[m]:
+            m = m2
+        a[i] = a[m]
+        i = m
+        c = 4 * i + 1
+    if c < n:
+        m = c
+        k = c + 1
+        while k < n:
+            if a[k] > a[m]:
+                m = k
+            k += 1
+        a[i] = a[m]
+        i = m
+    while i > 0:
+        p = (i - 1) >> 2
+        if x <= a[p]:
+            break
+        a[i] = a[p]
+        i = p
     a[i] = x
 
 fn peek[T](h: Heap[T]) Option[T]:

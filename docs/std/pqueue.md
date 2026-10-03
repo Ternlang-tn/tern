@@ -71,5 +71,6 @@ fn main():
 
 ## Speed
 
-`bench/std` runs Dijkstra on a 1000 x 1000 grid: Tern 32.5 ms, Rust's `BinaryHeap` of tuples
-31 ms, Go's `container/heap` 105 ms.
+A 4-ary heap, like [heap](heap.md)'s, kept as two arrays (priorities and values). `bench/std`
+runs Dijkstra on a 1000 x 1000 grid: Tern 29.3 ms, Rust's `BinaryHeap` of tuples 32.2 ms,
+Go's `container/heap` 108 ms.

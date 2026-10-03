@@ -14,8 +14,8 @@
 #   d.len()  d.is_empty()  d.to_array() [T] (front to back)  d.clear()
 #
 # A ring buffer whose size is a power of two (positions wrap with a mask). Growing doubles
-# it, filling the new half with copies of the values already there (Tern has no empty
-# slots); a slot that was popped keeps its old value until it's written again.
+# it, filling the new half with a copy of the old (Tern has no empty slots); a slot that was
+# popped keeps its old value until it's written again.
 
 struct Deque[T]:
     buf: [T]
@@ -43,20 +43,15 @@ fn len[T](d: Deque[T]) int:
 fn is_empty[T](d: Deque[T]) bool:
     return d.n == 0
 
-# room for one more: the values in order from 0, then copies of them as filler
+# room for one more: the ring doubles by appending a copy of itself. The values that had
+# wrapped around to the front then also sit right after the old end, so they follow on from
+# head without moving, and the array grows in place when it can (no second buffer).
 fn _grow[T](d: mut Deque[T]):
     cap = len(d.buf)
-    if d.n < cap:
+    if d.n < cap or cap == 0:
         return
-    if d.n == 0:
-        return
-    nb: [T] = []
-    for k in 0..d.n:
-        nb.push(d.buf[(d.head + k) & (cap - 1)])
-    for k in 0..d.n:
-        nb.push(nb[k])
-    d.buf = nb
-    d.head = 0
+    for k in 0..cap:
+        d.buf.push(d.buf[k])
 
 fn push_back[T](d: mut Deque[T], x: T):
     cap = len(d.buf)

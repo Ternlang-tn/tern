@@ -17,10 +17,7 @@ struct Bitset:
     words: [int]
 
 fn new(n: int) Bitset:
-    w: [int] = []
-    for k in 0..(max(n, 0) + 63) / 64:
-        w.push(0)
-    return Bitset(w)
+    return Bitset([0] * ((max(n, 0) + 63) / 64))
 
 fn size(b: Bitset) int:
     return len(b.words) * 64

@@ -40,5 +40,5 @@ fn subtract(b: mut Bitset, o: Bitset)     each changes b
 
 ## Speed
 
-`bench/std` sieves the primes up to 100 million and sums them: Tern 349 ms, Rust's
-`fixedbitset` 343 ms, Go's `bits-and-blooms/bitset` 434 ms.
+`bench/std` sieves the primes up to 100 million and sums them: Tern 366 ms, Rust's
+`fixedbitset` 366 ms, Go's `bits-and-blooms/bitset` 445 ms.

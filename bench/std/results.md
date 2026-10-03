@@ -536,25 +536,45 @@ arm64 even at -O3) had turned libdeflate's hot loops into calls to shared fragme
 pieces 16.2 -> 14.4 us). Tried for Tern programs too: bench/guard instruction counts didn't
 move (within 0.25%), so programs keep the default.
 
-## heap, pqueue, deque, bitset (2026-10-02)
+## heap, pqueue, deque, bitset (2026-10-03)
 
-`tern run bench/std/run.tn -- collections`, best of 5, load ~3 (ms). Go: container/heap,
-gammazero/deque (no deque in Go's std; the slice idiom with a front insert took 3 minutes),
-bits-and-blooms/bitset. Rust: BinaryHeap (Reverse; tuples for Dijkstra), VecDeque, fixedbitset.
+bench/std's collections programs, run interleaved, best of 7, load ~10 (ms), with peak RSS
+from `/usr/bin/time -l` (Go's varies from 54 to 68 MB with collection timing: its best of 14
+runs). Go: container/heap, gammazero/deque (no deque in Go's std; the slice idiom
+with a front insert took 3 minutes), bits-and-blooms/bitset. Rust: BinaryHeap (Reverse; tuples
+for Dijkstra), VecDeque, fixedbitset. "Before" is the first version (2026-10-02, e8ef481).
 
-| | Tern | Go | Rust |
-|---|---|---|---|
-| heap: 2M pushes, then pop all | 135 | 371 | **116** |
-| Dijkstra, 1000 x 1000 grid | 32.5 | 105 | **31** |
-| deque: window of 1000 over 20M, front push every 16th | 59 | 91 | **50** |
-| bitset sieve to 100M, count, sum | 349 | 434 | **343** |
-| peak RSS | 64 MB | 58 MB | 62 MB |
+| | Tern | before | Go | Rust |
+|---|---|---|---|---|
+| heap: 2M pushes, then pop all | **115** | 139 | 411 | 129 |
+| Dijkstra, 1000 x 1000 grid | **29.3** | 32.8 | 108 | 32.2 |
+| deque: window of 1000 over 20M, front push every 16th | 59.3 | 61.3 | 92 | **54.7** |
+| bitset sieve to 100M, count, sum | **366** | 378 | 445 | **366** |
+| peak RSS | **45 MB** | 64 MB | 54 MB | 62 MB |
 
-Tern beats Go everywhere, ties Rust on Dijkstra and the sieve, and is 15-18% behind on heap
-and deque. What it took: sifting on the arrays themselves (`mut [T]` helpers, so the
-copy-on-write check is hoisted out of the loop and stores don't alias the struct's field) with
-a loop per order instead of a min/max test per comparison (236 -> 160 ms); pop by Rust's
-sift-down-to-bottom-then-up (-> 135); the deque's ring a power of two (masks, 69 -> 59). The heap
-is memory-bound: Tern runs 1.8x Rust's instructions (bounds checks, ref decoding) but within ~7%
-of its cycles. Reading `len` after the hoisted uniqueness check (so clang could drop bounds
-checks) made no difference.
+Tern now leads Rust on heap, Dijkstra and memory, ties it on the sieve, and is behind on
+the deque (8%); it leads Go everywhere. What it took:
+
+- heap and pqueue are 4-ary (children of i at 4i+1 .. 4i+4): half the levels, and the four
+  children share a cache line or two, so a pop walking down to a leaf takes about half the
+  cache misses (the heap is memory-bound). Pop picks the best child with a pairwise tree (two
+  independent compares, then one). heap 139 -> 115, Dijkstra 32.8 -> 29.3.
+- A heap or queue that has held 4096 values gives its arrays back when pop empties it (an
+  array otherwise keeps its capacity; Rust's BinaryHeap does too). Here the drained heap's
+  16 MB block is reused by the deque's last doubling, as Go's collector frees it: RSS 64 -> 45.
+- The deque doubles by appending a copy of its ring to itself: the values that had wrapped
+  around also land right after the old end, so nothing moves and the array grows in place,
+  where before it built a second buffer (deque section 27 -> 17 MB on its own).
+- Codegen: `xs[i] OP= x` on an int or float element takes the element's address once (made
+  unique, one bounds check) instead of a checked read and then a checked write: the sieve's
+  `words[w] |= bit` runs 10% fewer instructions and ~3% fewer cycles. Applies to every
+  program (`counts[k] += 1`).
+
+The deque gap is the copy-on-write check on each write (`d.buf[i] = x` must know the ring isn't
+shared): its acquire load (`ldapr`) keeps later loads from issuing early. Compiled with a
+relaxed load instead, the deque section ties Rust (226 vs 225 M cycles), so that would be the
+lever; it changes the runtime's memory model for every array write, so it's not done here.
+Dropping bounds checks in the sift loops (by hand, in the C) saved 3.5% on the binary heap;
+not pursued once the 4-ary heap led. Tried and dropped: growing the deque by 1.5x instead of
+2x (wrap by compare, not mask): 4 MB less, 5% slower; checking bounds before the uniqueness
+check: slower.

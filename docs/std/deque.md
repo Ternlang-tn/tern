@@ -44,8 +44,10 @@ fn clear[T](d: mut Deque[T])
 
 ## How it works, and speed
 
-A ring buffer whose size is a power of two. Growing doubles it, filling the new half with
-copies of values already there (Tern has no empty slots), so a popped slot keeps its old
-value until it's written again; `clear()` lets go of everything. `bench/std` keeps a window of
-1000 over 20 million values with a push at the front every 16th: Tern 59 ms, Rust's
-`VecDeque` 50 ms, Go (`gammazero/deque`; Go's standard library has none) 91 ms.
+A ring buffer whose size is a power of two. Growing doubles it by appending a copy of itself
+(Tern has no empty slots), which also puts the values that had wrapped around to the front
+right after the old end: nothing moves, and the array grows in place when it can. A popped
+slot keeps its old value until it's written again; `clear()` lets go of everything.
+`bench/std` keeps a window of 1000 over 20 million values with a push at the front every
+16th: Tern 59.3 ms, Rust's `VecDeque` 54.7 ms, Go (`gammazero/deque`; Go's standard library
+has none) 92 ms. The difference with Rust is the copy-on-write check on every write.

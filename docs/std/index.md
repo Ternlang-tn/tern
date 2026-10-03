@@ -66,7 +66,7 @@ your own modules work.
 | [crypto](crypto.md) | SHA-2, HMAC, Argon2id password hashing, PBKDF2, secure random, base64, hex, UUIDs |
 | [term](term.md) | The terminal: is it one, its size, colors that switch off when piped, tables, progress, password prompts |
 | [flag](flag.md) | Command-line flags into a struct: types from the fields, defaults from its values, `--help` written for you |
-| [heap](heap.md) | A binary heap of ints, floats or strings: smallest (or largest) first |
+| [heap](heap.md) | A heap of ints, floats or strings: smallest (or largest) first |
 | [pqueue](pqueue.md) | A priority queue of any values: Dijkstra, schedulers, event loops |
 | [deque](deque.md) | A double-ended queue: O(1) at both ends (BFS, sliding windows) |
 | [bitset](bitset.md) | A set of small ints, one bit each: sieves, visited sets, flags |
