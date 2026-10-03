@@ -607,7 +607,7 @@ the text itself (Rust's to_string copies). Other URLs go through the part-by-par
 are written once. resolve for a link with no scheme or host joins the base's text up to its
 path with the merged path (url._resolve_path: one pass, each segment copied while it is
 scanned) and the link's query and fragment. Parts are methods now (u.host(), u.path()) with
-setters, and url.Parts + url.build for several at once. Checked against Go on toml-test-style
-fuzzing: 200k random strings, every part, format, resolve, escapes, parse_query; and old vs
+setters, and url.Parts + url.build for several at once. Checked against Go on 200k random
+URL-like strings: every part, format, resolve, escapes, parse_query; and old vs
 new on 500k parses, 300k random Parts and 400k resolves (only raw_path differs, by design:
 Go's RawPath is the input as written, even when it is not a valid escaping).
