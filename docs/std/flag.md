@@ -214,19 +214,21 @@ Ok([]) true Build{release: true, jobs: 4}
 
 ## How it works, and speed
 
-The compiler writes each struct's JSON Schema (`json.schema[T]()`); `flag` turns it into a
-small table of the fields on the first parse and keeps it for the rest of the program, looks
-up each flag in that table (in C, without copying the argument), and fills the struct with
-`json.decode`, the decoder the compiler generates for the type. There is no reflection.
+The compiler writes a small table of each struct's fields (name, type, an enum's variants)
+into the program as a constant, and a setter that stores an int, float, bool, string or enum
+variant into field number k. `flag` looks each flag up in the table (in C, without copying the
+argument), converts its value, and calls the setter: no reflection, and no text in between.
+On an error, and for `--help`, the struct is put back as it was.
 
 `bench/std` builds the parser and parses a 16-argument command line into 8 fields, against
 Go's `flag` and Rust's `clap` (derive) and `lexopt` (a match written by hand, no help text):
 
 | | Tern | Go `flag` | Rust `clap` | Rust `lexopt` |
 |---|---|---|---|---|
-| one parse | 590 ns | 839 ns | 7,476 ns | **427 ns** |
-| a small CLI's binary | **234 KB** | 1.7 MB | 584 KB | 319 KB |
-| starting it (spawn to exit) | 1.25 ms | 1.54 ms | 1.17 ms | **1.13 ms** |
+| one parse | **177 ns** | 831 ns | 7,442 ns | 424 ns |
+| a small CLI's binary | **149 KB** | 1.7 MB | 584 KB | 319 KB |
+| starting it (spawn to exit) | 1.27 ms | 1.77 ms | 1.29 ms | **1.26 ms** |
+| its peak memory | 1.53 MB | 3.98 MB | 1.73 MB | **1.48 MB** |
 
-Start-up is the process, not the parsing: a Tern hello world takes 1.19 ms against Rust's
-1.14 ms.
+Start-up is mostly the process, not the parsing: a Tern hello world takes 1.20 ms against
+Rust's 1.25 ms.

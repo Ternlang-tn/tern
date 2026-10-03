@@ -16,6 +16,9 @@
 ["--port", "1"] -> Err: --config is required
 ["--config", "a"] -> Opts{port: 8080, rate: 1.5, min_len: 1, verbose: false, quiet: false, name: "from-env", tag: [], ids: [], config: Some("a"), limit: None, mode: Mode.Fast} []
 Ok([]) Odd{type: "t", items: [1, 2], Mode: Mode.Safe}
+Ok(["yes"]) Kinds{fs: [1.5, 2.0], bs: [true, false], ms: [Mode.Fast], om: Some(Mode.Safe), ob: Some(false), of: Some(3.0), ol: Some([1, 2]), os: Some(["a"])}
+Kinds{fs: [0.5], bs: [], ms: [Mode.Safe], om: None, ob: None, of: Some(1.0), ol: Some([7]), os: None}
+Err("--ms: expected one of fast, safe, got `slow`") Kinds{fs: [1.5, 2.0], bs: [true, false], ms: [Mode.Fast], om: Some(Mode.Safe), ob: Some(false), of: Some(3.0), ol: Some([1, 2]), os: Some(["a"])}
 true ["build", "--release", "--jobs", "4", "x"]
 Ok(["x"]) Build{release: true, jobs: 4}
 ["--port", "1", "-h", "--bogus"] -> Err: serve: Serve files over HTTP.

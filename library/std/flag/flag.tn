@@ -43,30 +43,42 @@
 # Field types: int, float, bool, str, an enum without payloads, an array of one of those
 # (repeatable), or an Option of one (None unless the flag is given).
 
-import json
 import os
 
 struct Cli:
     name: str
     about: str
     positional: str
-    shorts: {str: str}            # short letter -> field
-    helps: {str: str}             # field -> help text
-    envs: {str: str}              # field -> environment variable
+    notes: [Note]                 # what c.flag and c.env said, one per field
     required: [str]
     stop_early: bool
     exit_on_help: bool
 
+struct Note:
+    field: str
+    short: str                    # its one-letter form ("" for none)
+    help: str
+    env: str                      # the environment variable it falls back to ("" for none)
+
 fn cli(name: str, about: str) Cli:
-    return Cli(name, about, "", {}, {}, {}, [], false, true)
+    return Cli(name, about, "", [], [], false, true)
+
+fn _note(c: mut Cli, field: str) int:
+    for k, n in c.notes:
+        if n.field == field:
+            return k
+    c.notes.push(Note(field, "", "", ""))
+    return len(c.notes) - 1
 
 fn flag(c: mut Cli, field: str, short: str, help: str):
+    k = _note(&c, field)
     if short != "":
-        c.shorts[short] = field
-    c.helps[field] = help
+        c.notes[k].short = short
+    c.notes[k].help = help
 
 fn env(c: mut Cli, field: str, var: str):
-    c.envs[field] = var
+    k = _note(&c, field)
+    c.notes[k].env = var
 
 fn require(c: mut Cli, field: str):
     c.required.push(field)
@@ -81,9 +93,18 @@ fn parse[T](c: Cli, out: mut T) Result[[str], str]:
     a = os.args()
     return parse_from(c, a[1..], &out)
 
+# Each flag is written straight into its field (flag._set: compiler-made glue per struct);
+# on an Err, or for --help, out goes back to what it was.
 fn parse_from[T](c: Cli, args: [str], out: mut T) Result[[str], str]:
-    t = _table(json.schema[T]())?
-    got = Got([], [])
+    t = _table(out)?
+    orig = out
+    res = _parse(c, t, args, &out, orig)
+    if res.is_err():
+        out = orig
+    return res
+
+fn _parse[T](c: Cli, t: str, args: [str], out: mut T, orig: T) Result[[str], str]:
+    seen = Seen(0, [])
     rest: [str] = []
     i = 0
     n = len(args)
@@ -102,117 +123,167 @@ fn parse_from[T](c: Cli, args: [str], out: mut T) Result[[str], str]:
                 rest.push(args[k])
             break
         if a == "-h" or a == "--help":
-            u = usage(c, out)
+            u = usage(c, orig)
             if c.exit_on_help:
                 print(u)
                 os.exit(0)
             return Err(u)
+        # the field r takes value; the flag was a[..end], or note k's short form
+        r = -1
+        k = -1
+        end = len(a)
+        value = ""
         if a.byte(1) == 45:
             # --name, --name=value, --no-name
-            eq = a.find_from("=", 2)
-            end = len(a)
+            eq = _byte_at(a, 61, 2)
+            if eq == len(a):
+                eq = -1
             if eq >= 0:
                 end = eq
             r = _ref(t, a, 2, end)
             if r < 0 and eq < 0 and a.starts_with("--no-"):
                 r2 = _ref(t, a, 5, end)
                 if r2 >= 0 and _kind(t, r2) == 98 and not _listed(t, r2):
-                    _put(&got, t, r2, "false")
+                    _assign(&out, &seen, t, r2, 0, 0.0, "")
                     continue
             if r < 0:
-                return Err(_unknown(c, t, a[..end]))
-            value = ""
+                return Err(_unknown(c, t, a, end))
             if eq >= 0:
                 value = a[eq + 1..]
             elif _kind(t, r) == 98:
-                value = "true"
-            elif i < n:
-                value = args[i]
-                i += 1
-            else:
-                return Err(f"{a} needs a value ({_what(_field(t, r))})")
-            _put(&got, t, r, _value(t, r, value, a[..end])?)
-            continue
-        # -x, -xVALUE, -x VALUE, -abc (bools), -x=VALUE
-        j = 1
-        while j < len(a):
-            s = a[j]
-            if not (s in c.shorts):
-                return Err(_unknown(c, t, "-" + s))
-            r = _field_ref(t, c.shorts[s])
-            if r < 0:
-                return Err(f"flag: -{s} names field `{c.shorts[s]}`, which the struct doesn't have")
-            j += 1
-            if _kind(t, r) == 98 and (j >= len(a) or a.byte(j) != 61):
-                _put(&got, t, r, "true")
+                _assign(&out, &seen, t, r, 1, 0.0, "")
                 continue
-            value = ""
-            if j < len(a):
-                value = a[j..]
-                if value.byte(0) == 61:
-                    value = value[1..]
             elif i < n:
                 value = args[i]
                 i += 1
             else:
-                return Err(f"-{s} needs a value ({_what(_field(t, r))})")
-            _put(&got, t, r, _value(t, r, value, "-" + s)?)
-            break
-    for field, var in c.envs:
-        r = _field_ref(t, field)
-        if r < 0:
-            return Err(f"flag: c.env names field `{field}`, which the struct doesn't have")
-        if _slot(got, r) < 0:
-            e = os.env(var, "")
-            if e != "" and _listed(t, r):
-                for piece in e.split(","):
-                    _put(&got, t, r, _value(t, r, piece, "$" + var)?)
-            elif e != "":
-                _put(&got, t, r, _value(t, r, e, "$" + var)?)
+                return Err(_needs(c, t, r, a, -1, end))
+        else:
+            # -x, -xVALUE, -x VALUE, -abc (bools), -x=VALUE
+            j = 1
+            while j < len(a):
+                k = _short(c, a, j)
+                if k < 0:
+                    return Err(_unknown_short(c, t, a, j))
+                r = _field_ref(t, c.notes[k].field)
+                if r < 0:
+                    return Err(_no_field(c, k))
+                j += 1
+                if _kind(t, r) == 98 and (j >= len(a) or a.byte(j) != 61):
+                    _assign(&out, &seen, t, r, 1, 0.0, "")
+                    r = -1
+                    continue
+                if j < len(a):
+                    value = a[j..]
+                    if value.byte(0) == 61:
+                        value = value[1..]
+                elif i < n:
+                    value = args[i]
+                    i += 1
+                else:
+                    return Err(_needs(c, t, r, a, k, end))
+                break
+            if r < 0:
+                continue
+        if not _put(&out, &seen, t, r, value):
+            return Err(_expected(_given(c, a, k, end), t, r, value))
+    for nt in c.notes:
+        if nt.env != "":
+            _env(nt, t, &out, &seen)?
     for field in c.required:
-        if _slot(got, _field_ref(t, field)) < 0:
-            return Err(f"--{field.replace("_", "-")} is required")
-    if len(got.refs) > 0:
-        text = "{"
-        for k, r in got.refs:
-            if k > 0:
-                text += ","
-            text += "\""
-            text += t[_name_at(t, r)..r - 1]
-            text += "\":"
-            text += got.vals[k]
-            if _listed(t, r):
-                text += "]"
-        text += "}"
-        if not json.decode(text, &out):
-            return Err("flag: couldn't set the flags' values: " + text)
+        r = _field_ref(t, field)
+        if r < 0 or not _seen(seen, _index(t, r)):
+            return Err(_required(field))
     return Ok(rest)
 
-# The flags given so far, in order, with their values as JSON (a list's kept open: "[1,2").
-struct Got:
-    refs: [int]
-    vals: [str]
-
-fn _slot(g: Got, r: int) int:
+# The field of note nt from its environment variable, unless a flag gave it (an array
+# field's variable is a comma-separated list).
+fn _env[T](nt: Note, t: str, out: mut T, seen: mut Seen) Result[bool, str]:
+    r = _field_ref(t, nt.field)
     if r < 0:
-        return -1
-    for k, x in g.refs:
-        if x == r:
+        return Err(_no_env_field(nt))
+    if _seen(seen, _index(t, r)):
+        return Ok(false)
+    e = os.env(nt.env, "")
+    if e == "":
+        return Ok(false)
+    a = 0
+    while a <= len(e):
+        z = len(e)
+        if _listed(t, r):
+            z = _byte_at(e, 44, a)
+        if not _put(&out, &seen, t, r, e[a..z]):
+            return Err(_expected("$" + nt.env, t, r, e[a..z]))
+        a = z + 1
+    return Ok(true)
+
+# the index of byte b in s at or after i (len(s) if none)
+fn _byte_at(s: str, b: int, i: int) int:
+    k = i
+    while k < len(s) and s.byte(k) != b:
+        k += 1
+    return k
+
+fn _required(field: str) str:
+    return f"--{field.replace("_", "-")} is required"
+
+fn _no_env_field(nt: Note) str:
+    return f"flag: c.env names field `{nt.field}`, which the struct doesn't have"
+
+fn _unknown_short(c: Cli, t: str, a: str, j: int) str:
+    return _unknown(c, t, "-" + a[j], -1)
+
+# How the flag was given: a[..end], or note k's short form.
+fn _given(c: Cli, a: str, k: int, end: int) str:
+    if k >= 0:
+        return "-" + c.notes[k].short
+    return a[..end]
+
+fn _needs(c: Cli, t: str, r: int, a: str, k: int, end: int) str:
+    return f"{_given(c, a, k, end)} needs a value ({_what(_field(t, r))})"
+
+fn _expected(given: str, t: str, r: int, s: str) str:
+    return f"{given}: expected {_what(_field(t, r))}, got `{s}`"
+
+fn _no_field(c: Cli, k: int) str:
+    return f"flag: -{c.notes[k].short} names field `{c.notes[k].field}`, which the struct doesn't have"
+
+# The note whose short form is a's byte j, or -1.
+fn _short(c: Cli, a: str, j: int) int:
+    b = a.byte(j)
+    for k, n in c.notes:
+        if len(n.short) == 1 and n.short.byte(0) == b:
             return k
     return -1
 
-fn _put(g: mut Got, t: str, r: int, v: str):
-    k = _slot(g, r)
-    if k < 0:
-        g.refs.push(r)
-        if _listed(t, r):
-            g.vals.push("[" + v)
-        else:
-            g.vals.push(v)
-    elif _listed(t, r):
-        g.vals[k] = g.vals[k] + "," + v
-    else:
-        g.vals[k] = v
+# The fields given so far: bit f of bits for field f < 63, the rest listed.
+struct Seen:
+    bits: int
+    more: [int]
+
+fn _seen(s: Seen, f: int) bool:
+    if f < 63:
+        return (s.bits & (1 << f)) != 0
+    return f in s.more
+
+# marks field f as given; whether it already was
+fn _mark(s: mut Seen, f: int) bool:
+    if f < 63:
+        b = 1 << f
+        was = (s.bits & b) != 0
+        s.bits |= b
+        return was
+    if f in s.more:
+        return true
+    s.more.push(f)
+    return false
+
+# field r = i (an int, a bool, an enum's variant), x (a float) or s (a str); an array field
+# starts over at its first value in this parse
+fn _assign[T](out: mut T, seen: mut Seen, t: str, r: int, i: int, x: float, s: str):
+    f = _index(t, r)
+    first = 0 if _mark(&seen, f) else 1
+    _set(&out, f * 2 + first, i, x, s)
 
 fn _what(f: Field) str:
     if f.kind == "enum":
@@ -225,41 +296,57 @@ fn _what(f: Field) str:
         return "true or false"
     return "text"
 
-# The JSON for one value of field r, or an Err saying what was expected (`given` names
-# where it came from: "--port", "-p", "$PORT").
-fn _value(t: str, r: int, s: str, given: str) Result[str, str]:
+# Field r = text s; false if s isn't a value of its type.
+fn _put[T](out: mut T, seen: mut Seen, t: str, r: int, s: str) bool:
     k = _kind(t, r)
     if k == 115:
-        return Ok(json_quote(s))
+        _assign(&out, &seen, t, r, 0, 0.0, s)
+        return true
     if k == 105:
         x = s.to_int(0)
         if x != 0 or s.to_int(1) == 0:
-            return Ok(str(x))
+            _assign(&out, &seen, t, r, x, 0.0, "")
+            return true
     elif k == 102:
         x = s.trim()
         y = x.to_float(0.0)
         if x != "" and (y != 0.0 or x.to_float(1.0) == 0.0):
-            return Ok(x)
+            _assign(&out, &seen, t, r, 0, y, "")
+            return true
     elif k == 98:
-        if s == "true" or s == "false":
-            return Ok(s)
-        l = s.lower()
-        if l == "true" or l == "1" or l == "yes" or l == "on":
-            return Ok("true")
-        if l == "false" or l == "0" or l == "no" or l == "off":
-            return Ok("false")
+        b = _truth(s)
+        if b >= 0:
+            _assign(&out, &seen, t, r, b, 0.0, "")
+            return true
     else:
-        # the choices are "A,B,C" after the kind letters: compared in place, any case
-        a = r + 3
+        # the choices are "A,B,C" after the field's letters, in variant order: compared in
+        # place, any case
+        a = r + 5
         e = _rec_end(t, r)
+        v = 0
         while a < e:
-            z = t.find_from(",", a)
-            if z < 0 or z > e:
+            z = _byte_at(t, 44, a)
+            if z > e:
                 z = e
             if _same_fold(t, a, z, s):
-                return Ok("\"" + t[a..z] + "\"")
+                _assign(&out, &seen, t, r, v, 0.0, "")
+                return true
             a = z + 1
-    return Err(f"{given}: expected {_what(_field(t, r))}, got `{s}`")
+            v += 1
+    return false
+
+# 1 for true, 0 for false, -1 for neither
+fn _truth(s: str) int:
+    if s == "true":
+        return 1
+    if s == "false":
+        return 0
+    l = s.lower()
+    if l == "true" or l == "1" or l == "yes" or l == "on":
+        return 1
+    if l == "false" or l == "0" or l == "no" or l == "off":
+        return 0
+    return -1
 
 # t[a..b] == s, ignoring ASCII case
 fn _same_fold(t: str, a: int, b: int, s: str) bool:
@@ -274,7 +361,9 @@ fn _same_fold(t: str, a: int, b: int, s: str) bool:
             return false
     return true
 
-fn _unknown(c: Cli, t: str, given: str) str:
+# "unknown flag", for given[..end] (all of it when end < 0)
+fn _unknown(c: Cli, t: str, a: str, end: int) str:
+    given = a if end < 0 else a[..end]
     fields = _fields(t)
     best = ""
     best_d = 3

@@ -485,30 +485,49 @@ What it took: clean / dir / base / stem in C (runtime/strings.h; a clean path is
 arrays (289 -> 120 ns), and for glob a new `fs.list_marked` (readdir's d_type, so no stat per
 name: 68.7 -> 32 ms) plus listing each directory once for `**` followed by a pattern (-> 17.4 ms).
 
-## flag (2026-10-02)
+## flag (2026-10-03)
 
 `tern run bench/std/run.tn -- flag`: build the parser and parse a 16-argument command line
 (9 flags, a repeated one, an enum, two positionals) into an 8-field struct, 200k times.
 Go: `flag.FlagSet` (no enums or short bundling: checked by hand); Rust: `clap` 4 derive, and
-`lexopt` with a hand-written match (no help text, no derive). Best of 5, load ~7.
+`lexopt` with a hand-written match (no help text, no derive). Parse: best of 7, interleaved.
+The start-up rows run a minimal CLI (3 flags, `--port 9 --verbose a b`) 300 times
+interleaved, each binary as 6 copies (a binary's peak RSS moves by a 16 KB page with
+nothing but its file: the same program linked under two names can differ), median of each.
 
-| | Tern | Go | Rust clap | Rust lexopt |
-|---|---|---|---|---|
-| parse | 590 ns | 839 ns | 7476 ns | **427 ns** |
-| minimal CLI binary | **234 KB** | 1.69 MB (-s -w) | 584 KB (stripped) | 319 KB |
-| spawn to exit | 1.25 ms | 1.54 ms | 1.17 ms | **1.13 ms** |
-| peak RSS | 1.67 MB | 3.92 MB | 1.75 MB | **1.48 MB** |
+| | Tern | Go | Rust clap | Rust lexopt | Tern before |
+|---|---|---|---|---|---|
+| parse | **177 ns** | 831 ns | 7442 ns | 424 ns | 591 ns |
+| minimal CLI binary | **149 KB** | 1.69 MB (-s -w) | 584 KB (stripped) | 319 KB | 210 KB |
+| spawn to exit (median) | 1.27 ms | 1.77 ms | 1.29 ms | **1.26 ms** | 1.37 ms |
+| peak RSS | 1.53 MB | 3.98 MB | 1.73 MB | **1.48 MB** | 1.66 MB |
 
-flag fills the struct through json.decode (no reflection), from a table of the struct's
-fields made from json.schema[T]() on the first parse and kept (flag._memo; the schema is a
-literal) and searched in C per flag (flag._ref: length-prefixed records, no slices). The
-steps: json.parse of the schema every parse 2659 ns -> index scanning 1890 -> memoized table
-1660 -> offsets instead of Field structs 1108 -> C lookup 850 -> loops instead of a memchr per
-line, in-place enum match 700 -> length-prefixed records 590. Also general: memmem's
-byte-rank function is a table (it was 15% of a parse; every find with a 2+ byte needle uses
-it). lexopt stays ahead: the JSON round trip costs ~150 ns of Tern's 590. Start-up gap to Rust
-is the runtime, not flag (hello world: Tern 1.19 ms, Rust 1.14, C 1.00): a region
-reservation, thread stacks, and main on a thread of its own.
+A parse writes each flag straight into its field: `flag._layout(v)` is the struct's table
+of fields (name, kind, an enum's variants, the field's index), a constant the compiler
+writes into the program, and `flag._set(&out, field, i, x, s)` a setter it generates per
+struct (one `switch` over the fields; an array field gets a push, an Option a `Some`).
+590 -> ~195 ns for dropping the JSON round trip (building `{"port":9090,...}`, then
+json.decode reading it back) and the schema scan on the first parse, with the Cli's notes in
+one array instead of three maps; -> 177 with one value-conversion call site and byte loops
+instead of `find` for `=` and `,`. On an Err (or --help) the struct is put back
+from a copy taken first (a few retains).
+
+Start-up (all programs): main runs on its Tern stack on the first thread instead of a thread
+of its own (no thread start and join: ~35 us, a page), the heap region reserved is 8 GB, not
+32 (unmapping it cost ~40 us at exit), string literals and the 256 one-byte strings are
+static data instead of heap blocks made at start (a flag CLI made ~320), a size class's
+first piece of the heap is 1 KB, not 4, and the signal stack is mapped, not malloc'd.
+Functions only reached on the way to an error (every call is in a `return Err(...)`, or a
+branch that ends in one) are compiled `cold`: placed after the rest, so --help text and error
+messages don't sit between the code a run executes. Hello world: 1.20 ms, Rust 1.25, C 1.09
+(Tern before: 1.30); 1.45 MB, Rust 1.45 MB.
+
+Not closed: lexopt by ~10 us and three 16 KB pages of peak RSS. The pages are the parser's
+code: a run touches about three more pages of program text than hello world does
+(lexopt's code is mostly Rust's std, which a Rust hello already touches), and the kernel hashes each page it maps in
+for code signing, which is most of the time gap. Laying the touched functions out together
+(an ld64 order file listing them) saves one page in a test; Tern's runtime keeps two pages
+Rust doesn't use (the main thread's heap state and the heap region's first page).
 
 ## gzip (2026-10-02)
 

@@ -35,6 +35,17 @@ struct Odd:
     items: [int]
     Mode: Mode
 
+# every kind of field flag._set writes
+struct Kinds:
+    fs: [float]
+    bs: [bool]
+    ms: [Mode]
+    om: Option[Mode]
+    ob: Option[bool]
+    of: Option[float]
+    ol: Option[[int]]
+    os: Option[[str]]
+
 struct Build:
     release: bool
     jobs: int
@@ -77,6 +88,14 @@ fn main():
     d.exit_on_help = false
     od = Odd(type="", items=[], Mode=Mode.Fast)
     print(flag.parse_from(d, ["--type", "t", "--items", "1", "--items=2", "--Mode", "safe"], &od), od)
+
+    kd = flag.cli("kinds", "")
+    kd.exit_on_help = false
+    ks = Kinds(fs=[0.5], bs=[], ms=[Mode.Safe], om=None, ob=None, of=Some(1.0), ol=Some([7]), os=None)
+    kept = ks
+    print(flag.parse_from(kd, ["--fs", "1.5", "--fs=2", "--bs", "yes", "--bs=off", "--ms", "fast", "--om", "Safe", "--ob=false", "--of", "3", "--ol", "1", "--ol", "2", "--os", "a"], &ks), ks)
+    print(kept)
+    print(flag.parse_from(kd, ["--ol", "5", "--ms", "slow"], &ks), ks)
 
     # commands: flags before the command, then the command's own
     top = flag.cli("tool", "")

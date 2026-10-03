@@ -1,138 +1,24 @@
-# flag: a struct's fields, read from the JSON Schema the compiler writes for it
-# (json.schema[T]()), kept as a table of records, one per field:
-#   [size: 2 bytes][n][name: n bytes][n][kind][L or -][O or -][choices: "A,B"]
-# (kind i f b s e; L: a list; O: an Option; size counts the whole record). The schema is a
-# literal, so its table is made on the first parse and remembered (flag._memo); a parse
-# looks up only the flags it's given (flag._ref skips a record whose name length differs).
+# flag: a struct's fields, as the table the compiler makes for its type (flag._layout(v)),
+# one record per field:
+#   [size: 2 bytes][n][name: n bytes][n][kind][L or -][O or -][index: 2 bytes][choices: "A,B"]
+# (kind i f b s e; L: an array; O: an Option; index: the field's place in the struct, for
+# flag._set; choices: an enum's variants in order; size counts the whole record), or "!" and
+# a message when a field can't be a flag. A parse looks up only the flags it's given
+# (flag._ref skips a record whose name length differs).
 
 struct Field:
-    name: str                     # the struct field ("" when there is no such field)
+    name: str                     # the struct field
     long: str                     # its flag, without "--"
     kind: str                     # "int" "float" "bool" "str" "enum"
     list: bool
     optional: bool
     choices: [str]                # an enum's variants
 
-struct Schema:
-    s: str
-    defs: int                     # where $defs' members start
-    props: int                    # the struct's first property
-    end: int                      # its "required" list: where the properties end
-
-fn _schema(s: str) Result[Schema, str]:
-    defs = s.find("\"$defs\":{")
-    if defs < 0 or not _at(s, 0, "{\"$ref\":\"#/$defs/"):
-        return Err("flag: parse needs a struct")
-    top = _def(s, defs, s[17..s.find_from("\"", 17)])
-    if top < 0 or not _at(s, top, "{\"type\":\"object\",\"properties\":{"):
-        return Err("flag: parse needs a struct")
-    end = s.find_from("},\"required\":[", top)
-    return Ok(Schema(s, defs + 9, top + 31, end))
-
-# s has lit at i
-fn _at(s: str, i: int, lit: str) bool:
-    if i < 0 or i + len(lit) > len(s):
-        return false
-    for k in 0..len(lit):
-        if s.byte(i + k) != lit.byte(k):
-            return false
-    return true
-
-# Start of the value of the definition `name` at or after `start`, or -1.
-fn _def(s: str, start: int, name: str) int:
-    i = s.find_from("\"" + name + "\":{", start)
-    if i < 0:
-        return -1
-    return i + len(name) + 3
-
-fn _none() Field:
-    return Field("", "", "", false, false, [])
-
-# The field whose schema starts at v.
-fn _classify(sc: Schema, name: str, at: int) Result[Field, str]:
-    s = sc.s
-    v = at
-    f = Field(name, name.replace("_", "-"), "", false, false, [])
-    if _at(s, v, "{\"anyOf\":["):
-        f.optional = true
-        v += 10
-    if _at(s, v, "{\"type\":\"array\",\"items\":"):
-        f.list = true
-        v += 24
-    if _at(s, v, "{\"$ref\":\"#/$defs/"):
-        q = s.find_from("\"", v + 17)
-        tn = s[v + 17..q]
-        v = _def(s, sc.end, tn)             # other definitions: after the struct's, else before
-        if v < 0:
-            v = _def(s, sc.defs, tn)
-    if _at(s, v, "{\"type\":\"integer\""):
-        f.kind = "int"
-    elif _at(s, v, "{\"type\":\"number\""):
-        f.kind = "float"
-    elif _at(s, v, "{\"type\":\"boolean\""):
-        f.kind = "bool"
-    elif _at(s, v, "{\"type\":\"string\",\"enum\":["):
-        f.kind = "enum"
-        a = v + 25
-        z = s.find_from("]", a)
-        for c in s[a..z].split(","):
-            f.choices.push(c[1..len(c) - 1])
-    elif _at(s, v, "{\"type\":\"string\""):
-        f.kind = "str"
-    else:
-        return Err(f"flag: field `{name}` can't be a flag (int, float, bool, str, an enum, or an array or Option of one)")
-    return Ok(f)
-
-# Index just past the object or array starting at s[i] (no braces inside the schema's strings).
-fn _end(s: str, i: int) int:
-    depth = 0
-    j = i
-    n = len(s)
-    while j < n:
-        c = s.byte(j)
-        if c == 34:
-            j = s.find_from("\"", j + 1)
-        elif c == 123 or c == 91:
-            depth += 1
-        elif c == 125 or c == 93:
-            depth -= 1
-            if depth == 0:
-                return j + 1
-        j += 1
-    return n
-
-# Every field, in order, from the schema.
-fn _scan(s: str) Result[[Field], str]:
-    sc = _schema(s)?
-    out: [Field] = []
-    i = sc.props
-    while i < sc.end and s.byte(i) == 34:
-        k = s.find_from("\"", i + 1)
-        name = s[i + 1..k]
-        out.push(_classify(sc, name, k + 2)?)
-        i = _end(s, k + 2)
-        if i < len(s) and s.byte(i) == 44:
-            i += 1
-    return Ok(out)
-
-# The struct's table (see the top), remembered for the schema literal.
-fn _table(schema: str) Result[str, str]:
-    t = _memo(schema)
-    if t != "":
-        return Ok(t)
-    for f in _scan(schema)?:
-        n = len(f.name)
-        if n > 255:
-            return Err(f"flag: field name `{f.name[..20]}...` is too long")
-        rec = chr(n) + f.name + chr(n) + f.kind[0]
-        rec += "L" if f.list else "-"
-        rec += "O" if f.optional else "-"
-        rec += ",".join(f.choices)
-        size = len(rec) + 2
-        if size > 65535:
-            return Err(f"flag: field `{f.name}` has too many choices")
-        t += chr(size / 256) + chr(size % 256) + rec
-    _memo_put(schema, t)
+# The table of T's fields, or an Err saying which field can't be a flag.
+fn _table[T](v: T) Result[str, str]:
+    t = _layout(v)
+    if t != "" and t.byte(0) == 33:
+        return Err(t[1..])
     return Ok(t)
 
 # A field is the index of its kind letter in the table, or -1 (flag._ref: --min-len and
@@ -145,6 +31,9 @@ fn _kind(t: str, r: int) int:
 
 fn _listed(t: str, r: int) bool:
     return t.byte(r + 1) == 76
+
+fn _index(t: str, r: int) int:
+    return t.byte(r + 3) * 256 + t.byte(r + 4)
 
 # where field r's record starts, and where its name starts
 fn _rec(t: str, r: int) int:
@@ -161,12 +50,13 @@ fn _name(t: str, r: int) str:
     return t[_name_at(t, r)..r - 1]
 
 fn _choices(t: str, r: int) [str]:
-    return t[r + 3.._rec_end(t, r)].split(",")
+    return t[r + 5.._rec_end(t, r)].split(",")
 
 fn _field(t: str, r: int) Field:
     name = _name(t, r)
-    kinds = {105: "int", 102: "float", 98: "bool", 115: "str", 101: "enum"}
-    f = Field(name, name.replace("_", "-"), kinds.get(t.byte(r), "str"), _listed(t, r), t.byte(r + 2) == 79, [])
+    k = t.byte(r)
+    kind = "int" if k == 105 else "float" if k == 102 else "bool" if k == 98 else "enum" if k == 101 else "str"
+    f = Field(name, name.replace("_", "-"), kind, _listed(t, r), t.byte(r + 2) == 79, [])
     if f.kind == "enum":
         f.choices = _choices(t, r)
     return f

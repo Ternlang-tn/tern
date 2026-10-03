@@ -3,7 +3,7 @@
 import json
 
 fn usage[T](c: Cli, out: T) str:
-    fields = _fields(_table(json.schema[T]()).unwrap_or(""))
+    fields = _fields(_table(out).unwrap_or(""))
     defaults = json.encode(out)
     name = c.name
     if name == "":
@@ -17,13 +17,14 @@ fn usage[T](c: Cli, out: T) str:
     u += "\n\nflags:\n"
     left: [str] = []
     right: [str] = []
-    short_of: {str: str} = {}
-    for s, field in c.shorts:
-        short_of[field] = s
     for f in fields:
+        nt = Note(f.name, "", "", "")
+        for x in c.notes:
+            if x.field == f.name:
+                nt = x
         l = "      "
-        if f.name in short_of:
-            l = f"  -{short_of[f.name]}, "
+        if nt.short != "":
+            l = f"  -{nt.short}, "
         l += "--" + f.long
         if f.kind == "enum":
             l += " " + "|".join(f.choices.map(fn(x) x.lower()))
@@ -32,7 +33,7 @@ fn usage[T](c: Cli, out: T) str:
         if f.list:
             l += "..."
         left.push(l)
-        r = c.helps.get(f.name, "")
+        r = nt.help
         d = _default(defaults, f.name)          # its JSON text
         shown = ""
         if f.list or f.optional or d == "":
@@ -51,10 +52,10 @@ fn usage[T](c: Cli, out: T) str:
             if r != "":
                 r += " "
             r += f"(default {shown})"
-        if f.name in c.envs:
+        if nt.env != "":
             if r != "":
                 r += " "
-            r += f"[${c.envs[f.name]}]"
+            r += f"[${nt.env}]"
         if f.list:
             if r != "":
                 r += " "
