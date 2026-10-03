@@ -1,0 +1,39 @@
+# Splitting and searching text, for bench/guard.tn (checksums only; the timed comparison with
+# Go and Rust is bench/std/tern/strings.tn): s.split(sep) into an array and in a for loop, on
+# uniform lines, random lines (0-140 bytes) and random words (1-12), and s.find on a long text.
+fn random_text(words: bool, total_bytes: int) str:
+    alpha = "abcdefghijklmnopqrstuvwxyz".repeat(6)
+    x = 12345
+    parts: [str] = []
+    total = 0
+    while total < total_bytes:
+        x = x * 6364136223846793005 + 1442695040888963407
+        k = ((x >> 33) & 0x7fffffff) % 141
+        if words:
+            k = 1 + ((x >> 33) & 0x7fffffff) % 12
+        parts.push(alpha[..k])
+        total += k + 1
+    if words:
+        return " ".join(parts)
+    return "\n".join(parts)
+
+fn main():
+    uniform = "The Quick brown fox, jumps over the lazy dog; 12345 ÉTÉ naïve café.\n".repeat(100000)
+    texts = [(uniform, "\n"), (random_text(false, 8_000_000), "\n"), (random_text(true, 8_000_000), " ")]
+    for c in texts:
+        s, sep = c
+        n = 0
+        for r in 0..5:
+            parts = s.split(sep)
+            n += len(parts) + len(parts[len(parts) / 2])
+        m = 0
+        for r in 0..5:
+            for w in s.split(sep):
+                m += len(w)
+        print(n, m)
+    hits = 0
+    text = random_text(true, 8_000_000) + " declined user_8812"
+    for needle in ["declined", "user_8812", "zzzz", "abcdefghij"]:
+        for r in 0..10:
+            hits += text.find_from(needle, r * 7)
+    print(hits)

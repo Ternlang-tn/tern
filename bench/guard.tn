@@ -1,4 +1,5 @@
-# A regression guard for the compiler and runtime: builds the compute benchmarks with the
+# A regression guard for the compiler and runtime: builds the compute benchmarks (plus
+# tern/split.tn and maps/maps.tn: splitting, searching and big maps) with the
 # current bin/tern, runs each on one thread (so instruction counts don't include idle
 # workers' spinning), and compares what the machine's load doesn't disturb (instructions
 # retired, peak RSS, and the program's output) with a saved baseline.
@@ -32,6 +33,9 @@ fn progs() [Prog]:
     for b in ["tasks", "fib", "nbody", "sieve", "trees", "words", "lines", "intmap", "sort", "json"]:
         out.push(Prog(b, "tern/" + b + ".tn", []))
     out.push(Prog("generics", "generics/generic.tn", []))
+    out.push(Prog("split", "tern/split.tn", []))
+    for m in ["si", "is", "ss", "ip"]:
+        out.push(Prog("maps-" + m, "maps/maps.tn", [m]))
     for c in ["flat", "rows", "map"]:
         out.push(Prog("cow-" + c, "cow/cow.tn", [c]))
     return out
