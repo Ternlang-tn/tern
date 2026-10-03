@@ -3,10 +3,12 @@ import core
 import testing
 
 fn test_parse_args():
-    o = core.parse_args(["--top", "3", "a.txt", "b.txt"]).unwrap()
-    testing.eq_int(o.top, 3)
-    testing.eq_strs(o.files, ["a.txt", "b.txt"])
+    r = core.parse_args(["--top", "3", "a.txt", "-m2", "b.txt"]).unwrap()
+    testing.eq_int(r.opts.top, 3)
+    testing.eq_int(r.opts.min_len, 2)
+    testing.eq_strs(r.files, ["a.txt", "b.txt"])
     testing.is_true(core.parse_args(["--top"]).is_err(), "--top without a number")
+    testing.is_true(core.parse_args(["--top", "0"]).is_err(), "--top 0")
     testing.is_true(core.parse_args(["--bogus"]).is_err(), "an unknown flag")
 
 fn test_count_and_top():

@@ -1,0 +1,36 @@
+# Command-line parsing: the same work as bench/std/go/flag.go (flag.FlagSet) and
+# bench/std/rust/src/bin/flag.rs (clap derive; flag_lexopt.rs: lexopt by hand). Each parse
+# builds the parser and reads a 14-argument command line into a struct of 8 fields.
+import flag
+import os
+import time
+
+enum Mode:
+    Fast
+    Safe
+
+struct Opts:
+    port: int
+    host: str
+    rate: float
+    verbose: bool
+    quiet: bool
+    tag: [str]
+    config: str
+    mode: Mode
+
+fn main():
+    argv = ["--port", "9090", "--host=example.com", "-v", "--rate", "2.5", "--tag", "a", "--tag", "b", "--config", "app.toml", "--mode", "safe", "in.txt", "out.txt"]
+    n = 200_000
+    sum = 0
+    t = time.now()
+    for i in 0..n:
+        o = Opts(port=8080, host="localhost", rate=1.0, verbose=false, quiet=false, tag=[], config="", mode=Mode.Fast)
+        c = flag.cli("bench", "flag parsing")
+        c.flag("verbose", "v", "more output")
+        c.flag("quiet", "q", "less output")
+        rest = flag.parse_from(c, argv, &o).unwrap_or([])
+        sum += o.port + len(o.tag) + len(rest) + len(o.host)
+        if o.verbose and o.mode == Mode.Safe:
+            sum += 1
+    print(f"parse_ns {int((time.now() - t) * 1e9 / float(n))} {sum}")

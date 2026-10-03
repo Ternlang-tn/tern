@@ -1,0 +1,96 @@
+# flag: the --help text, from the struct's fields and the Cli's notes.
+
+import json
+
+fn usage[T](c: Cli, out: T) str:
+    fields = _fields(_table(json.schema[T]()).unwrap_or(""))
+    defaults = json.encode(out)
+    name = c.name
+    if name == "":
+        name = "program"
+    u = ""
+    if c.about != "":
+        u += f"{name}: {c.about}\n\n"
+    u += f"usage: {name} [flags]"
+    if c.positional != "":
+        u += " " + c.positional
+    u += "\n\nflags:\n"
+    left: [str] = []
+    right: [str] = []
+    short_of: {str: str} = {}
+    for s, field in c.shorts:
+        short_of[field] = s
+    for f in fields:
+        l = "      "
+        if f.name in short_of:
+            l = f"  -{short_of[f.name]}, "
+        l += "--" + f.long
+        if f.kind == "enum":
+            l += " " + "|".join(f.choices.map(fn(x) x.lower()))
+        elif f.kind != "bool":
+            l += " " + f.kind
+        if f.list:
+            l += "..."
+        left.push(l)
+        r = c.helps.get(f.name, "")
+        d = _default(defaults, f.name)          # its JSON text
+        shown = ""
+        if f.list or f.optional or d == "":
+            shown = ""
+        elif f.kind == "bool":
+            if d == "true":
+                shown = "true"
+        elif f.kind == "str":
+            if d != "\"\"":
+                shown = d
+        elif f.kind == "enum":
+            shown = d[1..len(d) - 1].lower()
+        else:
+            shown = d
+        if shown != "":
+            if r != "":
+                r += " "
+            r += f"(default {shown})"
+        if f.name in c.envs:
+            if r != "":
+                r += " "
+            r += f"[${c.envs[f.name]}]"
+        if f.list:
+            if r != "":
+                r += " "
+            r += "(repeatable)"
+        right.push(r)
+    left.push("  -h, --help")
+    right.push("show this help")
+    w = 0
+    for l in left:
+        w = max(w, len(l))
+    for k in 0..len(left):
+        line = left[k]
+        if right[k] != "":
+            line += " ".repeat(w - len(left[k]) + 2) + right[k]
+        u += line + "\n"
+    return u
+
+# The JSON text of field `name` in enc, an encoded struct ({"a":1,"b":"x"}); "" if missing.
+# A key inside a string can't match: its quotes are escaped there.
+fn _default(enc: str, name: str) str:
+    i = enc.find("{\"" + name + "\":")
+    if i < 0:
+        i = enc.find(",\"" + name + "\":")
+    if i < 0:
+        return ""
+    a = i + len(name) + 4
+    if a >= len(enc):
+        return ""
+    if enc.byte(a) == 34:
+        b = a + 1
+        while b < len(enc) and enc.byte(b) != 34:
+            if enc.byte(b) == 92:
+                b += 1
+            b += 1
+        return enc[a..b + 1]
+    b = a
+    while b < len(enc) and enc.byte(b) != 44 and enc.byte(b) != 125:
+        b += 1
+    return enc[a..b]

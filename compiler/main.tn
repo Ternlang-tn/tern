@@ -242,7 +242,7 @@ fn set_flag(o: mut Options, name: str, v: str):
 
 # A std module's or first-party package's API: the comment at the top of its file ("" if name isn't one).
 fn module_api(root: str, name: str) str:
-    for f in [f"{root}/library/std/{name}.tn", f"{root}/library/{name}/{name}.tn"]:
+    for f in [f"{root}/library/std/{name}.tn", f"{root}/library/std/{name}/{name}.tn", f"{root}/library/{name}/{name}.tn"]:
         if name != "prelude" and fs.exists(f):
             out = ""
             for line in fs.read(f).split("\n"):

@@ -1044,6 +1044,53 @@ static inline void tern_csv_piece(StrArr_t **a, uint32_t k, const char *p, int64
 // strings reused when nothing else holds them; the position after it, and *line moved past its
 // line breaks. -1 (nothing changed but *row) for anything else, a quote where one can't be or
 // a quoted field never closed: csv.tn reads the record again and says where.
+// flag._memo(key) / flag._memo_put(key, value): a value worked out from an immortal string (a
+// literal, such as json.schema[T]()), kept for the life of the process: flag's table of a
+// struct's fields is made on the first parse, not every one. Reads take no lock; "" if none.
+static struct { const Str_t *key; Str_t *val; } tern_memo[64];
+static int tern_memo_n, tern_memo_lock;
+static Str_t *tern_memo_get(const Str_t *k) {
+    if (k->rc >= 0) return TERN_EMPTY_STR;
+    int n = __atomic_load_n(&tern_memo_n, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (tern_memo[i].key == k) return tern_memo[i].val;
+    return TERN_EMPTY_STR;
+}
+static void tern_memo_put(const Str_t *k, const Str_t *v) {
+    if (k->rc >= 0 || v->len == 0) return;
+    tern_lock(&tern_memo_lock);
+    int n = tern_memo_n;
+    bool have = false;
+    for (int i = 0; i < n; i++) if (tern_memo[i].key == k) have = true;
+    if (!have && n < 64) {
+        tern_memo[n].key = k;
+        tern_memo[n].val = str_literal(v->data, v->len);
+        __atomic_store_n(&tern_memo_n, n + 1, __ATOMIC_RELEASE);
+    }
+    tern_unlock(&tern_memo_lock);
+}
+// flag._ref(t, a, lo, hi): the field named by a[lo..hi] ("-" matching "_") in flag's table of
+// fields (records [size: 2 bytes][n][name][n][kind]...: see library/std/flag/fields.tn): the
+// index of its kind letter, or -1. In place: no slice of the argument per flag, and a record
+// whose name has another length is skipped by its size.
+static int64_t tern_flag_ref(const Str_t *t, const Str_t *a, int64_t lo, int64_t hi) {
+    if (lo < 0) lo = 0;
+    if (hi > (int64_t)a->len) hi = a->len;
+    int64_t n = hi - lo, len = t->len;
+    if (n <= 0 || n > 255) return -1;
+    const uint8_t *p = (const uint8_t *)t->data;
+    const char *x = a->data + lo;
+    for (int64_t r = 0; r + 3 <= len; ) {
+        int64_t size = p[r] * 256 + p[r + 1];
+        if (size < 4) return -1;
+        if (p[r + 2] == n && r + 4 + n <= len) {
+            int64_t k = 0;
+            for (; k < n; k++) { char c = x[k] == '-' ? '_' : x[k]; if (c != (char)p[r + 3 + k]) break; }
+            if (k == n) return r + 4 + n;
+        }
+        r += size;
+    }
+    return -1;
+}
 // path._clean(p, n): path.clean of p's first n bytes (Go's path.Clean). A clean prefix comes back
 // without a copy when it is all of p; others are rebuilt in one pass, names copied with memmove.
 static bool tern_path_is_clean(const char *s, int64_t n) {

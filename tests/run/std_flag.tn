@@ -1,0 +1,93 @@
+import flag
+import os
+
+enum Mode:
+    Fast
+    Safe
+
+struct Opts:
+    port: int
+    rate: float
+    min_len: int
+    verbose: bool
+    quiet: bool
+    name: str
+    tag: [str]
+    ids: [int]
+    config: Option[str]
+    limit: Option[int]
+    mode: Mode
+
+fn defaults() Opts:
+    return Opts(port=8080, rate=1.5, min_len=1, verbose=false, quiet=false, name="x", tag=[], ids=[], config=None, limit=None, mode=Mode.Fast)
+
+fn try(c: flag.Cli, args: [str]):
+    o = defaults()
+    match flag.parse_from(c, args, &o):
+        Ok(rest):
+            print(args, "->", o, rest)
+        Err(e):
+            print(args, "-> Err:", e)
+
+# a field named like a schema keyword, and one named like its own type
+struct Odd:
+    type: str
+    items: [int]
+    Mode: Mode
+
+struct Build:
+    release: bool
+    jobs: int
+
+fn main():
+    c = flag.cli("serve", "Serve files over HTTP.")
+    c.flag("port", "p", "port to listen on")
+    c.flag("verbose", "v", "log every request")
+    c.flag("quiet", "q", "")
+    c.flag("tag", "t", "a tag")
+    c.env("name", "STD_FLAG_NAME")
+    c.env("ids", "STD_FLAG_IDS")
+    c.args("[DIR...]")
+    c.exit_on_help = false
+    try(c, ["--port", "9", "a", "--rate=2.5", "-vq", "--tag", "x", "-ty", "--ids=3", "--ids", "4", "b"])
+    try(c, ["-p9", "--min-len", "3", "--config", "c.toml", "--limit=5", "--mode", "SAFE", "--", "--port", "-"])
+    try(c, ["--no-verbose", "--verbose=yes", "-p=7", "--min_len=0", "--port", "007"])
+    try(c, ["--prot", "9"])
+    try(c, ["--port", "abc"])
+    try(c, ["--port"])
+    try(c, ["--mode", "slow"])
+    try(c, ["--verbose=maybe"])
+    try(c, ["-x"])
+    try(c, ["-vp"])
+    try(c, ["--rate", "1e3", "--port", "-5", "--rate", " 2 "])
+    try(c, ["--rate", "x1"])
+    os.setenv("STD_FLAG_NAME", "from-env")
+    os.setenv("STD_FLAG_IDS", "1,2,3")
+    try(c, [])
+    try(c, ["--name", "flag-wins", "--ids", "9"])
+    os.setenv("STD_FLAG_IDS", "1,x")
+    try(c, [])
+    os.setenv("STD_FLAG_IDS", "")
+    c.require("config")
+    try(c, ["--port", "1"])
+    try(c, ["--config", "a"])
+
+    # a field named "type", one named "items", one named like its enum type
+    d = flag.cli("odd", "")
+    d.exit_on_help = false
+    od = Odd(type="", items=[], Mode=Mode.Fast)
+    print(flag.parse_from(d, ["--type", "t", "--items", "1", "--items=2", "--Mode", "safe"], &od), od)
+
+    # commands: flags before the command, then the command's own
+    top = flag.cli("tool", "")
+    top.stop_at_args()
+    top.flag("verbose", "v", "")
+    o = defaults()
+    rest = flag.parse_from(top, ["-v", "build", "--release", "--jobs", "4", "x"], &o).unwrap_or([])
+    print(o.verbose, rest)
+    b = Build(release=false, jobs=1)
+    sub = flag.cli("tool build", "Build it.")
+    print(flag.parse_from(sub, rest[1..], &b), b)
+
+    # what --help prints (with exit_on_help, the default, it prints this and exits 0)
+    try(c, ["--port", "1", "-h", "--bogus"])

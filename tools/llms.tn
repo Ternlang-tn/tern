@@ -58,6 +58,11 @@ fn build(root: str) str:
         if n.ends_with(".tn"):
             rel = sd + "/" + n
             parts.push(f"## {rel}\n\n```tern\n{read(root, rel)}```\n")
+        elif fs.stat(root + "/" + sd + "/" + n).is_dir:      # a module of several files: std/flag/
+            for m in fs.list(root + "/" + sd + "/" + n).sort_by(fn(x) x):
+                if m.ends_with(".tn") and not m.ends_with("_test.tn"):
+                    rel = sd + "/" + n + "/" + m
+                    parts.push(f"## {rel}\n\n```tern\n{read(root, rel)}```\n")
     if sd == "library/std":                # the first-party packages: library/roost/, ...
         parts.push("# First-party packages (library/)\n\nImported by name like the standard library (`import roost`).\n")
         for p in fs.list(root + "/library").sort_by(fn(x) x):

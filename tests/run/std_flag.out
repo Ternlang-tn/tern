@@ -1,0 +1,38 @@
+["--port", "9", "a", "--rate=2.5", "-vq", "--tag", "x", "-ty", "--ids=3", "--ids", "4", "b"] -> Opts{port: 9, rate: 2.5, min_len: 1, verbose: true, quiet: true, name: "x", tag: ["x", "y"], ids: [3, 4], config: None, limit: None, mode: Mode.Fast} ["a", "b"]
+["-p9", "--min-len", "3", "--config", "c.toml", "--limit=5", "--mode", "SAFE", "--", "--port", "-"] -> Opts{port: 9, rate: 1.5, min_len: 3, verbose: false, quiet: false, name: "x", tag: [], ids: [], config: Some("c.toml"), limit: Some(5), mode: Mode.Safe} ["--port", "-"]
+["--no-verbose", "--verbose=yes", "-p=7", "--min_len=0", "--port", "007"] -> Opts{port: 7, rate: 1.5, min_len: 0, verbose: true, quiet: false, name: "x", tag: [], ids: [], config: None, limit: None, mode: Mode.Fast} []
+["--prot", "9"] -> Err: unknown flag --prot (did you mean --port?); serve --help lists the flags
+["--port", "abc"] -> Err: --port: expected an integer, got `abc`
+["--port"] -> Err: --port needs a value (an integer)
+["--mode", "slow"] -> Err: --mode: expected one of fast, safe, got `slow`
+["--verbose=maybe"] -> Err: --verbose: expected true or false, got `maybe`
+["-x"] -> Err: unknown flag -x; serve --help lists the flags
+["-vp"] -> Err: -p needs a value (an integer)
+["--rate", "1e3", "--port", "-5", "--rate", " 2 "] -> Opts{port: -5, rate: 2.0, min_len: 1, verbose: false, quiet: false, name: "x", tag: [], ids: [], config: None, limit: None, mode: Mode.Fast} []
+["--rate", "x1"] -> Err: --rate: expected a number, got `x1`
+[] -> Opts{port: 8080, rate: 1.5, min_len: 1, verbose: false, quiet: false, name: "from-env", tag: [], ids: [1, 2, 3], config: None, limit: None, mode: Mode.Fast} []
+["--name", "flag-wins", "--ids", "9"] -> Opts{port: 8080, rate: 1.5, min_len: 1, verbose: false, quiet: false, name: "flag-wins", tag: [], ids: [9], config: None, limit: None, mode: Mode.Fast} []
+[] -> Err: $STD_FLAG_IDS: expected an integer, got `x`
+["--port", "1"] -> Err: --config is required
+["--config", "a"] -> Opts{port: 8080, rate: 1.5, min_len: 1, verbose: false, quiet: false, name: "from-env", tag: [], ids: [], config: Some("a"), limit: None, mode: Mode.Fast} []
+Ok([]) Odd{type: "t", items: [1, 2], Mode: Mode.Safe}
+true ["build", "--release", "--jobs", "4", "x"]
+Ok(["x"]) Build{release: true, jobs: 4}
+["--port", "1", "-h", "--bogus"] -> Err: serve: Serve files over HTTP.
+
+usage: serve [flags] [DIR...]
+
+flags:
+  -p, --port int        port to listen on (default 8080)
+      --rate float      (default 1.5)
+      --min-len int     (default 1)
+  -v, --verbose         log every request
+  -q, --quiet
+      --name str        (default "x") [$STD_FLAG_NAME]
+  -t, --tag str...      a tag (repeatable)
+      --ids int...      [$STD_FLAG_IDS] (repeatable)
+      --config str
+      --limit int
+      --mode fast|safe  (default fast)
+  -h, --help            show this help
+

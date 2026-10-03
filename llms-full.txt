@@ -1311,6 +1311,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `crypto` | `sha256(s) str`, `sha512(s) str` (raw bytes), `hmac_sha256(key, msg) str`, `hmac_sha512`, `sha1`, `hmac_sha1` (for TOTP); `hash_password(pw) str` (Argon2id PHC string), `verify_password(pw, hash) bool`; `argon2id(pw, salt, t, m_kib, p, len) str`, `pbkdf2_sha256(pw, salt, iters, len) str`; `random_bytes(n) str`, `random_int(lo, hi) int` (OS secure random); `equal(a, b) bool` (constant time); `hex(s)`, `unhex(s)`, `base64(s)`, `base64_decode(s)`, `base64url(s)`, `base64url_decode(s)`; `uuid4() str`, `uuid7() str`; `error() str` (why a decode failed); Result forms: `try_unhex(s)`, `try_base64_decode(s)`, `try_base64url_decode(s)`; `seal(key, plaintext) str` / `unseal(key, sealed) str` / `try_unseal` (ChaCha20-Poly1305, 32-byte key), `chacha20_poly1305(key, nonce, aad, pt)` / `chacha20_poly1305_open(...)` |
 | `compress` | zstd, built in (linked only when imported). `zstd(data, level) str` (one frame; levels 1..19, 3 is the default, up to 22 or negative for faster; clamped), `unzstd(data) Result[str, str]` (every frame in data, with or without its size in the header), `unzstd_max(data, max_out) Result[str, str]` (Err past max_out bytes: for untrusted input), `zstd_bound(n) int`, `error() str`. Any bytes (NULs included); up to 4GB each way |
 | `re` | regular expressions, linear time (RE2 syntax: no backreferences or lookaround). `compile(pattern) Result[Regex, str]`, `must(pattern) Regex`; `r.test(s) bool`, `r.full(s) bool`, `r.search(s) Option[Match]`, `r.search_at(s, at)`, `r.find_all(s) [Match]`, `r.count(s) int`, `r.replace_all(s, repl) str` (`$1` `${name}` `$0` `$$`), `r.replace_first(s, repl)`, `r.replace_with(s, fn(Match) str)`, `r.split_all(s) [str]`, `r.names() [str]`; `escape(s) str`, `error() str`. `Match`: `start end text groups starts named`, `m.group(name) str`. Patterns are strings: `"\\d+"` |
+| `flag` | command-line flags into a struct (a field per flag: `min_len` is `--min-len`; the struct's values are the defaults): `cli(name, about) Cli`, `c.flag(field, short, help)`, `c.env(field, var)`, `c.require(field)`, `c.args(text)`, `c.stop_at_args()`, `c.exit_on_help`; `parse(c, &out) Result[[str], str]` (os.args(); returns the positionals), `parse_from(c, args, &out)`, `usage(c, out) str`. Fields: int, float, str, bool (`--x`, `--no-x`, `-abc`), an enum (any case), `[T]` (repeatable), `Option[T]`; `--help` prints the usage and exits 0 |
 | `path` | paths as text, `/`-separated (Go's `path` rules): `join(a, b) str`, `join_all(parts) str`, `resolve(base, p) str` (an absolute p wins), `clean(p) str`, `dir(p) str`, `base(p) str`, `split(p) (str, str)`, `ext(p) str` (`".gz"`; none for `.bashrc`), `stem(p) str`, `with_ext(p, ext) str`, `parts(p) [str]`, `is_abs(p) bool`, `abs(p) str`, `rel(base, target) Result[str, str]`, `matches(pattern, name) bool` (`* ? [a-z] [!a-z] \x`), `glob(pattern) [str]` (sorted; `**` is any number of directories; hidden names only for a piece starting with `.`) |
 | `csv` | RFC 4180 CSV, like Go's `encoding/csv`. `parse(text)` (`Result[[[str]], str]`), `records(text)` (`Result[[{str: str}], str]`, the first row is the header), `reader(text) Reader` + `r.next(&row) bool` / `r.err` / `r.line` (one record at a time), `format(rows) str`, `format_row(row) str`; `options() Options` (`sep comment fields lazy_quotes trim_leading_space crlf`), `tsv()`, and `parse_with` / `records_with` / `reader_with` / `format_with` / `format_row_with` taking them; errors name the line and column |
 | `html` | escaping and templates that escape by default. `escape(s) str`; `render(template, data_json) str`, `render_file(path, data_json) str` (parsed once, reloaded on change; `{{> file}}` includes); `error() str`; Result forms `try_render(template, data_json)`, `try_render_file(path, data_json)` (`Result[str, str]`). Tags: `{{x}}` `{{a.b}}` `{{.}}` escaped, `{{{x}}}` raw, `{{json x}}`, `{{#each xs}}..{{/each}}` with `{{@index}}`, `{{#if x}}..{{else}}..{{/if}}`, `{{#unless x}}`, `{{! comment}}`; data is `json.encode(value)` |
@@ -2203,6 +2204,607 @@ fn format_with(rows: [[str]], o: Options) str:
     for row in rows:
         _put_row(&out, row, o)
     return out
+```
+
+## library/std/flag/fields.tn
+
+```tern
+# flag: a struct's fields, read from the JSON Schema the compiler writes for it
+# (json.schema[T]()), kept as a table of records, one per field:
+#   [size: 2 bytes][n][name: n bytes][n][kind][L or -][O or -][choices: "A,B"]
+# (kind i f b s e; L: a list; O: an Option; size counts the whole record). The schema is a
+# literal, so its table is made on the first parse and remembered (flag._memo); a parse
+# looks up only the flags it's given (flag._ref skips a record whose name length differs).
+
+struct Field:
+    name: str                     # the struct field ("" when there is no such field)
+    long: str                     # its flag, without "--"
+    kind: str                     # "int" "float" "bool" "str" "enum"
+    list: bool
+    optional: bool
+    choices: [str]                # an enum's variants
+
+struct Schema:
+    s: str
+    defs: int                     # where $defs' members start
+    props: int                    # the struct's first property
+    end: int                      # its "required" list: where the properties end
+
+fn _schema(s: str) Result[Schema, str]:
+    defs = s.find("\"$defs\":{")
+    if defs < 0 or not _at(s, 0, "{\"$ref\":\"#/$defs/"):
+        return Err("flag: parse needs a struct")
+    top = _def(s, defs, s[17..s.find_from("\"", 17)])
+    if top < 0 or not _at(s, top, "{\"type\":\"object\",\"properties\":{"):
+        return Err("flag: parse needs a struct")
+    end = s.find_from("},\"required\":[", top)
+    return Ok(Schema(s, defs + 9, top + 31, end))
+
+# s has lit at i
+fn _at(s: str, i: int, lit: str) bool:
+    if i < 0 or i + len(lit) > len(s):
+        return false
+    for k in 0..len(lit):
+        if s.byte(i + k) != lit.byte(k):
+            return false
+    return true
+
+# Start of the value of the definition `name` at or after `start`, or -1.
+fn _def(s: str, start: int, name: str) int:
+    i = s.find_from("\"" + name + "\":{", start)
+    if i < 0:
+        return -1
+    return i + len(name) + 3
+
+fn _none() Field:
+    return Field("", "", "", false, false, [])
+
+# The field whose schema starts at v.
+fn _classify(sc: Schema, name: str, at: int) Result[Field, str]:
+    s = sc.s
+    v = at
+    f = Field(name, name.replace("_", "-"), "", false, false, [])
+    if _at(s, v, "{\"anyOf\":["):
+        f.optional = true
+        v += 10
+    if _at(s, v, "{\"type\":\"array\",\"items\":"):
+        f.list = true
+        v += 24
+    if _at(s, v, "{\"$ref\":\"#/$defs/"):
+        q = s.find_from("\"", v + 17)
+        tn = s[v + 17..q]
+        v = _def(s, sc.end, tn)             # other definitions: after the struct's, else before
+        if v < 0:
+            v = _def(s, sc.defs, tn)
+    if _at(s, v, "{\"type\":\"integer\""):
+        f.kind = "int"
+    elif _at(s, v, "{\"type\":\"number\""):
+        f.kind = "float"
+    elif _at(s, v, "{\"type\":\"boolean\""):
+        f.kind = "bool"
+    elif _at(s, v, "{\"type\":\"string\",\"enum\":["):
+        f.kind = "enum"
+        a = v + 25
+        z = s.find_from("]", a)
+        for c in s[a..z].split(","):
+            f.choices.push(c[1..len(c) - 1])
+    elif _at(s, v, "{\"type\":\"string\""):
+        f.kind = "str"
+    else:
+        return Err(f"flag: field `{name}` can't be a flag (int, float, bool, str, an enum, or an array or Option of one)")
+    return Ok(f)
+
+# Index just past the object or array starting at s[i] (no braces inside the schema's strings).
+fn _end(s: str, i: int) int:
+    depth = 0
+    j = i
+    n = len(s)
+    while j < n:
+        c = s.byte(j)
+        if c == 34:
+            j = s.find_from("\"", j + 1)
+        elif c == 123 or c == 91:
+            depth += 1
+        elif c == 125 or c == 93:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return n
+
+# Every field, in order, from the schema.
+fn _scan(s: str) Result[[Field], str]:
+    sc = _schema(s)?
+    out: [Field] = []
+    i = sc.props
+    while i < sc.end and s.byte(i) == 34:
+        k = s.find_from("\"", i + 1)
+        name = s[i + 1..k]
+        out.push(_classify(sc, name, k + 2)?)
+        i = _end(s, k + 2)
+        if i < len(s) and s.byte(i) == 44:
+            i += 1
+    return Ok(out)
+
+# The struct's table (see the top), remembered for the schema literal.
+fn _table(schema: str) Result[str, str]:
+    t = _memo(schema)
+    if t != "":
+        return Ok(t)
+    for f in _scan(schema)?:
+        n = len(f.name)
+        if n > 255:
+            return Err(f"flag: field name `{f.name[..20]}...` is too long")
+        rec = chr(n) + f.name + chr(n) + f.kind[0]
+        rec += "L" if f.list else "-"
+        rec += "O" if f.optional else "-"
+        rec += ",".join(f.choices)
+        size = len(rec) + 2
+        if size > 65535:
+            return Err(f"flag: field `{f.name}` has too many choices")
+        t += chr(size / 256) + chr(size % 256) + rec
+    _memo_put(schema, t)
+    return Ok(t)
+
+# A field is the index of its kind letter in the table, or -1 (flag._ref: --min-len and
+# --min_len both name min_len).
+fn _field_ref(t: str, name: str) int:
+    return _ref(t, name, 0, len(name))
+
+fn _kind(t: str, r: int) int:
+    return t.byte(r)
+
+fn _listed(t: str, r: int) bool:
+    return t.byte(r + 1) == 76
+
+# where field r's record starts, and where its name starts
+fn _rec(t: str, r: int) int:
+    return r - 4 - t.byte(r - 1)
+
+fn _name_at(t: str, r: int) int:
+    return r - 1 - t.byte(r - 1)
+
+fn _rec_end(t: str, r: int) int:
+    a = _rec(t, r)
+    return a + t.byte(a) * 256 + t.byte(a + 1)
+
+fn _name(t: str, r: int) str:
+    return t[_name_at(t, r)..r - 1]
+
+fn _choices(t: str, r: int) [str]:
+    return t[r + 3.._rec_end(t, r)].split(",")
+
+fn _field(t: str, r: int) Field:
+    name = _name(t, r)
+    kinds = {105: "int", 102: "float", 98: "bool", 115: "str", 101: "enum"}
+    f = Field(name, name.replace("_", "-"), kinds.get(t.byte(r), "str"), _listed(t, r), t.byte(r + 2) == 79, [])
+    if f.kind == "enum":
+        f.choices = _choices(t, r)
+    return f
+
+# Every field, in order (for --help and suggestions).
+fn _fields(t: str) [Field]:
+    out: [Field] = []
+    a = 0
+    while a + 3 <= len(t):
+        out.push(_field(t, a + 4 + t.byte(a + 2)))
+        a += t.byte(a) * 256 + t.byte(a + 1)
+    return out
+```
+
+## library/std/flag/flag.tn
+
+```tern
+# flag: command-line flags into a struct. Each field is a flag (min_len is --min-len), its
+# type says what the flag takes, and the struct's values before parsing are the defaults.
+#
+#   import flag
+#
+#   enum Mode:
+#       Fast
+#       Safe
+#
+#   struct Opts:
+#       port: int                 # --port 8080, --port=8080, -p 8080, -p8080
+#       verbose: bool             # --verbose, --verbose=false, --no-verbose, -v (and -vq)
+#       tag: [str]                # repeatable: --tag a --tag b
+#       config: Option[str]       # None unless given
+#       mode: Mode                # --mode safe (any case); help lists fast|safe
+#
+#   fn main() Result[int, str]:
+#       o = Opts(port=8080, verbose=false, tag=[], config=None, mode=Mode.Fast)
+#       c = flag.cli("serve", "Serve files over HTTP.")
+#       c.flag("port", "p", "port to listen on")
+#       c.flag("verbose", "v", "log every request")
+#       c.env("port", "PORT")             # used when --port isn't given
+#       c.args("[DIR]")                   # what comes after the flags, for the usage line
+#       dirs = flag.parse(c, &o)?         # the positional arguments
+#       ...
+#
+#   flag.cli(name, about) Cli                   name and one-line description for the help
+#   c.flag(field, short, help)                  a one-letter short form ("" for none) and help
+#   c.env(field, var)                           an environment variable the field falls back to
+#   c.require(field)                            the flag must be given (or come from its env)
+#   c.args(text)                                the usage line's positional part ("[FILE...]")
+#   c.stop_at_args()                            flags end at the first positional (for commands:
+#                                               "tool -v build --release" leaves build's flags)
+#   flag.parse(c, &out) Result[[str], str]      parse os.args() (without the program) into out
+#   flag.parse_from(c, args, &out) Result[[str], str]   the same for args you pass (tests,
+#                                               a subcommand's arguments)
+#   flag.usage(c, out) str                      the help text, with out's values as defaults
+#
+# -h / --help prints the usage and exits with status 0 (c.exit_on_help = false makes it an
+# Err holding the usage instead). Mistakes are an Err naming the flag: "unknown flag --prot
+# (did you mean --port?)", "--port: expected an integer, got `abc`", "--mode: expected one of
+# fast, safe". "--" ends the flags; "-" alone is a positional (stdin, by convention).
+# Field types: int, float, bool, str, an enum without payloads, an array of one of those
+# (repeatable), or an Option of one (None unless the flag is given).
+
+import json
+import os
+
+struct Cli:
+    name: str
+    about: str
+    positional: str
+    shorts: {str: str}            # short letter -> field
+    helps: {str: str}             # field -> help text
+    envs: {str: str}              # field -> environment variable
+    required: [str]
+    stop_early: bool
+    exit_on_help: bool
+
+fn cli(name: str, about: str) Cli:
+    return Cli(name, about, "", {}, {}, {}, [], false, true)
+
+fn flag(c: mut Cli, field: str, short: str, help: str):
+    if short != "":
+        c.shorts[short] = field
+    c.helps[field] = help
+
+fn env(c: mut Cli, field: str, var: str):
+    c.envs[field] = var
+
+fn require(c: mut Cli, field: str):
+    c.required.push(field)
+
+fn args(c: mut Cli, text: str):
+    c.positional = text
+
+fn stop_at_args(c: mut Cli):
+    c.stop_early = true
+
+fn parse[T](c: Cli, out: mut T) Result[[str], str]:
+    a = os.args()
+    return parse_from(c, a[1..], &out)
+
+fn parse_from[T](c: Cli, args: [str], out: mut T) Result[[str], str]:
+    t = _table(json.schema[T]())?
+    got = Got([], [])
+    rest: [str] = []
+    i = 0
+    n = len(args)
+    while i < n:
+        a = args[i]
+        i += 1
+        if len(a) < 2 or a.byte(0) != 45:
+            rest.push(a)
+            if c.stop_early:
+                for k in i..n:
+                    rest.push(args[k])
+                break
+            continue
+        if a == "--":
+            for k in i..n:
+                rest.push(args[k])
+            break
+        if a == "-h" or a == "--help":
+            u = usage(c, out)
+            if c.exit_on_help:
+                print(u)
+                os.exit(0)
+            return Err(u)
+        if a.byte(1) == 45:
+            # --name, --name=value, --no-name
+            eq = a.find_from("=", 2)
+            end = len(a)
+            if eq >= 0:
+                end = eq
+            r = _ref(t, a, 2, end)
+            if r < 0 and eq < 0 and a.starts_with("--no-"):
+                r2 = _ref(t, a, 5, end)
+                if r2 >= 0 and _kind(t, r2) == 98 and not _listed(t, r2):
+                    _put(&got, t, r2, "false")
+                    continue
+            if r < 0:
+                return Err(_unknown(c, t, a[..end]))
+            value = ""
+            if eq >= 0:
+                value = a[eq + 1..]
+            elif _kind(t, r) == 98:
+                value = "true"
+            elif i < n:
+                value = args[i]
+                i += 1
+            else:
+                return Err(f"{a} needs a value ({_what(_field(t, r))})")
+            _put(&got, t, r, _value(t, r, value, a[..end])?)
+            continue
+        # -x, -xVALUE, -x VALUE, -abc (bools), -x=VALUE
+        j = 1
+        while j < len(a):
+            s = a[j]
+            if not (s in c.shorts):
+                return Err(_unknown(c, t, "-" + s))
+            r = _field_ref(t, c.shorts[s])
+            if r < 0:
+                return Err(f"flag: -{s} names field `{c.shorts[s]}`, which the struct doesn't have")
+            j += 1
+            if _kind(t, r) == 98 and (j >= len(a) or a.byte(j) != 61):
+                _put(&got, t, r, "true")
+                continue
+            value = ""
+            if j < len(a):
+                value = a[j..]
+                if value.byte(0) == 61:
+                    value = value[1..]
+            elif i < n:
+                value = args[i]
+                i += 1
+            else:
+                return Err(f"-{s} needs a value ({_what(_field(t, r))})")
+            _put(&got, t, r, _value(t, r, value, "-" + s)?)
+            break
+    for field, var in c.envs:
+        r = _field_ref(t, field)
+        if r < 0:
+            return Err(f"flag: c.env names field `{field}`, which the struct doesn't have")
+        if _slot(got, r) < 0:
+            e = os.env(var, "")
+            if e != "" and _listed(t, r):
+                for piece in e.split(","):
+                    _put(&got, t, r, _value(t, r, piece, "$" + var)?)
+            elif e != "":
+                _put(&got, t, r, _value(t, r, e, "$" + var)?)
+    for field in c.required:
+        if _slot(got, _field_ref(t, field)) < 0:
+            return Err(f"--{field.replace("_", "-")} is required")
+    if len(got.refs) > 0:
+        text = "{"
+        for k, r in got.refs:
+            if k > 0:
+                text += ","
+            text += "\""
+            text += t[_name_at(t, r)..r - 1]
+            text += "\":"
+            text += got.vals[k]
+            if _listed(t, r):
+                text += "]"
+        text += "}"
+        if not json.decode(text, &out):
+            return Err("flag: couldn't set the flags' values: " + text)
+    return Ok(rest)
+
+# The flags given so far, in order, with their values as JSON (a list's kept open: "[1,2").
+struct Got:
+    refs: [int]
+    vals: [str]
+
+fn _slot(g: Got, r: int) int:
+    if r < 0:
+        return -1
+    for k, x in g.refs:
+        if x == r:
+            return k
+    return -1
+
+fn _put(g: mut Got, t: str, r: int, v: str):
+    k = _slot(g, r)
+    if k < 0:
+        g.refs.push(r)
+        if _listed(t, r):
+            g.vals.push("[" + v)
+        else:
+            g.vals.push(v)
+    elif _listed(t, r):
+        g.vals[k] = g.vals[k] + "," + v
+    else:
+        g.vals[k] = v
+
+fn _what(f: Field) str:
+    if f.kind == "enum":
+        return "one of " + ", ".join(f.choices.map(fn(x) x.lower()))
+    if f.kind == "int":
+        return "an integer"
+    if f.kind == "float":
+        return "a number"
+    if f.kind == "bool":
+        return "true or false"
+    return "text"
+
+# The JSON for one value of field r, or an Err saying what was expected (`given` names
+# where it came from: "--port", "-p", "$PORT").
+fn _value(t: str, r: int, s: str, given: str) Result[str, str]:
+    k = _kind(t, r)
+    if k == 115:
+        return Ok(json_quote(s))
+    if k == 105:
+        x = s.to_int(0)
+        if x != 0 or s.to_int(1) == 0:
+            return Ok(str(x))
+    elif k == 102:
+        x = s.trim()
+        y = x.to_float(0.0)
+        if x != "" and (y != 0.0 or x.to_float(1.0) == 0.0):
+            return Ok(x)
+    elif k == 98:
+        if s == "true" or s == "false":
+            return Ok(s)
+        l = s.lower()
+        if l == "true" or l == "1" or l == "yes" or l == "on":
+            return Ok("true")
+        if l == "false" or l == "0" or l == "no" or l == "off":
+            return Ok("false")
+    else:
+        # the choices are "A,B,C" after the kind letters: compared in place, any case
+        a = r + 3
+        e = _rec_end(t, r)
+        while a < e:
+            z = t.find_from(",", a)
+            if z < 0 or z > e:
+                z = e
+            if _same_fold(t, a, z, s):
+                return Ok("\"" + t[a..z] + "\"")
+            a = z + 1
+    return Err(f"{given}: expected {_what(_field(t, r))}, got `{s}`")
+
+# t[a..b] == s, ignoring ASCII case
+fn _same_fold(t: str, a: int, b: int, s: str) bool:
+    if b - a != len(s):
+        return false
+    for k in 0..len(s):
+        x = t.byte(a + k)
+        y = s.byte(k)
+        if x != y and x | 32 != y | 32:
+            return false
+        if x != y and (x | 32 < 97 or x | 32 > 122):
+            return false
+    return true
+
+fn _unknown(c: Cli, t: str, given: str) str:
+    fields = _fields(t)
+    best = ""
+    best_d = 3
+    if given.starts_with("--"):
+        g = given[2..]
+        for f in fields:
+            d = _distance(g, f.long)
+            if d < best_d:
+                best_d = d
+                best = "--" + f.long
+    msg = f"unknown flag {given}"
+    if best != "":
+        msg += f" (did you mean {best}?)"
+    name = c.name
+    if name == "":
+        name = "the program"
+    return msg + f"; {name} --help lists the flags"
+
+# Levenshtein distance, for "did you mean"
+fn _distance(a: str, b: str) int:
+    prev: [int] = []
+    for j in 0..len(b) + 1:
+        prev.push(j)
+    for i in 1..len(a) + 1:
+        cur: [int] = [i]
+        for j in 1..len(b) + 1:
+            cost = 1
+            if a.byte(i - 1) == b.byte(j - 1):
+                cost = 0
+            cur.push(min(min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost))
+        prev = cur
+    return prev[len(b)]
+```
+
+## library/std/flag/usage.tn
+
+```tern
+# flag: the --help text, from the struct's fields and the Cli's notes.
+
+import json
+
+fn usage[T](c: Cli, out: T) str:
+    fields = _fields(_table(json.schema[T]()).unwrap_or(""))
+    defaults = json.encode(out)
+    name = c.name
+    if name == "":
+        name = "program"
+    u = ""
+    if c.about != "":
+        u += f"{name}: {c.about}\n\n"
+    u += f"usage: {name} [flags]"
+    if c.positional != "":
+        u += " " + c.positional
+    u += "\n\nflags:\n"
+    left: [str] = []
+    right: [str] = []
+    short_of: {str: str} = {}
+    for s, field in c.shorts:
+        short_of[field] = s
+    for f in fields:
+        l = "      "
+        if f.name in short_of:
+            l = f"  -{short_of[f.name]}, "
+        l += "--" + f.long
+        if f.kind == "enum":
+            l += " " + "|".join(f.choices.map(fn(x) x.lower()))
+        elif f.kind != "bool":
+            l += " " + f.kind
+        if f.list:
+            l += "..."
+        left.push(l)
+        r = c.helps.get(f.name, "")
+        d = _default(defaults, f.name)          # its JSON text
+        shown = ""
+        if f.list or f.optional or d == "":
+            shown = ""
+        elif f.kind == "bool":
+            if d == "true":
+                shown = "true"
+        elif f.kind == "str":
+            if d != "\"\"":
+                shown = d
+        elif f.kind == "enum":
+            shown = d[1..len(d) - 1].lower()
+        else:
+            shown = d
+        if shown != "":
+            if r != "":
+                r += " "
+            r += f"(default {shown})"
+        if f.name in c.envs:
+            if r != "":
+                r += " "
+            r += f"[${c.envs[f.name]}]"
+        if f.list:
+            if r != "":
+                r += " "
+            r += "(repeatable)"
+        right.push(r)
+    left.push("  -h, --help")
+    right.push("show this help")
+    w = 0
+    for l in left:
+        w = max(w, len(l))
+    for k in 0..len(left):
+        line = left[k]
+        if right[k] != "":
+            line += " ".repeat(w - len(left[k]) + 2) + right[k]
+        u += line + "\n"
+    return u
+
+# The JSON text of field `name` in enc, an encoded struct ({"a":1,"b":"x"}); "" if missing.
+# A key inside a string can't match: its quotes are escaped there.
+fn _default(enc: str, name: str) str:
+    i = enc.find("{\"" + name + "\":")
+    if i < 0:
+        i = enc.find(",\"" + name + "\":")
+    if i < 0:
+        return ""
+    a = i + len(name) + 4
+    if a >= len(enc):
+        return ""
+    if enc.byte(a) == 34:
+        b = a + 1
+        while b < len(enc) and enc.byte(b) != 34:
+            if enc.byte(b) == 92:
+                b += 1
+            b += 1
+        return enc[a..b + 1]
+    b = a
+    while b < len(enc) and enc.byte(b) != 44 and enc.byte(b) != 125:
+        b += 1
+    return enc[a..b]
 ```
 
 ## library/std/fmt.tn
@@ -3703,205 +4305,12 @@ fn _decode_report(s: str) ErrorReport:
     return ErrorReport(p[0], p[1], p[2].to_int(0), p[3], frames, p[4].to_int(0), p[5].to_int(0), p[6], p[7].to_int(0), p[8].to_int(0), p[9].to_int(0), locals)
 ```
 
-## library/std/path.tn
+## library/std/path/glob.tn
 
 ```tern
-# path: file paths as text (joining, splitting, cleaning, extensions, relative paths, globs).
-# Paths use "/" (as on Linux, macOS and WebAssembly); nothing here touches the disk except
-# path.abs (the working directory) and path.glob (lists directories).
-#
-#   import path
-#   p = path.join("assets", "img/logo.png")       # "assets/img/logo.png"
-#   path.dir(p)  path.base(p)  path.ext(p)         # "assets/img"  "logo.png"  ".png"
-#   path.stem(p)  path.with_ext(p, ".webp")        # "logo"  "assets/img/logo.webp"
-#   path.clean("a//b/./c/../d/")                   # "a/b/d"
-#   path.rel("/srv/app", "/srv/app/static/x.css")? # "static/x.css"
-#   for f in path.glob("src/**/*.tn"): ...         # every .tn file below src, sorted
-#
-#   path.join(a, b) str          a and b with one "/" between, cleaned ("" parts are skipped);
-#                                like Go's filepath.Join: join("/a", "/b") is "/a/b"
-#   path.join_all(parts) str     the same for any number of parts
-#   path.resolve(base, p) str    p if it's absolute, else join(base, p) (like Python's
-#                                os.path.join and Node's path.resolve with two arguments)
-#   path.clean(p) str            the shortest equal path: one "/" between names, no "." names,
-#                                "a/.." removed, no trailing "/"; "" becomes "."; ".." that go
-#                                above the start stay ("../x"), above "/" are dropped ("/x")
-#   path.dir(p) str              everything before the last name, cleaned: "a/b" -> "a",
-#                                "a" -> ".", "/a" -> "/"
-#   path.base(p) str             the last name, trailing "/" ignored: "a/b/" -> "b", "" -> ".",
-#                                "/" -> "/"
-#   path.split(p) (str, str)     (everything up to and including the last "/", the rest):
-#                                "a/b.txt" -> ("a/", "b.txt"); joined back they are p
-#   path.ext(p) str              the extension of the last name, with its dot: ".gz" for
-#                                "x.tar.gz"; "" when there is none (".bashrc" has none)
-#   path.stem(p) str             the last name without its extension: "x.tar" for "x.tar.gz"
-#   path.with_ext(p, ext) str    p with its extension replaced (or added): with_ext("a/b.md",
-#                                ".html") == "a/b.html"; ext "" removes it
-#   path.parts(p) [str]          the names in clean(p): "/a/b" -> ["/", "a", "b"], "." -> []
-#   path.is_abs(p) bool          starts with "/"
-#   path.abs(p) str              resolve(os.cwd(), p), cleaned
-#   path.rel(base, target) Result[str, str]
-#                                a path that is target when joined to base: rel("a/b", "a/c/d")
-#                                == Ok("../c/d"); Err when one is absolute and the other isn't
-#                                (or base climbs out with ".." where target doesn't)
-#   path.matches(pattern, name) bool
-#                                shell-style match of the whole name: * (any run of bytes but
-#                                "/"), ? (one byte but "/"), [abc] [a-z] [!a-z] (one byte in /
-#                                not in the set), \x (x itself); a malformed pattern is false
-#   path.glob(pattern) [str]     the existing paths that match, sorted; each "/"-separated piece
-#                                is a matches() pattern, and a piece that is just ** matches any
-#                                number of directories (zero included). Names starting with "."
-#                                match only a piece that starts with "." (so ** skips .git).
-#                                "src/**/*.tn", "/etc/*.conf", "docs/[a-c]*.md"
+# path: shell-style patterns (matches) and finding the files that match them (glob).
 
 import fs
-import os
-
-fn join(a: str, b: str) str:
-    if a == "":
-        return clean(b)
-    if b == "":
-        return clean(a)
-    return clean(a + "/" + b)
-
-fn join_all(parts: [str]) str:
-    s = ""
-    for p in parts:
-        if p != "":
-            if s == "":
-                s = p
-            else:
-                s += "/" + p
-    return clean(s)
-
-fn resolve(base: str, p: str) str:
-    if p.starts_with("/"):
-        return clean(p)
-    return join(base, p)
-
-fn is_abs(p: str) bool:
-    return p.starts_with("/")
-
-fn abs(p: str) str:
-    return resolve(os.cwd(), p)
-
-# clean in C (runtime/strings.h): an already-clean p comes back as it is
-fn clean(p: str) str:
-    return _clean(p, len(p))
-
-fn _last_slash(p: str) int:
-    i = len(p) - 1
-    while i >= 0 and p.byte(i) != 47:
-        i -= 1
-    return i
-
-fn split(p: str) (str, str):
-    i = _last_slash(p)
-    return (p[..i + 1], p[i + 1..])
-
-fn dir(p: str) str:
-    return _dir(p)
-
-fn base(p: str) str:
-    return _name(p, false)
-
-# Where the extension's dot is in p (-1 if none): after the last "/", not the name's first byte.
-fn _ext_at(p: str) int:
-    i = len(p) - 1
-    while i >= 0:
-        c = p.byte(i)
-        if c == 47:
-            return -1
-        if c == 46:
-            if i == 0 or p.byte(i - 1) == 47:
-                return -1
-            return i
-        i -= 1
-    return -1
-
-fn ext(p: str) str:
-    i = _ext_at(p)
-    if i < 0:
-        return ""
-    return p[i..]
-
-fn stem(p: str) str:
-    return _name(p, true)
-
-fn with_ext(p: str, e: str) str:
-    i = _ext_at(p)
-    if i < 0:
-        return p + e
-    return p[..i] + e
-
-fn parts(p: str) [str]:
-    c = clean(p)
-    out: [str] = []
-    if c == ".":
-        return out
-    if c.starts_with("/"):
-        out.push("/")
-        c = c[1..]
-        if c == "":
-            return out
-    for name in c.split("/"):
-        out.push(name)
-    return out
-
-fn rel(base_path: str, target: str) Result[str, str]:
-    b = clean(base_path)
-    t = clean(target)
-    if b == t:
-        return Ok(".")
-    if is_abs(b) != is_abs(t):
-        return Err(f"path: can't make {target} relative to {base_path}")
-    if b == ".":
-        b = ""
-    if t == ".":
-        t = ""
-    # skip the names they share, one at a time (Go's filepath.Rel)
-    bl = len(b)
-    tl = len(t)
-    b0 = 0
-    bi = 0
-    t0 = 0
-    ti = 0
-    while true:
-        while bi < bl and b.byte(bi) != 47:
-            bi += 1
-        while ti < tl and t.byte(ti) != 47:
-            ti += 1
-        if not _same(b, b0, bi, t, t0, ti):
-            break
-        if bi < bl:
-            bi += 1
-        if ti < tl:
-            ti += 1
-        b0 = bi
-        t0 = ti
-        if b0 >= bl and t0 >= tl:
-            break
-    if bi - b0 == 2 and b.byte(b0) == 46 and b.byte(b0 + 1) == 46:
-        return Err(f"path: can't make {target} relative to {base_path}")
-    if b0 < bl:
-        out = ".."
-        for k in b0..bl:
-            if b.byte(k) == 47:
-                out += "/.."
-        if t0 < tl:
-            out += "/" + t[t0..]
-        return Ok(out)
-    return Ok(t[t0..])
-
-fn _same(a: str, a0: int, a1: int, b: str, b0: int, b1: int) bool:
-    if a1 - a0 != b1 - b0:
-        return false
-    for k in 0..a1 - a0:
-        if a.byte(a0 + k) != b.byte(b0 + k):
-            return false
-    return true
-
-# ---------------------------------------------------------------- matching
 
 fn matches(pattern: str, name: str) bool:
     return _match(pattern, 0, name, 0)
@@ -4109,6 +4518,204 @@ fn _glob_star_star(d: str, pieces: [str], k: int, out: mut [str]):
             _glob(_child(d, nm), pieces, k + 2, &out)
         if is_dir and not hidden:
             _glob_star_star(_child(d, nm), pieces, k, &out)
+```
+
+## library/std/path/path.tn
+
+```tern
+# path: file paths as text (joining, splitting, cleaning, extensions, relative paths, globs).
+# Paths use "/" (as on Linux, macOS and WebAssembly); nothing here touches the disk except
+# path.abs (the working directory) and path.glob (lists directories).
+#
+#   import path
+#   p = path.join("assets", "img/logo.png")       # "assets/img/logo.png"
+#   path.dir(p)  path.base(p)  path.ext(p)         # "assets/img"  "logo.png"  ".png"
+#   path.stem(p)  path.with_ext(p, ".webp")        # "logo"  "assets/img/logo.webp"
+#   path.clean("a//b/./c/../d/")                   # "a/b/d"
+#   path.rel("/srv/app", "/srv/app/static/x.css")? # "static/x.css"
+#   for f in path.glob("src/**/*.tn"): ...         # every .tn file below src, sorted
+#
+#   path.join(a, b) str          a and b with one "/" between, cleaned ("" parts are skipped);
+#                                like Go's filepath.Join: join("/a", "/b") is "/a/b"
+#   path.join_all(parts) str     the same for any number of parts
+#   path.resolve(base, p) str    p if it's absolute, else join(base, p) (like Python's
+#                                os.path.join and Node's path.resolve with two arguments)
+#   path.clean(p) str            the shortest equal path: one "/" between names, no "." names,
+#                                "a/.." removed, no trailing "/"; "" becomes "."; ".." that go
+#                                above the start stay ("../x"), above "/" are dropped ("/x")
+#   path.dir(p) str              everything before the last name, cleaned: "a/b" -> "a",
+#                                "a" -> ".", "/a" -> "/"
+#   path.base(p) str             the last name, trailing "/" ignored: "a/b/" -> "b", "" -> ".",
+#                                "/" -> "/"
+#   path.split(p) (str, str)     (everything up to and including the last "/", the rest):
+#                                "a/b.txt" -> ("a/", "b.txt"); joined back they are p
+#   path.ext(p) str              the extension of the last name, with its dot: ".gz" for
+#                                "x.tar.gz"; "" when there is none (".bashrc" has none)
+#   path.stem(p) str             the last name without its extension: "x.tar" for "x.tar.gz"
+#   path.with_ext(p, ext) str    p with its extension replaced (or added): with_ext("a/b.md",
+#                                ".html") == "a/b.html"; ext "" removes it
+#   path.parts(p) [str]          the names in clean(p): "/a/b" -> ["/", "a", "b"], "." -> []
+#   path.is_abs(p) bool          starts with "/"
+#   path.abs(p) str              resolve(os.cwd(), p), cleaned
+#   path.rel(base, target) Result[str, str]
+#                                a path that is target when joined to base: rel("a/b", "a/c/d")
+#                                == Ok("../c/d"); Err when one is absolute and the other isn't
+#                                (or base climbs out with ".." where target doesn't)
+#   path.matches(pattern, name) bool
+#                                shell-style match of the whole name: * (any run of bytes but
+#                                "/"), ? (one byte but "/"), [abc] [a-z] [!a-z] (one byte in /
+#                                not in the set), \x (x itself); a malformed pattern is false
+#   path.glob(pattern) [str]     the existing paths that match, sorted; each "/"-separated piece
+#                                is a matches() pattern, and a piece that is just ** matches any
+#                                number of directories (zero included). Names starting with "."
+#                                match only a piece that starts with "." (so ** skips .git).
+#                                "src/**/*.tn", "/etc/*.conf", "docs/[a-c]*.md"
+
+import os
+
+fn join(a: str, b: str) str:
+    if a == "":
+        return clean(b)
+    if b == "":
+        return clean(a)
+    return clean(a + "/" + b)
+
+fn join_all(parts: [str]) str:
+    s = ""
+    for p in parts:
+        if p != "":
+            if s == "":
+                s = p
+            else:
+                s += "/" + p
+    return clean(s)
+
+fn resolve(base: str, p: str) str:
+    if p.starts_with("/"):
+        return clean(p)
+    return join(base, p)
+
+fn is_abs(p: str) bool:
+    return p.starts_with("/")
+
+fn abs(p: str) str:
+    return resolve(os.cwd(), p)
+
+# clean in C (runtime/strings.h): an already-clean p comes back as it is
+fn clean(p: str) str:
+    return _clean(p, len(p))
+
+fn _last_slash(p: str) int:
+    i = len(p) - 1
+    while i >= 0 and p.byte(i) != 47:
+        i -= 1
+    return i
+
+fn split(p: str) (str, str):
+    i = _last_slash(p)
+    return (p[..i + 1], p[i + 1..])
+
+fn dir(p: str) str:
+    return _dir(p)
+
+fn base(p: str) str:
+    return _name(p, false)
+
+# Where the extension's dot is in p (-1 if none): after the last "/", not the name's first byte.
+fn _ext_at(p: str) int:
+    i = len(p) - 1
+    while i >= 0:
+        c = p.byte(i)
+        if c == 47:
+            return -1
+        if c == 46:
+            if i == 0 or p.byte(i - 1) == 47:
+                return -1
+            return i
+        i -= 1
+    return -1
+
+fn ext(p: str) str:
+    i = _ext_at(p)
+    if i < 0:
+        return ""
+    return p[i..]
+
+fn stem(p: str) str:
+    return _name(p, true)
+
+fn with_ext(p: str, e: str) str:
+    i = _ext_at(p)
+    if i < 0:
+        return p + e
+    return p[..i] + e
+
+fn parts(p: str) [str]:
+    c = clean(p)
+    out: [str] = []
+    if c == ".":
+        return out
+    if c.starts_with("/"):
+        out.push("/")
+        c = c[1..]
+        if c == "":
+            return out
+    for name in c.split("/"):
+        out.push(name)
+    return out
+
+fn rel(base_path: str, target: str) Result[str, str]:
+    b = clean(base_path)
+    t = clean(target)
+    if b == t:
+        return Ok(".")
+    if is_abs(b) != is_abs(t):
+        return Err(f"path: can't make {target} relative to {base_path}")
+    if b == ".":
+        b = ""
+    if t == ".":
+        t = ""
+    # skip the names they share, one at a time (Go's filepath.Rel)
+    bl = len(b)
+    tl = len(t)
+    b0 = 0
+    bi = 0
+    t0 = 0
+    ti = 0
+    while true:
+        while bi < bl and b.byte(bi) != 47:
+            bi += 1
+        while ti < tl and t.byte(ti) != 47:
+            ti += 1
+        if not _same(b, b0, bi, t, t0, ti):
+            break
+        if bi < bl:
+            bi += 1
+        if ti < tl:
+            ti += 1
+        b0 = bi
+        t0 = ti
+        if b0 >= bl and t0 >= tl:
+            break
+    if bi - b0 == 2 and b.byte(b0) == 46 and b.byte(b0 + 1) == 46:
+        return Err(f"path: can't make {target} relative to {base_path}")
+    if b0 < bl:
+        out = ".."
+        for k in b0..bl:
+            if b.byte(k) == 47:
+                out += "/.."
+        if t0 < tl:
+            out += "/" + t[t0..]
+        return Ok(out)
+    return Ok(t[t0..])
+
+fn _same(a: str, a0: int, a1: int, b: str, b0: int, b1: int) bool:
+    if a1 - a0 != b1 - b0:
+        return false
+    for k in 0..a1 - a0:
+        if a.byte(a0 + k) != b.byte(b0 + k):
+            return false
+    return true
 ```
 
 ## library/std/prelude.tn

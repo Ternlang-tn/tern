@@ -484,3 +484,28 @@ What it took: clean / dir / base / stem in C (runtime/strings.h; a clean path is
 8-byte SWAR and shared, not copied), rel as Go's one-pass name compare instead of two `parts`
 arrays (289 -> 120 ns), and for glob a new `fs.list_marked` (readdir's d_type, so no stat per
 name: 68.7 -> 32 ms) plus listing each directory once for `**` followed by a pattern (-> 17.4 ms).
+
+## flag (2026-10-02)
+
+`tern run bench/std/run.tn -- flag`: build the parser and parse a 16-argument command line
+(9 flags, a repeated one, an enum, two positionals) into an 8-field struct, 200k times.
+Go: `flag.FlagSet` (no enums or short bundling: checked by hand); Rust: `clap` 4 derive, and
+`lexopt` with a hand-written match (no help text, no derive). Best of 5, load ~7.
+
+| | Tern | Go | Rust clap | Rust lexopt |
+|---|---|---|---|---|
+| parse | 590 ns | 839 ns | 7476 ns | **427 ns** |
+| minimal CLI binary | **234 KB** | 1.69 MB (-s -w) | 584 KB (stripped) | 319 KB |
+| spawn to exit | 1.25 ms | 1.54 ms | 1.17 ms | **1.13 ms** |
+| peak RSS | 1.67 MB | 3.92 MB | 1.75 MB | **1.48 MB** |
+
+flag fills the struct through json.decode (no reflection), from a table of the struct's
+fields made from json.schema[T]() on the first parse and kept (flag._memo; the schema is a
+literal) and searched in C per flag (flag._ref: length-prefixed records, no slices). The
+steps: json.parse of the schema every parse 2659 ns -> index scanning 1890 -> memoized table
+1660 -> offsets instead of Field structs 1108 -> C lookup 850 -> loops instead of a memchr per
+line, in-place enum match 700 -> length-prefixed records 590. Also general: memmem's
+byte-rank function is a table (it was 15% of a parse; every find with a 2+ byte needle uses
+it). lexopt stays ahead: the JSON round trip costs ~150 ns of Tern's 590. Start-up gap to Rust
+is the runtime, not flag (hello world: Tern 1.19 ms, Rust 1.14, C 1.00): a region
+reservation, thread stacks, and main on a thread of its own.

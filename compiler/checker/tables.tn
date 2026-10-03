@@ -557,6 +557,12 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "path._dir":
         return ["let"]
+    if name == "flag._memo":
+        return ["let"]
+    if name == "flag._ref":
+        return ["let", "let", "let", "let"]
+    if name == "flag._memo_put":
+        return ["let", "let"]
     if name == "path._name":
         return ["let", "let"]
     if name == "net._refill":
@@ -1183,6 +1189,12 @@ fn is_builtin(name: str) bool:
         return true
     if name == "path._dir":
         return true
+    if name == "flag._memo":
+        return true
+    if name == "flag._ref":
+        return true
+    if name == "flag._memo_put":
+        return true
     if name == "path._name":
         return true
     if name == "net._refill":
@@ -1682,6 +1694,12 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "int"], "str")]
     if name == "path._dir":
         return [Spec(["str"], "str")]
+    if name == "flag._memo":
+        return [Spec(["str"], "str")]
+    if name == "flag._ref":
+        return [Spec(["str", "str", "int", "int"], "int")]
+    if name == "flag._memo_put":
+        return [Spec(["str", "str"], "void")]
     if name == "path._name":
         return [Spec(["str", "bool"], "str")]
     if name == "net._refill":
@@ -1823,6 +1841,12 @@ fn std_template(name: str) str:
         return "tern_path_clean({0}, {1})"
     if name == "path._dir":
         return "tern_path_dir({0})"
+    if name == "flag._memo":
+        return "tern_memo_get({0})"
+    if name == "flag._ref":
+        return "tern_flag_ref({0}, {1}, {2}, {3})"
+    if name == "flag._memo_put":
+        return "tern_memo_put({0}, {1})"
     if name == "path._name":
         return "tern_path_name({0}, {1})"
     if name == "os.env":

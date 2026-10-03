@@ -53,6 +53,9 @@ fn main():
 3 []
 ```
 
+For flags (`--top 5`, `-v`, `--help`), use the [flag](flag.md) module rather than reading
+`os.args()` by hand: it fills a struct, checks each value's type, and writes the usage.
+
 ## env
 
 ```text

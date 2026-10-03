@@ -6,14 +6,12 @@ import fs
 import os
 
 fn main() Result[int, str]:
-    opts = core.parse_args(os.args()[1..])?
-    if opts.help:
-        print(core.usage())
-        return Ok(0)
+    run = core.parse_args(os.args()[1..])?
+    opts = run.opts
     counts: {str: int} = {}
-    if len(opts.files) == 0:
+    if len(run.files) == 0:
         core.count_words(os.read_all(), opts.min_len, &counts)
-    for f in opts.files:
+    for f in run.files:
         text = fs.read(f)
         if text == "" and fs.error() != "":
             return Err(fs.error())
