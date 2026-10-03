@@ -1,0 +1,25 @@
+# Small blocks of every size class, kept alive while big blocks of many sizes are taken
+# in between, so new slabs start at every offset from a 4KB boundary. On wasm a slab is
+# only 16-byte aligned, and a slab's first block used to overlap the next class's blocks.
+fn piece(r: int, i: int) str:
+    n = 9 + (r * 31 + i * 7) % 480
+    c = "abcdefghijklmnopqrstuvwxyz".byte(i % 26)
+    return f"{r}:{i}:" + "x" * (n % 50) + "rcgu.o" + str(c) * (n / 3)
+
+fn main():
+    big: [str] = []
+    small: [str] = []
+    for r in 0..300:
+        big.push("B" * (900 + r * 40))
+        for i in 0..40:
+            small.push(piece(r, i))
+    bad = 0
+    k = 0
+    for r in 0..300:
+        if big[r] != "B" * (900 + r * 40):
+            bad += 1
+        for i in 0..40:
+            if small[k] != piece(r, i):
+                bad += 1
+            k += 1
+    print(len(small), "small,", len(big), "big,", bad, "damaged")

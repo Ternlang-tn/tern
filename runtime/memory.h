@@ -588,7 +588,7 @@ __attribute__((noinline)) static void *tern_alloc_slow(tern_heap *h, size_t c) {
                 // first such slab is the region's first 64KB (big blocks start above it), on the
                 // page the empty value already occupies: a small program touches one end of the
                 // region, not both (each end cost pages and page-table pages).
-                if (!h->mini || h->mini + TERN_CARVE > h->mini_end) {
+                if (!h->mini || h->mini + sz > h->mini_end) {
 #ifndef __wasm__                                   // (wasm: tern_base is memory's start, C's data)
                     static int first_taken;
                     if (!__atomic_exchange_n(&first_taken, 1, __ATOMIC_ACQ_REL)) {
@@ -601,10 +601,17 @@ __attribute__((noinline)) static void *tern_alloc_slow(tern_heap *h, size_t c) {
                         h->mini_end = h->mini + TERN_SLAB;
                     }
                 }
+                // The piece runs to the next 4KB boundary (or the slab's end). wasm's slabs are
+                // only 16-byte aligned (tern_grow), so a slab's first piece may be shorter than
+                // one block: then the block runs past the boundary, and the next piece starts
+                // after it. (Ending the piece at the boundary anyway handed that block's tail to
+                // another class too: two live blocks overlapped, and wasm programs crashed.)
                 mem = h->mini;
-                h->mini = (char *)(((uintptr_t)mem + TERN_CARVE) & ~(uintptr_t)(TERN_CARVE - 1));
-                h->fresh_end[c] = mem + (size_t)(h->mini - mem) / sz * sz;
-                if (mem + sz > h->fresh_end[c]) { h->fresh_end[c] = mem + sz; }   // (never: classes are <= 512 bytes)
+                char *cut = (char *)(((uintptr_t)mem + TERN_CARVE) & ~(uintptr_t)(TERN_CARVE - 1));
+                if (cut > h->mini_end) cut = h->mini_end;
+                if (cut < mem + sz) cut = mem + sz;
+                h->mini = cut;
+                h->fresh_end[c] = mem + (size_t)(cut - mem) / sz * sz;
             }
             char *end = (char *)(((uintptr_t)mem + TERN_CARVE) & ~(uintptr_t)(TERN_CARVE - 1));
             if (end > h->fresh_end[c]) end = h->fresh_end[c];
