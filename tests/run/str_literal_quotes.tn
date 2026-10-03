@@ -1,0 +1,6 @@
+# string literals with escaped quotes, brackets, commas and "=": static literal data must
+# still declare cleanly in every unit of a split build (strip_inits once ended a string at \")
+fn main():
+    a = "x\", [1, 2], {\"k\": 2}, 'q' = 3"
+    b = "\\\", y = [1]"
+    print(a, b, len(a), len(b))

@@ -126,10 +126,15 @@ fn strip_inits(d: str) str:
     depth = 0
     start = 0
     q = 0
+    esc = false
     for i in 0..len(d):
         c = d.byte(i)
         if q != 0:
-            if c == q:
+            if esc:
+                esc = false            # (the byte after a backslash: "\"" doesn't end the string)
+            elif c == 92:
+                esc = true
+            elif c == q:
                 q = 0
         elif c == 34 or c == 39:
             q = c
