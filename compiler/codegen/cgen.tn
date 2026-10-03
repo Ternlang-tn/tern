@@ -854,6 +854,34 @@ fn map_update(g: mut Gen, obj: Expr, idx: Expr, e: Expr, ot: str, cx: mut StmtCt
         _:
             return false
 
+# xs[i] OP= x (xs[i] = xs[i] OP x) on an int or float element of an array: find the element
+# once (made unique, bounds-checked) and update it through a pointer, instead of reading it
+# with one bounds check and writing it with another (counts[k] += 1, bits[w] |= m). Only when
+# x doesn't mention xs or the index, so taking the element first can't be observed.
+fn elem_update(g: mut Gen, target: Expr, e: Expr, cx: mut StmtCtx, lines: mut [str], ind: int) bool:
+    tt = place_ty(&g, target)
+    if tt != "int" and tt != "float":
+        return false
+    match target:
+        Index(il, it, obj, idx):
+            if not is_arr(place_ty(&g, obj)):
+                return false
+        _:
+            return false
+    match e:
+        Bin(bl, bt, op, a, b):
+            if not arith_op(op) or not same_place(a, target) or reads_place([b], target):
+                return false
+            v = tmp(&g, "_v")
+            declare(&g, "$" + v, tt, "(*" + v + ")", false)
+            upd = Expr.Bin(bl, bt, op, Expr.Name(bl, tt, "$" + v, ""), b)
+            lv = place_lv(&g, target, &cx)
+            code = expr(&g, upd, &cx).code
+            emit(&lines, ind, cx, [f"{{ {ctype(tt)}* {v} = &{lv}; *{v} = {code}; }}"])
+            return true
+        _:
+            return false
+
 # `if k in m:` whose body uses m only as m[k] and never changes k: the `in` test's lookup
 # already found m[k], so the body reads (and, for int and float values, writes) it through
 # a pointer instead of hashing k again at each m[k]: `if k in m: m[k] += 1`,
@@ -1054,6 +1082,8 @@ fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, line
                     emit(&lines, ind, cx, [f"{{ tern_ref* _s = &{base}; {ctype(ot)} {tv} = {dec("*_s", ot)}; {mangle(ot)}_put(&{tv}, {kc}, {vc}); *_s = tern_enc({tv}); }}"])
                 else:
                     emit(&lines, ind, cx, [f"{mangle(ot)}_put(&{base}, {kc}, {vc});"])
+                return
+            if elem_update(&g, target, e, &cx, &lines, ind):
                 return
             if place_ty(&g, obj) == "[bool]":
                 code = expr(&g, e, &cx).code

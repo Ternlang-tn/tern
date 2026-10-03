@@ -1,0 +1,44 @@
+# xs[i] OP= x on int and float elements: updated in place through one bounds-checked pointer;
+# a shared array is copied first, and other forms take the general path
+
+struct P:
+    xs: [int]
+    fs: [float]
+
+fn bump(p: mut P, i: int):
+    p.xs[i] += 3
+    p.fs[i] *= 2.5
+
+fn main():
+    xs = [1, 2, 3, 4]
+    ys = xs
+    xs[1] += 10
+    xs[2] -= xs[0]
+    k = 3
+    xs[k] <<= 2
+    xs[k - 1] %= 3
+    print(xs, ys)
+    fs = [1.5, 2.0]
+    fs[0] /= 3.0
+    print(fs)
+    p = P([1, 2], [0.5, 1.0])
+    q = p
+    bump(&p, 1)
+    print(p, q)
+    bs: [byte] = [250, 3]
+    bs[0] += 10
+    print(bs)
+    grid = [[1, 2], [3, 4]]
+    grid[1][0] += 100
+    print(grid)
+    i = 0
+    while i < 4:
+        xs[i] ^= 1
+        i += 1
+    print(xs)
+    # the right side reads the same array or the index: the element is read, then written
+    zs = [1, 2, 3]
+    j = 1
+    zs[j] += zs[0] + j
+    zs[2] *= len(zs)
+    print(zs)
