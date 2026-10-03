@@ -581,20 +581,30 @@ __attribute__((noinline)) static void *tern_alloc_slow(tern_heap *h, size_t c) {
             // a web server's 9 threads held 18MB of slabs for 0.1MB of live small blocks.
             size_t sz = tern_class_bytes(c);
             char *mem = h->fresh[c];
-            if (!mem) {
-                // A class's first blocks come from 4KB of a slab its first blocks share with
-                // other classes': a program using a few blocks each of many sizes (literals at
-                // start-up: ten classes in bench/tern/words) touched a page per class.
+            if (!mem || mem + sz > h->fresh_end[c]) {
+                // The class's next 4KB, from a slab the thread's classes share: a program using
+                // a few blocks each of many sizes (literals at start-up: ten classes in
+                // bench/tern/words) touched a 16KB page per class with a slab per class. The
+                // first such slab is the region's first 64KB (big blocks start above it), on the
+                // page the empty value already occupies: a small program touches one end of the
+                // region, not both (each end cost pages and page-table pages).
                 if (!h->mini || h->mini + TERN_CARVE > h->mini_end) {
-                    h->mini = tern_slab_take();
-                    h->mini_end = h->mini + TERN_SLAB;
+#ifndef __wasm__                                   // (wasm: tern_base is memory's start, C's data)
+                    static int first_taken;
+                    if (!__atomic_exchange_n(&first_taken, 1, __ATOMIC_ACQ_REL)) {
+                        h->mini = tern_base + 64;
+                        h->mini_end = tern_base + TERN_SLAB;
+                    } else
+#endif
+                    {
+                        h->mini = tern_slab_take();
+                        h->mini_end = h->mini + TERN_SLAB;
+                    }
                 }
                 mem = h->mini;
-                h->mini += TERN_CARVE;
-                h->fresh_end[c] = mem + TERN_CARVE / sz * sz;
-            } else if (mem + sz > h->fresh_end[c]) {
-                mem = tern_slab_take();
-                h->fresh_end[c] = mem + TERN_SLAB / sz * sz;
+                h->mini = (char *)(((uintptr_t)mem + TERN_CARVE) & ~(uintptr_t)(TERN_CARVE - 1));
+                h->fresh_end[c] = mem + (size_t)(h->mini - mem) / sz * sz;
+                if (mem + sz > h->fresh_end[c]) { h->fresh_end[c] = mem + sz; }   // (never: classes are <= 512 bytes)
             }
             char *end = (char *)(((uintptr_t)mem + TERN_CARVE) & ~(uintptr_t)(TERN_CARVE - 1));
             if (end > h->fresh_end[c]) end = h->fresh_end[c];
