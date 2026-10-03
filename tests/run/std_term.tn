@@ -1,0 +1,16 @@
+import term
+
+fn main():
+    # the test runner's stdout is a pipe
+    print(term.is_tty(), term.width() > 0, term.height() > 0)
+    print(term.green("ok"), term.bold("plain"))
+    term.set_color(true)
+    print(json_quote(term.green("ok")), json_quote(term.bold(term.red("x"))))
+    for s in [term.red("r"), term.yellow("y"), term.blue("b"), term.magenta("m"), term.cyan("c"), term.gray("g"), term.dim("d"), term.italic("i"), term.underline("u")]:
+        print(json_quote(s), term.strip_ansi(s))
+    print(term.strip_ansi(term.bold(term.red("x")) + " \x1b]8;;https://x.dev\x1b\\a link\x1b]8;;\x1b\\ \x1b[2K\x1b7done\x1b"))
+    print(term.display_width(term.red("héllo")), term.display_width(""), term.pad(term.cyan("ab"), 5).strip_prefix("\x1b[36m"))
+    print(term.table([["NAME", "SIZE", "NOTE"], ["a.txt", "12", "x"], [term.bold("notes.md"), "3401", ""], ["é", "1"]]))
+    term.set_color(false)
+    print(term.red("plain again"), json_quote(term.clear_line()))
+    term.progress(5, 10, "work")           # stderr isn't a terminal here: nothing

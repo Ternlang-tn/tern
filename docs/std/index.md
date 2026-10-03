@@ -64,6 +64,7 @@ your own modules work.
 | [re](re.md) | Regular expressions in linear time: search, groups, validate, replace, split |
 | [log](log.md) | Leveled, structured logs (logfmt, JSON or text) on stderr |
 | [crypto](crypto.md) | SHA-2, HMAC, Argon2id password hashing, PBKDF2, secure random, base64, hex, UUIDs |
+| [term](term.md) | The terminal: is it one, its size, colors that switch off when piped, tables, progress, password prompts |
 | [flag](flag.md) | Command-line flags into a struct: types from the fields, defaults from its values, `--help` written for you |
 | [heap](heap.md) | A binary heap of ints, floats or strings: smallest (or largest) first |
 | [pqueue](pqueue.md) | A priority queue of any values: Dijkstra, schedulers, event loops |
@@ -124,7 +125,7 @@ Most modules work everywhere Tern runs. The exceptions depend on the operating s
 
 | Module | macOS / Linux | iOS | Android | WebAssembly |
 |---|---|---|---|---|
-| fmt, math, random, time, json, re, log, crypto, compress, html, csv, path, flag, url, heap, pqueue, deque, bitset | yes | yes | yes | yes |
+| fmt, math, random, time, json, re, log, crypto, compress, html, csv, path, flag, url, heap, pqueue, deque, bitset, term | yes | yes | yes | yes |
 | os, fs | yes | yes | yes | yes, inside the directories the host grants |
 | sqlite | yes | yes (SQLite from the SDK) | no (the NDK has no SQLite) | no |
 | migrate | yes | yes | no (uses sqlite) | no |

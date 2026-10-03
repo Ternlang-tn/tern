@@ -1,0 +1,146 @@
+# term: the terminal: whether output goes to one, its size, colors that switch themselves off
+# when they shouldn't show, aligned tables, a progress line, and reading a password.
+#
+#   import term
+#   print(term.green("ok"), term.bold("3 files"))     # plain text when piped, NO_COLOR, ...
+#   print(term.table([["NAME", "SIZE"], ["a.txt", "12"], ["notes.md", "3401"]]))
+#   for i in 0..n:
+#       term.progress(i + 1, n, "copying")             # one line on stderr, redrawn
+#   pw = term.secret("password: ")                     # typed without echo
+#
+#   term.is_tty() bool          stdout is a terminal (stderr_is_tty, stdin_is_tty for the others)
+#   term.width() int  term.height() int   the terminal's size ($COLUMNS / $LINES, else 80 x 24)
+#   term.color() bool           whether the color functions add color: stdout is a terminal,
+#                               NO_COLOR is unset and TERM isn't "dumb" (FORCE_COLOR=1 forces it)
+#   term.set_color(on bool)     decide it yourself (a --color flag)
+#   term.red(s) green yellow blue magenta cyan gray  bold dim italic underline  (s str) str
+#   term.strip_ansi(s) str      s without escape sequences (colors, cursor moves, links)
+#   term.display_width(s) int   the columns s takes: escapes take none, a character one
+#   term.pad(s, width) str      s and spaces to width columns (escape sequences don't count)
+#   term.table(rows [[str]]) str   columns lined up, two spaces apart, a line per row
+#   term.progress(done, total, label)   "label [#####-----]  50% 5/10" on stderr, redrawn in
+#                               place; a line end once done == total; nothing if stderr isn't
+#                               a terminal
+#   term.clear_line() str       goes to the start of the line and clears it ("\r\x1b[2K")
+#   term.secret(prompt) str     prompt on stderr, then a line from stdin without echoing it
+
+import os
+
+fn is_tty() bool:
+    return _isatty(1)
+
+fn stderr_is_tty() bool:
+    return _isatty(2)
+
+fn stdin_is_tty() bool:
+    return _isatty(0)
+
+fn width() int:
+    s = _size()
+    if s > 0:
+        return s & 0xffff
+    return max(os.env("COLUMNS", "").to_int(80), 1)
+
+fn height() int:
+    s = _size()
+    if s > 0 and s >> 16 > 0:
+        return s >> 16
+    return max(os.env("LINES", "").to_int(24), 1)
+
+fn color() bool:
+    return _color_on()
+
+fn _paint(s: str, code: str) str:
+    if not _color_on():
+        return s
+    return "\x1b[" + code + "m" + s + "\x1b[0m"
+
+fn red(s: str) str:
+    return _paint(s, "31")
+
+fn green(s: str) str:
+    return _paint(s, "32")
+
+fn yellow(s: str) str:
+    return _paint(s, "33")
+
+fn blue(s: str) str:
+    return _paint(s, "34")
+
+fn magenta(s: str) str:
+    return _paint(s, "35")
+
+fn cyan(s: str) str:
+    return _paint(s, "36")
+
+fn gray(s: str) str:
+    return _paint(s, "90")
+
+fn bold(s: str) str:
+    return _paint(s, "1")
+
+fn dim(s: str) str:
+    return _paint(s, "2")
+
+fn italic(s: str) str:
+    return _paint(s, "3")
+
+fn underline(s: str) str:
+    return _paint(s, "4")
+
+fn clear_line() str:
+    return "\r\x1b[2K"
+
+# columns: escape sequences take none, and each character (not byte) one
+fn display_width(s: str) int:
+    t = strip_ansi(s)
+    n = 0
+    for i in 0..len(t):
+        if t.byte(i) & 0xc0 != 0x80:
+            n += 1
+    return n
+
+fn pad(s: str, width: int) str:
+    w = display_width(s)
+    if w >= width:
+        return s
+    return s + " ".repeat(width - w)
+
+fn table(rows: [[str]]) str:
+    widths: [int] = []
+    for row in rows:
+        for k, cell in row:
+            w = display_width(cell)
+            if k >= len(widths):
+                widths.push(w)
+            elif w > widths[k]:
+                widths[k] = w
+    out = ""
+    for row in rows:
+        line = ""
+        for k, cell in row:
+            if k == len(row) - 1:
+                line += cell
+            else:
+                line += pad(cell, widths[k]) + "  "
+        e = len(line)
+        while e > 0 and line.byte(e - 1) == 32:
+            e -= 1
+        out += line[..e] + "\n"
+    return out
+
+fn progress(done: int, total: int, label: str):
+    if not _isatty(2):
+        return
+    t = max(total, 1)
+    d = min(max(done, 0), t)
+    bar = 30
+    fill = d * bar / t
+    pct = str(d * 100 / t)
+    line = f"\r\x1b[2K{label} [" + "#".repeat(fill) + "-".repeat(bar - fill) + "] " + " ".repeat(3 - len(pct)) + f"{pct}% {d}/{t}"
+    if d == t:
+        line += "\n"
+    _ewrite(line)
+
+fn secret(prompt: str) str:
+    return _secret(prompt)

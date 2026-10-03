@@ -39,6 +39,7 @@
 - [fs](std/fs.md)
 - [path](std/path.md)
 - [flag](std/flag.md)
+- [term](std/term.md)
 - [url](std/url.md)
 - [heap](std/heap.md)
 - [pqueue](std/pqueue.md)

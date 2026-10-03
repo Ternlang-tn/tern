@@ -1312,6 +1312,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `compress` | zstd and libdeflate, built in (linked only when imported). `zstd(data, level) str` (one frame; levels 1..19, 3 is the default, up to 22 or negative for faster; clamped), `unzstd(data) Result[str, str]` (every frame in data, with or without its size in the header), `unzstd_max(data, max_out) Result[str, str]` (Err past max_out bytes: for untrusted input), `zstd_bound(n) int`, `error() str`. Any bytes (NULs included); up to 4GB each way; `gzip(data, level) str` (levels 1..12, 6 default, 0 stores), `gunzip(data)` (every member) / `gunzip_max(data, max_out)` (`Result[str, str]`), `zlib`/`unzlib`/`unzlib_max`, `deflate`/`inflate`/`inflate_max` (raw) |
 | `re` | regular expressions, linear time (RE2 syntax: no backreferences or lookaround). `compile(pattern) Result[Regex, str]`, `must(pattern) Regex`; `r.test(s) bool`, `r.full(s) bool`, `r.search(s) Option[Match]`, `r.search_at(s, at)`, `r.find_all(s) [Match]`, `r.count(s) int`, `r.replace_all(s, repl) str` (`$1` `${name}` `$0` `$$`), `r.replace_first(s, repl)`, `r.replace_with(s, fn(Match) str)`, `r.split_all(s) [str]`, `r.names() [str]`; `escape(s) str`, `error() str`. `Match`: `start end text groups starts named`, `m.group(name) str`. Patterns are strings: `"\\d+"` |
 | `flag` | command-line flags into a struct (a field per flag: `min_len` is `--min-len`; the struct's values are the defaults): `cli(name, about) Cli`, `c.flag(field, short, help)`, `c.env(field, var)`, `c.require(field)`, `c.args(text)`, `c.stop_at_args()`, `c.exit_on_help`; `parse(c, &out) Result[[str], str]` (os.args(); returns the positionals), `parse_from(c, args, &out)`, `usage(c, out) str`. Fields: int, float, str, bool (`--x`, `--no-x`, `-abc`), an enum (any case), `[T]` (repeatable), `Option[T]`; `--help` prints the usage and exits 0 |
+| `term` | `is_tty()`, `stderr_is_tty()`, `stdin_is_tty()`, `width()`, `height()`; `color() bool`, `set_color(on)`; `red green yellow blue magenta cyan gray bold dim italic underline (s) str` (plain text unless stdout is a terminal, `NO_COLOR` unset; `FORCE_COLOR=1`); `strip_ansi(s)`, `display_width(s)`, `pad(s, width)`, `table(rows: [[str]]) str`, `progress(done, total, label)` (stderr, only on a terminal), `clear_line()`, `secret(prompt) str` (no echo) |
 | `heap` | binary heap, `T` int/float/str: `min_heap[T]()`, `max_heap[T]()`, `heap_of(xs, max) Heap[T]` (O(n)), `h.push(x)`, `h.pop() Option[T]`, `h.peek() Option[T]`, `h.len()`, `h.is_empty()`, `h.drain() [T]` |
 | `pqueue` | priority queue of any `T` by a priority `P` (int/float/str): `queue[P, T]()` (lowest first), `queue_max[P, T]()`, `q.push(priority, value)`, `q.pop() Option[T]`, `q.peek()`, `q.peek_priority() Option[P]`, `q.len()`, `q.is_empty()` |
 | `deque` | ring-buffer deque: `new[T]()`, `of(xs)`, `d.push_back(x)`, `d.push_front(x)`, `d.pop_back()` / `d.pop_front()` (`Option[T]`), `d.front()`, `d.back()`, `d.at(i) T`, `d.put(i, x)`, `d.len()`, `d.is_empty()`, `d.to_array()`, `d.clear()` |
@@ -5852,6 +5853,157 @@ fn add_int(m: SharedMap, k: str, n: int) int:
 
 fn get_int(m: SharedMap, k: str) int:
     return _smap_get_int(m._h, k)
+```
+
+## library/std/term.tn
+
+```tern
+# term: the terminal: whether output goes to one, its size, colors that switch themselves off
+# when they shouldn't show, aligned tables, a progress line, and reading a password.
+#
+#   import term
+#   print(term.green("ok"), term.bold("3 files"))     # plain text when piped, NO_COLOR, ...
+#   print(term.table([["NAME", "SIZE"], ["a.txt", "12"], ["notes.md", "3401"]]))
+#   for i in 0..n:
+#       term.progress(i + 1, n, "copying")             # one line on stderr, redrawn
+#   pw = term.secret("password: ")                     # typed without echo
+#
+#   term.is_tty() bool          stdout is a terminal (stderr_is_tty, stdin_is_tty for the others)
+#   term.width() int  term.height() int   the terminal's size ($COLUMNS / $LINES, else 80 x 24)
+#   term.color() bool           whether the color functions add color: stdout is a terminal,
+#                               NO_COLOR is unset and TERM isn't "dumb" (FORCE_COLOR=1 forces it)
+#   term.set_color(on bool)     decide it yourself (a --color flag)
+#   term.red(s) green yellow blue magenta cyan gray  bold dim italic underline  (s str) str
+#   term.strip_ansi(s) str      s without escape sequences (colors, cursor moves, links)
+#   term.display_width(s) int   the columns s takes: escapes take none, a character one
+#   term.pad(s, width) str      s and spaces to width columns (escape sequences don't count)
+#   term.table(rows [[str]]) str   columns lined up, two spaces apart, a line per row
+#   term.progress(done, total, label)   "label [#####-----]  50% 5/10" on stderr, redrawn in
+#                               place; a line end once done == total; nothing if stderr isn't
+#                               a terminal
+#   term.clear_line() str       goes to the start of the line and clears it ("\r\x1b[2K")
+#   term.secret(prompt) str     prompt on stderr, then a line from stdin without echoing it
+
+import os
+
+fn is_tty() bool:
+    return _isatty(1)
+
+fn stderr_is_tty() bool:
+    return _isatty(2)
+
+fn stdin_is_tty() bool:
+    return _isatty(0)
+
+fn width() int:
+    s = _size()
+    if s > 0:
+        return s & 0xffff
+    return max(os.env("COLUMNS", "").to_int(80), 1)
+
+fn height() int:
+    s = _size()
+    if s > 0 and s >> 16 > 0:
+        return s >> 16
+    return max(os.env("LINES", "").to_int(24), 1)
+
+fn color() bool:
+    return _color_on()
+
+fn _paint(s: str, code: str) str:
+    if not _color_on():
+        return s
+    return "\x1b[" + code + "m" + s + "\x1b[0m"
+
+fn red(s: str) str:
+    return _paint(s, "31")
+
+fn green(s: str) str:
+    return _paint(s, "32")
+
+fn yellow(s: str) str:
+    return _paint(s, "33")
+
+fn blue(s: str) str:
+    return _paint(s, "34")
+
+fn magenta(s: str) str:
+    return _paint(s, "35")
+
+fn cyan(s: str) str:
+    return _paint(s, "36")
+
+fn gray(s: str) str:
+    return _paint(s, "90")
+
+fn bold(s: str) str:
+    return _paint(s, "1")
+
+fn dim(s: str) str:
+    return _paint(s, "2")
+
+fn italic(s: str) str:
+    return _paint(s, "3")
+
+fn underline(s: str) str:
+    return _paint(s, "4")
+
+fn clear_line() str:
+    return "\r\x1b[2K"
+
+# columns: escape sequences take none, and each character (not byte) one
+fn display_width(s: str) int:
+    t = strip_ansi(s)
+    n = 0
+    for i in 0..len(t):
+        if t.byte(i) & 0xc0 != 0x80:
+            n += 1
+    return n
+
+fn pad(s: str, width: int) str:
+    w = display_width(s)
+    if w >= width:
+        return s
+    return s + " ".repeat(width - w)
+
+fn table(rows: [[str]]) str:
+    widths: [int] = []
+    for row in rows:
+        for k, cell in row:
+            w = display_width(cell)
+            if k >= len(widths):
+                widths.push(w)
+            elif w > widths[k]:
+                widths[k] = w
+    out = ""
+    for row in rows:
+        line = ""
+        for k, cell in row:
+            if k == len(row) - 1:
+                line += cell
+            else:
+                line += pad(cell, widths[k]) + "  "
+        e = len(line)
+        while e > 0 and line.byte(e - 1) == 32:
+            e -= 1
+        out += line[..e] + "\n"
+    return out
+
+fn progress(done: int, total: int, label: str):
+    if not _isatty(2):
+        return
+    t = max(total, 1)
+    d = min(max(done, 0), t)
+    bar = 30
+    fill = d * bar / t
+    pct = str(d * 100 / t)
+    line = f"\r\x1b[2K{label} [" + "#".repeat(fill) + "-".repeat(bar - fill) + "] " + " ".repeat(3 - len(pct)) + f"{pct}% {d}/{t}"
+    if d == t:
+        line += "\n"
+    _ewrite(line)
+
+fn secret(prompt: str) str:
+    return _secret(prompt)
 ```
 
 ## library/std/testing.tn

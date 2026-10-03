@@ -561,6 +561,20 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "path._dir":
         return ["let"]
+    if name == "term._isatty":
+        return ["let"]
+    if name == "term._size":
+        return []
+    if name == "term._secret":
+        return ["let"]
+    if name == "term._color_on":
+        return []
+    if name == "term.set_color":
+        return ["let"]
+    if name == "term.strip_ansi":
+        return ["let"]
+    if name == "term._ewrite":
+        return ["let"]
     if name == "bitset._ones":
         return ["let"]
     if name == "bitset._tz":
@@ -1211,6 +1225,20 @@ fn is_builtin(name: str) bool:
         return true
     if name == "path._dir":
         return true
+    if name == "term._isatty":
+        return true
+    if name == "term._size":
+        return true
+    if name == "term._secret":
+        return true
+    if name == "term._color_on":
+        return true
+    if name == "term.set_color":
+        return true
+    if name == "term.strip_ansi":
+        return true
+    if name == "term._ewrite":
+        return true
     if name == "bitset._ones":
         return true
     if name == "bitset._tz":
@@ -1734,6 +1762,20 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "int"], "str")]
     if name == "path._dir":
         return [Spec(["str"], "str")]
+    if name == "term._isatty":
+        return [Spec(["int"], "bool")]
+    if name == "term._size":
+        return [Spec([], "int")]
+    if name == "term._secret":
+        return [Spec(["str"], "str")]
+    if name == "term._color_on":
+        return [Spec([], "bool")]
+    if name == "term.set_color":
+        return [Spec(["bool"], "void")]
+    if name == "term.strip_ansi":
+        return [Spec(["str"], "str")]
+    if name == "term._ewrite":
+        return [Spec(["str"], "void")]
     if name == "bitset._ones":
         return [Spec(["int"], "int")]
     if name == "bitset._tz":
@@ -1895,6 +1937,20 @@ fn std_template(name: str) str:
         return "tern_path_clean({0}, {1})"
     if name == "path._dir":
         return "tern_path_dir({0})"
+    if name == "term._isatty":
+        return "tern_term_isatty({0})"
+    if name == "term._size":
+        return "tern_term_size()"
+    if name == "term._secret":
+        return "tern_term_secret({0})"
+    if name == "term._color_on":
+        return "tern_term_color_on()"
+    if name == "term.set_color":
+        return "tern_term_set_color({0})"
+    if name == "term.strip_ansi":
+        return "tern_term_strip({0})"
+    if name == "term._ewrite":
+        return "tern_term_ewrite({0})"
     if name == "bitset._ones":
         return "((int64_t)__builtin_popcountll((uint64_t)({0})))"
     if name == "bitset._tz":

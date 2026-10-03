@@ -1,0 +1,20 @@
+false true true
+ok plain
+"\u001b[32mok\u001b[0m" "\u001b[1m\u001b[31mx\u001b[0m\u001b[0m"
+"\u001b[31mr\u001b[0m" r
+"\u001b[33my\u001b[0m" y
+"\u001b[34mb\u001b[0m" b
+"\u001b[35mm\u001b[0m" m
+"\u001b[36mc\u001b[0m" c
+"\u001b[90mg\u001b[0m" g
+"\u001b[2md\u001b[0m" d
+"\u001b[3mi\u001b[0m" i
+"\u001b[4mu\u001b[0m" u
+x a link done
+5 0 ab[0m   
+NAME      SIZE  NOTE
+a.txt     12    x
+[1mnotes.md[0m  3401
+é         1
+
+plain again "\r\u001b[2K"
