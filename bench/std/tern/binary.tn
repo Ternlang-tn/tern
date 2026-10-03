@@ -1,0 +1,145 @@
+# binary: the same work as bench/std/go/binary.go (encoding/binary) and
+# bench/std/rust/src/bin/binary.rs (the bytes crate; prost's varints, as protobuf uses them).
+# Fixed-width: 100,000 records of a u16be, a u32be, a u64le and an f64be appended to a buffer,
+# then read back at offsets and with a reader (2.2 MB: in cache, as a message being parsed is).
+# Varints: 500,000 values with lengths spread evenly over 1-10 bytes, and 500,000 small ones
+# (1-2 bytes, half of them zigzagged negatives), appended then decoded in order. Each row does
+# its work 20 times a run; best of 5 runs; millions of values a second.
+import binary
+import time
+
+const N = 100_000
+const M = 500_000
+const REPS = 20
+
+fn mops(n: int, dt: float) int:
+    return int(float(n * REPS) / dt / 1e6)
+
+fn put_fixed(a: [int]) str:
+    w = binary.writer()
+    for v in a:
+        w.put_u16be(v)
+        w.put_u32be(v >> 16)
+        w.put_u64le(v)
+        w.put_f64be(float(v & 0xffff))
+    return w.bytes()
+
+fn get_fixed(buf: str) int:
+    a = 0
+    b = 0
+    c = 0
+    d = 0
+    p = 0
+    for i in 0..N:
+        a += binary.u16be(buf, p)
+        b += binary.u32be(buf, p + 2)
+        c += binary.u64le(buf, p + 6)
+        if binary.f64be(buf, p + 14) > 32768.0:
+            d += 1
+        p += 22
+    return a + b + c + d
+
+fn read_fixed(buf: str) int:
+    a = 0
+    b = 0
+    c = 0
+    d = 0
+    r = binary.reader(buf)
+    for i in 0..N:
+        if not r.has(22):               # (one check a record, as the Go version does)
+            panic("short")
+        a += r.read_u16be()
+        b += r.read_u32be()
+        c += r.read_u64le()
+        if r.read_f64be() > 32768.0:
+            d += 1
+    if not r.ok():
+        panic(r.error())
+    return a + b + c + d
+
+fn put_mixed(vals: [int]) str:
+    w = binary.writer()
+    for v in vals:
+        w.put_uvarint(v)
+    return w.bytes()
+
+fn put_small(vals: [int]) str:
+    w = binary.writer()
+    for v in vals:
+        w.put_varint(v)
+    return w.bytes()
+
+fn get_mixed(enc: str) int:
+    s = 0
+    r = binary.reader(enc)
+    for i in 0..M:
+        s += r.read_uvarint()
+    if not r.ok():
+        panic(r.error())
+    return s
+
+fn get_small(enc: str) int:
+    s = 0
+    r = binary.reader(enc)
+    for i in 0..M:
+        s += r.read_varint()
+    if not r.ok():
+        panic(r.error())
+    return s
+
+fn main():
+    runs = 5
+    # inputs, from one LCG
+    a: [int] = []
+    x = 7
+    for i in 0..N:
+        x = x * 6364136223846793005 + 1442695040888963407
+        a.push(x)
+    mixed: [int] = []
+    small: [int] = []
+    for i in 0..M:
+        x = x * 6364136223846793005 + 1442695040888963407
+        sh = ((x >> 32) & 0xffffffff) % 64          # top bit at 0..63: every length 1..10
+        mixed.push(((x >> 1) & 0x7fffffffffffffff | (1 << 62)) >> (62 - sh) if sh < 63 else x | (1 << 63))
+        small.push(((x >> 40) & 0xffffff) % 8000 - 4000)
+    best = 1e9
+    buf = ""
+    for r in 0..runs:
+        t = time.now()
+        for k in 0..REPS:
+            buf = put_fixed(a)
+        best = min(best, time.now() - t)
+    print(f"fixed_put_Mops {mops(N, best)} {len(buf)}")
+    best = 1e9
+    sum = 0
+    for r in 0..runs:
+        t = time.now()
+        for k in 0..REPS:
+            sum += get_fixed(buf)
+        best = min(best, time.now() - t)
+    print(f"fixed_get_Mops {mops(N, best)} {sum}")
+    best = 1e9
+    sum = 0
+    for r in 0..runs:
+        t = time.now()
+        for k in 0..REPS:
+            sum += read_fixed(buf)
+        best = min(best, time.now() - t)
+    print(f"fixed_reader_Mops {mops(N, best)} {sum}")
+    for kind in ["mixed", "small"]:
+        best = 1e9
+        enc = ""
+        for r in 0..runs:
+            t = time.now()
+            for k in 0..REPS:
+                enc = put_mixed(mixed) if kind == "mixed" else put_small(small)
+            best = min(best, time.now() - t)
+        print(f"varint_{kind}_put_Mops {mops(M, best)} {len(enc)}")
+        best = 1e9
+        sum = 0
+        for r in 0..runs:
+            t = time.now()
+            for k in 0..REPS:
+                sum += get_mixed(enc) if kind == "mixed" else get_small(enc)
+            best = min(best, time.now() - t)
+        print(f"varint_{kind}_get_Mops {mops(M, best)} {sum}")

@@ -1,0 +1,6 @@
+import binary
+
+fn main():
+    s = "abc"
+    print(binary.u16le(s, 1))
+    print(binary.u32be(s, 1))

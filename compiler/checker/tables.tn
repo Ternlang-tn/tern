@@ -595,6 +595,44 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "url._split":
         return ["let", "let"]
+    if name == "binary._get":
+        return ["let", "let", "let"]
+    if name == "binary._getf":
+        return ["let", "let", "let"]
+    if name == "binary._set":
+        return ["inout", "let", "let", "let"]
+    if name == "binary._setf":
+        return ["inout", "let", "let", "let"]
+    if name == "binary._take":
+        return ["inout", "let", "let"]
+    if name == "binary._load":
+        return ["let", "let", "let"]
+    if name == "binary._loadf":
+        return ["let", "let", "let"]
+    if name == "binary._uvarint":
+        return ["let", "inout"]
+    if name == "binary._varint":
+        return ["let", "inout"]
+    if name == "binary._uvarint_len":
+        return ["let"]
+    if name == "binary._wfits":
+        return ["let", "let", "let", "let"]
+    if name == "binary._wput":
+        return ["let", "inout", "let", "let"]
+    if name == "binary._wputf":
+        return ["let", "inout", "let", "let"]
+    if name == "binary._wuvarint":
+        return ["let", "inout", "let"]
+    if name == "binary._wbytes":
+        return ["let", "inout", "let"]
+    if name == "binary._wdone":
+        return ["inout", "inout", "inout"]
+    if name == "binary._fail_msg":
+        return ["let", "let", "let"]
+    if name == "binary._wroom":
+        return ["inout", "let", "inout", "let"]
+    if name == "binary._has":
+        return ["let", "let", "let"]
     if name == "toml._json":
         return ["let", "let"]
     if name == "toml._from_json":
@@ -1265,6 +1303,44 @@ fn is_builtin(name: str) bool:
         return true
     if name == "url._split":
         return true
+    if name == "binary._get":
+        return true
+    if name == "binary._getf":
+        return true
+    if name == "binary._set":
+        return true
+    if name == "binary._setf":
+        return true
+    if name == "binary._take":
+        return true
+    if name == "binary._load":
+        return true
+    if name == "binary._loadf":
+        return true
+    if name == "binary._uvarint":
+        return true
+    if name == "binary._varint":
+        return true
+    if name == "binary._uvarint_len":
+        return true
+    if name == "binary._wfits":
+        return true
+    if name == "binary._wput":
+        return true
+    if name == "binary._wputf":
+        return true
+    if name == "binary._wuvarint":
+        return true
+    if name == "binary._wbytes":
+        return true
+    if name == "binary._wdone":
+        return true
+    if name == "binary._fail_msg":
+        return true
+    if name == "binary._wroom":
+        return true
+    if name == "binary._has":
+        return true
     if name == "toml._json":
         return true
     if name == "toml._from_json":
@@ -1804,6 +1880,44 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "str"], "str")]
     if name == "url._split":
         return [Spec(["str", "int"], "int")]
+    if name == "binary._get":
+        return [Spec(["str", "int", "int"], "int")]
+    if name == "binary._getf":
+        return [Spec(["str", "int", "int"], "float")]
+    if name == "binary._set":
+        return [Spec(["str", "int", "int", "int"], "void")]
+    if name == "binary._setf":
+        return [Spec(["str", "int", "float", "int"], "void")]
+    if name == "binary._take":
+        return [Spec(["int", "int", "int"], "int")]
+    if name == "binary._load":
+        return [Spec(["str", "int", "int"], "int")]
+    if name == "binary._loadf":
+        return [Spec(["str", "int", "int"], "float")]
+    if name == "binary._uvarint":
+        return [Spec(["str", "int"], "int")]
+    if name == "binary._varint":
+        return [Spec(["str", "int"], "int")]
+    if name == "binary._uvarint_len":
+        return [Spec(["int"], "int")]
+    if name == "binary._wfits":
+        return [Spec(["str", "int", "int", "int"], "bool")]
+    if name == "binary._wput":
+        return [Spec(["str", "int", "int", "int"], "void")]
+    if name == "binary._wputf":
+        return [Spec(["str", "int", "float", "int"], "void")]
+    if name == "binary._wuvarint":
+        return [Spec(["str", "int", "int"], "void")]
+    if name == "binary._wbytes":
+        return [Spec(["str", "int", "str"], "void")]
+    if name == "binary._wdone":
+        return [Spec(["str", "int", "int"], "str")]
+    if name == "binary._fail_msg":
+        return [Spec(["int", "int", "int"], "str")]
+    if name == "binary._wroom":
+        return [Spec(["str", "int", "int", "int"], "void")]
+    if name == "binary._has":
+        return [Spec(["int", "int", "int"], "bool")]
     if name == "toml._json":
         return [Spec(["str", "bool"], "str")]
     if name == "toml._from_json":
@@ -1981,6 +2095,44 @@ fn std_template(name: str) str:
         return "tern_url_resolve_path({0}, {1})"
     if name == "url._split":
         return "tern_url_split({0}, {1})"
+    if name == "binary._get":
+        return "tern_bin_get({0}, {1}, {2}, {line})"
+    if name == "binary._getf":
+        return "tern_bin_getf({0}, {1}, {2}, {line})"
+    if name == "binary._set":
+        return "tern_bin_set({0}, {1}, {2}, {3}, {line})"
+    if name == "binary._setf":
+        return "tern_bin_setf({0}, {1}, {2}, {3}, {line})"
+    if name == "binary._take":
+        return "tern_bin_take({0}, {1}, {2})"
+    if name == "binary._load":
+        return "tern_bin_load({0}, {1}, {2})"
+    if name == "binary._loadf":
+        return "tern_bin_loadf({0}, {1}, {2})"
+    if name == "binary._uvarint":
+        return "tern_bin_uvarint({0}, {1})"
+    if name == "binary._varint":
+        return "tern_bin_varint({0}, {1})"
+    if name == "binary._uvarint_len":
+        return "tern_bin_uvarint_len((uint64_t){0})"
+    if name == "binary._wfits":
+        return "tern_bin_wfits({0}, {1}, {2}, {3})"
+    if name == "binary._wput":
+        return "tern_bin_wput({0}, {1}, {2}, {3})"
+    if name == "binary._wputf":
+        return "tern_bin_wputf({0}, {1}, {2}, {3})"
+    if name == "binary._wuvarint":
+        return "tern_bin_wuvarint({0}, {1}, (uint64_t){2})"
+    if name == "binary._wbytes":
+        return "tern_bin_wbytes({0}, {1}, {2})"
+    if name == "binary._wdone":
+        return "tern_bin_wdone({0}, {1}, {2})"
+    if name == "binary._fail_msg":
+        return "tern_bin_fail_msg({0}, {1}, {2})"
+    if name == "binary._wroom":
+        return "tern_bin_wroom({0}, {1}, {2}, {3})"
+    if name == "binary._has":
+        return "tern_bin_fits({0}, {1}, {2})"
     if name == "toml._json":
         return "tern_toml_json({0}, {1})"
     if name == "toml._from_json":

@@ -3,7 +3,7 @@
 import fs
 import os
 from syntax import Arm, Capture, Expr, expr_line, expr_ty, Field, FPart, Func, is_blank, is_place, Kw, LParam, Param, Pattern, Program, Stmt, stmt_line, Task, TypeDecl
-from checker import elem, fn_parts, handle_parts, is_arr, is_builtin, is_fn, is_handle, is_heap, is_map, is_task_fn, map_kv, std_spec, std_template, tuple_elems
+from checker import builtin_modes, elem, fn_parts, handle_parts, is_arr, is_builtin, is_fn, is_handle, is_heap, is_map, is_task_fn, map_kv, std_spec, std_template, tuple_elems
 import syntax
 from diag import abs_path
 
@@ -2697,15 +2697,27 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
             g.uses_db_query = true
         if f.starts_with("net.") or f.starts_with("tls."):
             g.uses_async = true
-        a = borrow_all(&g, args, &cx)
+        modes = builtin_modes(f)
+        wb: [str] = []
+        a: [str] = []
+        if "inout" in modes:               # `mut` arguments by address (binary._put(&out, v, k))
+            la = lower_args(&g, modes, std_spec(f)[0].params, args, &cx)
+            a = la.args
+            wb = la.writeback
+        else:
+            a = borrow_all(&g, args, &cx)
         c = fill_template(tmpl, a, src_line(g, line))
         if ret == "void":
             cx.pre.push(c + ";")
+            for w in wb:
+                cx.pre.push(w)
             return CE("((void)0)", false)
-        if not f.starts_with("math."):
+        if not f.starts_with("math.") or len(wb) > 0:
             # files, the clock, random numbers, the database: run it now, in order with the calls around it
             t = tmp(&g, "_t")
             cx.pre.push(f"{ctype(ret)} {t} = {c};")
+            for w in wb:
+                cx.pre.push(w)
             return CE(t, is_rc(g, ret))
         return CE(c, is_rc(g, ret))
     if f == "json.encode":

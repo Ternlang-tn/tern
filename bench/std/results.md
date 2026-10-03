@@ -659,3 +659,37 @@ resident on macOS), and encode streaming JSON to TOML with no tree (one pass fin
 bracket closes; each table is walked once, setting its sub-tables aside): 273 -> 83 MB. Speed:
 no setjmp (it saved the signal mask: a system call per document; errors now return), the
 arena's first 8 KB on the stack, UTF-8 checks and string runs 8 bytes at a time.
+
+## binary (2026-10-03)
+
+`tern run bench/std/run.tn -- binary`: fixed-width records (a u16be, a u32be, a u64le and an
+f64be; 100,000 of them, 2.2 MB) appended to a buffer, then read back at offsets and in order
+(one length check a record in each language: `r.has(22)`, `len(b) < 22`, `remaining() < 22`);
+varints of every length 1-10 bytes, and small ones (1-2 bytes, half zigzagged negatives),
+500,000 each, appended then decoded. Each row repeats its work 20 times; millions of values a
+second, best of 7 interleaved runs (load ~5: a spinning bluetoothd). Go: encoding/binary
+(`Append*`, byte-order getters, `Uvarint`/`Varint`); Rust: the bytes crate (`BufMut` on a
+`Vec<u8>`, `Buf` on a `&[u8]`) and prost 0.13's varints.
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| fixed-width put | **773** | 205 | 672 |
+| fixed-width get at offsets | 1343 | 727 | **1473** |
+| fixed-width Reader | 1908 | 1336 | **2548** |
+| varint put, 1-10 bytes | **359** | 167 | 171 |
+| varint get, 1-10 bytes | **268** | 143 | 129 |
+| varint put, small | **1270** | 799 | 769 |
+| varint get, small | **1809** | 493 | 597 |
+| peak RSS | **18.0 MB** | 46-155 | 22-23 |
+
+Beats Go on every row; Rust leads the two fixed-width read rows. There Tern's loop has no
+checks left (`has` lets clang drop them) but LLVM's strength reduction gives each of the four
+loads its own base pointer, and inlined into the benchmark's large main those spill; Rust
+moves one slice pointer and loads at constant offsets (isolated: 24 vs 15 instructions a
+record). Varints: up to 8 bytes gathered or spread in one register with three shift-and-mask
+steps (no byte loop, no mispredicts on varying lengths), 1-2 bytes a test each. Writer: n and
+capacity in registers, a copied Writer caught by keeping the buffer's length equal to n (one
+store a put), growth 2x / 8x past 64 KB with the old block returned warm, and the grow call
+values-in values-out and nothrow, so nothing in a put loop escapes (705 -> 553M cycles).
+Found on the way: `int(float)`'s range check loaded two float constants a call; it is now one
+shift and compare on the bits (runtime/panic.h).

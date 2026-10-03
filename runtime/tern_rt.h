@@ -61,6 +61,9 @@ static inline uint64_t tern_cur_task_id(void) { return 0; }   // task.id() outsi
 #ifdef TERN_STD_TOML
 #include "toml.h"                        // import toml
 #endif
+#ifdef TERN_STD_BINARY
+#include "binary.h"                      // import binary
+#endif
 #ifdef TERN_STD_TERM
 #include "term.h"                        // import term
 #endif

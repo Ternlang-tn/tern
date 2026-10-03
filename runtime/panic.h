@@ -343,14 +343,22 @@ __attribute__((noreturn, cold)) static void tern_oob(int64_t i, int64_t n, int l
     tern_panic(line, m);
 }
 // int(x) for a float: C's conversion is undefined for NaN, infinities, and values
-// outside int's range
-static inline int64_t tern_f2i(double x, int line) {
-    if (TERN_LIKELY(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) return (int64_t)x;
+// outside int's range. |x| < 2^63 is the exponent field below 1086 (NaN and infinities have
+// 2047): one shift and compare of the bits, with no float constants to load in a loop.
+// (-2^63, the one valid value past that, takes the slow way.)
+__attribute__((noinline, cold)) static int64_t tern_f2i_slow(double x, int line) {
+    if (x == -9223372036854775808.0) return INT64_MIN;
     char m[96];
     if (x != x) snprintf(m, sizeof m, "can't convert nan to int");
     else if (isinf(x)) snprintf(m, sizeof m, "can't convert %sinf to int", x < 0 ? "-" : "");
     else snprintf(m, sizeof m, "can't convert %.17g to int (out of range)", x);
     tern_panic(line, m);
+}
+static inline int64_t tern_f2i(double x, int line) {
+    uint64_t b;
+    memcpy(&b, &x, 8);
+    if (TERN_LIKELY(((b >> 52) & 0x7ff) < 1086)) return (int64_t)x;
+    return tern_f2i_slow(x, line);
 }
 // chr(n): the one-byte string with byte value n (0 to 255)
 static inline Str_t *tern_chr(int64_t n, int line) {

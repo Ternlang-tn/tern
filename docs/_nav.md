@@ -42,6 +42,7 @@
 - [term](std/term.md)
 - [url](std/url.md)
 - [toml](std/toml.md)
+- [binary](std/binary.md)
 - [heap](std/heap.md)
 - [pqueue](std/pqueue.md)
 - [deque](std/deque.md)

@@ -10,7 +10,7 @@
 # rust/src/bin/NAME_X.rs (another client library: a column "go X" / "rust X"), runs each
 # program RUNS times (interleaved, so load from other processes hits all of them alike) and
 # keeps the best value of every metric. Each program prints lines "metric value [checksum]";
-# metrics ending in _MBps / _rps / _ops are higher-is-better, the rest (times) lower-is-better.
+# metrics ending in _MBps / _rps / _ops / _Mops are higher-is-better, the rest (times) lower-is-better.
 import benchkit
 import fs
 import os
@@ -43,10 +43,10 @@ fn build(here: str, name: str) [Exe]:
     return exes
 
 fn higher_better(metric: str) bool:
-    return metric.ends_with("_MBps") or metric.ends_with("_rps") or metric.ends_with("_ops")
+    return metric.ends_with("_MBps") or metric.ends_with("_rps") or metric.ends_with("_ops") or metric.ends_with("_Mops")
 
 fn unit(metric: str) str:
-    for u in [("_MBps", "MB/s"), ("_rps", "req/s"), ("_ops", "ops/s"), ("_ns", "ns/op"), ("_us", "us/op"), ("_ms", "ms/op")]:
+    for u in [("_MBps", "MB/s"), ("_rps", "req/s"), ("_Mops", "M/s"), ("_ops", "ops/s"), ("_ns", "ns/op"), ("_us", "us/op"), ("_ms", "ms/op")]:
         if metric.ends_with(u.0):
             return u.1
     return ""

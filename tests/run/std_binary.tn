@@ -1,0 +1,109 @@
+import binary
+import crypto
+
+fn hex(s: str) str:
+    return crypto.hex(s)
+
+fn uv(v: int) str:
+    w = binary.writer()
+    w.put_uvarint(v)
+    return w.bytes()
+
+fn main():
+    # Writer: both byte orders, every width, floats, bytes
+    w = binary.writer()
+    w.put_u8(0xAB)
+    w.put_u16be(0xCAFE)
+    w.put_u16le(0xCAFE)
+    w.put_u32be(0x01020304)
+    w.put_u32le(0x01020304)
+    w.put_u64be(0x0102030405060708)
+    w.put_u64le(0x0102030405060708)
+    w.put_u32be(-1)
+    w.put_f32be(1.5)
+    w.put_f64le(-2.25)
+    w.put_bytes("hi")
+    s = w.bytes()
+    print(w.len(), hex(s))
+
+    # at an offset: unsigned and signed, both orders
+    print(binary.u8(s, 0), binary.i8(s, 0), binary.u16be(s, 1), binary.u16le(s, 1), binary.i16be(s, 1), binary.i16le(s, 3))
+    print(binary.u32be(s, 5), binary.u32le(s, 9), binary.u64be(s, 13), binary.u64le(s, 21))
+    print(binary.u32be(s, 29), binary.i32be(s, 29), binary.i32le(s, 29), binary.f32be(s, 33), binary.f64le(s, 37))
+    print(binary.u64be("\xff\xff\xff\xff\xff\xff\xff\xff", 0), binary.u64le("\x00\x00\x00\x00\x00\x00\x00\x80", 0))
+
+    # overwrite in place (copy-on-write: t is unchanged)
+    t = s
+    binary.set_u16be(&s, 1, 0xBEEF)
+    binary.set_u32le(&s, 5, 7)
+    binary.set_f64be(&s, 37, 0.5)
+    binary.set_u8(&s, 0, 300)
+    print(hex(s[..9]), binary.f64be(s, 37), hex(t[..9]))
+
+    # varints: every length boundary, as protobuf / Go write them
+    for v in [0, 1, 127, 128, 300, 16383, 16384, 2097151, 2097152, (1 << 49) - 1, 1 << 49, (1 << 56) - 1, 1 << 56, (1 << 63) - 1, -1, -2]:
+        e = uv(v)
+        r = binary.reader(e)
+        print(v, hex(e), binary.uvarint_len(v), len(e), r.read_uvarint(), r.ok(), r.left())
+    for v in [0, -1, 1, -2, 63, -64, 64, -65, 1 << 62, -(1 << 62), (1 << 63) - 1, -(1 << 63)]:
+        w2 = binary.writer()
+        w2.put_varint(v)
+        e = w2.bytes()
+        r = binary.reader(e)
+        print(v, hex(e), binary.varint_len(v), r.read_varint())
+
+    # a varint at the very end of the data (the byte-at-a-time path), and many in a row
+    all = binary.writer()
+    for i in 0..300:
+        all.put_uvarint(i * i * i * 7919)
+    data = all.bytes()
+    r = binary.reader(data)
+    bad = 0
+    for i in 0..300:
+        if r.read_uvarint() != i * i * i * 7919:
+            bad += 1
+    print("varints", len(data), bad, r.ok(), r.left())
+
+    # Reader: in order, then past the end: the first problem is kept, later reads give 0
+    r = binary.reader(w.bytes())
+    print(r.read_u8(), r.read_u16be(), r.read_u16le(), r.read_u32be(), r.read_u32le(), r.read_u64be(), r.read_u64le())
+    print(r.read_i32be(), r.read_f32be(), r.read_f64le(), r.read_bytes(2), r.left(), r.ok())
+    print(r.read_u32be(), r.read_u8(), r.read_bytes(1) == "", r.ok(), r.error())
+    r = binary.reader("\x01\x02\x03")
+    r.skip(2)
+    print(r.read_u16le(), r.read_u8(), r.error())
+    r = binary.reader("abc")
+    print(r.read_bytes(-1) == "", r.error())
+    r = binary.reader("\x80\x80")
+    print(r.read_uvarint(), r.error())
+    r = binary.reader("\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02")
+    print(r.read_uvarint(), r.error())
+    r = binary.reader("\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01" + "\x05")
+    print(r.read_uvarint(), r.read_u8(), r.ok())
+    r = binary.reader("\x02\x05")
+    r.pos = 1
+    print(r.read_u8(), r.read_u8(), r.error())
+
+    # a copied Writer is its own value: whichever writes, the other's bytes stay as they were
+    a = binary.writer()
+    a.put_u32be(1)
+    b = a
+    b.put_u32be(2)
+    a.put_u16be(3)
+    print(hex(a.bytes()), hex(b.bytes()))
+    c = a
+    c.put_u8(9)
+    print(hex(a.bytes()), hex(c.bytes()))
+    # bytes() then more puts: the earlier result doesn't change
+    d = binary.writer()
+    d.put_u16be(1)
+    first = d.bytes()
+    d.put_u16be(2)
+    print(hex(first), hex(d.bytes()), d.len())
+    # big: growth past 64KB, and put_bytes of the Writer's own bytes
+    big = binary.writer()
+    for i in 0..100000:
+        big.put_u32le(i)
+    big.put_bytes(big.bytes())
+    bb = big.bytes()
+    print(len(bb), binary.u32le(bb, 4 * 99999), binary.u32le(bb, 400000 + 4 * 12345))
