@@ -879,17 +879,26 @@ static inline const char *tern_find_byte(const char *p, const char *e, char c) {
     for (; p < e; p++) if (*p == c) return p;
     return NULL;
 }
-static inline void str_set_piece(Str_t **w, const char *p, int64_t n) {
+// p[0..n) into a piece's string, where p..e is readable. A piece of up to 16 bytes goes in as
+// ONE 16-byte copy when the source has 16 bytes there (the bytes past n are spare room).
+// tern_cpy's two overlapping stores make the hash's first load straddle both, which the store
+// buffer can't forward, so every piece waited for its stores to reach the cache: the loop
+// `for w in text.split(" "): counts[w] += 1` went 137 -> 55 ms in a Linux VM, 68 -> 58 on macOS.
+static inline void str_piece_cpy(char *d, const char *p, int64_t n, const char *e) {
+    if (n <= 16 && e - p >= 16) memcpy(d, p, 16);
+    else tern_cpy(d, p, (size_t)n);
+}
+static inline void str_set_piece(Str_t **w, const char *p, int64_t n, const char *e) {
     Str_t *s = *w;
-    if (TERN_LIKELY(n > 1 && tern_is_unique(&s->rc) && str_cap(s) >= n)) {
-        tern_cpy(s->data, p, (size_t)n);
+    if (TERN_LIKELY(n > 1 && tern_is_unique(&s->rc) && str_cap(s) >= (n < 16 ? 16 : n))) {
+        str_piece_cpy(s->data, p, n, e);
         s->len = (uint32_t)n;
         return;
     }
     rl_s(s);
     if (n > 1) {
         s = str_new(n < 24 ? 24 : n);
-        tern_cpy(s->data, p, (size_t)n);
+        str_piece_cpy(s->data, p, n, e);
         s->len = (uint32_t)n;
         *w = s;
         return;
@@ -1273,9 +1282,9 @@ static inline void str_split_next_into(Str_t **w, const Str_t *s, const Str_t *s
     }
     const char *p = sep->len == 1 ? tern_find_byte(d, e, sep->data[0])
                   : sep->len <= (size_t)(e - d) ? (const char *)memmem(d, e - d, sep->data, sep->len) : NULL;
-    if (!p) { *at = -1; str_set_piece(w, d, e - d); return; }
+    if (!p) { *at = -1; str_set_piece(w, d, e - d, e); return; }
     *at = (p - s->data) + sep->len;
-    str_set_piece(w, d, p - d);
+    str_set_piece(w, d, p - d, e);
 }
 
 // `for w in s.split(sep)` where c is sep's one byte, or -1 for any other sep (a literal's
@@ -1321,20 +1330,20 @@ static inline void str_split_next_m(Str_t **w, const Str_t *s, const Str_t *sep,
             lo = hi;
             hi = tern_mask_at(d, n, k + 64, c);
             if (lo) break;
-            if (k + 64 >= n) { *hip = hi; *at = -1; str_set_piece(w, d + i, n - i); return; }
+            if (k + 64 >= n) { *hip = hi; *at = -1; str_set_piece(w, d + i, n - i, d + n); return; }
         }
         *hip = hi;
     }
     int64_t p = k + __builtin_ctzll(lo);
     *lop = lo & (lo - 1);
     *at = p + 1;
-    str_set_piece(w, d + i, p - i);
+    str_set_piece(w, d + i, p - i, d + s->len);
 #else
     (void)lop; (void)hip;           // (no vectors, e.g. wasm: a search per piece)
     const char *e = d + s->len, *p = tern_find_byte(d + i, e, (char)c);
-    if (!p) { *at = -1; str_set_piece(w, d + i, e - d - i); return; }
+    if (!p) { *at = -1; str_set_piece(w, d + i, e - d - i, e); return; }
     *at = (p - d) + 1;
-    str_set_piece(w, d + i, p - d - i);
+    str_set_piece(w, d + i, p - d - i, e);
 #endif
 }
 
@@ -1343,9 +1352,9 @@ static inline void str_split_next_c(Str_t **w, const Str_t *s, const Str_t *sep,
     if (c < 0) { str_split_next_into(w, s, sep, at); return; }
     const char *d = s->data + *at, *e = s->data + s->len;
     const char *p = tern_find_byte(d, e, (char)c);
-    if (!p) { *at = -1; str_set_piece(w, d, e - d); return; }
+    if (!p) { *at = -1; str_set_piece(w, d, e - d, e); return; }
     *at = (p - s->data) + 1;
-    str_set_piece(w, d, p - d);
+    str_set_piece(w, d, p - d, e);
 }
 
 static Str_t *str_join(const Str_t *sep, const StrArr_t *xs) {
