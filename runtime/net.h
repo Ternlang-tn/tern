@@ -5,6 +5,7 @@
 // poll(). A socket is its file descriptor; net.Conn and net.Listener hold it. Each
 // connection has a read buffer (for read_line / read_exact) kept with its poller state.
 #include <sys/uio.h>                           // writev
+#include <sys/random.h>                        // getentropy (DNS query ids)
 TERN_TLS(char tern_net_err[160];)
 #define TERN_NET_RBUF 65536
 TERN_TLS(char *tern_net_rbuf;)          // plain reads land here, then become a str (malloc'd
@@ -177,7 +178,8 @@ static int64_t tern_net_accept(int64_t lfd, int line) {
 #define TERN_DNS_MAX 8
 typedef struct { struct sockaddr_storage a[TERN_DNS_MAX]; socklen_t len[TERN_DNS_MAX]; int n; } tern_addrs;
 typedef struct tern_dns_ent { char host[256]; tern_addrs ad; int64_t expires; struct tern_dns_ent *next; } tern_dns_ent;
-#define TERN_DNS_BUCKETS 64
+#define TERN_DNS_BUCKETS 1024
+#define TERN_DNS_PER_BUCKET 16       // at most 16k names are kept: a crawler meets millions
 static tern_dns_ent *tern_dns_tab[TERN_DNS_BUCKETS];
 static int tern_dns_lock;
 static int64_t tern_dns_ttl_ms = -1;
@@ -199,8 +201,215 @@ static void tern_dns_run(tern_fnv *f, void *out) {
     if (res) freeaddrinfo(res);
     if (j->rc == 0 && j->ad.n == 0) j->rc = EAI_NONAME;
 }
-// false: net.error() says why
-static bool tern_resolve(const char *host, tern_addrs *out) {
+// remember host's addresses for TERN_DNS_TTL; a full bucket reuses its entry that expires first
+static void tern_dns_store(const char *host, const tern_addrs *ad, int64_t now) {
+    if (tern_dns_ttl_ms <= 0) return;
+    uint32_t b = tern_dns_hash(host);
+    tern_alock(&tern_dns_lock);
+    tern_dns_ent *e = tern_dns_tab[b], *first = NULL;
+    int k = 0;
+    for (; e; e = e->next, k++) {
+        if (!strcmp(e->host, host)) break;
+        if (!first || e->expires < first->expires) first = e;
+    }
+    if (!e) {
+        if (k >= TERN_DNS_PER_BUCKET) {
+            e = first;
+        } else {
+            e = (tern_dns_ent *)calloc(1, sizeof *e);
+            if (!e) tern_oom();
+            e->next = tern_dns_tab[b];
+            tern_dns_tab[b] = e;
+        }
+        snprintf(e->host, sizeof e->host, "%s", host);
+    }
+    e->ad = *ad;
+    e->expires = now + tern_dns_ttl_ms;
+    tern_aunlock(&tern_dns_lock);
+}
+
+// ---- a stub resolver over UDP, when TERN_DNS_SERVERS names servers ("1.1.1.1,8.8.8.8", IPv4,
+// up to 4): the query goes from the task itself and it waits on the poller, not on a pool
+// thread, within the caller's deadline (getaddrinfo's own retries can take 10 s or more, and
+// a burst of them queues behind TERN_BLOCKING_THREADS). A records first, AAAA only when there
+// are none. Each server gets a try (the next one after 700 ms without an answer). A truncated
+// or unusable answer falls back to getaddrinfo. Go's resolver works the same way.
+#define TERN_DNS_SERVERS_MAX 4
+static struct sockaddr_in tern_dns_serv[TERN_DNS_SERVERS_MAX];
+static int tern_dns_nserv = -1;
+static pthread_once_t tern_dns_serv_once = PTHREAD_ONCE_INIT;
+static char *tern_dns_hosts;            // the names in /etc/hosts, each as " name " (lower case)
+static char tern_dns_lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+static bool tern_dns_ieq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) if (tern_dns_lc(*a) != tern_dns_lc(*b)) return false;
+    return *a == *b;
+}
+static void tern_dns_serv_init(void) {
+    int n = 0;
+    FILE *f = fopen("/etc/hosts", "r");
+    if (f) {
+        size_t cap = 256, len = 1;
+        tern_dns_hosts = (char *)malloc(cap);
+        if (!tern_dns_hosts) tern_oom();
+        tern_dns_hosts[0] = ' ';
+        char line[512];
+        while (fgets(line, sizeof line, f)) {
+            char *c = strchr(line, '#');
+            if (c) *c = 0;
+            char *save = NULL, *tok = strtok_r(line, " \t\r\n", &save);
+            if (!tok) continue;                                     // the address
+            while ((tok = strtok_r(NULL, " \t\r\n", &save))) {
+                size_t k = strlen(tok);
+                if (len + k + 2 > cap) { while (len + k + 2 > cap) cap *= 2; tern_dns_hosts = (char *)realloc(tern_dns_hosts, cap); if (!tern_dns_hosts) tern_oom(); }
+                for (size_t i = 0; i < k; i++) tern_dns_hosts[len + i] = tern_dns_lc(tok[i]);
+                len += k;
+                tern_dns_hosts[len++] = ' ';
+            }
+        }
+        tern_dns_hosts[len] = 0;
+        fclose(f);
+    }
+    const char *e = getenv("TERN_DNS_SERVERS");
+    while (e && *e && n < TERN_DNS_SERVERS_MAX) {
+        char ip[64]; size_t k = strcspn(e, ", ");
+        if (k > 0 && k < sizeof ip) {
+            memcpy(ip, e, k); ip[k] = 0;
+            struct sockaddr_in *a = &tern_dns_serv[n];
+            memset(a, 0, sizeof *a);
+            a->sin_family = AF_INET; a->sin_port = htons(53);
+            if (inet_pton(AF_INET, ip, &a->sin_addr) == 1) n++;
+        }
+        e += k; while (*e == ',' || *e == ' ') e++;
+    }
+    tern_dns_nserv = n;
+}
+// the query for host's qtype records in b (id given); its length, or -1 for a bad name
+static int tern_dns_query(uint8_t *b, uint16_t id, const char *host, uint16_t qtype) {
+    b[0] = (uint8_t)(id >> 8); b[1] = (uint8_t)id; b[2] = 1; b[3] = 0;    // recursion desired
+    b[4] = 0; b[5] = 1; memset(b + 6, 0, 6);                              // one question
+    int o = 12;
+    const char *p = host;
+    while (*p) {
+        size_t k = strcspn(p, ".");
+        if (k == 0 || k > 63 || o + (int)k + 6 > 300) return -1;
+        b[o++] = (uint8_t)k; memcpy(b + o, p, k); o += (int)k;
+        p += k; if (*p == '.') p++;
+    }
+    b[o++] = 0;
+    b[o++] = (uint8_t)(qtype >> 8); b[o++] = (uint8_t)qtype; b[o++] = 0; b[o++] = 1;    // class IN
+    return o;
+}
+static int tern_dns_skip_name(const uint8_t *b, int n, int o) {
+    while (o < n) {
+        uint8_t c = b[o];
+        if (c == 0) return o + 1;
+        if ((c & 0xC0) == 0xC0) return o + 2 <= n ? o + 2 : -1;
+        o += c + 1;
+    }
+    return -1;
+}
+// the answer's A / AAAA records into out: the rcode (0 ok, 3 no such name), -1 unusable
+static int tern_dns_answer(const uint8_t *b, int n, uint16_t id, uint16_t qtype, tern_addrs *out) {
+    if (n < 12 || ((b[0] << 8) | b[1]) != id || !(b[2] & 0x80)) return -1;
+    if (b[2] & 0x02) return -1;                                           // truncated
+    int rcode = b[3] & 0x0F, qd = (b[4] << 8) | b[5], an = (b[6] << 8) | b[7];
+    int o = 12;
+    for (int i = 0; i < qd; i++) { o = tern_dns_skip_name(b, n, o); if (o < 0 || o + 4 > n) return -1; o += 4; }
+    for (int i = 0; i < an && out->n < TERN_DNS_MAX; i++) {
+        o = tern_dns_skip_name(b, n, o);
+        if (o < 0 || o + 10 > n) return -1;
+        int type = (b[o] << 8) | b[o + 1], len = (b[o + 8] << 8) | b[o + 9];
+        o += 10;
+        if (o + len > n) return -1;
+        if (type == 1 && qtype == 1 && len == 4) {
+            struct sockaddr_in *a = (struct sockaddr_in *)&out->a[out->n];
+            memset(a, 0, sizeof *a); a->sin_family = AF_INET; memcpy(&a->sin_addr, b + o, 4);
+            out->len[out->n++] = sizeof *a;
+        } else if (type == 28 && qtype == 28 && len == 16) {
+            struct sockaddr_in6 *a = (struct sockaddr_in6 *)&out->a[out->n];
+            memset(a, 0, sizeof *a); a->sin6_family = AF_INET6; memcpy(&a->sin6_addr, b + o, 16);
+            out->len[out->n++] = sizeof *a;
+        }
+        o += len;
+    }
+    return rcode;
+}
+// one question over UDP: the rcode, or -1 (no usable answer by the deadline), -2 bad name
+static int tern_dns_udp1(const char *host, uint16_t qtype, tern_addrs *out, int64_t deadline) {
+    uint8_t q[320], r[1500];
+    uint16_t id = 0;
+    if (getentropy(&id, sizeof id) != 0) id = (uint16_t)tern_rand();    // (with the source port, random per query)
+    int qn = tern_dns_query(q, id, host, qtype);
+    if (qn < 0) return -2;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    tern_fd_open(fd, 2);
+    tern_net_nonblock(fd);
+    int rc = -1;
+    for (int s = 0; s < tern_dns_nserv && rc < 0; s++) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        int64_t until = s + 1 < tern_dns_nserv ? now + 700 : deadline;
+        if (until > deadline) until = deadline;
+        if (now >= until) break;
+        if (sendto(fd, q, (size_t)qn, 0, (struct sockaddr *)&tern_dns_serv[s], sizeof tern_dns_serv[s]) != qn) continue;
+        for (;;) {
+            ssize_t k = recvfrom(fd, r, sizeof r, 0, NULL, NULL);
+            if (k > 0) {
+                out->n = 0;
+                rc = tern_dns_answer(r, (int)k, id, qtype, out);
+                if (rc >= 0) break;
+                continue;                                                  // a stray or bad packet
+            }
+            if (k < 0 && errno == EINTR) continue;
+            if (k < 0 && errno != EAGAIN && errno != EWOULDBLOCK) break;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            int64_t left = until - ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+            if (left <= 0 || !tern_fd_wait(fd, false, left)) break;
+        }
+    }
+    tern_fd_open(fd, 0);
+    close(fd);
+    return rc;
+}
+// host's addresses by TERN_DNS_SERVERS: 1 found, 0 no such host (net.error() says so),
+// -1 couldn't tell (use getaddrinfo)
+static int tern_dns_udp(const char *host, tern_addrs *out, int64_t deadline) {
+    pthread_once(&tern_dns_serv_once, tern_dns_serv_init);
+    if (tern_dns_nserv <= 0) return -1;
+    // local names stay with the system: no dot, localhost, mDNS (.local), and /etc/hosts
+    size_t hl = strlen(host);
+    if (!strchr(host, '.') || hl > 250) return -1;
+    if (tern_dns_ieq(host, "localhost") || (hl > 10 && tern_dns_ieq(host + hl - 10, ".localhost")) || (hl > 6 && tern_dns_ieq(host + hl - 6, ".local"))) return -1;
+    if (tern_dns_hosts) {
+        char key[256];
+        key[0] = ' ';
+        for (size_t i = 0; i < hl; i++) key[i + 1] = tern_dns_lc(host[i]);
+        key[hl + 1] = ' '; key[hl + 2] = 0;
+        if (strstr(tern_dns_hosts, key)) return -1;
+    }
+    if (deadline <= 0) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); deadline = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + 5000; }
+    int rc = tern_dns_udp1(host, 1, out, deadline);
+    if (rc == 0 && out->n == 0) rc = tern_dns_udp1(host, 28, out, deadline);
+    if (rc == 0 && out->n > 0) return 1;
+    if (rc == 3 || rc == 0) {
+        snprintf(tern_net_err, sizeof tern_net_err, "can't resolve %s: no such host", host);
+        return 0;
+    }
+    if (rc == -1) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        if ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 >= deadline) {
+            snprintf(tern_net_err, sizeof tern_net_err, "can't resolve %s: timed out", host);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+// false: net.error() says why. deadline: monotonic ms (0 = none), honoured by the UDP resolver.
+static bool tern_resolve_until(const char *host, tern_addrs *out, int64_t deadline);
+static bool tern_resolve(const char *host, tern_addrs *out) { return tern_resolve_until(host, out, 0); }
+static bool tern_resolve_until(const char *host, tern_addrs *out, int64_t deadline) {
     out->n = 0;
     struct sockaddr_in *v4 = (struct sockaddr_in *)&out->a[0];
     struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&out->a[0];
@@ -214,6 +423,9 @@ static bool tern_resolve(const char *host, tern_addrs *out) {
     for (tern_dns_ent *e = tern_dns_tab[b]; e; e = e->next)
         if (!strcmp(e->host, host) && e->expires > now) { *out = e->ad; tern_aunlock(&tern_dns_lock); return true; }
     tern_aunlock(&tern_dns_lock);
+    int u = tern_dns_udp(host, out, deadline);
+    if (u == 0) return false;
+    if (u == 1) { tern_dns_store(host, out, now); return true; }
     tern_dns_job *j = (tern_dns_job *)calloc(1, sizeof *j);      // (not on the stack: see tern_blocking)
     if (!j) tern_oom();
     snprintf(j->host, sizeof j->host, "%s", host);
@@ -225,21 +437,7 @@ static bool tern_resolve(const char *host, tern_addrs *out) {
     }
     *out = j->ad;
     free(j);
-    if (tern_dns_ttl_ms > 0) {
-        tern_alock(&tern_dns_lock);
-        tern_dns_ent *e = tern_dns_tab[b];
-        while (e && strcmp(e->host, host)) e = e->next;
-        if (!e) {
-            e = (tern_dns_ent *)calloc(1, sizeof *e);
-            if (!e) tern_oom();
-            snprintf(e->host, sizeof e->host, "%s", host);
-            e->next = tern_dns_tab[b];
-            tern_dns_tab[b] = e;
-        }
-        e->ad = *out;
-        e->expires = now + tern_dns_ttl_ms;
-        tern_aunlock(&tern_dns_lock);
-    }
+    tern_dns_store(host, out, now);
     return true;
 }
 static void tern_dns_prefer(const char *host, const struct sockaddr_storage *sa) {   // it worked: try it first
@@ -277,7 +475,7 @@ static int64_t tern_net_connect_until(const Str_t *host, int64_t port, int64_t d
     h[host->len] = 0;
     tern_addrs *ad = (tern_addrs *)malloc(sizeof *ad);
     if (!ad) tern_oom();
-    if (!tern_resolve(h, ad)) { free(ad); return -1; }
+    if (!tern_resolve_until(h, ad, deadline)) { free(ad); return -1; }
     static int64_t timeout_ms = -1;
     if (timeout_ms < 0) { const char *e = getenv("TERN_CONNECT_TIMEOUT"); timeout_ms = (e ? atoll(e) : 30) * 1000; }
     int fd = -1, err = 0;
