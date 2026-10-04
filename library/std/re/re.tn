@@ -18,6 +18,14 @@
 #   r.names() [str]                             each group's name ("" if unnamed; [0] is the match)
 #   re.escape(s) str                            s with every special character escaped
 #   re.error() str                              why the last compile failed
+#   re.literals(pattern, min) Result[[[str]], str]   for searching an index before running the
+#                                               pattern: groups of literals such that every match
+#                                               contains at least one literal of each group
+#                                               (literals are lowercase and compare ASCII letters
+#                                               without case; none shorter than min bytes; [] if
+#                                               nothing is certain, like for \w+). Sorted most
+#                                               selective first. `cdn\.(shopify|wix)\.com` gives
+#                                               [["cdn.shopify.com", "cdn.wix.com"]]
 #
 # A Match: start, end (byte offsets: s[m.start..m.end] is m.text), text, groups ([0] is the
 # whole match, [i] group i, "" if it didn't take part), starts (each group's start, -1 if it
@@ -186,3 +194,7 @@ fn escape(s: str) str:
         else:
             out += c
     return out
+
+fn literals(pattern: str, min: int) Result[[[str]], str]:
+    t = parse(pattern)?
+    return Ok(tree_literals(t, min))

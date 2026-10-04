@@ -1,0 +1,664 @@
+# re: the parser. A pattern becomes a tree of nodes in one array (Tree.nodes; a node's kids
+# are indexes into it), and its character classes a table (Tree.classes). The syntax and the
+# error messages are RE2's subset described in re.tn.
+
+const N_EMPTY = 0
+const N_CHAR = 1
+const N_ANY = 2
+const N_CLASS = 3
+const N_CAT = 4
+const N_ALT = 5
+const N_REP = 6
+const N_GROUP = 7
+const N_ASSERT = 8
+
+const A_BOT = 0       # \A, or ^ without (?m)
+const A_EOT = 1       # \z, or $ without (?m)
+const A_BOL = 2
+const A_EOL = 3
+const A_WORD = 4      # \b
+const A_NWORD = 5     # \B
+
+struct Node:
+    kind: int
+    c: int            # N_CHAR: the character (a code point)
+    fold: bool        # N_CHAR: case-insensitive (and it has another case)
+    dotnl: bool       # N_ANY: matches \n too
+    cls: int          # N_CLASS: index into Tree.classes
+    min: int          # N_REP
+    max: int          # N_REP: -1 for no limit
+    greedy: bool      # N_REP
+    group: int        # N_GROUP: its index, or -1 (non-capturing)
+    at: int           # N_ASSERT: A_*
+    kids: [int]
+
+# a set of characters: sorted, merged ranges [lo[i], hi[i]], and whether it's negated;
+# ascii0/ascii1: the ranges' members below 64 and 64..127, as bits (before negation)
+struct Class:
+    lo: [int]
+    hi: [int]
+    neg: bool
+    ascii0: int
+    ascii1: int
+
+struct Tree:
+    nodes: [Node]
+    classes: [Class]
+    root: int
+    names: [str]      # each group's name ("" if unnamed); [0] is the whole match
+
+struct _P:
+    s: str
+    p: int
+    fi: bool
+    fm: bool
+    fs: bool
+    fx: bool
+    depth: int
+    err: str
+    t: Tree
+
+# one character of s at i: (code point, bytes). A byte that doesn't start a valid UTF-8
+# sequence (overlong forms, surrogates and past U+10FFFF too) reads as U+FFFD, one byte wide.
+fn decode(s: str, i: int) (int, int):
+    c = s.byte(i)
+    if c < 0x80:
+        return (c, 1)
+    n = 0
+    lo = 0x80
+    hi = 0xBF
+    if c >= 0xC2 and c <= 0xDF:
+        n = 2
+    elif c >= 0xE0 and c <= 0xEF:
+        n = 3
+        if c == 0xE0:
+            lo = 0xA0
+        elif c == 0xED:
+            hi = 0x9F
+    elif c >= 0xF0 and c <= 0xF4:
+        n = 4
+        if c == 0xF0:
+            lo = 0x90
+        elif c == 0xF4:
+            hi = 0x8F
+    else:
+        return (0xFFFD, 1)
+    if i + n > len(s) or s.byte(i + 1) < lo or s.byte(i + 1) > hi:
+        return (0xFFFD, 1)
+    v = c & (0x3F >> (n - 1))
+    for k in 1..n:
+        b = s.byte(i + k)
+        if k > 1 and (b & 0xC0) != 0x80:
+            return (0xFFFD, 1)
+        v = (v << 6) | (b & 0x3F)
+    return (v, n)
+
+fn encode(cp: int) str:
+    if cp < 0x80:
+        return chr(cp)
+    out = ""
+    if cp < 0x800:
+        out += chr(0xC0 | cp >> 6)
+    elif cp < 0x10000:
+        out += chr(0xE0 | cp >> 12)
+        out += chr(0x80 | (cp >> 6 & 63))
+        out += chr(0x80 | (cp & 63))
+        return out
+    else:
+        out += chr(0xF0 | cp >> 18)
+        out += chr(0x80 | (cp >> 12 & 63))
+        out += chr(0x80 | (cp >> 6 & 63))
+    out += chr(0x80 | (cp & 63))
+    return out
+
+# simple case folding: ASCII, Latin-1, Greek, Cyrillic
+fn lower(c: int) int:
+    if c >= 65 and c <= 90:
+        return c + 32
+    if c < 0xC0:
+        return c
+    if (c >= 0xC0 and c <= 0xDE and c != 0xD7) or (c >= 0x391 and c <= 0x3A9 and c != 0x3A2) or (c >= 0x410 and c <= 0x42F):
+        return c + 32
+    if c >= 0x400 and c <= 0x40F:
+        return c + 80
+    return c
+
+fn upper(c: int) int:
+    if c >= 97 and c <= 122:
+        return c - 32
+    if c < 0xE0:
+        return c
+    if (c >= 0xE0 and c <= 0xFE and c != 0xF7) or (c >= 0x3B1 and c <= 0x3C9 and c != 0x3C2) or (c >= 0x430 and c <= 0x44F):
+        return c - 32
+    if c >= 0x450 and c <= 0x45F:
+        return c - 80
+    return c
+
+fn is_word(c: int) bool:
+    return (c >= 48 and c <= 57) or (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+
+fn _node(kind: int) Node:
+    return Node(kind, 0, false, false, -1, 0, 0, true, -1, 0, [])
+
+fn _add(ps: mut _P, n: Node) int:
+    ps.t.nodes.push(n)
+    return len(ps.t.nodes) - 1
+
+fn _fail(ps: mut _P, msg: str) int:
+    if ps.err == "":
+        ps.err = f"re: {msg} (at byte {ps.p} of the pattern)"
+    return -1
+
+fn _more(ps: _P) bool:
+    return ps.p < len(ps.s)
+
+fn _at(ps: _P) int:
+    return ps.s.byte(ps.p) if ps.p < len(ps.s) else -1
+
+# classes
+fn _class_add(c: mut Class, lo: int, hi: int):
+    c.lo.push(lo)
+    c.hi.push(hi)
+
+fn _class_add_fold(c: mut Class, lo: int, hi: int, fold: bool):
+    _class_add(&c, lo, hi)
+    if not fold:
+        return
+    x = lo
+    while x <= hi and x < 0x460:                 # the cased letters lower() knows
+        l = lower(x)
+        u = upper(x)
+        if l != x:
+            _class_add(&c, l, l)
+        if u != x:
+            _class_add(&c, u, u)
+        x += 1
+
+# sorts and merges the ranges, and fills the ASCII bitmaps
+fn class_done(c: mut Class):
+    if len(c.lo) > 1:
+        idx: [int] = []
+        for i in 0..len(c.lo):
+            idx.push(i)
+        los = c.lo
+        order = idx.sort_by(fn(i) los[i])
+        lo: [int] = []
+        hi: [int] = []
+        for i in order:
+            if len(lo) > 0 and c.lo[i] <= hi[len(hi) - 1] + 1:
+                if c.hi[i] > hi[len(hi) - 1]:
+                    hi[len(hi) - 1] = c.hi[i]
+            else:
+                lo.push(c.lo[i])
+                hi.push(c.hi[i])
+        c.lo = lo
+        c.hi = hi
+    c.ascii0 = 0
+    c.ascii1 = 0
+    for i in 0..len(c.lo):
+        x = c.lo[i]
+        while x <= c.hi[i] and x < 128:
+            if x < 64:
+                c.ascii0 |= 1 << x
+            else:
+                c.ascii1 |= 1 << (x - 64)
+            x += 1
+
+fn class_has(c: Class, x: int) bool:
+    inside = false
+    if x < 64:
+        inside = ((c.ascii0 >> x) & 1) != 0
+    elif x < 128:
+        inside = ((c.ascii1 >> (x - 64)) & 1) != 0
+    else:
+        lo = 0
+        hi = len(c.lo) - 1
+        while lo <= hi:
+            m = (lo + hi) / 2
+            if x < c.lo[m]:
+                hi = m - 1
+            elif x > c.hi[m]:
+                lo = m + 1
+            else:
+                inside = true
+                break
+    return inside != c.neg
+
+# \d \w \s and their negations (as ranges of the complement)
+fn _perl(c: mut Class, k: int):
+    r: [int] = [32, 32]
+    if k == 100 or k == 68:
+        r = [48, 57]
+    elif k == 119 or k == 87:
+        r = [48, 57, 65, 90, 95, 95, 97, 122]
+    else:
+        r = [9, 13, 32, 32]
+    if k >= 97:
+        for i in 0..len(r) / 2:
+            _class_add(&c, r[2 * i], r[2 * i + 1])
+        return
+    lo = 0
+    for i in 0..len(r) / 2:
+        if r[2 * i] > lo:
+            _class_add(&c, lo, r[2 * i] - 1)
+        lo = r[2 * i + 1] + 1
+    _class_add(&c, lo, 0x10FFFF)
+
+fn _posix(c: mut Class, name: str, fold: bool) bool:
+    t = [("alpha", "AZaz"), ("digit", "09"), ("alnum", "09AZaz"), ("upper", "AZ"), ("lower", "az"), ("space", "\t\r  "), ("xdigit", "09AFaf"), ("punct", "!/:@[`{~"), ("word", "09AZ__az"), ("blank", "\t\t  "), ("cntrl", "\x01\x1f\x7f\x7f"), ("print", " ~"), ("graph", "!~")]
+    for e in t:
+        if e.0 == name:
+            for i in 0..len(e.1) / 2:
+                _class_add_fold(&c, e.1.byte(2 * i), e.1.byte(2 * i + 1), fold)
+            if name == "cntrl":
+                _class_add(&c, 0, 0)
+            return true
+    return false
+
+fn _hexval(b: int) int:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 97 and b <= 102:
+        return b - 87
+    if b >= 65 and b <= 70:
+        return b - 55
+    return -1
+
+# after \x: HH or {H..}; -1 on an error
+fn _hex(ps: mut _P) int:
+    v = 0
+    n = 0
+    if _at(ps) == 123:
+        ps.p += 1
+        while _more(ps) and _at(ps) != 125:
+            d = _hexval(_at(ps))
+            n += 1
+            if d < 0 or n > 6:
+                return _fail(&ps, "bad \\x{...}: write 1 to 6 hex digits")
+            v = v * 16 + d
+            ps.p += 1
+        if not _more(ps) or n == 0:
+            return _fail(&ps, "bad \\x{...}: write 1 to 6 hex digits")
+        ps.p += 1
+    else:
+        while n < 2:
+            d = _hexval(_at(ps))
+            if d < 0:
+                return _fail(&ps, "bad \\x: write two hex digits (\\x41) or \\x{263a}")
+            v = v * 16 + d
+            ps.p += 1
+            n += 1
+    if v > 0x10FFFF:
+        return _fail(&ps, "\\x{...} is past the last Unicode character")
+    return v
+
+# an escape after `\`: (kind, value): kind 0 a character, 1 a class (value: its index), 2 an
+# assertion (value: A_*); kind -1 on an error
+fn _escape(ps: mut _P, in_class: bool) (int, int):
+    if not _more(ps):
+        _fail(&ps, "the pattern ends with a lone \\")
+        return (-1, 0)
+    k = _at(ps)
+    ps.p += 1
+    if k == 110:
+        return (0, 10)
+    if k == 116:
+        return (0, 9)
+    if k == 114:
+        return (0, 13)
+    if k == 102:
+        return (0, 12)
+    if k == 118:
+        return (0, 11)
+    if k == 97:
+        return (0, 7)
+    if k == 120:
+        v = _hex(&ps)
+        return (-1, 0) if v < 0 else (0, v)
+    if k == 100 or k == 68 or k == 119 or k == 87 or k == 115 or k == 83:
+        c = Class([], [], false, 0, 0)
+        _perl(&c, k)
+        class_done(&c)
+        ps.t.classes.push(c)
+        return (1, len(ps.t.classes) - 1)
+    if not in_class:
+        if k == 98:
+            return (2, A_WORD)
+        if k == 66:
+            return (2, A_NWORD)
+        if k == 65:
+            return (2, A_BOT)
+        if k == 122:
+            return (2, A_EOT)
+    if k == 112 or k == 80:
+        _fail(&ps, "\\p{...} Unicode classes aren't supported: use a class like [a-zA-Z\\x{c0}-\\x{24f}]")
+        return (-1, 0)
+    if k == 90:
+        _fail(&ps, "\\Z isn't supported: use \\z (the end of the text)")
+        return (-1, 0)
+    if k >= 49 and k <= 57:
+        _fail(&ps, "backreferences (\\1) aren't supported: they need backtracking, which can take exponential time")
+        return (-1, 0)
+    alnum = (k >= 48 and k <= 57) or (k >= 65 and k <= 90) or (k >= 97 and k <= 122)
+    if k < 128 and not alnum:
+        return (0, k)                               # \. \* \\ \( ...
+    _fail(&ps, "unknown escape \\" + chr(k))
+    return (-1, 0)
+
+# after `[`
+fn _class_node(ps: mut _P) int:
+    c = Class([], [], false, 0, 0)
+    if _at(ps) == 94:
+        c.neg = true
+        ps.p += 1
+    first = true
+    while _more(ps) and (_at(ps) != 93 or first):
+        first = false
+        lo = 0
+        if _at(ps) == 91 and ps.p + 1 < len(ps.s) and ps.s.byte(ps.p + 1) == 58:       # [:alpha:]
+            nm = ps.p + 2
+            e = nm
+            while e + 1 < len(ps.s) and not (ps.s.byte(e) == 58 and ps.s.byte(e + 1) == 93):
+                e += 1
+            if e + 1 >= len(ps.s) or not _posix(&c, ps.s[nm..e], ps.fi):
+                return _fail(&ps, "unknown [:class:] (alpha, digit, alnum, upper, lower, space, xdigit, punct, word, blank, cntrl, print, graph)")
+            ps.p = e + 2
+            continue
+        if _at(ps) == 92:
+            ps.p += 1
+            esc = _escape(&ps, true)
+            if esc.0 < 0:
+                return -1
+            if esc.0 == 1:                            # \d inside a class: its ranges
+                sub = ps.t.classes[esc.1]
+                for i in 0..len(sub.lo):
+                    _class_add(&c, sub.lo[i], sub.hi[i])
+                continue
+            lo = esc.1
+        else:
+            d = decode(ps.s, ps.p)
+            lo = d.0
+            ps.p += d.1
+        hi = lo
+        if ps.p + 1 < len(ps.s) and _at(ps) == 45 and ps.s.byte(ps.p + 1) != 93:
+            ps.p += 1
+            if _at(ps) == 92:
+                ps.p += 1
+                esc = _escape(&ps, true)
+                if esc.0 < 0:
+                    return -1
+                if esc.0 == 1:
+                    return _fail(&ps, "a class can't be the end of a range")
+                hi = esc.1
+            else:
+                d = decode(ps.s, ps.p)
+                hi = d.0
+                ps.p += d.1
+            if hi < lo:
+                return _fail(&ps, "a range's end comes before its start (like z-a)")
+        _class_add_fold(&c, lo, hi, ps.fi)
+    if not _more(ps):
+        return _fail(&ps, "missing ] to close a [class]")
+    ps.p += 1
+    class_done(&c)
+    ps.t.classes.push(c)
+    n = _node(N_CLASS)
+    n.cls = len(ps.t.classes) - 1
+    return _add(&ps, n)
+
+fn _skip_x(ps: mut _P):
+    if not ps.fx:
+        return
+    while _more(ps):
+        b = _at(ps)
+        if b == 32 or b == 9 or b == 10 or b == 13:
+            ps.p += 1
+        elif b == 35:
+            while _more(ps) and _at(ps) != 10:
+                ps.p += 1
+        else:
+            break
+
+# (?flags) or (?flags:  -- 1 for a scoped group, 0 for flags alone, -1 on an error
+fn _flags(ps: mut _P) int:
+    on = true
+    while _more(ps) and _at(ps) != 41 and _at(ps) != 58:
+        b = _at(ps)
+        if b == 45:
+            on = false
+        elif b == 105:
+            ps.fi = on
+        elif b == 109:
+            ps.fm = on
+        elif b == 115:
+            ps.fs = on
+        elif b == 120:
+            ps.fx = on
+        elif b == 85:
+            return _fail(&ps, "the U flag isn't supported: write lazy quantifiers (*?) where you want them")
+        else:
+            return _fail(&ps, "unknown flag in (?...): use i, m, s or x")
+        ps.p += 1
+    if not _more(ps):
+        return _fail(&ps, "missing ) after (?flags")
+    scoped = _at(ps) == 58
+    ps.p += 1
+    return 1 if scoped else 0
+
+fn _char_node(ps: mut _P, ch: int) int:
+    n = _node(N_CHAR)
+    n.c = ch
+    n.fold = ps.fi and lower(ch) != upper(ch)
+    return _add(&ps, n)
+
+fn _atom(ps: mut _P) int:
+    c = _at(ps)
+    if c == 40:                                         # (
+        ps.p += 1
+        ps.depth += 1
+        if ps.depth > 500:
+            return _fail(&ps, "groups nested too deeply")
+        group = -1
+        fi = ps.fi
+        fm = ps.fm
+        fs = ps.fs
+        fx = ps.fx
+        if _at(ps) == 63:
+            ps.p += 1
+            if _at(ps) == 61 or _at(ps) == 33:
+                return _fail(&ps, "lookahead (?= ...) isn't supported (it needs backtracking)")
+            if ps.p + 1 < len(ps.s) and _at(ps) == 60 and (ps.s.byte(ps.p + 1) == 61 or ps.s.byte(ps.p + 1) == 33):
+                return _fail(&ps, "lookbehind (?<= ...) isn't supported (it needs backtracking)")
+            if _at(ps) == 80 or _at(ps) == 60:              # a named group
+                if _at(ps) == 80:
+                    ps.p += 1
+                if _at(ps) != 60:
+                    return _fail(&ps, "a named group is (?P<name>...) or (?<name>...)")
+                ps.p += 1
+                nm = ps.p
+                while _more(ps) and (is_word(_at(ps))):
+                    ps.p += 1
+                if _at(ps) != 62 or ps.p == nm:
+                    return _fail(&ps, "a group name is letters, digits and _, then >")
+                name = ps.s[nm..ps.p]
+                for g in 1..len(ps.t.names):
+                    if ps.t.names[g] == name:
+                        return _fail(&ps, "two groups have the same name")
+                ps.p += 1
+                group = len(ps.t.names)
+                ps.t.names.push(name)
+            else:
+                f = _flags(&ps)
+                if f < 0:
+                    return -1
+                if f == 0:                                  # (?i): the rest of this group
+                    ps.depth -= 1
+                    return _add(&ps, _node(N_EMPTY))
+        else:
+            group = len(ps.t.names)
+            ps.t.names.push("")
+        sub = _alt(&ps)
+        if sub < 0:
+            return -1
+        if _at(ps) != 41:
+            return _fail(&ps, "missing ) to close a group")
+        ps.p += 1
+        ps.depth -= 1
+        ps.fi = fi
+        ps.fm = fm
+        ps.fs = fs
+        ps.fx = fx
+        g = _node(N_GROUP)
+        g.group = group
+        g.kids.push(sub)
+        return _add(&ps, g)
+    if c == 91:
+        ps.p += 1
+        return _class_node(&ps)
+    if c == 46:
+        ps.p += 1
+        n = _node(N_ANY)
+        n.dotnl = ps.fs
+        return _add(&ps, n)
+    if c == 94 or c == 36:
+        ps.p += 1
+        n = _node(N_ASSERT)
+        if c == 94:
+            n.at = A_BOL if ps.fm else A_BOT
+        else:
+            n.at = A_EOL if ps.fm else A_EOT
+        return _add(&ps, n)
+    if c == 42 or c == 43 or c == 63:
+        return _fail(&ps, "a quantifier (* + ?) with nothing before it: write \\* for the character")
+    if c == 92:
+        ps.p += 1
+        esc = _escape(&ps, false)
+        if esc.0 < 0:
+            return -1
+        if esc.0 == 1:
+            n = _node(N_CLASS)
+            n.cls = esc.1
+            return _add(&ps, n)
+        if esc.0 == 2:
+            n = _node(N_ASSERT)
+            n.at = esc.1
+            return _add(&ps, n)
+        return _char_node(&ps, esc.1)
+    d = decode(ps.s, ps.p)
+    ps.p += d.1
+    return _char_node(&ps, d.0)
+
+# digits for {n,m}: the value, or -1 if there are none or more than 4
+fn _pcount(ps: mut _P) int:
+    v = 0
+    n = 0
+    while _more(ps) and _at(ps) >= 48 and _at(ps) <= 57:
+        v = v * 10 + _at(ps) - 48
+        ps.p += 1
+        n += 1
+        if n > 4:
+            return -1
+    return v if n > 0 else -1
+
+fn _repeat(ps: mut _P) int:
+    a = _atom(&ps)
+    if a < 0:
+        return -1
+    while true:
+        _skip_x(&ps)
+        if not _more(ps):
+            return a
+        min = 0
+        max = 0
+        c = _at(ps)
+        if c == 42:
+            max = -1
+            ps.p += 1
+        elif c == 43:
+            min = 1
+            max = -1
+            ps.p += 1
+        elif c == 63:
+            max = 1
+            ps.p += 1
+        elif c == 123:
+            save = ps.p
+            ps.p += 1
+            min = _pcount(&ps)
+            if min < 0:
+                ps.p = save                                 # a literal {
+                return a
+            max = min
+            if _at(ps) == 44:
+                ps.p += 1
+                if _at(ps) == 125:
+                    max = -1
+                else:
+                    max = _pcount(&ps)
+                    if max < 0:
+                        return _fail(&ps, "bad {n,m}")
+            if _at(ps) != 125:
+                return _fail(&ps, "missing } in {n,m}")
+            ps.p += 1
+            if min > 1000 or max > 1000:
+                return _fail(&ps, "a count in {n,m} is over 1000")
+            if max >= 0 and max < min:
+                return _fail(&ps, "{n,m} with m smaller than n")
+        else:
+            return a
+        k = ps.t.nodes[a].kind
+        if k == N_ASSERT or k == N_EMPTY:
+            return _fail(&ps, "nothing to repeat before a quantifier")
+        if k == N_REP:
+            return _fail(&ps, "two quantifiers in a row (like a**): group the first one, (a*)*")
+        r = _node(N_REP)
+        r.min = min
+        r.max = max
+        if _at(ps) == 63:
+            r.greedy = false
+            ps.p += 1
+        r.kids.push(a)
+        a = _add(&ps, r)
+    return a
+
+fn _concat(ps: mut _P) int:
+    kids: [int] = []
+    while true:
+        _skip_x(&ps)
+        if not _more(ps) or _at(ps) == 124 or _at(ps) == 41:
+            break
+        k = _repeat(&ps)
+        if k < 0:
+            return -1
+        kids.push(k)
+    n = _node(N_CAT)
+    n.kids = kids
+    return _add(&ps, n)
+
+fn _alt(ps: mut _P) int:
+    first = _concat(&ps)
+    if first < 0:
+        return -1
+    if _at(ps) != 124:
+        return first
+    kids = [first]
+    while _at(ps) == 124:
+        ps.p += 1
+        k = _concat(&ps)
+        if k < 0:
+            return -1
+        kids.push(k)
+    n = _node(N_ALT)
+    n.kids = kids
+    return _add(&ps, n)
+
+# The tree of pattern, or the reason it isn't a valid pattern.
+fn parse(pattern: str) Result[Tree, str]:
+    ps = _P(pattern, 0, false, false, false, false, 0, "", Tree([], [], -1, [""]))
+    root = _alt(&ps)
+    if root >= 0 and ps.p < len(pattern):
+        _fail(&ps, "unmatched ) (write \\) for the character)")
+    if ps.err != "":
+        return Err(ps.err)
+    ps.t.root = root
+    return Ok(ps.t)

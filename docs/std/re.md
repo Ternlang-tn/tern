@@ -50,6 +50,8 @@ r.split_all(s: str) [str]                      the text between matches
 r.names() [str]                                each group's name ("" if unnamed)
 re.escape(s: str) str                          s as a pattern that matches it literally
 re.error() str                                 why the last compile failed
+re.literals(pattern: str, min: int) Result[[[str]], str]   what every match contains (below)
+re.parse(pattern: str) Result[re.Tree, str]    the syntax tree (see library/std/re/parse.tn)
 ```
 
 A `re.Match` has `start` and `end` (byte offsets: `s[m.start..m.end]` is the match), `text`,
@@ -155,6 +157,39 @@ fn main():
 true re: backreferences (\1) aren't supported: they need backtracking, which can take exponential time (at byte 5 of the pattern)
 false
 ```
+
+## Searching an index first
+
+`re.literals(pattern, min)` says which strings every match must contain, for narrowing a
+search with an index (n-grams, a full-text index) before running the pattern on what's left.
+It returns groups of literals: a text with a match holds at least one literal of each group.
+Literals are lowercase and compare ASCII letters without case (so an index that folds case
+can use them for any pattern); none is shorter than `min` bytes. `[]` means nothing is
+certain (like `\w+`), so every text has to be checked. Groups come most selective first.
+
+```tern
+import re
+
+fn main():
+    print(re.literals("cdn\\.(shopify|bigcommerce)\\.com/s/files", 3).unwrap())
+    print(re.literals("klaviyo|mailchimp", 3).unwrap())
+    print(re.literals("(?i)Error: .* timed out", 3).unwrap())
+    print(re.literals("sk_live_[0-9a-zA-Z]{24}", 3).unwrap())
+    print(re.literals("\\d+", 3).unwrap())
+```
+
+```output
+[["cdn.shopify.com/s/files", "cdn.bigcommerce.com/s/files"]]
+[["klaviyo", "mailchimp"]]
+[[" timed out"], ["error: "]]
+[["sk_live_"]]
+[]
+```
+
+It's the analysis from Russ Cox's code search: alternations and small classes become sets of
+strings (`ab[0-9]` is ten), repetition keeps what a match starts and ends with, and sets that
+grow past a few dozen strings give up, so the answer is always right but less precise for
+patterns that can match many different strings.
 
 ## Performance
 

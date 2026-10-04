@@ -1,0 +1,257 @@
+# re: the literals every match of a pattern must contain, for searching an index (n-grams,
+# a full-text index) before running the pattern: the codesearch analysis (Russ Cox, "Regular
+# Expression Matching with a Trigram Index"), on the parsed tree.
+#
+# Each node gets: its exact set of matches when that's a few strings, else strings every
+# match starts with (pre) and ends with (suf), plus clauses (cnf) every text holding a match
+# satisfies: each clause is literals of which the text holds at least one. Literals compare
+# ASCII letters without case (they're kept lowercase). Sets past LIT_SET strings are given
+# up (a clause made from what's known, then the information dropped), so the answer is
+# always right, just less precise for patterns that can match many different strings.
+
+const LIT_SET = 32            # strings in an exact / prefix / suffix set at most
+const LIT_OR = 64             # literals in one clause at most
+const LIT_KEEP = 3            # clauses of each side kept when two are OR-ed (their product)
+
+struct _LInfo:
+    known: bool       # exact holds every string this matches
+    exact: [str]
+    pre: [str]
+    suf: [str]
+    cnf: [[str]]
+
+fn _lany() _LInfo:
+    return _LInfo(false, [], [""], [""], [])
+
+fn _lexact(s: [str]) _LInfo:
+    return _LInfo(true, s, [], [], [])
+
+fn _lascii_lower(s: str) str:
+    out = s
+    for i in 0..len(s):
+        b = s.byte(i)
+        if b >= 65 and b <= 90:
+            out = s.lower()
+            break
+    return out
+
+fn _lhas(xs: [str], x: str) bool:
+    for y in xs:
+        if y == x:
+            return true
+    return false
+
+# a and b as one set, or ([], false) past LIT_SET
+fn _lunion(a: [str], b: [str]) ([str], bool):
+    out = a
+    for x in b:
+        if not _lhas(out, x):
+            if len(out) == LIT_SET:
+                return ([], false)
+            out.push(x)
+    return (out, true)
+
+# every x + y, or ([], false) past LIT_SET
+fn _lcross(a: [str], b: [str]) ([str], bool):
+    if len(a) * len(b) > LIT_SET * 4:
+        return ([], false)
+    out: [str] = []
+    for x in a:
+        for y in b:
+            s = x + y
+            if not _lhas(out, s):
+                if len(out) == LIT_SET:
+                    return ([], false)
+                out.push(s)
+    return (out, true)
+
+# s as a clause: [] (says nothing) if one of its strings is shorter than min
+fn _lclause(s: [str], min: int) [str]:
+    if len(s) == 0 or len(s) > LIT_OR:
+        return []
+    for x in s:
+        if len(x) < min or len(x) == 0:
+            return []
+    return s
+
+fn _land(cnf: mut [[str]], c: [str]):
+    if len(c) == 0:
+        return
+    for d in cnf:
+        if d == c:
+            return
+    cnf.push(c)
+
+fn _land_all(cnf: mut [[str]], cs: [[str]]):
+    for c in cs:
+        _land(&cnf, c)
+
+# everything known about x, as clauses
+fn _lfull(x: _LInfo, min: int) [[str]]:
+    out = x.cnf
+    if x.known:
+        _land(&out, _lclause(x.exact, min))
+    else:
+        _land(&out, _lclause(x.pre, min))
+        _land(&out, _lclause(x.suf, min))
+    return out
+
+# how much a clause narrows a search: its shortest literal (longer is rarer), then fewer
+fn _lscore(c: [str]) int:
+    m = 1 << 20
+    for x in c:
+        if len(x) < m:
+            m = len(x)
+    return m * 64 - len(c)
+
+fn _lbest(cnf: [[str]], n: int) [[str]]:
+    s = cnf.sort_by(fn(c) -_lscore(c))
+    out: [[str]] = []
+    for c in s:
+        if len(out) < n:
+            out.push(c)
+    return out
+
+# (a1 and a2 ...) or (b1 and b2 ...) = and of every (ai or bj)
+fn _lor(a: [[str]], b: [[str]]) [[str]]:
+    out: [[str]] = []
+    if len(a) == 0 or len(b) == 0:
+        return out
+    for x in _lbest(a, LIT_KEEP):
+        for y in _lbest(b, LIT_KEEP):
+            u = x
+            for s in y:
+                if not _lhas(u, s):
+                    u.push(s)
+            if len(u) <= LIT_OR:
+                _land(&out, u)
+    return out
+
+fn _lcat(x: _LInfo, y: _LInfo, min: int) _LInfo:
+    if x.known and y.known:
+        p = _lcross(x.exact, y.exact)
+        if p.1:
+            return _lexact(p.0)
+        cnf = x.cnf
+        _land_all(&cnf, y.cnf)
+        _land(&cnf, _lclause(x.exact, min))
+        _land(&cnf, _lclause(y.exact, min))
+        return _LInfo(false, [], x.exact, y.exact, cnf)
+    cnf = x.cnf
+    _land_all(&cnf, y.cnf)
+    xs = x.exact if x.known else x.suf
+    yp = y.exact if y.known else y.pre
+    j = _lcross(xs, yp)                               # across the join: "ab" then "cd" holds "abcd"
+    if j.1:
+        _land(&cnf, _lclause(j.0, min))
+    else:
+        _land(&cnf, _lclause(xs, min))
+        _land(&cnf, _lclause(yp, min))
+    pre = x.pre
+    if x.known:
+        p = _lcross(x.exact, y.pre)
+        pre = p.0 if p.1 else x.exact
+    suf = y.suf
+    if y.known:
+        p = _lcross(x.suf, y.exact)
+        suf = p.0 if p.1 else y.exact
+    return _LInfo(false, [], pre, suf, cnf)
+
+fn _lalt(x: _LInfo, y: _LInfo, min: int) _LInfo:
+    if x.known and y.known:
+        u = _lunion(x.exact, y.exact)
+        if u.1:
+            return _lexact(u.0)
+    xp = x.exact if x.known else x.pre
+    yp = y.exact if y.known else y.pre
+    xs = x.exact if x.known else x.suf
+    ys = y.exact if y.known else y.suf
+    p = _lunion(xp, yp)
+    s = _lunion(xs, ys)
+    return _LInfo(false, [], p.0 if p.1 else [""], s.0 if s.1 else [""], _lor(_lfull(x, min), _lfull(y, min)))
+
+fn _linfo(t: Tree, i: int, min: int) _LInfo:
+    n = t.nodes[i]
+    if n.kind == N_EMPTY or n.kind == N_ASSERT:
+        return _lexact([""])
+    if n.kind == N_CHAR:
+        if n.c == 0xFFFD or (n.fold and n.c >= 0x80):      # (U+FFFD also stands for a bad byte)
+            return _lany()
+        return _lexact([_lascii_lower(encode(n.c))])
+    if n.kind == N_CLASS:
+        c = t.classes[n.cls]
+        if c.neg:
+            return _lany()
+        total = 0
+        for k in 0..len(c.lo):
+            if c.hi[k] >= 0x80:
+                return _lany()
+            total += c.hi[k] - c.lo[k] + 1
+        if total > 2 * 10:
+            return _lany()
+        out: [str] = []
+        for k in 0..len(c.lo):
+            for x in c.lo[k]..c.hi[k] + 1:
+                s = _lascii_lower(chr(x))
+                if not _lhas(out, s):
+                    out.push(s)
+        return _lexact(out) if len(out) <= 10 else _lany()
+    if n.kind == N_GROUP:
+        return _linfo(t, n.kids[0], min)
+    if n.kind == N_CAT:
+        acc = _lexact([""])
+        for k in n.kids:
+            acc = _lcat(acc, _linfo(t, k, min), min)
+        return acc
+    if n.kind == N_ALT:
+        acc = _linfo(t, n.kids[0], min)
+        for k in 1..len(n.kids):
+            acc = _lalt(acc, _linfo(t, n.kids[k], min), min)
+        return acc
+    if n.kind == N_REP:
+        if n.max == 0:
+            return _lexact([""])
+        x = _linfo(t, n.kids[0], min)
+        if n.min == 0:
+            if n.max == 1 and x.known:
+                u = _lunion(x.exact, [""])
+                if u.1:
+                    return _lexact(u.0)
+            return _lany()
+        if x.known and n.max == n.min:
+            acc = _lexact([""])
+            for k in 0..n.min:
+                acc = _lcat(acc, x, min)
+            return acc
+        cnf = x.cnf
+        if x.known:
+            _land(&cnf, _lclause(x.exact, min))
+            return _LInfo(false, [], x.exact, x.exact, cnf)
+        return _LInfo(false, [], x.pre, x.suf, cnf)
+    return _lany()                                       # N_ANY
+
+# does every literal of a contain one of b's (then b says nothing a doesn't)
+fn _limplies(a: [str], b: [str]) bool:
+    for x in a:
+        found = false
+        for y in b:
+            if x.contains(y):
+                found = true
+                break
+        if not found:
+            return false
+    return true
+
+# The clauses of tree t (see literals in re.tn).
+fn tree_literals(t: Tree, min: int) [[str]]:
+    all = _lfull(_linfo(t, t.root, min), min)
+    out: [[str]] = []
+    for i, c in all:
+        implied = false
+        for j, d in all:
+            if j != i and _limplies(d, c) and (not _limplies(c, d) or j < i):
+                implied = true
+                break
+        if not implied:
+            out.push(c)
+    return out.sort_by(fn(c) -_lscore(c))
