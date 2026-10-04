@@ -1,0 +1,22 @@
+# computed-on-first-use constants without tasks (the same code on every target)
+import re
+
+struct Point:
+    x: int
+    y: int
+
+const ORIGIN = Point(0, 0)
+const PRIMES = [2, 3, 5, 7, 11]
+const NUM = re.must("[0-9]+")
+const TABLE = {"a": 1, "b": 2}
+const LABEL = "p" + str(len(PRIMES))
+
+fn sum_primes() int:
+    t = 0
+    for p in PRIMES:
+        t += p
+    return t
+
+fn main():
+    for i in 0..3:
+        print(ORIGIN.x + i, sum_primes(), NUM.count("a1b22c" + str(i)), TABLE["b"], LABEL)

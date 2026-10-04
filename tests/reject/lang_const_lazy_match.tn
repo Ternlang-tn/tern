@@ -1,0 +1,8 @@
+const W = "x" + str(3)
+
+fn main():
+    match "x3":
+        W:
+            print(1)
+        _:
+            print(2)

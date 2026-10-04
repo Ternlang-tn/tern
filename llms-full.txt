@@ -24,7 +24,7 @@ The rules that differ most from Python:
    type comes after the `)` with no arrow (`-> int` is also accepted). No return type = returns nothing.
 2. `x = 5` creates a variable. Its type is fixed from then on. `x: float = 0.0` states a type.
    There is no `let` or `var`, and there are no global variables. Top-level `const NAME = value`
-   declares a constant (an int, float, str, or bool computed at compile time).
+   declares a constant (computed at compile time, or on first use when it calls a function).
 3. The top level of a file may only contain `import`, `from ... import`, `struct`, `enum`,
    `const`, `fn`, `extern`, and `export fn`. The program starts at `fn main():`.
 4. Types: `int` (64-bit), `float` (64-bit), `bool`, `str`, `[T]` (array), `{K: V}` (map),
@@ -176,12 +176,17 @@ big
 ```
 
 - There is no declaration without a value (`x: int` alone is an error); use `x = 0`.
-- Constants go at the top level: `const NAME = value` or `const NAME: type = value`. The value
-  is an int, float, str, or bool computed when compiling, from literals, other constants,
-  and operators (including `a if c else b`); no function calls. A constant can be used
-  anywhere a value can, including as a `match` pattern, and from other modules
-  (`config.PORT`, `from config import PORT`). There are no global variables: constants can't
-  change, so every task can read them.
+- Constants go at the top level: `const NAME = value` or `const NAME: type = value`. A value
+  made of literals, other such constants, and operators (including `a if c else b`) is an
+  int, float, str, or bool computed when compiling; it can also be a `match` pattern. A
+  constant can be used anywhere a value can, and from other modules (`config.PORT`,
+  `from config import PORT`). There are no global variables: constants can't change, so
+  every task can read them.
+- Any other value (a function call, an array, a struct, a compiled regex, a `task.shared_map()`
+  cache) is computed when the program first uses it, once, even if many tasks use it at the
+  same moment, and kept: `const EMAIL = re.must("[^@ ]+@[^@ ]+")` compiles the pattern once
+  for the whole program. Its type comes from the value (write it, `const X: [str] = []`, when
+  it can't). It can't be a `match` pattern, and a value that needs itself is a runtime error.
 
 ```tern
 const MAX_USERS = 100
@@ -203,6 +208,33 @@ fn main():
 
 ```output
 tern v2 200 4095 full ok
+```
+
+```tern
+import re
+import task
+
+const WORD = re.must("[a-z]+")
+const STOP = ["the", "a", "of"]
+const SEEN = task.shared_map()            # one cache for the whole program
+
+fn words(s: str) int:
+    n = 0
+    for m in WORD.find_all(s):
+        if not (m.text in STOP):
+            SEEN.add_int(m.text, 1)
+            n += 1
+    return n
+
+fn main():
+    lines = ["the cat sat", "a cat of note"]
+    parallel for i in 0..len(lines):
+        words(lines[i])
+    print(SEEN.get_int("cat"), SEEN.get_int("the"), len(STOP))
+```
+
+```output
+2 0 3
 ```
 - Types can't change: `x = 1` then `x = "a"` is an error.
 - Type syntax: `int float bool str byte`, `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
@@ -1445,7 +1477,7 @@ where `import` finds them (see [cli.md](cli.md#packages)).
 | `def f(x):`, `func`, `function`, `fun` | `fn f(x: int) int:` |
 | `class`, methods, `self`, `impl`, interfaces, traits | `struct` + functions taking it first; `x.f()` calls `f(x)` |
 | `let x`, `var x`, `const X`, `x := 1`, `auto` | `x = 1` |
-| global variables | `const MAX_USERS = 100` for fixed values; pass a struct for state that changes |
+| global variables | `const MAX_USERS = 100` for fixed values; `const CACHE = task.shared_map()` for a program-wide cache; pass a struct for other state that changes |
 | `None`, `null`, `nil`, `Option<T>`, `T?` | `Option[T]`: `Some(x)` or `None` (§9) |
 | exceptions, `try/except`, `throw` | return a `Result[T, E]`: `Ok(v)` or `Err(e)`; `r?` passes an Err up, `r.context("...")` adds where (§9) |
 | `panic!`, `assert`, `raise RuntimeError` | `panic(msg)`, `assert(cond, msg)`: a runtime error (§9) |

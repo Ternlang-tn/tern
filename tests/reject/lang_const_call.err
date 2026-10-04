@@ -1,2 +1,0 @@
-4: error: `const A` must be computed from literals and other constants (no calls, variables, arrays, or maps)
-1 error(s); not compiled.

@@ -526,6 +526,8 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
             return Expr.FStr(l, t, ps)
         Name(l, t, n, q):
             qn = qualify(r, n, l)
+            if r.cvals.get(qn, "") == LAZY:
+                return call_or_new(r, l, n, [], [])  # a const computed when the program runs: its getter
             if qn in r.fns:
                 return Expr.Name(l, t, n, qn)        # a function used as a value (unless a local shadows it)
             if qn in r.cvals:
@@ -539,6 +541,8 @@ fn resolve_expr(r: Resolver, e: Expr) Expr:
             alias = alias_of(r, o)
             if alias != "":
                 qn = qualify(r, alias + "." + n, l)
+                if r.cvals.get(qn, "") == LAZY:        # mod.PATTERN, computed when the program runs
+                    return call_or_new(r, l, alias + "." + n, [], [])
                 if qn in r.cvals:                      # mod.LIMIT
                     return Expr.Name(l, "", qn, "=" + r.cvals[qn])
                 if qn in r.fns:                        # mod.f used as a value
@@ -656,6 +660,17 @@ fn resolve_func(r: Resolver, f: Func) Func:
         g.body = resolve_body(r, f.body)
     return g
 
+# an assignment's target: a const computed at run time stays a name (the checker says it's a
+# constant) rather than becoming a call of its getter
+fn resolve_target(r: Resolver, e: Expr) Expr:
+    match e:
+        Name(l, t, n, q):
+            if r.cvals.get(qualify(r, n, l), "") == LAZY:
+                return Expr.Name(l, t, n, "=" + LAZY)
+        _:
+            pass
+    return resolve_expr(r, e)
+
 fn resolve_stmt(r: Resolver, s: Stmt) Stmt:
     match s:
         Decl(l, n, annot, e, t):
@@ -668,7 +683,7 @@ fn resolve_stmt(r: Resolver, s: Stmt) Stmt:
                 ty = "!const"                          # the checker reports it: a variable named like a constant
             return Stmt.Decl(l, n, a, x, ty)
         Assign(l, target, e):
-            return Stmt.Assign(l, resolve_expr(r, target), resolve_expr(r, e))
+            return Stmt.Assign(l, resolve_target(r, target), resolve_expr(r, e))
         ExprStmt(l, e):
             return Stmt.ExprStmt(l, resolve_expr(r, e))
         Return(l, e):
@@ -738,6 +753,8 @@ fn const_pattern(r: Resolver, pat: Pattern) Pattern:
                 qn = qualify(r, name, line)
             if not (qn in r.cvals):
                 return pat
+            if r.cvals[qn] == LAZY:
+                fail(r.file, line, f"`{name}` is computed when the program runs, so it can't be a `match` pattern: compare with `==` in an `if`")
             return Pattern.PLit(line, cval_lit(line, r.cvals[qn]))
         _:
             return pat
@@ -960,6 +977,64 @@ fn fold_bin(fo: mut Folder, q: str, op: str, l: Expr, r: Expr) CV:
         v = x ^ y
     return CV("int", v, 0.0, "", false)
 
+# A `const` whose value isn't computed from literals and other such constants (it calls a
+# function, builds an array or struct, ...) is computed when the program first uses it, once,
+# and kept: its uses call a getter (cname "=lazy", see codegen gen_lazy), and NAME__init holds
+# the expression, its type found by the checker unless the const declares one.
+const LAZY = "lazy:"
+
+fn static_const(fo: mut Folder, q: str) bool:
+    if q in fo.busy:
+        return true                         # (a cycle: fold_const reports it)
+    k = "static:" + q
+    if k in fo.done:
+        return fo.done[k] == "1"
+    fo.busy[q] = true
+    v = static_expr(&fo, q, const_value(fo.decls[q]))
+    fo.busy.remove(q)
+    fo.done[k] = "1" if v else "0"
+    return v
+
+fn static_expr(fo: mut Folder, q: str, e: Expr) bool:
+    r = const_resolver(fo, q)
+    match e:
+        Lit(l, t, k, text):
+            return k != "ptr"
+        Name(l, t, n, fq):
+            qn = qualify(r, n, l)
+            return qn in fo.decls and static_const(&fo, qn)
+        Field(l, t, obj, n):
+            alias = alias_of(r, obj)
+            if alias == "":
+                return false
+            qn = qualify(r, alias + "." + n, l)
+            return qn in fo.decls and static_const(&fo, qn)
+        Neg(l, t, x):
+            return static_expr(&fo, q, x)
+        Not(l, t, x):
+            return static_expr(&fo, q, x)
+        BitNot(l, t, x):
+            return static_expr(&fo, q, x)
+        IfExpr(l, t, cnd, a, b):
+            return static_expr(&fo, q, cnd) and static_expr(&fo, q, a) and static_expr(&fo, q, b)
+        Bin(l, t, op, a, b):
+            return static_expr(&fo, q, a) and static_expr(&fo, q, b)
+        _:
+            pass
+    return false
+
+fn add_lazy(m: mut Module, n: str, fnset: mut {str: bool}):
+    c = m.consts[n]
+    e = const_value(c)
+    init = Func(c.line, n + "__init", false, [], c.ret, [Stmt.Return(c.line, [e])], false, "=lazyinit", false, "", [], [], c.file, false, [], [])
+    get = Func(c.line, n, false, [], c.ret, [Stmt.Return(c.line, [Expr.Call(c.line, "", n + "__init", [], [], "", [])])], false, "=lazy", false, "", [], [], c.file, false, [], [])
+    m.fns[n + "__init"] = init
+    m.fn_names.push(n + "__init")
+    m.fns[n] = get
+    m.fn_names.push(n)
+    fnset[fn_key(m, n + "__init")] = true
+    fnset[fn_key(m, n)] = true
+
 # ---------------------------------------------------------------- loading a program
 
 # Every `type Name = Target` -> the type Target resolves to, in its own module. An alias of an
@@ -1033,11 +1108,30 @@ fn load_program(root: str, main_path: str) Program:
         for n in m.const_names:
             fo.decls[m.prefix + n] = m.consts[n]
             fo.mod_of[m.prefix + n] = name
+    lazy: {str: bool} = {}
+    for name in l.order:                    # computed from calls, arrays, structs...: when the program runs
+        m = l.modules[name]
+        for n in m.const_names:
+            if not static_const(&fo, m.prefix + n):
+                lazy[m.prefix + n] = true
     for name in l.order:                    # constants first: every use becomes its value
         m = l.modules[name]
         for n in m.const_names:
-            fold_const(&fo, m.prefix + n)
-    cvals = fo.done
+            if not (m.prefix + n in lazy):
+                fold_const(&fo, m.prefix + n)
+    cvals: {str: str} = {}
+    for k, v in fo.done:
+        if not k.starts_with("static:"):
+            cvals[k] = v
+    order = l.order
+    for name in order:
+        m = l.modules[name]
+        names = m.const_names
+        for n in names:
+            if m.prefix + n in lazy:
+                add_lazy(&m, n, &fnset)
+                cvals[m.prefix + n] = LAZY
+        l.modules[name] = m
     talias = resolve_aliases(l, types, fnset, cvals, gfns)
     prog = Program([], [], [], [])
     for name in l.order:

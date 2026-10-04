@@ -277,6 +277,8 @@ fn new_cx() StmtCtx:
 # ---------------------------------------------------------------- functions
 
 fn gen_fn(g: mut Gen, f: Func, u: bool) str:
+    if f.cname == "=lazy":
+        return gen_lazy(g, f)
     g.tmp_n = 0                             # (names restart in each function: see qname)
     g.n_closures = 0
     g.fn_q = cfn(f.name) + ("_u" if u else "") + ("_o" if g.gen_o else "")
@@ -323,6 +325,45 @@ fn gen_fn(g: mut Gen, f: Func, u: bool) str:
     if g.gen_o:
         sig = o_sig(g, f)
     return mark + sig + " {\n" + "\n".join(lines) + "\n}\n"
+
+# A const computed when the program runs (resolve/modules.tn add_lazy): its getter. The value
+# is computed by NAME__init the first time, by one task or thread (the others wait), and kept;
+# after that a use is an acquire load and a retain.
+fn gen_lazy(g: Gen, f: Func) str:
+    q = cfn(f.name)
+    ct = ctype(f.ret)
+    rc = is_rc(g, f.ret)
+    keep = f"rt_{mangle(f.ret)}(tl_v_{q});" if rc else ""
+    init = cfn(f.name + "__init")
+    parts = f.name.split(".")
+    n = parts[len(parts) - 1]
+    out = [f"static {ct} tl_v_{q};", f"static int32_t tl_s_{q};", f"static uintptr_t tl_o_{q};"]
+    if rc:
+        out.push("#ifdef TERN_WITH_STATS")
+        out.push(f"static void tl_d_{q}(void) {{ rl_{mangle(f.ret)}(tl_v_{q}); }}")
+        out.push("#endif")
+    out.push(f"__attribute__((noinline, cold)) static void tl_i_{q}(void) {{")
+    out.push("    int32_t zero = 0;")
+    out.push(f"    if (__atomic_compare_exchange_n(&tl_s_{q}, &zero, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {{")
+    out.push(f"        tl_o_{q} = tern_lazy_me();")
+    out.push(f"        tl_v_{q} = {init}();")
+    if rc:
+        out.push("#ifdef TERN_WITH_STATS")
+        out.push(f"        tern_lazy_keep(tl_d_{q});")
+        out.push("#endif")
+    out.push(f"        __atomic_store_n(&tl_s_{q}, 2, __ATOMIC_RELEASE);")
+    out.push("        return;")
+    out.push("    }")
+    out.push(f"    if (zero == 1 && tl_o_{q} == tern_lazy_me()) tern_panic({f.line}, {c_lit("`const " + n + "` needs its own value to compute it")});")
+    out.push(f"    tern_lazy_wait(&tl_s_{q});")
+    out.push("}")
+    out.push(fn_sig(g, f, false) + " {")
+    out.push(f"    if (TERN_UNLIKELY(__atomic_load_n(&tl_s_{q}, __ATOMIC_ACQUIRE) != 2)) tl_i_{q}();")
+    if keep != "":
+        out.push("    " + keep)
+    out.push(f"    return tl_v_{q};")
+    out.push("}")
+    return "\n".join(out) + "\n"
 
 fn o_sig(g: Gen, f: Func) str:        # the `_o` variant's signature (the same parameters, some owned)
     return fn_sig(g, f, false).replace(cfn(f.name) + "(", cfn(f.name) + "_o(")
@@ -3660,7 +3701,7 @@ fn program(g: mut Gen) str:
             entry = "tn_main_entry"
         if g.uses_async:            # main() runs as a task (runtime/async.h)
             run = f"tern_async_main({entry})"
-        out.push(f"static void* tern_main_thread(void* arg) {{ (void)arg; tern_init_chars(); tern_init_lits(); {run}; return NULL; }}")
+        out.push(f"static void* tern_main_thread(void* arg) {{ (void)arg; tern_init_chars(); tern_init_lits(); {run}; TERN_LAZY_DROP(); return NULL; }}")
         out.push(f"int main(int argc, char** argv) {{ tern_argc = argc; tern_argv = argv; {dt[3]}tern_init(); tern_run_main(tern_main_thread); tern_finish(); return 0; }}")
     return "\n".join(out)
 

@@ -1,0 +1,44 @@
+# a const whose value needs the program running (calls, arrays, structs): computed on first
+# use, once, then shared by every task
+import re
+import task
+
+struct Conf:
+    name: str
+    sizes: [int]
+
+const LIMIT = 10
+const DIGITS = re.must("\\d+")
+const WORDS = ["alpha", "beta", "gamma"]
+const N_WORDS = len(WORDS) * LIMIT
+const CONF = Conf("demo", [1, 2, 3])
+const SEEN = task.shared_map()
+const GREETING = f"hello {LIMIT}"
+const EMPTY: [str] = []
+
+fn five() int:
+    return 5
+
+const FIVE = five()
+
+fn calls() int:
+    return CALLS.add(1)
+
+const CALLS = task.atomic(0)
+const FIRST = calls()
+
+fn main():
+    print(LIMIT, N_WORDS, WORDS[1], CONF.name, CONF.sizes, GREETING, len(EMPTY), FIVE)
+    total = task.atomic(0)
+    hs: [task[int]] = []
+    for i in 0..8:
+        hs.push(task.spawn(fn() total.add(DIGITS.count("a1 b22 c333 " + str(i)))))
+    for h in hs:
+        h.join()
+    print(total.load())
+    parallel for i in 0..16:
+        SEEN.put(str(i), str(FIRST))
+    print(SEEN.get_or("15", "?"), FIRST, FIRST, CALLS.load())
+    w = WORDS
+    w.push("delta")
+    print(len(w), len(WORDS))

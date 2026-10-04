@@ -225,6 +225,7 @@ fn check(c: mut Checker) [Err]:
     if not ("main" in c.fix) and not c.lib:
         c.file = ""                    # (reported against the program's own file)
         err(&c, 1, "no `fn main()` found (a test file? name it *_test.tn and run `tern test`; a library? `tern build --lib`)")
+    infer_lazy(&c)
     fns = c.fns
     for f in fns:
         if len(f.tparams) > 0:
@@ -240,7 +241,7 @@ fn check(c: mut Checker) [Err]:
             err(&c, f.line, f"`{base}` is a builtin, so an extern or exported function can't have that name")
         for p in f.params:
             note_type(&c, p.ty, p.line)
-        if f.ret != "void":
+        if f.ret != "void" and f.ret != "":
             note_type(&c, f.ret, f.line)
         if f.is_extern:
             check_extern(&c, f)
@@ -249,7 +250,8 @@ fn check(c: mut Checker) [Err]:
     i = 0
     while i < len(c.fns):                   # (checking may add instances of generic functions)
         f = c.fns[i]
-        if not f.is_extern and len(f.tparams) == 0:
+        lazy_failed = (f.cname == "=lazyinit" or f.cname == "=lazy") and f.ret == "?"   # (reported)
+        if not f.is_extern and len(f.tparams) == 0 and not lazy_failed:
             c.file = f.file
             c.note = get(c.inst_note, f.name, "")
             c.opaque = {}
@@ -406,6 +408,75 @@ fn check_struct_cycles(c: mut Checker):
 # `xs = []` / `m = {}` take their type from the first push / m[k] = v, so a function
 # whose empty collections got inferred is checked again, until no more get inferred
 # (one inference can enable another: `for k in m: names.push(k)`)
+# A const computed when the program runs (see resolve/modules.tn add_lazy) without a declared
+# type takes its value's: NAME__init's one expression, checked on its own, in passes until
+# every such const that uses another has its type.
+fn infer_lazy(c: mut Checker):
+    passes = 0
+    changed = true
+    while changed and passes < 16:
+        changed = false
+        passes += 1
+        for i in 0..len(c.fns):
+            f = c.fns[i]
+            if f.cname != "=lazyinit" or f.ret != "":
+                continue
+            t = lazy_type(&c, f, false)
+            if t != "" and not t.contains("?"):
+                c.fns[i].ret = t
+                g = f.name[..len(f.name) - 6]
+                if g in c.fix:
+                    c.fns[c.fix[g]].ret = t
+                changed = true
+    fns = c.fns
+    for i, f in fns:                            # (unknown to each other while reported)
+        if f.cname == "=lazyinit" and f.ret == "":
+            c.fns[i].ret = "?"
+            g = f.name[..len(f.name) - 6]
+            if g in c.fix:
+                c.fns[c.fix[g]].ret = "?"
+    for i, f in fns:
+        if f.cname == "=lazyinit" and f.ret == "":
+            c.file = f.file
+            n = f.name[last_dot(f.name) + 1..len(f.name) - 6]
+            n_err = len(c.errors)
+            lazy_type(&c, f, true)              # (its errors, if that's why)
+            vague = len(c.errors) == n_err
+            for k in n_err..len(c.errors):
+                if c.errors[k].msg.contains("can't tell"):
+                    vague = true
+            if vague:
+                drop_errors_after(&c, n_err)
+                err(&c, f.line, f"can't tell the type of `const {n}`; declare it, e.g. `const {n}: [str] = []`")
+            c.fns[i].ret = "?"                  # (no more errors from its uses)
+            g = f.name[..len(f.name) - 6]
+            if g in c.fix:
+                c.fns[c.fix[g]].ret = "?"
+
+fn lazy_type(c: mut Checker, f: Func, keep: bool) str:
+    e = Expr.Name(f.line, "", "?", "")
+    match f.body[0]:
+        Return(l, es):
+            e = es[0]
+        _:
+            return ""
+    n_err = len(c.errors)
+    n_vars = len(c.vars)
+    c.file = f.file
+    c.fn_name = f.name
+    c.fn_ret = "?"
+    c.scopes = [{}]
+    c.moved = {}
+    c.in_spawn = 0
+    c.loop_depth = 0
+    x = expr(&c, e, "")
+    truncate_vars(&c, n_vars)
+    if len(c.errors) > n_err:
+        if not keep:
+            drop_errors_after(&c, n_err)
+        return ""
+    return expr_ty(x)
+
 fn check_fn(c: mut Checker, f: Func) [Stmt]:
     c.pending = []
     c.inferred = {}

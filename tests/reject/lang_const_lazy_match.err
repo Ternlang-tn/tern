@@ -1,0 +1,2 @@
+5: error: `W` is computed when the program runs, so it can't be a `match` pattern: compare with `==` in an `if`
+1 error(s); not compiled.

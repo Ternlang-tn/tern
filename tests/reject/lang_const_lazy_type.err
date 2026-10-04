@@ -1,0 +1,2 @@
+1: error: can't tell the type of `const X`; declare it, e.g. `const X: [str] = []`
+1 error(s); not compiled.

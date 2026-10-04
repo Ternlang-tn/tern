@@ -163,3 +163,43 @@ static int64_t tern_smap_get_int(int64_t mh, const Str_t *k) {
     return r;
 }
 #undef TERN_SMAP_LOCK
+
+// ---- lazy constants (`const X = f()`, codegen gen_lazy): computed on first use, once
+// who is computing one (a task, or a thread outside tasks): a const whose value needs itself
+// is reported instead of waiting forever
+static inline uintptr_t tern_lazy_me(void) {
+    uint64_t t = tern_cur_task_id();
+#ifdef TERN_NO_THREADS
+    return t ? (uintptr_t)t << 1 : 1;
+#else
+    return t ? (uintptr_t)t << 1 : ((uintptr_t)pthread_self() | 1);
+#endif
+}
+// another task or thread is computing it: wait (letting other tasks run) until it's there
+__attribute__((noinline, cold)) static void tern_lazy_wait(int32_t *st) {
+    while (__atomic_load_n(st, __ATOMIC_ACQUIRE) != 2) {
+#ifdef TERN_WITH_ASYNC
+        tern_yield();
+#elif !defined(TERN_NO_THREADS)
+        sched_yield();
+#endif
+    }
+}
+#ifdef TERN_WITH_STATS
+// (TERN_STATS builds free everything at the end to count leaks: the values too)
+static void (*tern_lazy_drops[1024])(void);
+static int tern_nlazy_drops, tern_lazy_lock;
+static void tern_lazy_keep(void (*drop)(void)) {
+    tern_lock(&tern_lazy_lock);
+    if (tern_nlazy_drops < 1024) tern_lazy_drops[tern_nlazy_drops++] = drop;
+    tern_unlock(&tern_lazy_lock);
+}
+static void tern_lazy_drop_all(void) {
+    for (int i = 0; i < tern_nlazy_drops; i++) tern_lazy_drops[i]();
+    tern_nlazy_drops = 0;
+}
+// (at the end of main's thread: releasing needs a Tern stack, which tern_finish isn't on)
+#define TERN_LAZY_DROP() tern_lazy_drop_all()
+#else
+#define TERN_LAZY_DROP() ((void)0)
+#endif
