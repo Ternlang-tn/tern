@@ -2428,44 +2428,92 @@ static web_sres web_static(const Str_t *dir, const Str_t *rel, const Str_t *head
 // connections are pooled per scheme, host and port, and reused by any task; a task takes one
 // its worker's poller already watches if there is one (the most recently used first), so
 // the reply wakes it without a hand-off from another thread (see tern_poll_register).
+// A connection idle longer than TERN_HTTP_POOL_IDLE seconds (default 30: servers close theirs
+// after 5 to 120) is closed instead of reused, at most TERN_HTTP_POOL_MAX (default 512) wait in
+// all, and a host left with none is forgotten, so a client meeting millions of hosts (a crawler,
+// a fetch API) keeps a bounded number of sockets and entries.
 typedef struct { int64_t status; Str_t *ct, *headers, *body; } web_cres;
-#define WEB_POOL_BUCKETS 64
+#define WEB_POOL_BUCKETS 1024
 #define WEB_POOL_PER_HOST 64
-typedef struct web_pool { char key[256]; int nfd; int fds[WEB_POOL_PER_HOST]; struct web_pool *next; } web_pool;
+#define WEB_POOL_SWEEP 64              // closed outside the lock, at most this many a call
+typedef struct web_pool { char key[256]; int nfd; int fds[WEB_POOL_PER_HOST]; int64_t at[WEB_POOL_PER_HOST]; struct web_pool *next; } web_pool;
 static web_pool *web_pools[WEB_POOL_BUCKETS];
-static int web_pool_lock;
+static int web_pool_lock, web_pool_total;
+static int64_t web_pool_idle_ms = -1, web_pool_max = -1;
+static void web_pool_conf(void) {
+    if (web_pool_idle_ms >= 0) return;
+    const char *e = getenv("TERN_HTTP_POOL_MAX");
+    web_pool_max = e ? atoll(e) : 512;
+    e = getenv("TERN_HTTP_POOL_IDLE");
+    web_pool_idle_ms = (e ? atoll(e) : 30) * 1000;
+}
+// moves p's connections that went idle before `old` to drop[] (as room allows); under the lock
+static void web_pool_expire(web_pool *p, int64_t old, int *drop, int *nd) {
+    int k = 0;
+    for (int i = 0; i < p->nfd; i++) {
+        if (p->at[i] < old && *nd < WEB_POOL_SWEEP) { drop[(*nd)++] = p->fds[i]; web_pool_total--; continue; }
+        p->fds[k] = p->fds[i]; p->at[k] = p->at[i]; k++;
+    }
+    p->nfd = k;
+}
+// expires the bucket's idle connections and frees its empty hosts (except keep); under the lock
+static void web_pool_sweep(uint32_t b, int64_t old, const web_pool *keep, int *drop, int *nd) {
+    for (web_pool **pp = &web_pools[b]; *pp;) {
+        web_pool *p = *pp;
+        web_pool_expire(p, old, drop, nd);
+        if (p->nfd == 0 && p != keep) { *pp = p->next; free(p); continue; }
+        pp = &p->next;
+    }
+}
 static int web_pool_take(const char *key) {
+    web_pool_conf();
     uint32_t b = web_hash(key, strlen(key)) % WEB_POOL_BUCKETS;
-    int fd = -1;
+    int fd = -1, drop[WEB_POOL_SWEEP], nd = 0;
+    int64_t old = web_mono_ms() - web_pool_idle_ms;
     tern_alock(&web_pool_lock);
     for (web_pool *p = web_pools[b]; p; p = p->next)
         if (!strcmp(p->key, key)) {
+            web_pool_expire(p, old, drop, &nd);
             if (p->nfd) {
                 int k = p->nfd - 1, me = tern_w ? tern_w->id + 1 : 0;
                 for (int i = k; me && i >= 0; i--)
                     if (__atomic_load_n(&tern_fdst(p->fds[i])->regw, __ATOMIC_RELAXED) == me) { k = i; break; }
                 fd = p->fds[k];
                 memmove(&p->fds[k], &p->fds[k + 1], sizeof(int) * (size_t)(p->nfd - 1 - k));
+                memmove(&p->at[k], &p->at[k + 1], sizeof(int64_t) * (size_t)(p->nfd - 1 - k));
                 p->nfd--;
+                web_pool_total--;
             }
             break;
         }
+    if (fd < 0) web_pool_sweep(b, old, NULL, drop, &nd);    // a miss: tidy the bucket
     tern_aunlock(&web_pool_lock);
+    for (int i = 0; i < nd; i++) tern_net_close(drop[i]);
     return fd;
 }
 static void web_pool_put(const char *key, int fd) {
+    web_pool_conf();
     uint32_t b = web_hash(key, strlen(key)) % WEB_POOL_BUCKETS;
+    int drop[WEB_POOL_SWEEP], nd = 0;
+    int64_t now = web_mono_ms();
     tern_alock(&web_pool_lock);
     web_pool *p = web_pools[b];
     while (p && strcmp(p->key, key)) p = p->next;
-    if (!p) {
-        p = (web_pool *)calloc(1, sizeof *p);
-        snprintf(p->key, sizeof p->key, "%s", key);
-        p->next = web_pools[b];
-        web_pools[b] = p;
+    web_pool_sweep(b, now - web_pool_idle_ms, p, drop, &nd);
+    if (web_pool_total < web_pool_max && (!p || p->nfd < WEB_POOL_PER_HOST)) {
+        if (!p) {
+            p = (web_pool *)calloc(1, sizeof *p);
+            if (!p) tern_oom();
+            snprintf(p->key, sizeof p->key, "%s", key);
+            p->next = web_pools[b];
+            web_pools[b] = p;
+        }
+        p->fds[p->nfd] = fd; p->at[p->nfd] = now; p->nfd++;
+        web_pool_total++;
+        fd = -1;
     }
-    if (p->nfd < WEB_POOL_PER_HOST) { p->fds[p->nfd++] = fd; fd = -1; }
     tern_aunlock(&web_pool_lock);
+    for (int i = 0; i < nd; i++) tern_net_close(drop[i]);
     if (fd >= 0) tern_net_close(fd);
 }
 static web_cres web_cerr(const char *fmt, const char *arg) {

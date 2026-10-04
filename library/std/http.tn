@@ -77,7 +77,9 @@
 #   http.try_get(url) / try_fetch(cr) Result[Response, str]   (Err: no response at all)
 #   http.fetch_max(cr, max_body) Response   fails (status 0) past max_body bytes of body: for
 #                                   untrusted URLs. "Connection: close" in cr.headers keeps the
-#                                   connection out of the pool (one-off hosts, crawlers)
+#                                   connection out of the pool (one-off hosts, crawlers). Pooled
+#                                   connections close after TERN_HTTP_POOL_IDLE (30) s idle; at most
+#                                   TERN_HTTP_POOL_MAX (512) wait in all
 #   http.header_line(name, value) str    http.failed(res) bool    http.url_encode(s) str
 #
 # For middleware:
