@@ -358,6 +358,7 @@ static int tern_dns_udp1(const char *host, uint16_t qtype, tern_addrs *out, int6
             if (k > 0) {
                 out->n = 0;
                 rc = tern_dns_answer(r, (int)k, id, qtype, out);
+                if ((rc == 2 || rc == 5) && s + 1 < tern_dns_nserv) { rc = -1; break; }   // SERVFAIL / REFUSED: ask the next one
                 if (rc >= 0) break;
                 continue;                                                  // a stray or bad packet
             }
@@ -394,6 +395,10 @@ static int tern_dns_udp(const char *host, tern_addrs *out, int64_t deadline) {
     if (rc == 0 && out->n > 0) return 1;
     if (rc == 3 || rc == 0) {
         snprintf(tern_net_err, sizeof tern_net_err, "can't resolve %s: no such host", host);
+        return 0;
+    }
+    if (rc > 0) {                       // SERVFAIL, REFUSED...: getaddrinfo would only retry for seconds
+        snprintf(tern_net_err, sizeof tern_net_err, "can't resolve %s: the name server failed (rcode %d)", host, rc);
         return 0;
     }
     if (rc == -1) {

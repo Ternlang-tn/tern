@@ -2569,7 +2569,7 @@ static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hd
             Str_t *h = str_from(host, (int64_t)hl);
             fd = (int)tern_net_connect_until(h, port, deadline);
 #ifdef TERN_STD_TLS
-            if (fd >= 0 && tls && !tern_tls_client(fd, h, true, deadline - web_mono_ms())) {
+            if (fd >= 0 && tls && !tern_tls_client(fd, h, true, deadline - web_mono_ms() > 0 ? deadline - web_mono_ms() : 1)) {
                 tern_net_close(fd);
                 fd = -1;
             }
