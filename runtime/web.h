@@ -2567,7 +2567,7 @@ static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hd
         bool reused = fd >= 0;
         if (fd < 0) {
             Str_t *h = str_from(host, (int64_t)hl);
-            fd = (int)tern_net_connect(h, port);
+            fd = (int)tern_net_connect_until(h, port, deadline);
 #ifdef TERN_STD_TLS
             if (fd >= 0 && tls && !tern_tls_client(fd, h, true, deadline - web_mono_ms())) {
                 tern_net_close(fd);

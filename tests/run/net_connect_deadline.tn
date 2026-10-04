@@ -1,0 +1,9 @@
+# A request's timeout covers connecting too: an address that never answers (a black hole) must
+# not hold the request for TERN_CONNECT_TIMEOUT (30 s) per address.
+import http
+
+fn main():
+    t0 = http.now_us()
+    res = http.fetch(http.ClientRequest("GET", "http://10.255.255.1:81/", "", "", 1500, 0))
+    ms = (http.now_us() - t0) / 1000
+    print(res.status, ms < 4000)

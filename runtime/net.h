@@ -263,8 +263,13 @@ static void tern_dns_prefer(const char *host, const struct sockaddr_storage *sa)
 }
 
 // connect: the socket, or -1 (net.error() says why). Gives up on an address after
-// TERN_CONNECT_TIMEOUT seconds (default 30) and tries the next.
-static int64_t tern_net_connect(const Str_t *host, int64_t port) {
+// TERN_CONNECT_TIMEOUT seconds (default 30) and tries the next. With a deadline (monotonic
+// ms, 0 = none) the whole attempt ends by then, and each address gets an equal share of what
+// is left, at least 2 s (as Go's dialer does), so a host with several dead addresses can't
+// hold a request far past its timeout.
+static int64_t tern_net_connect_until(const Str_t *host, int64_t port, int64_t deadline);
+static int64_t tern_net_connect(const Str_t *host, int64_t port) { return tern_net_connect_until(host, port, 0); }
+static int64_t tern_net_connect_until(const Str_t *host, int64_t port, int64_t deadline) {
     if (TERN_UNLIKELY(!__atomic_load_n(&tern_async_on, __ATOMIC_ACQUIRE))) tern_async_start();
     char h[256];
     if (host->len >= sizeof h) { snprintf(tern_net_err, sizeof tern_net_err, "can't resolve a %u-byte host name", host->len); return -1; }
@@ -286,7 +291,16 @@ static int64_t tern_net_connect(const Str_t *host, int64_t port) {
         tern_net_nonblock(fd);
         if (connect(fd, (struct sockaddr *)sa, ad->len[i]) == 0) { if (i) tern_dns_prefer(h, sa); break; }
         if (errno == EINPROGRESS) {
-            if (!tern_fd_wait(fd, true, timeout_ms)) {
+            int64_t wait_ms = timeout_ms;
+            if (deadline > 0) {
+                struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+                int64_t left = deadline - ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+                int64_t share = left / (ad->n - i);
+                if (share < 2000) share = left < 2000 ? left : 2000;
+                if (share < wait_ms) wait_ms = share;
+                if (wait_ms < 1) wait_ms = 1;
+            }
+            if (!tern_fd_wait(fd, true, wait_ms)) {
                 err = ETIMEDOUT;
             } else {
                 socklen_t n = sizeof err;
