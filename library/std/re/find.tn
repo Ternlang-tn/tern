@@ -70,23 +70,60 @@ fn utf8_ok(s: str) bool:
 
 # ---- prefilters
 
-# where needle occurs in s at or after i (-1: nowhere), looking for its rarest byte first
-fn memmem_rare(s: str, i: int, needle: str, rare: int) int:
+# where needle occurs in s at or after i (-1: nowhere): 64 places at a time compared with the
+# needle's rarest byte (at r1) where it would be, then the next rarest (r2) and the whole
+# needle where it is
+fn memmem_rare(s: str, i: int, needle: str, r1: int, r2: int) int:
+    return _lit_scan(s, i, needle, r1, r2, false).0
+
+# needle's occurrences from i: (the first, or -1), or with all, (-1, how many: not
+# overlapping) counted in the one loop
+fn _lit_scan(s: str, i: int, needle: str, r1: int, r2: int, all: bool) (int, int):
     m = len(needle)
-    if m == 0:
-        return i
     n = len(s)
-    r = needle[rare..rare + 1]
-    at = i + rare
-    while at < n:
-        q = s.find_from(r, at)
-        if q < 0:
-            return -1
-        c = q - rare
-        if c + m <= n and s[c..c + m] == needle:
-            return c
-        at = q + 1
-    return -1
+    found = 0
+    if m <= 1:
+        if m == 0:
+            return (i, 0)
+        at = s.find_from(needle, i)
+        while all and at >= 0:
+            found += 1
+            at = s.find_from(needle, at + 1)
+        return (at, found)
+    v1 = simd.splat(needle.byte(r1))
+    b2 = needle.byte(r2)
+    c = i
+    while c + r1 + 64 <= n:                           # 64 places a step: one test when none
+        x0 = simd.eq(simd.load(s, c + r1), v1)
+        x1 = simd.eq(simd.load(s, c + r1 + 16), v1)
+        x2 = simd.eq(simd.load(s, c + r1 + 32), v1)
+        x3 = simd.eq(simd.load(s, c + r1 + 48), v1)
+        if simd.any(x0 | x1 | x2 | x3):
+            k = simd.bits(x0) | (simd.bits(x1) << 16) | (simd.bits(x2) << 32) | (simd.bits(x3) << 48)
+            next = c + 64
+            while k != 0:
+                at = c + simd.first(k)
+                k = k & (k - 1)
+                if at + m <= n and s.byte(at + r2) == b2 and s[at..at + m] == needle:
+                    if not all:
+                        return (at, 0)
+                    found += 1
+                    if at + m > next:                 # (the rest of this step is inside it)
+                        next = at + m
+                        break
+                    k = k & ~((1 << (at + m - c)) - 1) if at + m - c < 64 else 0
+            c = next
+            continue
+        c += 64
+    while c + m <= n:                                 # (the last few places)
+        if s.byte(c + r1) == needle.byte(r1) and s[c..c + m] == needle:
+            if not all:
+                return (c, 0)
+            found += 1
+            c += m
+            continue
+        c += 1
+    return (-1, found)
 
 # is literal l at s[j..): its end, or -1
 fn _lit_at(l: Lit, s: str, j: int) int:
@@ -159,7 +196,7 @@ fn teddy(p: Prog, s: str, i0: int, verify: bool, end: mut int) int:
 fn prefilter(p: Prog, s: str, i: int) int:
     n = len(s)
     if len(p.prefix) > 1:
-        f = memmem_rare(s, i, p.prefix, p.rare)
+        f = memmem_rare(s, i, p.prefix, p.rare, p.rare2)
         return n if f < 0 else f
     if len(p.prefix) == 1:
         f = s.find_from(p.prefix, i)
@@ -200,7 +237,7 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
     n = len(s)
     ns = 2 * p.ngroups
     if p.literal:                                     # just a string: no automaton
-        f = memmem_rare(s, at, p.prefix, p.rare)
+        f = memmem_rare(s, at, p.prefix, p.rare, p.rare2)
         if f < 0:
             return false
         out[0] = f
@@ -220,7 +257,7 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
         pos = at
         gave_up = false
         while pos < n:
-            f = memmem_rare(s, pos, p.lit, p.lrare)
+            f = memmem_rare(s, pos, p.lit, p.lrare, p.lrare2)
             if f < 0:
                 return false
             st = dfa_back(p, &sr.x.i, s, at, f)   # the earliest start of P before L
@@ -323,6 +360,17 @@ fn walk() Walk:
 # after an empty match the search moves on one character): true and its slots in out
 fn walk_next(p: Prog, sr: mut Search, s: str, w: mut Walk, want_groups: bool, end_only: bool, out: mut [int]) bool:
     n = len(s)
+    if p.literal:                                     # just a string (never empty): the next one
+        f = memmem_rare(s, w.at, p.prefix, p.rare, p.rare2) if w.at <= n else -1
+        if f < 0:
+            w.at = n + 1
+            return false
+        out[0] = f
+        out[1] = f + len(p.prefix)
+        w.at = out[1]
+        w.last_end = out[1]
+        w.count += 1
+        return true
     while w.at <= n:
         if not find_x(p, &sr, s, w.at, want_groups, end_only, &out):
             w.at = n + 1
@@ -349,6 +397,8 @@ fn walk_next(p: Prog, sr: mut Search, s: str, w: mut Walk, want_groups: bool, en
     return false
 
 fn e_count(e: Engine, s: str) int:
+    if e.ps[0].literal:                               # one loop, not a search per match
+        return _lit_scan(s, 0, e.ps[0].prefix, e.ps[0].rare, e.ps[0].rare2, true).1
     sr = _search(e, s)
     w = walk()
     out = [0] * (2 * e.ps[0].ngroups)

@@ -175,6 +175,27 @@ table and the byte classes), the rest per-match call overhead. Checked against t
 before it was removed: ~180,000 random pattern/text cases (matches, groups, full, test,
 count, find_all, replace), 0 differences.
 
+### Update 2026-10-04 (later): ahead of Rust on every row
+
+Four changes to the Tern engine: DFA rows padded to a power of two (a state from its row is a
+shift, not a division), `_start`'s common path small enough to inline, a literal counted in
+one SIMD loop (64 places a step, no search per match), and the 16-byte first-byte scan used
+for first bytes up to ~25% of text (whitespace: `\s+` stops stepping the DFA through every
+other byte). Best of 5, MB/s:
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| literal `Sherlock` | **11,194** | 889 | 8,928 |
+| email | **1,655** | 45 | 1,264 |
+| `(?i)error\|warning\|fatal` | **1,854** | 26 | 904 |
+| `\b\d+\b` | **1,359** | 66 | 1,095 |
+| `(\d{4})-(\d{2})-(\d{2})` with groups | **2,429** | 59 | 1,961 |
+| `\s+` replace_all | **350** | 53 | 226 |
+| peak RSS (whole program) | **26.7 MB** | 54 MB | 30 MB |
+
+Checked against golden files written by the previous engine (itself checked against the C
+engine): ~11 MB of results over random patterns and texts, identical.
+
 ## strings: split (one thread)
 
 `s.split(sep)` on three ~36-40 MB texts: `uniform` (one 72-byte line 500,000 times, split on

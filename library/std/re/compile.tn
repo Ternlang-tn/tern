@@ -63,6 +63,7 @@ struct Prog:
     names: [str]
     prefix: str               # a literal every match starts with (case-sensitive)
     rare: int                 # the index of its rarest byte
+    rare2: int                # ... and of the next rarest (rare if it's one byte)
     literal: bool             # the whole pattern is that literal, no groups
     first: [bool]             # 256: bytes a match can start with (when has_first)
     has_first: bool
@@ -83,6 +84,7 @@ struct Prog:
     inner: bool               # P L S, L a literal P can never contain
     lit: str
     lrare: int
+    lrare2: int
     icode: BCode              # P, reversed
     lits: [Lit]
     tk: int                   # Teddy compares this many first bytes (1-3)
@@ -100,6 +102,17 @@ struct Prog:
 # one byte as a string (chr encodes 128..255 as UTF-8)
 fn _byte_str(b: int) str:
     return [byte(b)].to_str()
+
+# the index of s's rarest byte other than at r (r when s is one byte); a far one breaks ties
+fn second_rare(s: str, r: int) int:
+    b = r
+    for i in 0..len(s):
+        if i != r and (b == r or rank(s.byte(i)) < rank(s.byte(b)) or (rank(s.byte(i)) == rank(s.byte(b)) and _far(i, r) > _far(b, r))):
+            b = i
+    return b
+
+fn _far(i: int, r: int) int:
+    return i - r if i > r else r - i
 
 fn _no_code() Code:
     return Code([], [], [], [], false)
@@ -869,6 +882,7 @@ fn _inner(p: mut Prog, t: Tree):
     for q in 0..len(lit):
         if rank(lit.byte(q)) < rank(lit.byte(p.lrare)):
             p.lrare = q
+    p.lrare2 = second_rare(lit, p.lrare)
 
 fn _bytes(p: mut Prog, t: Tree):
     f = _no_bcode(false)
@@ -926,7 +940,7 @@ fn _bytes(p: mut Prog, t: Tree):
     p.dfa = true
 
 fn _empty_prog(pattern: str, t: Tree) Prog:
-    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0)
+    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0)
 
 # The program for pattern, or why it isn't one.
 fn build(pattern: str) Result[Prog, str]:
@@ -949,13 +963,15 @@ fn build(pattern: str) Result[Prog, str]:
     for i in 0..len(buf):
         if rank(buf.byte(i)) < rank(buf.byte(p.rare)):
             p.rare = i
+    p.rare2 = second_rare(buf, p.rare)
     seen = [false] * len(m.op)
     first = [false] * 256
     p.has_first = _first(p, 0, &first, &seen)
     p.first = first
-    # the prefilter pays when what it stops at is rare: a literal's rarest byte, or first bytes
-    # under ~8% of text (digits: yes; e, w, f or any letter: no, the DFA leaving its loop at
-    # every one costs more than reading on)
+    # the prefilter pays when what it stops at is rare enough: a literal's first byte under
+    # ~8% of text (memchr at each stop), or first bytes under ~25% (the 16-byte simd scan is
+    # cheap to restart: \s+ replace 2x faster; any letter: no, leaving the DFA's loop at every
+    # one costs more than reading on)
     often = 0
     for b in 0..256:
         if p.first[b]:
@@ -965,7 +981,7 @@ fn build(pattern: str) Result[Prog, str]:
     elif len(p.prefix) == 1:
         p.skip = rank(p.prefix.byte(0)) < 80
     else:
-        p.skip = p.has_first and often < 80
+        p.skip = p.has_first and often < 250
     if p.has_first:
         b = 0
         while b < 256:

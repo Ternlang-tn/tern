@@ -29,7 +29,8 @@ struct Dfa:
     cut: bool
     rev: bool
     mark_idle: bool           # flag entering the idle state
-    stride: int               # byte classes + 1 (the end of the text)
+    stride: int               # byte classes + 1 (the end of the text), up to a power of two
+    shift: int                # stride == 1 << shift: a row's state is off >> shift
     st_off: [int]             # state -> its instructions in pool, how many, its context
     st_n: [int]
     st_ctx: [int]
@@ -52,12 +53,15 @@ struct Dfas:
     made: bool
 
 fn _dfa(code: BCode, nclass: int, cut: bool, rev: bool) Dfa:
-    d = Dfa(code, cut, rev, false, nclass + 1, [], [], [], [], [], {}, [0] * 16, [0] * 16, 0, [0] * len(code.op), 0, true)
+    sh = 0
+    while (1 << sh) < nclass + 1:
+        sh += 1
+    d = Dfa(code, cut, rev, false, 1 << sh, sh, [], [], [], [], [], {}, [0] * 16, [0] * 16, 0, [0] * len(code.op), 0, true)
     _reset(&d)
     return d
 
 fn no_dfas() Dfas:
-    e = Dfa(_no_bcode(false), false, false, false, 1, [], [], [], [], [], {}, [], [], 0, [], 0, false)
+    e = Dfa(_no_bcode(false), false, false, false, 1, 0, [], [], [], [], [], {}, [], [], 0, [], 0, false)
     return Dfas(e, e, e, e, false)
 
 fn make_dfas(p: Prog) Dfas:
@@ -181,7 +185,7 @@ fn _step(d: mut Dfa, id: int, b: int) int:
 
 fn _fill(d: mut Dfa, id: int, b: int, k: int) int:
     t = _step(&d, id, b)
-    t = ((t & IDMASK) * d.stride) | (t & (MBIT | SBIT))
+    t = ((t & IDMASK) << d.shift) | (t & (MBIT | SBIT))
     d.trans[id * d.stride + k] = t
     d.dirty = true
     return t
@@ -195,8 +199,14 @@ fn _trans(d: mut Dfa, p: Prog, id: int, b: int) int:
 # start state is kept with the pc it was made for, or one would be taken for the other)
 fn _start(d: mut Dfa, pc: int, ctx: int) int:
     slot = ctx & 15
-    if d.starts[slot] != 0 and d.start_pc[slot] == pc:
-        return d.starts[slot]
+    id = d.starts[slot]
+    if id != 0 and d.start_pc[slot] == pc:
+        return id
+    return _start_new(&d, pc, ctx)
+
+# (apart, so _start's common path is small enough to inline)
+fn _start_new(d: mut Dfa, pc: int, ctx: int) int:
+    slot = ctx & 15
     id = _state(&d, ctx, [pc])
     d.starts[slot] = id
     d.start_pc[slot] = pc
@@ -282,6 +292,7 @@ fn dfa_scan(p: Prog, x: mut Dfas, s: str, at: int, quick: bool, anchored: bool) 
     last = -1
     i = at
     stride = x.f.stride
+    sh = x.f.shift
     skip = not anchored and p.skip
     while true:
         if skip and i < n and _idle(x.f, id):         # jump to where a match could begin
@@ -295,14 +306,14 @@ fn dfa_scan(p: Prog, x: mut Dfas, s: str, at: int, quick: bool, anchored: bool) 
         i = r.0
         if r.2 >= 0:
             last = r.2
-        id = r.1 / stride
+        id = r.1 >> sh
         b = s.byte(i) if i < n else -1
         t = _trans(&x.f, p, id, b)
         if (t & MBIT) != 0:
             last = i
             if quick:
                 return i
-        id = (t & IDMASK) / stride
+        id = (t & IDMASK) >> sh
         if id == DEAD or b < 0:
             return last
         i += 1
@@ -317,15 +328,16 @@ fn dfa_full(p: Prog, x: mut Dfas, s: str, at: int) int:
     id = _start(&x.l, p.bstart, CTX_EDGE if at == 0 else ctx_of(s.byte(at - 1)))
     i = at
     stride = x.l.stride
+    sh = x.l.shift
     while true:
         r = _run_full(x.l.trans, p.bcls, s, i, id * stride)
         i = r.0
-        id = r.1 / stride
+        id = r.1 >> sh
         b = s.byte(i) if i < n else -1
         t = _trans(&x.l, p, id, b)
         if b < 0:
             return 1 if (t & MBIT) != 0 else 0
-        id = (t & IDMASK) / stride
+        id = (t & IDMASK) >> sh
         if id == DEAD:
             return 0
         i += 1
@@ -342,19 +354,20 @@ fn dfa_back(p: Prog, d: mut Dfa, s: str, at: int, end: int) int:
     best = -1
     i = end
     stride = d.stride
+    sh = d.shift
     while true:
         r = _run_back(d.trans, p.bcls, s, i, at, id * stride)
         i = r.0
         if r.2 >= 0:
             best = r.2
-        id = r.1 / stride
+        id = r.1 >> sh
         b = s.byte(i - 1) if i > 0 else -1
         t = _trans(&d, p, id, b)
         if (t & MBIT) != 0:
             best = i
         if i <= at or b < 0:
             break
-        id = (t & IDMASK) / stride
+        id = (t & IDMASK) >> sh
         if id == DEAD:
             break
         i -= 1

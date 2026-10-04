@@ -21,13 +21,15 @@ static inline uint64_t tern_b16_hash(tern_b16 v) {
     memcpy(&x, &v, 8); memcpy(&y, (char *)&v + 8, 8);
     return (x * 0x9E3779B97F4A7C15ull) ^ (y + 0x632BE59BD9B4E019ull) ^ (x >> 29);
 }
+// (out of line: a message buffer inlined into the caller would turn on its stack protector)
+__attribute__((noinline, cold, noreturn)) static void tern_b16_oob(int64_t i, int64_t len, int line) {
+    char m[120];
+    snprintf(m, sizeof m, "simd.load at %lld needs 16 bytes, but the string has %lld", (long long)i, (long long)len);
+    tern_panic(line, m);
+}
 // simd.load(s, i): s[i..i+16]
 static inline tern_b16 tern_b16_load(const Str_t *s, int64_t i, int line) {
-    if (TERN_UNLIKELY(i < 0 || i > (int64_t)s->len - 16)) {
-        char m[120];
-        snprintf(m, sizeof m, "simd.load at %lld needs 16 bytes, but the string has %lld", (long long)i, (long long)s->len);
-        tern_panic(line, m);
-    }
+    if (TERN_UNLIKELY((uint64_t)i + 16 > (uint64_t)s->len)) tern_b16_oob(i, s->len, line);   // (i < 0: huge)
     tern_b16 v;
     memcpy(&v, s->data + i, 16);
     return v;
