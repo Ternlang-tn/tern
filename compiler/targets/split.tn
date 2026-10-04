@@ -275,6 +275,7 @@ struct Body:
     at: int                    # its position in the source (units keep source order)
     text: str
     unit: int
+    name: str
 
 fn split_units(prog: str, k: int) [str]:
     src = prog.split("\n")
@@ -288,12 +289,14 @@ fn split_units(prog: str, k: int) [str]:
     # (split_c already made the functions the runtime calls `hidden`, not `static`: they
     # must stay defined once, so they move whatever their size)
     moved: {str: bool} = {}
+    rt_called: {str: bool} = {}            # (these stay hidden: the runtime's units call them)
     for n in end..len(src):
         if src[n].starts_with(HIDDEN) and not src[n].starts_with(HIDDEN + "static"):
             src[n] = "static " + src[n][len(HIDDEN)..]
             h = fn_head(src, n)
             if h.name != "":
                 moved[h.name] = true
+                rt_called[h.name] = true
     i = end
     while i < len(src):
         h = fn_head(src, i)
@@ -342,7 +345,7 @@ fn split_units(prog: str, k: int) [str]:
             text = HIDDEN + after_static(l)
             for m in i + 1..j + 1:
                 text += "\n" + src[m]
-            bodies.push(Body(i, text, unit_of(h.name, k)))
+            bodies.push(Body(i, text, 0, h.name))
             i = j + 1
             continue
         if h.name != "":                       # a one-line helper, or a prototype of one: as it is
@@ -369,6 +372,15 @@ fn split_units(prog: str, k: int) [str]:
         i += 1
     if len(bodies) < k:
         return []
+    # units by module (unit_key), but a module of more than GROUP_MAX bytes goes by function
+    # name: one unit that big would be the build's critical path (the compiler's codegen
+    # alone made its build 3x slower)
+    size: {str: int} = {}
+    for b in bodies:
+        size[unit_key(b.name)] = get(size, unit_key(b.name), 0) + len(b.text)
+    for i in 0..len(bodies):
+        key = unit_key(bodies[i].name)
+        bodies[i].unit = unit_of(key if size[key] <= GROUP_MAX else bodies[i].name, k)
     names: {str: bool} = {}
     for n in decl_of:
         if n != "":
@@ -377,6 +389,32 @@ fn split_units(prog: str, k: int) [str]:
     for n, l in head:
         if decl_of[n] == "":
             uses(l, names, &always)
+    # A function only its own unit calls (most of a module's helpers, with units by module)
+    # is `static` there, as in one unit: clang inlines a static function with one or two
+    # callers much more readily than a hidden one
+    home: {str: int} = {}
+    for b in bodies:
+        home[b.name] = b.unit
+    elsewhere: {str: bool} = {}
+    for b in bodies:
+        used: {str: bool} = {}
+        uses(b.text, names, &used)
+        for n in keys(used):
+            if n != b.name and get(home, n, -1) != b.unit:
+                elsewhere[n] = true
+    in0: {str: bool} = {}
+    for l in unit0:
+        uses(l, names, &in0)
+    for n in keys(in0):
+        if get(home, n, -1) != 0:
+            elsewhere[n] = true
+    local: {str: bool} = {}
+    for b in bodies:
+        if not (b.name in elsewhere) and not (b.name in always) and not (b.name in rt_called):
+            local[b.name] = true
+    for i in 0..len(bodies):
+        if bodies[i].name in local and bodies[i].text.starts_with(HIDDEN):
+            bodies[i].text = "static " + bodies[i].text[len(HIDDEN)..]
     # the shared head (what every unit starts with, in order): a precompiled header
     shared: [str] = []
     for n, l in head:
@@ -397,13 +435,29 @@ fn split_units(prog: str, k: int) [str]:
         parts: [str] = []
         for n, l in head:                  # (after the shared head: only this unit's bodies use them)
             if decl_of[n] != "" and decl_of[n] in need and not (decl_of[n] in always):
-                parts.push(l)
+                if decl_of[n] in local and l.starts_with(HIDDEN):
+                    parts.push("static " + l[len(HIDDEN)..])
+                else:
+                    parts.push(l)
         for t in own:
             parts.push(t)
         units.push("\n".join(parts) + "\n")
     return units
 
-# a function body's unit, by its name: the same function lands in the same unit whatever
+const GROUP_MAX = 400_000
+
+# what groups functions into a unit: their module (tn_re__find -> "re"), so a module's
+# functions are compiled together and its calls among them inline as in one unit (a function's
+# own name scattered them: re's search ran 20% more instructions). The program's own functions
+# (tn_x, no module) go by name.
+fn unit_key(name: str) str:
+    if name.starts_with("tn_"):
+        k = name.find("__")
+        if k > 3:
+            return name[3..k]
+    return name
+
+# a function body's unit, by its key: the same function lands in the same unit whatever
 # else changed, so unchanged units come from the build cache (FNV-1a)
 fn unit_of(name: str, k: int) int:
     h = -3750763034362895579

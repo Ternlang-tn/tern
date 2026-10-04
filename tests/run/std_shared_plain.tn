@@ -1,0 +1,16 @@
+# task.shared without tasks or channels: a plain cell (runtime/shared.h), on every target
+import task
+
+fn bump(c: mut int) int:
+    c += 1
+    return c
+
+fn main():
+    s = task.shared(0)
+    for i in 0..5:
+        s.update(bump)
+    t = task.shared([1, 2])
+    xs = t.get()
+    xs.push(3)
+    t.set(xs)
+    print(s.get(), t.get())

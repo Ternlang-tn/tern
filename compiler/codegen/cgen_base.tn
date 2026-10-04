@@ -201,6 +201,8 @@ fn mangle(t: str) str:
         return t[..1]
     if t == "byte":                       # (b is bool)
         return "y"
+    if t == "bytes16":
+        return "v"
     if is_arr(t):
         return "A" + mangle(elem(t))
     if is_map(t):
@@ -290,6 +292,8 @@ fn ctype(t: str) str:
         return "bool"
     if t == "byte":
         return "uint8_t"
+    if t == "bytes16":
+        return "tern_b16"
     if t == "str":
         return "Str_t*"
     if t == "ptr":
@@ -380,11 +384,62 @@ fn len_params(g: Gen, f: Func) [Param]:
             out.push(p)
     return out
 
+# A read-only parameter of a struct bigger than 32 bytes is passed as a pointer: the callee
+# reads the caller's value in place. By value, a call copies the whole struct to the stack
+# first (memcpy: 400 bytes a call for re's Prog). Not for an `_o` variant's owned parameters,
+# extern or exported functions (C's ABI), or function values (their thunk takes the address).
+fn by_ref(g: Gen, f: Func, p: Param) bool:
+    if p.mode != "let" or f.is_extern or f.exported:
+        return false
+    if f.name in g.o_params and p.name in g.o_params[f.name]:
+        return false
+    return big_struct(g, p.ty)
+
+fn big_struct(g: Gen, t: str) bool:
+    if not (t in g.tix):
+        return false
+    d = g.types[g.tix[t]]
+    return d.kind == "struct" and d.cstruct == "" and len(d.tparams) == 0 and c_size(g, t, 0) > 32
+
+# roughly sizeof the C type of t (8 bytes a field; a nested struct inline)
+fn c_size(g: Gen, t: str, depth: int) int:
+    if not (t in g.tix) or depth > 8:
+        return 8
+    d = g.types[g.tix[t]]
+    if d.kind != "struct":
+        return 16
+    n = 0
+    for f in d.fields:
+        n += c_size(g, f.ty, depth + 1)
+    return n
+
+# argument code for a by_ref parameter: the address of the value, or of a copy when the code
+# isn't something C can take the address of (a call's result)
+fn ref_arg(g: mut Gen, pre: mut [str], code: str, ty: str) str:
+    if c_lvalue(code):
+        return "&" + code
+    t = tmp(&g, "_a")
+    pre.push(f"{ctype(ty)} {t} = {code};")
+    return "&" + t
+
+fn c_lvalue(code: str) bool:
+    if code.starts_with("(*"):
+        return true
+    for i in 0..len(code):
+        b = code.byte(i)
+        if b == 40 and i > 0:                         # `name(`: a call
+            c = code.byte(i - 1)
+            if c == 95 or (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122):
+                return false
+        if b == 63 or b == 32 or b == 44:             # ?: , and spaces: an expression
+            return false
+    return true
+
 fn fn_sig(g: Gen, f: Func, u: bool) str:
     params: [str] = []
     for p in f.params:
         ct = ctype(p.ty)
-        if p.mode == "inout":
+        if p.mode == "inout" or by_ref(g, f, p):
             params.push(f"{ct}* {p.name}_p")
         else:
             params.push(f"{ct} {p.name}_p")

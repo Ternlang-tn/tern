@@ -365,6 +365,8 @@ fn simple_key(t: str) bool:        # map keys hashed inline
 
 # C for a == b on values of type t (both expressions already decoded)
 fn eq_of(t: str, a: str, b: str) str:
+    if t == "bytes16":
+        return f"tern_b16_same({a}, {b})"
     if t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "byte":
         return f"({a} == {b})"
     if t == "str":
@@ -372,6 +374,8 @@ fn eq_of(t: str, a: str, b: str) str:
     return f"eq_{mangle(t)}({a}, {b})"
 
 fn hash_of(t: str, x: str) str:   # C for a 64-bit hash of x
+    if t == "bytes16":
+        return f"tern_b16_hash({x})"
     if t == "int" or t == "bool" or t == "byte":
         return f"((uint64_t)({x}) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)({x}) >> 29))"
     if t == "str":
@@ -391,7 +395,7 @@ fn parts_of(g: Gen, t: str) [str]:        # the types stored inside t
     return out
 
 fn eq_closure(g: Gen, t: str, out: mut {str: bool}):
-    if t in out or t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "str" or t == "byte":
+    if t in out or t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "str" or t == "byte" or t == "bytes16":
         return
     out[t] = true
     for p in parts_of(g, t):

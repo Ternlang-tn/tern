@@ -303,6 +303,8 @@ fn gen_fn(g: mut Gen, f: Func, u: bool) str:
                 g.fxs[r.lvl].unique[r.i] = true
             if p.name in fixed:
                 g.fxs[r.lvl].vars[r.i].len_expr = f"{p.name}_len"
+        elif by_ref(g, f, p):
+            declare(&g, p.name, p.ty, f"(*{p.name}_p)", false)
         else:
             owned = p.mode == "sink" or p.name in ops
             declare(&g, p.name, p.ty, owned_param(g, p.name, p.ty, owned, &entry), owned and is_rc(g, p.ty))
@@ -1088,6 +1090,19 @@ fn get_default(e: Expr) Expr:
         _:
             return e
 
+# `s[a..b] == t` without building s[a..b]: str_slice_eq (the same range errors), or "" when
+# sl isn't a string slice
+fn slice_eq(g: mut Gen, sl: Expr, other: Expr, cx: mut StmtCtx) str:
+    match sl:
+        Slice(l, t, so, lo, hi):
+            if t == "str":
+                sc = str_range(&g, so, lo, hi, &cx)
+                b = borrow(&g, &cx, expr(&g, other, &cx), "str")
+                return f"str_slice_eq({sc}, {b}, {src_line(g, l)})"
+        _:
+            pass
+    return ""
+
 fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, lines: mut [str], ind: int):
     if split_into(&g, line, target, e, &cx, &lines, ind):
         return
@@ -1276,9 +1291,10 @@ fn split_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lin
     lines.push(p + "}")
     return true
 
-# for m in r.find_all(s) (std re): the matches one at a time (tern_re_next, then re._match),
-# not an array of all of them first; like Rust's captures_iter. The loop keeps its own
-# references to r and s, and the current match is its own, released at the next one.
+# for m in r.find_all(s) (std re): the matches one at a time (re._iter / _iter_next /
+# _iter_match, in library/std/re/re.tn), not an array of all of them first; like Rust's
+# captures_iter. The loop keeps its own references to r and s, and the current match is its
+# own, released at the next one.
 fn find_all_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, lines: mut [str], ind: int) bool:
     args: [Expr] = []
     match iter:
@@ -1297,6 +1313,7 @@ fn find_all_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, 
     sv = tmp(&g, "_fs")
     st = tmp(&g, "_ft")
     mv = tmp(&g, "_fm")
+    it_t = "re._Iter"
     lines.push(p + "{")
     for x in cx.pre:
         lines.push(p + "    " + x)
@@ -1310,21 +1327,29 @@ fn find_all_foreach(g: mut Gen, v: str, iter: Expr, b: [Stmt], cx: mut StmtCtx, 
     lines.push(p + f"    Str_t* {sv} = {sce.code};{keep}")
     for x in cx.post:             # (the loop holds its own references now)
         lines.push(p + "    " + x)
-    lines.push(p + f"    int64_t {st}[3] = {{0, -1, -1}};")
+    fi = fdecl(g, "re._iter")
+    fnx = fdecl(g, "re._iter_next")
+    fm = fdecl(g, "re._iter_match")
+    ra = ("&" + rv) if by_ref(g, fi, fi.params[0]) else rv
+    lines.push(p + f"    {ctype(it_t)} {st} = {cfn("re._iter")}({ra}, {sv});")
     lines.push(p + f"    {ctype(mt)} {mv} = {{0}};")
     k = cur(g)                    # released however the loop ends (`return` inside it too)
     g.fxs[k].vars.push(VarC("", rt, rv, true, "", "", len(g.blocks) - 1))
     g.fxs[k].vars.push(VarC("", "str", sv, true, "", "", len(g.blocks) - 1))
+    g.fxs[k].vars.push(VarC("", it_t, st, true, "", "", len(g.blocks) - 1))
     g.fxs[k].vars.push(VarC("", mt, mv, true, "", "", len(g.blocks) - 1))
-    g.fxs[k].scopes.push([len(g.fxs[k].vars) - 3, len(g.fxs[k].vars) - 2, len(g.fxs[k].vars) - 1])
+    g.fxs[k].scopes.push([len(g.fxs[k].vars) - 4, len(g.fxs[k].vars) - 3, len(g.fxs[k].vars) - 2, len(g.fxs[k].vars) - 1])
     xv = uniq(&g, v)
     nm = tmp(&g, "_fn")
-    body_l: [str] = [p + f"        {ctype(mt)} {nm} = {cfn("re._match")}({rv}, {sv}, INT64_C(0)); rl_{mangle(mt)}({mv}); {mv} = {nm}; {ctype(mt)} {xv} = {mv};"]
+    rm = ("&" + rv) if by_ref(g, fm, fm.params[0]) else rv
+    im = ("&" + st) if by_ref(g, fm, fm.params[2]) else st
+    body_l: [str] = [p + f"        {ctype(mt)} {nm} = {cfn("re._iter_match")}({rm}, {sv}, {im}); rl_{mangle(mt)}({mv}); {mv} = {nm}; {ctype(mt)} {xv} = {mv};"]
     g.fxs[k].loops.push(len(g.fxs[k].scopes))
     g.next_loop = true
     block(&g, b, &body_l, ind + 2, [PreDecl(v, mt, xv, false)])
     g.fxs[k].loops.pop()
-    lines.push(p + f"    while (tern_re_next({rv}.handle, {sv}, {st})) {{")
+    rn = ("&" + rv) if by_ref(g, fnx, fnx.params[0]) else rv
+    lines.push(p + f"    while ({cfn("re._iter_next")}({rn}, {sv}, &{st})) {{")
     for x in body_l:
         lines.push(x)
     lines.push(p + "    }")
@@ -2338,13 +2363,27 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
         a = expr(&g, l, &cx).code
         b = expr(&g, r, &cx).code
         return f"(({a}).tag {op} ({b}).tag)"
-    if (op == "==" or op == "!=") and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte"):
+    if (op == "==" or op == "!=") and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte" or lt == "bytes16"):
         a = borrow(&g, &cx, expr(&g, l, &cx), lt)       # structural: eq_<type>
         b = borrow(&g, &cx, expr(&g, r, &cx), lt)
         g.eq_types[lt] = true
         if op == "!=":
             return f"(!eq_{mangle(lt)}({a}, {b}))"
         return f"eq_{mangle(lt)}({a}, {b})"
+    if lt == "bytes16":                               # lane by lane (std simd; runtime/simd.h)
+        va = expr(&g, l, &cx).code
+        vb = expr(&g, r, &cx).code
+        if op == "==" or op == "!=":
+            return f"tern_b16_same({va}, {vb})" if op == "==" else f"(!tern_b16_same({va}, {vb}))"
+        if op == "<<" or op == ">>":
+            return f"tern_b16_{"shl" if op == "<<" else "shr"}({va}, {vb}, {src_line(g, line)})"
+        return f"(({va}) {op} ({vb}))"
+    if lt == "str" and (op == "==" or op == "!="):
+        se = slice_eq(&g, l, r, &cx)                  # s[a..b] == t: compared in place
+        if se == "":
+            se = slice_eq(&g, r, l, &cx)
+        if se != "":
+            return se if op == "==" else f"(!{se})"
     if lt == "str":
         a = borrow(&g, &cx, expr(&g, l, &cx), "str")
         b = borrow(&g, &cx, expr(&g, r, &cx), "str")
@@ -2445,6 +2484,7 @@ fn call(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                             modes[i] = "own"
             la = lower_args(&g, modes, ptys, args, &cx)
             cargs = la.args
+            ref_args(&g, fnd, modes, &cargs, &cx)
             for a in args:
                 pa = ref_place(a)
                 if is_name(pa):
@@ -2492,6 +2532,13 @@ fn emit_call(g: mut Gen, code: str, ret: str, writeback: [str], cx: mut StmtCtx)
 # C arguments for (mode, type) parameters: `mut` ones by address (compressed slots and
 # [bool] elements through a temporary written back after the call), `take` ones owned,
 # read-only ones borrowed
+# the arguments of by_ref parameters (still "let" in modes: not an `_o` variant's owned ones)
+# become addresses
+fn ref_args(g: mut Gen, f: Func, modes: [str], cargs: mut [str], cx: mut StmtCtx):
+    for i in 0..min(len(f.params), len(cargs)):
+        if i < len(modes) and modes[i] == "let" and by_ref(g, f, f.params[i]):
+            cargs[i] = ref_arg(&g, &cx.pre, cargs[i], f.params[i].ty)
+
 fn lower_args(g: mut Gen, modes: [str], ptys: [str], args: [Expr], cx: mut StmtCtx) Args:
     out = Args([], [])
     for i in 0..min(len(modes), len(args)):
@@ -2626,6 +2673,17 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         sub = new_cx()
         m = borrow(&g, &sub, expr(&g, args[1], &sub), "str")
         cx.pre.push(f"if (TERN_UNLIKELY(!({cc}))) {{ " + " ".join(sub.pre) + f" tern_panic_s({m}, {src_line(g, line)}); }}")
+        return CE("((void)0)", false)
+    if f == "reserve":                      # room for n more bytes (runtime/strings.h)
+        pl = ref_place(args[0])
+        p = place_lv(&g, pl, &cx)
+        n = expr(&g, args[1], &cx).code
+        if compressed(&g, pl):
+            sv = tmp(&g, "_s")
+            cv = tmp(&g, "_c")
+            cx.pre.push(f"{{ tern_ref* {sv} = &{p}; Str_t* {cv} = {dec("*" + sv, "str")}; str_reserve_room(&{cv}, {n}); *{sv} = tern_enc({cv}); }}")
+        else:
+            cx.pre.push(f"str_reserve_room(&{p}, {n});")
         return CE("((void)0)", false)
     if f == "push":
         t = expr_ty(args[0])
@@ -3063,7 +3121,7 @@ fn fn_value(g: mut Gen, name: str) str:
                 sig.push(f"{ct}* {p.name}_p")
             else:
                 sig.push(f"{ct} {p.name}_p")
-            cargs.push(f"{p.name}_p")
+            cargs.push(f"&{p.name}_p" if by_ref(g, f, p) else f"{p.name}_p")
         cret = "void"
         if f.ret != "void":
             cret = ctype(f.ret)
@@ -3100,7 +3158,9 @@ fn call_value(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                 Name(nl, nt, n, q):
                     if q != "":                        # a named function: call it
                         la = lower_args(&g, p.modes, p.types, args, &cx)
-                        return emit_call(&g, f"{cfn(q)}({", ".join(la.args)})", p.ret, la.writeback, &cx)
+                        qa = la.args
+                        ref_args(&g, fdecl(g, q), p.modes, &qa, &cx)
+                        return emit_call(&g, f"{cfn(q)}({", ".join(qa)})", p.ret, la.writeback, &cx)
                 _:
                     pass
             fc = borrow(&g, &cx, expr(&g, callee, &cx), t)
@@ -3365,7 +3425,11 @@ fn gen_serve(g: mut Gen, args: [Expr], cx: mut StmtCtx) CE:
     t.push("        return;")
     t.push("    }")
     t.push(f"    {lock_line}")
-    t.push(f"    res = {cfn(h.name)}(req{state_arg});")
+    hp = fdecl(g, h.name).params
+    req_a = "&req" if len(hp) > 0 and by_ref(g, fdecl(g, h.name), hp[0]) else "req"
+    if state_arg != "" and len(hp) > 1 and by_ref(g, fdecl(g, h.name), hp[1]):
+        state_arg = ", &" + state_arg[2..]
+    t.push(f"    res = {cfn(h.name)}({req_a}{state_arg});")
     t.push(f"    {unlock_line}")
     t.push("    tern_catch = NULL;")
     t.push("    tern_db_end_request();")
@@ -3573,8 +3637,12 @@ fn program(g: mut Gen) str:
     for f in externs(g):
         wrappers.push(extern_wrapper(&g, f))
     rt = inline_runtime(g.root + "/runtime/tern_rt.h")
-    if len(g.handle_types) > 0:
-        g.uses_async = true
+    uses_shared = false
+    for ht in keys(g.handle_types):             # (shared cells alone don't need tasks: shared.h)
+        if handle_parts(ht).k == "shared":
+            uses_shared = true
+        else:
+            g.uses_async = true
     g.uses_web = g.web_calls and "http.Request" in g.tix       # the engine's builtins: runtime/web.h + glue (web_glue)
     if g.uses_web:
         g.uses_async = true
@@ -3594,6 +3662,8 @@ fn program(g: mut Gen) str:
         out.push("")
     if g.uses_async:
         out.push("#define TERN_WITH_ASYNC 1")
+    elif uses_shared:
+        out.push("#define TERN_WITH_SHARED 1")
     else:
         out.push("")
     if g.uses_web:
@@ -3756,7 +3826,8 @@ fn owned_tmp(g: mut Gen, a: Expr, t: str, cx: mut StmtCtx) str:
     return v
 
 fn task_builtin(g: mut Gen, line: int, ety: str, f: str, a: [Expr], cx: mut StmtCtx) CE:
-    g.uses_async = true
+    if not (f == "task.shared" or f == "task.get" or f == "task.set" or f == "task.update"):
+        g.uses_async = true                 # (a shared cell alone doesn't need tasks: shared.h)
     if f == "task.spawn":
         ft = expr_ty(a[0])
         fv = own(&g, &cx, expr(&g, a[0], &cx), ft)

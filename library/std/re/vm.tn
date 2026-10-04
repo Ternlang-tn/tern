@@ -1,0 +1,314 @@
+# re: the matchers that know groups. The Pike VM runs every possible match together, one
+# character at a time (linear in the text); the bounded backtracker fills in the groups of a
+# match already known to span s[st..e) by trying paths depth first without visiting an
+# (instruction, position) twice; the one-pass walk does it with no choices at all when the
+# next byte always says which branch to tk2.
+
+# where to keep threads and captures (made once per search, sized for the program)
+struct Scratch:
+    apc: [int]
+    acaps: [int]
+    an: int
+    bpc: [int]
+    bcaps: [int]
+    bn: int
+    seen: [int]
+    stamp: int
+    stack: [int]
+    best: [int]
+    caps: [int]
+    btseen: [int]
+
+fn scratch(p: Prog) Scratch:
+    nc = len(p.code.op)
+    ns = 2 * p.ngroups
+    return Scratch([0] * nc, [0] * (nc * ns), 0, [0] * nc, [0] * (nc * ns), 0, [0] * nc, 0, [], [0] * ns, [0] * ns, [])
+
+fn _assert(kind: int, s: str, pos: int) bool:
+    n = len(s)
+    if kind == A_BOT:
+        return pos == 0
+    if kind == A_EOT:
+        return pos == n
+    if kind == A_BOL:
+        return pos == 0 or s.byte(pos - 1) == 10
+    if kind == A_EOL:
+        return pos == n or s.byte(pos) == 10
+    a = pos > 0 and is_word(s.byte(pos - 1))
+    b = pos < n and is_word(s.byte(pos))
+    return a != b if kind == A_WORD else a == b
+
+fn _char_ok(p: Prog, pc: int, cp: int) bool:
+    op = p.code.op[pc]
+    if op == I_CHAR:
+        return (lower(cp) if p.code.fold[pc] else cp) == p.code.x[pc]
+    if op == I_ANY:
+        return cp != 10
+    if op == I_ANYNL:
+        return true
+    return class_has(p.classes[p.code.x[pc]], cp)
+
+# add the thread at pc (and everything it reaches without reading a character) to list b
+# (into_b) or a; caps (the thread's slots) is scratch, restored on the way back
+fn _addthread(p: Prog, sc: mut Scratch, into_b: bool, pc0: int, ns: int, s: str, pos: int):
+    st = [pc0, -1]
+    while len(st) > 0:
+        b = st.pop()
+        a = st.pop()
+        if b >= 0:                                    # restore a capture slot
+            sc.caps[a] = b
+            continue
+        if b == -2:                                   # (restore to "unset")
+            sc.caps[a] = -1
+            continue
+        pc = a
+        if sc.seen[pc] == sc.stamp:
+            continue
+        sc.seen[pc] = sc.stamp
+        op = p.code.op[pc]
+        if op == I_JMP:
+            st.push(p.code.x[pc])
+            st.push(-1)
+        elif op == I_SPLIT:
+            st.push(p.code.y[pc])
+            st.push(-1)
+            st.push(p.code.x[pc])
+            st.push(-1)
+        elif op == I_SAVE:
+            x = p.code.x[pc]
+            if x < ns:
+                old = sc.caps[x]
+                st.push(x)
+                st.push(old if old >= 0 else -2)
+                sc.caps[x] = pos
+            st.push(pc + 1)
+            st.push(-1)
+        elif op == I_ASSERT:
+            if _assert(p.code.x[pc], s, pos):
+                st.push(pc + 1)
+                st.push(-1)
+        elif into_b:
+            sc.bpc[sc.bn] = pc
+            for k in 0..ns:
+                sc.bcaps[sc.bn * ns + k] = sc.caps[k]
+            sc.bn += 1
+        else:
+            sc.apc[sc.an] = pc
+            for k in 0..ns:
+                sc.acaps[sc.an * ns + k] = sc.caps[k]
+            sc.an += 1
+
+fn _swap(sc: mut Scratch):
+    t = sc.apc
+    sc.apc = sc.bpc
+    sc.bpc = t
+    tc = sc.acaps
+    sc.acaps = sc.bcaps
+    sc.bcaps = tc
+    sc.an = sc.bn
+    sc.bn = 0
+
+# mode 0: the leftmost-first match at or after `at` (its slots in sc.best); 1: the same but
+# only one that starts at `at` and ends at the end of the text (full); 2: just whether one
+# exists; 3: only one that starts at `at`
+fn run_vm(p: Prog, sc: mut Scratch, s: str, at: int, mode: int, ns: int) bool:
+    n = len(s)
+    sc.an = 0
+    sc.bn = 0
+    matched = false
+    only_start = mode == 1 or mode == 3 or p.anchored
+    sc.stamp += 1
+    pos = at
+    while true:
+        if not matched and (pos == at or not only_start):
+            if sc.an == 0 and not only_start:         # nothing running: skip to a possible start
+                if len(p.prefix) > 1 or (len(p.prefix) == 1 and p.has_first):
+                    f = s.find_from(p.prefix, pos) if pos < n else -1
+                    if f < 0:
+                        return false
+                    pos = f
+                elif p.has_first:
+                    while pos < n and not p.first[s.byte(pos)]:
+                        pos += 1
+                    if pos >= n:
+                        return false
+            if sc.an == 0:
+                sc.stamp += 1
+            for k in 0..ns:
+                sc.caps[k] = -1
+            _addthread(p, &sc, false, 0, ns, s, pos)
+        if sc.an == 0:                                # nothing can match from here: the next start
+            if matched or only_start or pos >= n:
+                break
+            pos += decode(s, pos).1
+            continue
+        cp = -1
+        w = 0
+        if pos < n:
+            d = decode(s, pos)
+            cp = d.0
+            w = d.1
+        sc.stamp += 1
+        sc.bn = 0
+        i = 0
+        while i < sc.an:
+            pc = sc.apc[i]
+            op = p.code.op[pc]
+            if op == I_MATCH:
+                if mode == 1 and pos != n:
+                    i += 1
+                    continue
+                if mode == 2:
+                    return true
+                for k in 0..ns:
+                    sc.best[k] = sc.acaps[i * ns + k]
+                matched = true
+                break                                 # lower-priority threads lose
+            if cp >= 0 and _char_ok(p, pc, cp):
+                for k in 0..ns:
+                    sc.caps[k] = sc.acaps[i * ns + k]
+                _addthread(p, &sc, true, pc + 1, ns, s, pos + w)
+            i += 1
+        _swap(&sc)
+        if pos >= n:                                  # (MATCHes at the end were seen this round)
+            break
+        pos += w
+        if sc.an == 0 and (matched or only_start):
+            break
+    return matched
+
+const BT_MAX_BITS = 256 * 1024
+
+# groups for a match known to span s[st..e), depth first in priority order
+fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
+    width = e - st + 1
+    words = (len(p.code.op) * width + 63) / 64
+    if len(sc.btseen) < words:
+        sc.btseen = [0] * words
+    else:
+        for k in 0..words:
+            sc.btseen[k] = 0
+    for k in 0..ns:
+        sc.caps[k] = -1
+    jobs = [0, st, -1]                                # (pc, pos, -1): explore; (slot, value, -2): restore
+    n = len(s)
+    while len(jobs) > 0:
+        kind = jobs.pop()
+        b = jobs.pop()
+        a = jobs.pop()
+        if kind == -2:
+            sc.caps[a] = b
+            continue
+        pc = a
+        pos = b
+        while true:
+            bit = pc * width + (pos - st)
+            if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:
+                break
+            sc.btseen[bit >> 6] |= 1 << (bit & 63)
+            op = p.code.op[pc]
+            if op <= I_CLASS:                         # CHAR ANY ANYNL CLASS
+                if pos >= e:
+                    break
+                d = decode(s, pos)
+                if pos + d.1 > e or not _char_ok(p, pc, d.0):
+                    break
+                pc += 1
+                pos += d.1
+                continue
+            if op == I_SPLIT:
+                jobs.push(p.code.y[pc])
+                jobs.push(pos)
+                jobs.push(-1)
+                pc = p.code.x[pc]
+                continue
+            if op == I_JMP:
+                pc = p.code.x[pc]
+                continue
+            if op == I_SAVE:
+                x = p.code.x[pc]
+                if x < ns:
+                    jobs.push(x)
+                    jobs.push(sc.caps[x])
+                    jobs.push(-2)
+                    sc.caps[x] = pos
+                pc += 1
+                continue
+            if op == I_ASSERT:
+                if not _assert(p.code.x[pc], s, pos):
+                    break
+                pc += 1
+                continue
+            for k in 0..ns:                           # MATCH: the first reached wins
+                out[k] = sc.caps[k]
+            return true
+    return false
+
+# groups for a match known to span s[st..e) when the program is one-pass; false: it didn't
+# get there (the caller falls back to the backtracker)
+fn _onepass(p: Prog, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
+    if len(p.fixoff) > 0:
+        if e - st != p.fixlen:
+            return false
+        for k in 0..ns:
+            out[k] = -1 if p.fixoff[k] < 0 else st + p.fixoff[k]
+        return true
+    for k in 0..ns:
+        out[k] = -1
+    pc = 0
+    idle = 0                                          # steps since the last character
+    pos = st
+    n = len(s)
+    nc = len(p.code.op)
+    while true:
+        op = p.code.op[pc]
+        if op == I_SAVE:
+            x = p.code.x[pc]
+            if x < ns:
+                out[x] = pos
+            pc += 1
+        elif op == I_JMP:
+            pc = p.code.x[pc]
+        elif op == I_SPLIT:
+            b = s.byte(pos) if pos < e else 256
+            tk2 = (p.onepass[5 * pc + (b >> 6)] >> (b & 63)) & 1
+            pc = p.code.x[pc] if tk2 != 0 else p.code.y[pc]
+        elif op == I_ASSERT:
+            if not _assert(p.code.x[pc], s, pos):
+                return false
+            pc += 1
+        elif op == I_MATCH:
+            return pos == e
+        else:
+            if pos >= e:
+                return false
+            c = s.byte(pos)
+            cp = c
+            w = 1
+            if c >= 0x80:
+                d = decode(s, pos)
+                cp = d.0
+                w = d.1
+            if pos + w > e or not _char_ok(p, pc, cp):
+                return false
+            pc += 1
+            pos += w
+            idle = -1
+        idle += 1
+        if idle > nc:                                 # (a loop that reads nothing)
+            return false
+    return false
+
+# the groups of a match known to span s[st..e): one walk if the program is one-pass, else the
+# backtracker if the match is short, else the VM
+fn groups(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
+    if len(p.onepass) > 0 and _onepass(p, s, st, e, ns, &out):
+        return true
+    if len(p.code.op) * (e - st + 1) <= BT_MAX_BITS:
+        if _backtrack(p, &sc, s, st, e, ns, &out):
+            return true
+    if run_vm(p, &sc, s, st, 3, ns):
+        for k in 0..ns:
+            out[k] = sc.best[k]
+        return true
+    return false

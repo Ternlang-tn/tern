@@ -59,6 +59,8 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "push":
         return ["inout", "let"]
+    if name == "reserve":
+        return ["inout", "let"]
     if name == "pop":
         return ["inout"]
     if name == "chr":
@@ -455,26 +457,36 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "html.error":
         return []
-    if name == "re._compile":
+    if name == "simd.first":
         return ["let"]
-    if name == "re.error":
-        return []
-    if name == "re._exec":
-        return ["let", "let", "let", "let"]
-    if name == "re._slot":
+    if name == "simd.first_lane":
         return ["let"]
-    if name == "re._test":
+    if name == "simd.load":
         return ["let", "let"]
-    if name == "re._groups":
+    if name == "simd.of":
         return ["let"]
-    if name == "re._name":
+    if name == "simd.to_str":
+        return ["let"]
+    if name == "simd.splat":
+        return ["let"]
+    if name == "simd.eq":
         return ["let", "let"]
-    if name == "re._find_all":
+    if name == "simd.lt":
         return ["let", "let"]
-    if name == "re._count":
+    if name == "simd.le":
         return ["let", "let"]
-    if name == "re._replace":
-        return ["let", "let", "let", "let"]
+    if name == "simd.min":
+        return ["let", "let"]
+    if name == "simd.max":
+        return ["let", "let"]
+    if name == "simd.lookup":
+        return ["let", "let"]
+    if name == "simd.bits":
+        return ["let"]
+    if name == "simd.any":
+        return ["let"]
+    if name == "simd.lane":
+        return ["let", "let"]
     if name == "time.mono_ns":
         return []
     if name == "time.mono_ms":
@@ -766,6 +778,8 @@ fn is_builtin(name: str) bool:
     if name == "len":
         return true
     if name == "push":
+        return true
+    if name == "reserve":
         return true
     if name == "pop":
         return true
@@ -1163,25 +1177,35 @@ fn is_builtin(name: str) bool:
         return true
     if name == "html.error":
         return true
-    if name == "re._compile":
+    if name == "simd.first":
         return true
-    if name == "re.error":
+    if name == "simd.first_lane":
         return true
-    if name == "re._exec":
+    if name == "simd.load":
         return true
-    if name == "re._slot":
+    if name == "simd.of":
         return true
-    if name == "re._test":
+    if name == "simd.to_str":
         return true
-    if name == "re._groups":
+    if name == "simd.splat":
         return true
-    if name == "re._name":
+    if name == "simd.eq":
         return true
-    if name == "re._find_all":
+    if name == "simd.lt":
         return true
-    if name == "re._count":
+    if name == "simd.le":
         return true
-    if name == "re._replace":
+    if name == "simd.min":
+        return true
+    if name == "simd.max":
+        return true
+    if name == "simd.lookup":
+        return true
+    if name == "simd.bits":
+        return true
+    if name == "simd.any":
+        return true
+    if name == "simd.lane":
         return true
     if name == "time.mono_ns":
         return true
@@ -1740,26 +1764,36 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "str"], "str")]
     if name == "html.error":
         return [Spec([], "str")]
-    if name == "re._compile":
-        return [Spec(["str"], "int")]
-    if name == "re.error":
-        return [Spec([], "str")]
-    if name == "re._exec":
-        return [Spec(["int", "str", "int", "int"], "bool")]
-    if name == "re._slot":
+    if name == "simd.first":
         return [Spec(["int"], "int")]
-    if name == "re._test":
-        return [Spec(["int", "str"], "bool")]
-    if name == "re._groups":
-        return [Spec(["int"], "int")]
-    if name == "re._name":
-        return [Spec(["int", "int"], "str")]
-    if name == "re._find_all":
-        return [Spec(["int", "str"], "int")]
-    if name == "re._count":
-        return [Spec(["int", "str"], "int")]
-    if name == "re._replace":
-        return [Spec(["int", "str", "str", "int"], "str")]
+    if name == "simd.first_lane":
+        return [Spec(["bytes16"], "int")]
+    if name == "simd.load":
+        return [Spec(["str", "int"], "bytes16")]
+    if name == "simd.of":
+        return [Spec(["str"], "bytes16")]
+    if name == "simd.to_str":
+        return [Spec(["bytes16"], "str")]
+    if name == "simd.splat":
+        return [Spec(["int"], "bytes16")]
+    if name == "simd.eq":
+        return [Spec(["bytes16", "bytes16"], "bytes16")]
+    if name == "simd.lt":
+        return [Spec(["bytes16", "bytes16"], "bytes16")]
+    if name == "simd.le":
+        return [Spec(["bytes16", "bytes16"], "bytes16")]
+    if name == "simd.min":
+        return [Spec(["bytes16", "bytes16"], "bytes16")]
+    if name == "simd.max":
+        return [Spec(["bytes16", "bytes16"], "bytes16")]
+    if name == "simd.lookup":
+        return [Spec(["bytes16", "bytes16"], "bytes16")]
+    if name == "simd.bits":
+        return [Spec(["bytes16"], "int")]
+    if name == "simd.any":
+        return [Spec(["bytes16"], "bool")]
+    if name == "simd.lane":
+        return [Spec(["bytes16", "int"], "int")]
     if name == "time.mono_ns":
         return [Spec([], "int")]
     if name == "time.mono_ms":
@@ -2397,26 +2431,36 @@ fn std_template(name: str) str:
         return "tern_html_render_file({0}, {1})"
     if name == "html.error":
         return "tern_html_error()"
-    if name == "re._compile":
-        return "tern_re_compile({0})"
-    if name == "re.error":
-        return "tern_re_error()"
-    if name == "re._exec":
-        return "tern_re_exec({0}, {1}, {2}, {3})"
-    if name == "re._slot":
-        return "tern_re_slot({0})"
-    if name == "re._test":
-        return "tern_re_test({0}, {1})"
-    if name == "re._groups":
-        return "tern_re_groups({0})"
-    if name == "re._name":
-        return "tern_re_name({0}, {1})"
-    if name == "re._find_all":
-        return "tern_re_find_all({0}, {1})"
-    if name == "re._count":
-        return "tern_re_count({0}, {1})"
-    if name == "re._replace":
-        return "tern_re_replace({0}, {1}, {2}, {3})"
+    if name == "simd.first":
+        return "tern_ctz64({0})"
+    if name == "simd.first_lane":
+        return "tern_b16_first({0})"
+    if name == "simd.load":
+        return "tern_b16_load({0}, {1}, {line})"
+    if name == "simd.of":
+        return "tern_b16_of({0}, {line})"
+    if name == "simd.to_str":
+        return "tern_b16_str({0})"
+    if name == "simd.splat":
+        return "tern_b16_splat({0})"
+    if name == "simd.eq":
+        return "tern_b16_eq({0}, {1})"
+    if name == "simd.lt":
+        return "tern_b16_lt({0}, {1})"
+    if name == "simd.le":
+        return "tern_b16_le({0}, {1})"
+    if name == "simd.min":
+        return "tern_b16_min({0}, {1})"
+    if name == "simd.max":
+        return "tern_b16_max({0}, {1})"
+    if name == "simd.lookup":
+        return "tern_b16_lookup({0}, {1})"
+    if name == "simd.bits":
+        return "tern_b16_bits({0})"
+    if name == "simd.any":
+        return "tern_b16_any({0})"
+    if name == "simd.lane":
+        return "tern_b16_lane({0}, {1}, {line})"
     if name == "time.mono_ns":
         return "tern_mono_now_ns()"
     if name == "time.mono_ms":

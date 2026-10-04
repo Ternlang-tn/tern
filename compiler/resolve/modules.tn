@@ -12,7 +12,7 @@ from checker import handle_parts, is_builtin, is_handle
 
 # builtin functions (checker/tables.tn, including the std functions)
 fn prims() [str]:
-    return ["int", "float", "bool", "str", "ptr", "byte"]
+    return ["int", "float", "bool", "str", "ptr", "byte", "bytes16"]
 
 struct Module:
     name: str

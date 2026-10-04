@@ -49,6 +49,7 @@
 - [bitset](std/bitset.md)
 - [json](std/json.md)
 - [re](std/re.md)
+- [simd](std/simd.md)
 - [http](std/http.md)
 - [crypto](std/crypto.md)
 - [compress](std/compress.md)

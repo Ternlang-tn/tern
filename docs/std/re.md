@@ -193,11 +193,12 @@ patterns that can match many different strings.
 
 ## Performance
 
-A pattern compiles once per program (cached) and is shared by every thread. Searching runs
-a lazy DFA, built as it's needed and cached per thread, that reads each byte of the text
-once; a literal the matches start with (or a rare set of first bytes, or a literal in the
-middle, like the `@` of an email pattern) lets it skip ahead with `memchr`. Groups are then
-filled in over just the matched text. Time grows with the text's length, never exponentially:
-there is no backtracking over the whole text. `bench/std/results.md`
-(`tern run bench/std/run.tn -- regex`) compares it with Go's `regexp` (Tern is 12-40x faster)
-and Rust's `regex` (faster on literals, 1.1-2x slower on patterns with many matches).
+A pattern compiles once per program (the last 1000 are kept) and is shared by every thread.
+Searching runs a lazy DFA, built as it's needed and kept with the pattern, that reads each
+byte of the text once; before it, a literal the matches start with (`memchr` on its rarest
+byte), the possible first bytes (16 at a time with `simd`), a few literal alternatives
+(Teddy, also with `simd`), or a literal in the middle (an email's `@`) skip to where a match
+could begin. Groups are then filled in over just the matched text (one pass when the pattern
+allows, else a bounded backtracker). Time grows with the text's length, never exponentially.
+The engine is written in Tern (library/std/re/). `bench/std/results.md`
+(`tern run bench/std/run.tn -- regex`) compares it with Go's `regexp` and Rust's `regex`.

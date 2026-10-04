@@ -113,6 +113,10 @@ static Str_t *str_reserve(Str_t **p, int64_t extra) {
     *p = t;
     return t;
 }
+// s.reserve(n): room for n more bytes, so appending them doesn't grow (and copy) the string
+static void str_reserve_room(Str_t **p, int64_t n) {
+    if (n > 0 && !(tern_is_unique(&(*p)->rc) && str_cap(*p) - (int64_t)(*p)->len >= n)) str_reserve(p, n);
+}
 __attribute__((noinline)) static void str_append_grow(Str_t **p, const char *d, int64_t n) {
     const char *od = (*p)->data, *oe = od + (*p)->len;   // (before str_reserve, which may free it)
     Str_t *s = str_reserve(p, n);
@@ -529,6 +533,11 @@ static Str_t *str_slice(const Str_t *s, int64_t lo, int64_t hi, int line) {
     if (lo == 0 && hi == s->len) { Str_t *r = (Str_t *)s; rt_s(r); return r; }
     return str_from(s->data + lo, hi - lo);
 }
+// s[lo..hi] == b, without building the substring (the same range errors as s[lo..hi])
+static inline bool str_slice_eq(const Str_t *s, int64_t lo, int64_t hi, const Str_t *b, int line) {
+    tern_range(&lo, &hi, s->len, line);
+    return hi - lo == (int64_t)b->len && memcmp(s->data + lo, b->data, (size_t)b->len) == 0;
+}
 // s += x[lo..hi], without building the substring
 static void str_append_slice(Str_t **p, const Str_t *x, int64_t lo, int64_t hi, int line) {
     tern_range(&lo, &hi, x->len, line);
@@ -540,7 +549,7 @@ static inline const char *tern_find_byte(const char *p, const char *e, char c);
 // its block, so on a string just written (a split piece: `k = line.find(",")` per line) the load
 // straddled the store and waited for it to reach the cache.
 static inline const char *tern_find_sub(const char *p, size_t n, const Str_t *sub) {
-    if (sub->len == 1 && n <= 32) return tern_find_byte(p, p + n, sub->data[0]);
+    if (sub->len == 1) return n <= 32 ? tern_find_byte(p, p + n, sub->data[0]) : (const char *)memchr(p, sub->data[0], n);
     return (const char *)memmem(p, n, sub->data, sub->len);
 }
 static int64_t str_find(const Str_t *s, const Str_t *sub) {

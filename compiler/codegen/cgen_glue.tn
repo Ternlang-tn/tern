@@ -58,6 +58,8 @@ fn zero(g: Gen, t: str) str:
         return f"(({ctype(t)}){{0}})"
     if t == "int" or t == "byte":
         return "0"
+    if t == "bytes16":
+        return "((tern_b16){0})"
     if t == "float":
         return "0.0"
     if t == "bool":

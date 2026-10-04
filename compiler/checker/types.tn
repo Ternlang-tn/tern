@@ -19,7 +19,7 @@ struct Path:                # a.b[i].c -> root "a", segs ["b", "*", "c"]
     segs: [str]
 
 fn prims() [str]:
-    return ["int", "float", "bool", "str", "ptr", "byte"]
+    return ["int", "float", "bool", "str", "ptr", "byte", "bytes16"]
 
 fn is_tuple(t: str) bool:          # (int,str)
     return t.starts_with("(")

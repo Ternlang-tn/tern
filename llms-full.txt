@@ -237,7 +237,7 @@ fn main():
 2 0 3
 ```
 - Types can't change: `x = 1` then `x = "a"` is an error.
-- Type syntax: `int float bool str byte`, `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
+- Type syntax: `int float bool str byte`, `bytes16` (16 bytes at once: std simd), `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
   `Point`, `http.Request` (a type from a module), `fn(int, str) bool`, `fn(str)` (returns nothing), `ptr` (C pointer).
 - Wrong type names from other languages are errors: `string`, `i32`, `i64`, `f64`,
   `list[int]`, `List<int>`, `dict`, `Vec<T>`. (`void` is accepted only as a return type,
@@ -930,6 +930,7 @@ cba hello, world: 24
 | `sep.join(parts)` | `str` (called on the separator, like Python) |
 | `s.to_int(default)`, `s.to_float(default)` | parsed number, or `default` if `s` isn't one (`to_int` doesn't allow spaces, and a number outside the int range gives `default`; `to_float` allows leading spaces) |
 | `s.byte(i)` | the byte at `i` as an `int` |
+| `s.reserve(n)` | room for `n` more bytes (`s` is changed: a `mut` place), so building a long string by `+=` doesn't grow and copy it on the way |
 | `s.repeat(n)`, `s * n` | repeated |
 | `str(x)` | `x` must be int, float, bool, or str |
 | `chr(n)` | one-byte string from a byte value (0 to 255; anything else is a runtime error) |
@@ -1343,6 +1344,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `crypto` | `sha256(s) str`, `sha512(s) str` (raw bytes), `hmac_sha256(key, msg) str`, `hmac_sha512`, `sha1`, `hmac_sha1` (for TOTP); `hash_password(pw) str` (Argon2id PHC string), `verify_password(pw, hash) bool`; `argon2id(pw, salt, t, m_kib, p, len) str`, `pbkdf2_sha256(pw, salt, iters, len) str`; `random_bytes(n) str`, `random_int(lo, hi) int` (OS secure random); `equal(a, b) bool` (constant time); `hex(s)`, `unhex(s)`, `base64(s)`, `base64_decode(s)`, `base64url(s)`, `base64url_decode(s)`; `uuid4() str`, `uuid7() str`; `error() str` (why a decode failed); Result forms: `try_unhex(s)`, `try_base64_decode(s)`, `try_base64url_decode(s)`; `seal(key, plaintext) str` / `unseal(key, sealed) str` / `try_unseal` (ChaCha20-Poly1305, 32-byte key), `chacha20_poly1305(key, nonce, aad, pt)` / `chacha20_poly1305_open(...)` |
 | `compress` | zstd and libdeflate, built in (linked only when imported). `zstd(data, level) str` (one frame; levels 1..19, 3 is the default, up to 22 or negative for faster; clamped), `unzstd(data) Result[str, str]` (every frame in data, with or without its size in the header), `unzstd_max(data, max_out) Result[str, str]` (Err past max_out bytes: for untrusted input), `zstd_bound(n) int`, `error() str`. Any bytes (NULs included); up to 4GB each way; `gzip(data, level) str` (levels 1..12, 6 default, 0 stores), `gunzip(data)` (every member) / `gunzip_max(data, max_out)` (`Result[str, str]`), `zlib`/`unzlib`/`unzlib_max`, `deflate`/`inflate`/`inflate_max` (raw) |
 | `re` | regular expressions, linear time (RE2 syntax: no backreferences or lookaround). `compile(pattern) Result[Regex, str]`, `must(pattern) Regex`; `r.test(s) bool`, `r.full(s) bool`, `r.search(s) Option[Match]`, `r.search_at(s, at)`, `r.find_all(s) [Match]`, `r.count(s) int`, `r.replace_all(s, repl) str` (`$1` `${name}` `$0` `$$`), `r.replace_first(s, repl)`, `r.replace_with(s, fn(Match) str)`, `r.split_all(s) [str]`, `r.names() [str]`; `escape(s) str`, `error() str`; `literals(pattern, min) Result[[[str]], str]` (literals every match contains, for searching an index first). `Match`: `start end text groups starts named`, `m.group(name) str`. Patterns are strings: `"\\d+"` |
+| `simd` | 16 bytes at once (NEON, SSE, wasm SIMD): `load(s, i) bytes16`, `of(t)`, `splat(b)`, `to_str(v)`; `& | ^ ~ + - << >> ==` lane by lane; `eq(a, b)`, `lt`, `le`, `min`, `max`, `lookup(t, i)` (a 16-entry table per lane), `bits(v) int`, `first_lane(v) int`, `any(v) bool`, `lane(v, k) int`, `first(m) int`. See [simd](std/simd.md) |
 | `flag` | command-line flags into a struct (a field per flag: `min_len` is `--min-len`; the struct's values are the defaults): `cli(name, about) Cli`, `c.flag(field, short, help)`, `c.env(field, var)`, `c.require(field)`, `c.args(text)`, `c.stop_at_args()`, `c.exit_on_help`; `parse(c, &out) Result[[str], str]` (os.args(); returns the positionals), `parse_from(c, args, &out)`, `usage(c, out) str`. Fields: int, float, str, bool (`--x`, `--no-x`, `-abc`), an enum (any case), `[T]` (repeatable), `Option[T]`; `--help` prints the usage and exits 0 |
 | `term` | `is_tty()`, `stderr_is_tty()`, `stdin_is_tty()`, `width()`, `height()`; `color() bool`, `set_color(on)`; `red green yellow blue magenta cyan gray bold dim italic underline (s) str` (plain text unless stdout is a terminal, `NO_COLOR` unset; `FORCE_COLOR=1`); `strip_ansi(s)`, `display_width(s)`, `pad(s, width)`, `table(rows: [[str]]) str`, `progress(done, total, label)` (stderr, only on a terminal), `clear_line()`, `secret(prompt) str` (no echo) |
 | `heap` | min or max heap, `T` int/float/str: `min_heap[T]()`, `max_heap[T]()`, `heap_of(xs, max) Heap[T]` (O(n)), `h.push(x)`, `h.pop() Option[T]`, `h.peek() Option[T]`, `h.len()`, `h.is_empty()`, `h.drain() [T]` |
@@ -1512,7 +1514,7 @@ These are the builtin functions:
 print len push pop chr copy float int sqrt abs sum min max str join split find contains
 starts_with ends_with replace trim upper lower to_int to_float byte repeat get remove
 keys values is_null string_at map filter sort_by reversed url_decode json_quote panic assert
-to_bytes to_str
+to_bytes to_str reserve
 ```
 
 A function of your own, in the program or in a module, may have one of these names. A call
@@ -5950,6 +5952,1834 @@ fn sorted[T: Ord](xs: [T]) [T]:
 # Not for cryptography.
 ```
 
+## library/std/re/compile.tn
+
+```tern
+# re: compiling a tree (parse.tn) into what the matchers run:
+#   - a program over characters for the Pike VM, the backtracker and the one-pass walk
+#     (I_* instructions: SPLIT and JMP, SAVE for group bounds, ASSERT, and CHAR / ANY / CLASS
+#     that read one character);
+#   - the same pattern over bytes, forwards and reversed, for the lazy DFA (B_* instructions;
+#     UTF-8 spelled out as byte ranges, the RE2 / Go way);
+#   - what lets a search skip ahead: a literal prefix, the bytes a match can start with, an
+#     inner literal (an email's @), or a few literal alternatives (Teddy, prefilter.tn).
+# Loops are compiled as Go's regexp does (k+ is `L: k; split L, out`), which gives Perl's order
+# of preference for empty iterations.
+
+import simd
+
+const I_CHAR = 0
+const I_ANY = 1
+const I_ANYNL = 2
+const I_CLASS = 3
+const I_SPLIT = 4
+const I_JMP = 5
+const I_SAVE = 6
+const I_MATCH = 7
+const I_ASSERT = 8
+
+const B_BYTE = 0
+const B_SPLIT = 1
+const B_JMP = 2
+const B_MATCH = 3
+const B_ASSERT = 4
+
+const MAX_CODE = 200000
+
+# a program over characters: instruction i is (op[i], x[i], y[i], fold[i]); x: the character,
+# class, first branch, slot or assertion; y: the second branch
+struct Code:
+    op: [int]
+    x: [int]
+    y: [int]
+    fold: [bool]
+    bad: bool
+
+# a program over bytes: B_BYTE reads a byte in lo..hi
+struct BCode:
+    op: [int]
+    lo: [int]
+    hi: [int]
+    x: [int]
+    y: [int]
+    bad: bool
+    rev: bool
+
+# a literal alternative for Teddy: bytes b, with a mask per byte (0x20: an ASCII letter in
+# either case: text byte t matches when t | m == b), and whether it's all of what matched
+struct Lit:
+    b: str
+    m: str
+    exact: bool
+
+struct Prog:
+    pattern: str
+    code: Code
+    classes: [Class]
+    ngroups: int
+    names: [str]
+    prefix: str               # a literal every match starts with (case-sensitive)
+    rare: int                 # the index of its rarest byte
+    literal: bool             # the whole pattern is that literal, no groups
+    first: [bool]             # 256: bytes a match can start with (when has_first)
+    has_first: bool
+    skip: bool                # the prefilter is worth using
+    rlo: [int]                # first as up to 6 byte ranges, for the 16-byte scan ([]: too many)
+    rhi: [int]
+    vlo: [bytes16]            # ... as vectors: each range's start, and its length - 1
+    vspan: [bytes16]
+    anchored: bool            # starts with \A (or ^ without m)
+    nullable: bool
+    fffd: bool                # can match U+FFFD (invalid UTF-8 must then go to the VM)
+    dfa: bool                 # the byte programs were built
+    fwd: BCode                # (?s:.)*? then the pattern; bstart: the pattern alone
+    bstart: int
+    rev: BCode
+    bcls: [int]               # 256: byte -> class (bytes that behave alike share one)
+    nbcls: int
+    inner: bool               # P L S, L a literal P can never contain
+    lit: str
+    lrare: int
+    icode: BCode              # P, reversed
+    lits: [Lit]
+    tk: int                   # Teddy compares this many first bytes (1-3)
+    teddy: bool
+    lits_exact: bool          # the pattern is exactly those strings, no groups
+    tb: [int]                 # 3 * 256: per position, byte -> buckets
+    tlo: [int]                # 3 * 16: low nibble -> buckets
+    thi: [int]
+    vtlo: [bytes16]           # ... as 3 vector tables each (Teddy, simd.lookup)
+    vthi: [bytes16]
+    onepass: [int]            # 5 words a SPLIT (bits 0..255: next bytes that tk2 x; 256: end); []: no
+    fixoff: [int]             # no SPLITs, ASCII only: each slot's offset in the match ([]: no)
+    fixlen: int
+
+# one byte as a string (chr encodes 128..255 as UTF-8)
+fn _byte_str(b: int) str:
+    return [byte(b)].to_str()
+
+fn _no_code() Code:
+    return Code([], [], [], [], false)
+
+fn _no_bcode(rev: bool) BCode:
+    return BCode([], [], [], [], [], false, rev)
+
+fn _op(m: mut Code, op: int, x: int, y: int) int:
+    if len(m.op) >= MAX_CODE:
+        m.bad = true
+        return len(m.op)
+    m.op.push(op)
+    m.x.push(x)
+    m.y.push(y)
+    m.fold.push(false)
+    return len(m.op) - 1
+
+fn nullable(t: Tree, i: int) bool:
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_EMPTY or k == N_ASSERT:
+        return true
+    if k == N_CAT:
+        for c in n.kids:
+            if not nullable(t, c):
+                return false
+        return true
+    if k == N_ALT:
+        for c in n.kids:
+            if nullable(t, c):
+                return true
+        return false
+    if k == N_REP:
+        return n.min == 0 or nullable(t, n.kids[0])
+    if k == N_GROUP:
+        return nullable(t, n.kids[0])
+    return false
+
+fn _prefer(m: mut Code, l: int, body: int, out: int, greedy: bool):
+    if m.bad:
+        return
+    if greedy:
+        m.x[l] = body
+        m.y[l] = out
+    else:
+        m.x[l] = out
+        m.y[l] = body
+
+fn _plus(m: mut Code, t: Tree, k: int, greedy: bool):
+    body = len(m.op)
+    _gen(&m, t, k)
+    l = _op(&m, I_SPLIT, 0, 0)
+    _prefer(&m, l, body, l + 1, greedy)
+
+fn _star(m: mut Code, t: Tree, k: int, greedy: bool):
+    if nullable(t, k):                              # (k+)?
+        q = _op(&m, I_SPLIT, 0, 0)
+        _plus(&m, t, k, greedy)
+        _prefer(&m, q, q + 1, len(m.op), greedy)
+        return
+    l = _op(&m, I_SPLIT, 0, 0)
+    _gen(&m, t, k)
+    _op(&m, I_JMP, l, 0)
+    _prefer(&m, l, l + 1, len(m.op), greedy)
+
+fn _gen_rep(m: mut Code, t: Tree, n: Node):
+    k = n.kids[0]
+    if n.max < 0:                                   # k{min,}: k^(min-1) k+, or k*
+        i = 0
+        while i + 1 < n.min and not m.bad:
+            _gen(&m, t, k)
+            i += 1
+        if n.min == 0:
+            _star(&m, t, k, n.greedy)
+        else:
+            _plus(&m, t, k, n.greedy)
+        return
+    i = 0
+    while i < n.min and not m.bad:
+        _gen(&m, t, k)
+        i += 1
+    splits: [int] = []                              # then up to max-min more, nested: (k(k)?)?
+    for j in 0..n.max - n.min:
+        if m.bad:
+            break
+        splits.push(_op(&m, I_SPLIT, 0, 0))
+        _gen(&m, t, k)
+    if not m.bad:
+        for s in splits:
+            _prefer(&m, s, s + 1, len(m.op), n.greedy)
+
+fn _gen(m: mut Code, t: Tree, i: int):
+    if m.bad:
+        return
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_CHAR:
+        j = _op(&m, I_CHAR, lower(n.c) if n.fold else n.c, 0)
+        if not m.bad:
+            m.fold[j] = n.fold
+    elif k == N_ANY:
+        _op(&m, I_ANYNL if n.dotnl else I_ANY, 0, 0)
+    elif k == N_CLASS:
+        _op(&m, I_CLASS, n.cls, 0)
+    elif k == N_ASSERT:
+        _op(&m, I_ASSERT, n.at, 0)
+    elif k == N_CAT:
+        for c in n.kids:
+            _gen(&m, t, c)
+    elif k == N_GROUP:
+        if n.group >= 0:
+            _op(&m, I_SAVE, 2 * n.group, 0)
+        _gen(&m, t, n.kids[0])
+        if n.group >= 0:
+            _op(&m, I_SAVE, 2 * n.group + 1, 0)
+    elif k == N_REP:
+        _gen_rep(&m, t, n)
+    elif k == N_ALT:
+        jmps: [int] = []
+        last = len(n.kids) - 1
+        for c, kid in n.kids:
+            s = -1
+            if c < last:
+                s = _op(&m, I_SPLIT, 0, 0)
+            if s >= 0 and not m.bad:
+                m.x[s] = len(m.op)
+            _gen(&m, t, kid)
+            if c < last:
+                jmps.push(_op(&m, I_JMP, 0, 0))
+            if s >= 0 and not m.bad:
+                m.y[s] = len(m.op)
+        if not m.bad:
+            for j in jmps:
+                m.x[j] = len(m.op)
+
+# roughly how often a byte occurs in typical text, per thousand bytes (English prose, code and
+# logs): to pick a literal's rarest byte, and to judge whether stopping at every possible first
+# byte of a match is worth it
+fn rank(b: int) int:
+    if b == 32:
+        return 150
+    if b == 10:
+        return 20
+    if b >= 97 and b <= 122:
+        return _letter_rank(b - 97)
+    if b >= 65 and b <= 90:
+        return 1 + _letter_rank(b - 65) / 12
+    if b >= 48 and b <= 57:
+        return 4
+    if b == 46 or b == 44 or b == 34 or b == 45 or b == 95 or b == 47 or b == 58 or b == 61 or b == 9:
+        return 8
+    if b >= 0x80:
+        return 3
+    return 1
+
+# per letter a..z (from "etaoinshrdlcumwfgypbvkjxqz" with 100 70 65 60 57 57 50 50 48 34 32 22
+# 22 20 19 18 16 16 15 12 8 6 2 2 1 1)
+fn _letter_rank(i: int) int:
+    t = [65, 12, 22, 34, 100, 18, 16, 50, 57, 2, 6, 32, 20, 57, 60, 15, 1, 48, 50, 70, 22, 8, 19, 2, 16, 1]
+    return t[i]
+
+# the literal every match starts with, from the tree (case-sensitive characters only); open
+# stays true while the whole pattern so far is that literal
+fn _prefix(t: Tree, i: int, buf: mut str, open: mut bool):
+    if not open:
+        return
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_CHAR:
+        if n.fold or len(buf) + 4 > 64:
+            open = false
+            return
+        buf += encode(n.c)
+        return
+    if k == N_CAT:
+        for c in n.kids:
+            if not open:
+                return
+            _prefix(t, c, &buf, &open)
+        return
+    if k == N_GROUP:
+        _prefix(t, n.kids[0], &buf, &open)
+        return
+    if k == N_EMPTY:
+        return
+    if k == N_REP:
+        if n.min >= 1:
+            _prefix(t, n.kids[0], &buf, &open)       # (its first copy)
+        open = false
+        return
+    open = false
+
+fn _set(set: mut [bool], b: int):
+    set[b] = true
+
+# the bytes a match can start with: follow the program from pc to the first characters
+fn _first(p: Prog, pc0: int, set: mut [bool], seen: mut [bool]) bool:
+    pc = pc0
+    while true:
+        if seen[pc]:
+            return true
+        seen[pc] = true
+        op = p.code.op[pc]
+        if op == I_JMP:
+            pc = p.code.x[pc]
+            continue
+        if op == I_SAVE or op == I_ASSERT:            # (an assertion only narrows where it starts)
+            pc += 1
+            continue
+        if op == I_SPLIT:
+            if not _first(p, p.code.x[pc], &set, &seen):
+                return false
+            pc = p.code.y[pc]
+            continue
+        if op == I_CHAR:
+            x = p.code.x[pc]
+            if x == 0xFFFD:                          # (any invalid byte reads as U+FFFD)
+                return false
+            set[encode(x).byte(0)] = true
+            if p.code.fold[pc]:
+                set[encode(upper(x)).byte(0)] = true
+            return true
+        if op == I_CLASS:
+            c = p.classes[p.code.x[pc]]
+            if c.neg:
+                return false
+            for x in 0..128:
+                if class_has(c, x):
+                    set[x] = true
+            # a character past ASCII starts with a byte >= 0xC2; U+FFFD also stands for any
+            # invalid byte, 0x80 and up
+            lead = 0x80 if class_has(c, 0xFFFD) else 0xC2
+            if len(c.hi) > 0 and c.hi[len(c.hi) - 1] >= 128:
+                for x in lead..256:
+                    set[x] = true
+            return true
+        return false                                  # . or an empty match: any start
+    return false
+
+# ---- literal alternatives, from the tree
+const LIT_LEN = 32
+const LIT_MAX = 16
+
+fn _lit_push(o: mut [Lit], l: Lit) bool:
+    for x in o:                                       # (a repeat can never win: the first would)
+        if x == l:
+            return true
+    if len(o) == LIT_MAX:
+        return false
+    o.push(l)
+    return true
+
+# the strings n's matches start with, in priority order (false: too many, or n can start with
+# something that isn't a string, like a class). zw: an assertion was passed
+fn _lits(t: Tree, i: int, o: mut [Lit], zw: mut bool) bool:
+    o = []
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_EMPTY:
+        o.push(Lit("", "", true))
+        return true
+    if k == N_ASSERT:
+        zw = true
+        o.push(Lit("", "", true))
+        return true
+    if k == N_GROUP:
+        return _lits(t, n.kids[0], &o, &zw)
+    if k == N_CHAR:
+        if n.c == 0xFFFD:                             # (it also stands for any invalid byte)
+            return false
+        if not n.fold or n.c < 0x80:                  # (an ASCII letter folds with the mask)
+            u = encode(lower(n.c) if n.fold else n.c)
+            m = chr(0x20) + "\x00" * (len(u) - 1) if n.fold else "\x00" * len(u)
+            o.push(Lit(u, m, true))
+            return true
+        a = lower(n.c)
+        b = upper(a)
+        o.push(Lit(encode(a), "\x00" * len(encode(a)), true))
+        if b != a:
+            o.push(Lit(encode(b), "\x00" * len(encode(b)), true))
+        return true
+    if k == N_REP:
+        if n.min == 0 or not _lits(t, n.kids[0], &o, &zw):
+            return false
+        if n.min != 1 or n.max != 1:
+            for j in 0..len(o):
+                o[j].exact = false
+        return true
+    if k == N_ALT:
+        for c in n.kids:
+            sub: [Lit] = []
+            if not _lits(t, c, &sub, &zw):
+                return false
+            for l in sub:
+                if not _lit_push(&o, l):
+                    return false
+        return true
+    if k == N_CAT:
+        # the cross product, left to right, in priority order (the order a backtracker tries
+        # them); where it can't go on, what it has so far starts every match
+        o.push(Lit("", "", true))
+        for c in n.kids:
+            open = false
+            for l in o:
+                if l.exact:
+                    open = true
+            if not open:
+                break
+            sub: [Lit] = []
+            ok = _lits(t, c, &sub, &zw)
+            x: [Lit] = []
+            for a in o:
+                if not ok:
+                    break
+                if not a.exact:
+                    ok = _lit_push(&x, a)
+                    continue
+                for b in sub:
+                    if not ok:
+                        break
+                    tk2 = len(b.b) if len(b.b) < LIT_LEN - len(a.b) else LIT_LEN - len(a.b)
+                    l = Lit(a.b + b.b[..tk2], a.m + b.m[..tk2], b.exact and tk2 == len(b.b))
+                    ok = _lit_push(&x, l)
+            if not ok:
+                for j in 0..len(o):
+                    o[j].exact = false
+                break
+            o = x
+        return true
+    return false
+
+# the literal alternatives and their Teddy tables, if the pattern has a few that are rare
+# enough to be worth looking for
+fn _teddy_build(p: mut Prog, t: Tree):
+    if p.anchored or len(p.prefix) > 0 or p.literal:
+        return
+    o: [Lit] = []
+    zw = false
+    if not _lits(t, t.root, &o, &zw) or len(o) == 0:
+        return
+    k = 3
+    exact = not zw and p.ngroups == 1
+    for l in o:
+        if len(l.b) < k:
+            k = len(l.b)
+        exact = exact and l.exact
+    # how often a place in the text starts one of them (per thousand bytes, roughly)
+    often = 0.0
+    if k > 0:
+        for l in o:
+            f = 1.0
+            for j in 0..k:
+                b = l.b.byte(j)
+                r = rank(b)
+                if l.m.byte(j) != 0:
+                    r += rank(b & ~0x20)
+                f *= float(r) / 1000.0
+            often += f * 1000.0
+    # with no automaton to run instead, even a common one pays; before the DFA, only a rare one
+    # (a lone first byte is what the first-byte prefilter already does)
+    if k == 0:
+        return
+    if exact:
+        if often > 300.0:
+            return
+    elif k < 2 or often > 20.0:
+        return
+    p.lits = o
+    p.tk = k
+    p.tb = [0] * (3 * 256)
+    p.tlo = [0] * (3 * 16)
+    p.thi = [0] * (3 * 16)
+    for i, l in o:
+        bucket = 1 << (i & 7)
+        for j in 0..k:
+            b = l.b.byte(j)
+            alt = b & ~l.m.byte(j)
+            p.tb[j * 256 + b] |= bucket
+            p.tb[j * 256 + alt] |= bucket
+            p.tlo[j * 16 + (b & 15)] |= bucket
+            p.thi[j * 16 + (b >> 4)] |= bucket
+            p.tlo[j * 16 + (alt & 15)] |= bucket
+            p.thi[j * 16 + (alt >> 4)] |= bucket
+    for j in 0..3:
+        lo = ""
+        hi = ""
+        for q in 0..16:
+            lo += chr(p.tlo[j * 16 + q]) if p.tlo[j * 16 + q] < 128 else _byte_str(p.tlo[j * 16 + q])
+            hi += chr(p.thi[j * 16 + q]) if p.thi[j * 16 + q] < 128 else _byte_str(p.thi[j * 16 + q])
+        p.vtlo.push(simd.of(lo))
+        p.vthi.push(simd.of(hi))
+    if exact:
+        p.lits_exact = true
+    else:
+        p.teddy = true
+        p.skip = true
+        p.rlo = []                                    # (instead of the first-byte scan)
+        p.rhi = []
+        p.vlo = []
+        p.vspan = []
+
+# ---- one-pass programs
+# A program is one-pass if at every SPLIT the next byte (or the end of the match) says which
+# branch to tk2: then a match's groups come from one walk down the program.
+fn _bit(set: mut [int], at: int, b: int):
+    set[at + (b >> 6)] |= 1 << (b & 63)
+
+# the bytes that can be read next from pc into words at..at+5 of set (bit 256: the match can
+# end); a character past ASCII counts as all its possible lead bytes
+fn _next_bytes(p: Prog, pc0: int, set: mut [int], at: int, seen: mut [int], stamp: int):
+    stack = [pc0]
+    while len(stack) > 0:
+        pc = stack.pop()
+        if seen[pc] == stamp:
+            continue
+        seen[pc] = stamp
+        op = p.code.op[pc]
+        if op == I_JMP:
+            stack.push(p.code.x[pc])
+        elif op == I_SPLIT:
+            stack.push(p.code.y[pc])
+            stack.push(p.code.x[pc])
+        elif op == I_SAVE or op == I_ASSERT:
+            stack.push(pc + 1)
+        elif op == I_MATCH:
+            _bit(&set, at, 256)
+        elif op == I_ANY or op == I_ANYNL:
+            for b in 0..256:
+                if b != 10 or op == I_ANYNL:
+                    _bit(&set, at, b)
+        elif op == I_CHAR:
+            x = p.code.x[pc]
+            if x < 0x80:
+                _bit(&set, at, x)
+                if p.code.fold[pc]:
+                    _bit(&set, at, upper(x))
+            else:
+                for b in 0x80..256:                   # (U+FFFD: any invalid byte)
+                    _bit(&set, at, b)
+        elif op == I_CLASS:
+            c = p.classes[p.code.x[pc]]
+            for b in 0..128:
+                if class_has(c, b):
+                    _bit(&set, at, b)
+            if c.neg or (len(c.hi) > 0 and c.hi[len(c.hi) - 1] >= 128):
+                for b in 0x80..256:
+                    _bit(&set, at, b)
+
+fn _ascii_class(c: Class) bool:
+    return not c.neg and (len(c.hi) == 0 or c.hi[len(c.hi) - 1] < 0x80)
+
+fn _onepass_build(p: mut Prog):
+    n = len(p.code.op)
+    if p.ngroups == 1 or n > 2000:                    # (only groups need it)
+        return
+    # straight through, one byte per step (like (\d{4})-(\d{2})): the slots are at fixed offsets
+    fix = [-1] * (2 * p.ngroups)                       # (a group repeated {0} times: never set)
+    ok = true
+    flen = 0
+    for pc in 0..n:
+        op = p.code.op[pc]
+        if op == I_SAVE:
+            fix[p.code.x[pc]] = flen
+        elif op == I_ASSERT:
+            continue
+        elif op == I_MATCH:
+            break
+        elif (op == I_CHAR and p.code.x[pc] < 0x80) or (op == I_CLASS and _ascii_class(p.classes[p.code.x[pc]])):
+            flen += 1
+        else:
+            ok = false
+            break
+    if ok:
+        p.fixoff = fix
+        p.fixlen = flen
+    sets = [0] * (5 * n)
+    seen = [0] * n
+    stamp = 0
+    for pc in 0..n:
+        if p.code.op[pc] != I_SPLIT:
+            continue
+        y = [0] * 5
+        stamp += 1
+        _next_bytes(p, p.code.x[pc], &sets, 5 * pc, &seen, stamp)
+        stamp += 1
+        _next_bytes(p, p.code.y[pc], &y, 0, &seen, stamp)
+        for i in 0..5:
+            if (sets[5 * pc + i] & y[i]) != 0:
+                return
+    p.onepass = sets
+
+# ---- byte programs for the lazy DFA
+fn _bop(m: mut BCode, op: int, lo: int, hi: int, x: int, y: int) int:
+    if len(m.op) >= MAX_CODE:
+        m.bad = true
+        return len(m.op)
+    m.op.push(op)
+    m.lo.push(lo)
+    m.hi.push(hi)
+    m.x.push(x)
+    m.y.push(y)
+    return len(m.op) - 1
+
+# a UTF-8 byte-range sequence: lo[k]..hi[k] for each of its bytes
+struct Seq:
+    lo: [int]
+    hi: [int]
+
+fn _seq_add(q: mut [Seq], lo: int, hi: int):
+    a = encode(lo)
+    b = encode(hi)
+    s = Seq([], [])
+    for j in 0..len(a):
+        s.lo.push(a.byte(j))
+        s.hi.push(b.byte(j))
+    q.push(s)
+
+# the code points lo..hi as UTF-8 byte-range sequences (the RE2 / Go algorithm)
+fn _u8(q: mut [Seq], lo: int, hi: int):
+    if lo > hi:
+        return
+    if lo <= 0xDFFF and hi >= 0xD800:                 # no surrogates
+        if lo < 0xD800:
+            _u8(&q, lo, 0xD7FF)
+        if hi > 0xDFFF:
+            _u8(&q, 0xE000, hi)
+        return
+    for mx in [0x7F, 0x7FF, 0xFFFF]:
+        if lo <= mx and hi > mx:
+            _u8(&q, lo, mx)
+            _u8(&q, mx + 1, hi)
+            return
+    if hi <= 0x7F:
+        _seq_add(&q, lo, hi)
+        return
+    n = 2 if hi <= 0x7FF else 3 if hi <= 0xFFFF else 4
+    for i in 1..n:
+        m = (1 << (6 * i)) - 1
+        if (lo & ~m) != (hi & ~m):
+            if (lo & m) != 0:
+                _u8(&q, lo, lo | m)
+                _u8(&q, (lo | m) + 1, hi)
+                return
+            if (hi & m) != m:
+                _u8(&q, lo, (hi & ~m) - 1)
+                _u8(&q, hi & ~m, hi)
+                return
+    _seq_add(&q, lo, hi)
+
+# any one of the sequences (in reverse byte order for the reverse program)
+fn _bseqs(m: mut BCode, q: [Seq]):
+    if len(q) == 0:
+        _bop(&m, B_BYTE, 1, 0, 0, 0)                  # matches nothing (lo > hi)
+        return
+    jmps: [int] = []
+    for i, s in q:
+        sp = -1
+        if i < len(q) - 1:
+            sp = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+        if sp >= 0 and not m.bad:
+            m.x[sp] = len(m.op)
+        n = len(s.lo)
+        for j in 0..n:
+            k = n - 1 - j if m.rev else j
+            _bop(&m, B_BYTE, s.lo[k], s.hi[k], 0, 0)
+        if i < len(q) - 1:
+            jmps.push(_bop(&m, B_JMP, 0, 0, 0, 0))
+        if sp >= 0 and not m.bad:
+            m.y[sp] = len(m.op)
+    if not m.bad:
+        for j in jmps:
+            m.x[j] = len(m.op)
+
+fn _bclass(m: mut BCode, c: Class):
+    q: [Seq] = []
+    if not c.neg:
+        for i in 0..len(c.lo):
+            _u8(&q, c.lo[i], c.hi[i])
+    else:
+        lo = 0
+        for i in 0..len(c.lo):
+            if c.lo[i] > lo:
+                _u8(&q, lo, c.lo[i] - 1)
+            lo = c.hi[i] + 1
+        _u8(&q, lo, 0x10FFFF)
+    _bseqs(&m, q)
+
+fn _bprefer(m: mut BCode, l: int, body: int, out: int, greedy: bool):
+    if m.bad:
+        return
+    if greedy:
+        m.x[l] = body
+        m.y[l] = out
+    else:
+        m.x[l] = out
+        m.y[l] = body
+
+fn _bplus(m: mut BCode, t: Tree, k: int, greedy: bool):
+    body = len(m.op)
+    _bgen(&m, t, k)
+    l = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+    _bprefer(&m, l, body, l + 1, greedy)
+
+fn _bstar(m: mut BCode, t: Tree, k: int, greedy: bool):
+    if nullable(t, k):
+        q = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+        _bplus(&m, t, k, greedy)
+        _bprefer(&m, q, q + 1, len(m.op), greedy)
+        return
+    l = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+    _bgen(&m, t, k)
+    _bop(&m, B_JMP, 0, 0, l, 0)
+    _bprefer(&m, l, l + 1, len(m.op), greedy)
+
+fn _flip(k: int) int:
+    if k == A_BOT:
+        return A_EOT
+    if k == A_EOT:
+        return A_BOT
+    if k == A_BOL:
+        return A_EOL
+    if k == A_EOL:
+        return A_BOL
+    return k
+
+fn _bgen(m: mut BCode, t: Tree, i: int):
+    if m.bad:
+        return
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_CHAR:
+        q: [Seq] = []
+        cs = [n.c, lower(n.c) if n.fold else n.c, upper(n.c) if n.fold else n.c]
+        for a in 0..3:
+            dup = false
+            for b in 0..a:
+                if cs[b] == cs[a]:
+                    dup = true
+            if not dup:
+                _u8(&q, cs[a], cs[a])
+        _bseqs(&m, q)
+    elif k == N_ANY:
+        q: [Seq] = []
+        if n.dotnl:
+            _u8(&q, 0, 0x10FFFF)
+        else:
+            _u8(&q, 0, 9)
+            _u8(&q, 11, 0x10FFFF)
+        _bseqs(&m, q)
+    elif k == N_CLASS:
+        _bclass(&m, t.classes[n.cls])
+    elif k == N_ASSERT:
+        _bop(&m, B_ASSERT, 0, 0, _flip(n.at) if m.rev else n.at, 0)
+    elif k == N_CAT:
+        nk = len(n.kids)
+        for j in 0..nk:
+            _bgen(&m, t, n.kids[nk - 1 - j] if m.rev else n.kids[j])
+    elif k == N_GROUP:
+        _bgen(&m, t, n.kids[0])
+    elif k == N_REP:
+        kid = n.kids[0]
+        if n.max < 0:
+            j = 0
+            while j + 1 < n.min and not m.bad:
+                _bgen(&m, t, kid)
+                j += 1
+            if n.min == 0:
+                _bstar(&m, t, kid, n.greedy)
+            else:
+                _bplus(&m, t, kid, n.greedy)
+            return
+        j = 0
+        while j < n.min and not m.bad:
+            _bgen(&m, t, kid)
+            j += 1
+        splits: [int] = []
+        for r in 0..n.max - n.min:
+            if m.bad:
+                break
+            splits.push(_bop(&m, B_SPLIT, 0, 0, 0, 0))
+            _bgen(&m, t, kid)
+        if not m.bad:
+            for s in splits:
+                _bprefer(&m, s, s + 1, len(m.op), n.greedy)
+    elif k == N_ALT:
+        jmps: [int] = []
+        last = len(n.kids) - 1
+        for c, kid in n.kids:
+            sp = -1
+            if c < last:
+                sp = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+            if sp >= 0 and not m.bad:
+                m.x[sp] = len(m.op)
+            _bgen(&m, t, kid)
+            if c < last:
+                jmps.push(_bop(&m, B_JMP, 0, 0, 0, 0))
+            if sp >= 0 and not m.bad:
+                m.y[sp] = len(m.op)
+        if not m.bad:
+            for j in jmps:
+                m.x[j] = len(m.op)
+
+# can the pattern match U+FFFD (what the VM reads an invalid byte as)
+fn _fffd(p: Prog) bool:
+    for i in 0..len(p.code.op):
+        op = p.code.op[i]
+        if op == I_ANY or op == I_ANYNL:
+            return true
+        if op == I_CLASS and class_has(p.classes[p.code.x[i]], 0xFFFD):
+            return true
+        if op == I_CHAR and p.code.x[i] == 0xFFFD:
+            return true
+    return false
+
+fn _is_plain_char(t: Tree, i: int) bool:
+    n = t.nodes[i]
+    return n.kind == N_CHAR and not n.fold
+
+# P L S (see Prog.inner): only where the ordinary prefilter doesn't apply
+fn _inner(p: mut Prog, t: Tree):
+    root = t.nodes[t.root]
+    if p.anchored or len(p.prefix) > 0 or root.kind != N_CAT:
+        return
+    kids = root.kids
+    k = 1
+    while k < len(kids) and not _is_plain_char(t, kids[k]):
+        k += 1
+    if k >= len(kids):
+        return
+    lit = ""
+    j = k
+    while j < len(kids) and _is_plain_char(t, kids[j]) and len(lit) + 4 <= 16:
+        lit += encode(t.nodes[kids[j]].c)
+        j += 1
+    f = _no_bcode(false)                              # the bytes P can read: L's first mustn't be one
+    for i in 0..k:
+        _bgen(&f, t, kids[i])
+    if f.bad:
+        return
+    l0 = lit.byte(0)
+    for i in 0..len(f.op):
+        if f.op[i] == B_BYTE and l0 >= f.lo[i] and l0 <= f.hi[i]:
+            return
+    if p.skip:              # a first-byte prefilter too: the literal only if it's much rarer
+        often = 0           # (dates: `-` beats stopping at every digit)
+        for b in 0..256:
+            if p.first[b]:
+                often += rank(b)
+        lr = 0
+        for i in 1..len(lit):
+            if rank(lit.byte(i)) < rank(lit.byte(lr)):
+                lr = i
+        if rank(lit.byte(lr)) * 2 >= often:
+            return
+    r = _no_bcode(true)
+    i = k - 1
+    while i >= 0:
+        _bgen(&r, t, kids[i])
+        i -= 1
+    _bop(&r, B_MATCH, 0, 0, 0, 0)
+    if r.bad:
+        return
+    p.icode = r
+    p.lit = lit
+    p.inner = true
+    p.lrare = 0
+    for q in 0..len(lit):
+        if rank(lit.byte(q)) < rank(lit.byte(p.lrare)):
+            p.lrare = q
+
+fn _bytes(p: mut Prog, t: Tree):
+    f = _no_bcode(false)
+    l0 = _bop(&f, B_SPLIT, 0, 0, 0, 0)                # (?s:.)*? over bytes, then the pattern
+    _bop(&f, B_BYTE, 0, 255, 0, 0)
+    _bop(&f, B_JMP, 0, 0, l0, 0)
+    f.x[l0] = len(f.op)
+    f.y[l0] = l0 + 1
+    p.bstart = len(f.op)
+    _bgen(&f, t, t.root)
+    _bop(&f, B_MATCH, 0, 0, 0, 0)
+    r = _no_bcode(true)
+    _bgen(&r, t, t.root)
+    _bop(&r, B_MATCH, 0, 0, 0, 0)
+    if f.bad or r.bad:
+        return
+    p.fwd = f
+    p.rev = r
+    # byte classes: split 0..255 wherever an instruction's range starts or ends, and around the
+    # bytes assertions look at (word characters, \n)
+    cut = [false] * 257
+    words = false
+    lines = false
+    for c in [f, r]:
+        for i in 0..len(c.op):
+            if c.op[i] == B_BYTE and c.lo[i] <= c.hi[i]:
+                cut[c.lo[i]] = true
+                cut[c.hi[i] + 1] = true
+            if c.op[i] == B_ASSERT:
+                if c.x[i] == A_WORD or c.x[i] == A_NWORD:
+                    words = true
+                if c.x[i] == A_BOL or c.x[i] == A_EOL:
+                    lines = true
+    if words:
+        for pr in [(48, 57), (65, 90), (95, 95), (97, 122)]:
+            cut[pr.0] = true
+            cut[pr.1 + 1] = true
+        cut[0x80] = true                              # (continuation bytes, for \B)
+        cut[0xC0] = true
+    if lines:
+        cut[10] = true
+        cut[11] = true
+    p.bcls = [0] * 256
+    c = 0
+    for b in 0..256:
+        if b > 0 and cut[b]:
+            c += 1
+        p.bcls[b] = c
+    p.nbcls = c + 1
+    p.fffd = _fffd(p)
+    _inner(&p, t)
+    for i in 0..len(f.op):
+        if f.op[i] == B_ASSERT and f.x[i] == A_NWORD:
+            p.fffd = true                             # \B's rule needs valid UTF-8
+    p.dfa = true
+
+fn _empty_prog(pattern: str, t: Tree) Prog:
+    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0)
+
+# The program for pattern, or why it isn't one.
+fn build(pattern: str) Result[Prog, str]:
+    t = parse(pattern)?
+    p = _empty_prog(pattern, t)
+    m = _no_code()
+    _op(&m, I_SAVE, 0, 0)
+    _gen(&m, t, t.root)
+    _op(&m, I_SAVE, 1, 0)
+    _op(&m, I_MATCH, 0, 0)
+    if m.bad:
+        return Err(f"re: the pattern is too big (over {MAX_CODE} steps once repetitions are expanded)")
+    p.code = m
+    buf = ""
+    open = true
+    _prefix(t, t.root, &buf, &open)
+    p.prefix = buf
+    p.literal = open and len(buf) > 0 and p.ngroups == 1
+    p.nullable = nullable(t, t.root)
+    for i in 0..len(buf):
+        if rank(buf.byte(i)) < rank(buf.byte(p.rare)):
+            p.rare = i
+    seen = [false] * len(m.op)
+    first = [false] * 256
+    p.has_first = _first(p, 0, &first, &seen)
+    p.first = first
+    # the prefilter pays when what it stops at is rare: a literal's rarest byte, or first bytes
+    # under ~8% of text (digits: yes; e, w, f or any letter: no, the DFA leaving its loop at
+    # every one costs more than reading on)
+    often = 0
+    for b in 0..256:
+        if p.first[b]:
+            often += rank(b)
+    if len(p.prefix) > 1:
+        p.skip = true
+    elif len(p.prefix) == 1:
+        p.skip = rank(p.prefix.byte(0)) < 80
+    else:
+        p.skip = p.has_first and often < 80
+    if p.has_first:
+        b = 0
+        while b < 256:
+            if not p.first[b]:
+                b += 1
+                continue
+            e = b
+            while e < 255 and p.first[e + 1]:
+                e += 1
+            if len(p.rlo) == 6:
+                p.rlo = []
+                p.rhi = []
+                p.vlo = []
+                p.vspan = []
+                break
+            p.rlo.push(b)
+            p.rhi.push(e)
+            p.vlo.push(simd.splat(b))
+            p.vspan.push(simd.splat(e - b))
+            b = e + 1
+    # anchored: the first thing that can happen is \A
+    pc = 0
+    while pc < len(m.op) and m.op[pc] == I_SAVE:
+        pc += 1
+    p.anchored = pc < len(m.op) and m.op[pc] == I_ASSERT and m.x[pc] == A_BOT
+    _bytes(&p, t)
+    _teddy_build(&p, t)
+    _onepass_build(&p)
+    return Ok(p)
+```
+
+## library/std/re/dfa.tn
+
+```tern
+# re: the lazy DFA. A state is an ordered list of byte-program instructions waiting for the
+# next byte, plus what the last byte was (a word character, a newline, a UTF-8 continuation
+# byte, or none: the edge of the text). Following a byte first expands the list (jumps,
+# splits and assertions, which can see the previous and next byte) in priority order, then
+# keeps the instructions that accept the byte. A MATCH reached while expanding means a match
+# ends before that byte; in leftmost-first mode (cut) everything of lower priority is dropped
+# there. Transitions are computed the first time they're used and kept; a cache that grows past
+# MAX_STATES is cleared, and a search that clears it too often finishes in the VM.
+#
+# A transition is the next state's id times the row width (so the hot loop just adds the
+# byte's class), | MBIT if a match ends before the byte, | SBIT if the next state needs a look
+# (dead, or idle: where the prefilter can jump ahead); -1: not computed yet.
+
+import binary
+
+const CTX_WORD = 1
+const CTX_NL = 2
+const CTX_EDGE = 4
+const CTX_CONT = 8
+
+const DEAD = 0
+const MBIT = 1 << 30
+const SBIT = 1 << 29
+const IDMASK = (1 << 29) - 1
+const MAX_STATES = 4096
+
+struct Dfa:
+    code: BCode
+    cut: bool
+    rev: bool
+    mark_idle: bool           # flag entering the idle state
+    stride: int               # byte classes + 1 (the end of the text)
+    st_off: [int]             # state -> its instructions in pool, how many, its context
+    st_n: [int]
+    st_ctx: [int]
+    pool: [int]
+    trans: [int]              # state * stride + class -> transition
+    ids: {str: int}           # (context, instructions) -> state
+    starts: [int]             # 16: the start state for each context (0: not made)
+    start_pc: [int]           # ... and the pc each was made for
+    clears: int
+    seen: [int]               # scratch for step: a stamp per instruction
+    stamp: int
+    dirty: bool               # states or transitions were added since it was copied
+
+# forward first-match, forward longest (full), reverse, and the inner literal's prefix
+struct Dfas:
+    f: Dfa
+    l: Dfa
+    r: Dfa
+    i: Dfa
+    made: bool
+
+fn _dfa(code: BCode, nclass: int, cut: bool, rev: bool) Dfa:
+    d = Dfa(code, cut, rev, false, nclass + 1, [], [], [], [], [], {}, [0] * 16, [0] * 16, 0, [0] * len(code.op), 0, true)
+    _reset(&d)
+    return d
+
+fn no_dfas() Dfas:
+    e = Dfa(_no_bcode(false), false, false, false, 1, [], [], [], [], [], {}, [], [], 0, [], 0, false)
+    return Dfas(e, e, e, e, false)
+
+fn make_dfas(p: Prog) Dfas:
+    f = _dfa(p.fwd, p.nbcls, true, false)
+    f.mark_idle = not p.anchored and p.skip           # (only worth a look with a prefilter)
+    l = _dfa(p.fwd, p.nbcls, false, false)
+    r = _dfa(p.rev, p.nbcls, false, true)
+    i = _dfa(p.icode, p.nbcls, false, true) if p.inner else r
+    return Dfas(f, l, r, i, true)
+
+# state 0: dead (no instructions)
+fn _reset(d: mut Dfa):
+    d.st_off = [0]
+    d.st_n = [0]
+    d.st_ctx = [0]
+    d.pool = []
+    d.ids = {}
+    d.starts = [0] * 16
+    d.start_pc = [0] * 16
+    d.trans = [DEAD] * d.stride
+    d.dirty = true
+
+fn _key(ctx: int, pcs: [int]) str:
+    w = binary.writer()
+    w.put_u8(ctx)
+    for pc in pcs:
+        w.put_u32le(pc)
+    return w.bytes()
+
+fn _state(d: mut Dfa, ctx: int, pcs: [int]) int:
+    if len(pcs) == 0:
+        return DEAD
+    k = _key(ctx, pcs)
+    found = d.ids.get(k, -1)
+    if found >= 0:
+        return found
+    id = len(d.st_n)
+    d.st_off.push(len(d.pool))
+    d.st_n.push(len(pcs))
+    d.st_ctx.push(ctx)
+    for pc in pcs:
+        d.pool.push(pc)
+    for c in 0..d.stride:
+        d.trans.push(-1)
+    d.ids[k] = id
+    d.dirty = true
+    return id
+
+fn ctx_of(b: int) int:
+    if b < 0:
+        return CTX_EDGE
+    c = 0
+    if is_word(b):
+        c = CTX_WORD
+    if b == 10:
+        c |= CTX_NL
+    if b >= 0x80 and b < 0xC0:
+        c |= CTX_CONT
+    return c
+
+# (rev: scanning backwards, so ctx is the byte after the position and next the one before)
+fn _bassert(kind: int, ctx: int, next: int, rev: bool) bool:
+    if kind == A_BOT:
+        return (ctx & CTX_EDGE) != 0
+    if kind == A_EOT:
+        return next < 0
+    if kind == A_BOL:
+        return (ctx & (CTX_EDGE | CTX_NL)) != 0
+    if kind == A_EOL:
+        return next < 0 or next == 10
+    a = (ctx & CTX_WORD) != 0
+    b = next >= 0 and is_word(next)
+    if kind == A_WORD:
+        return a != b
+    # \B holds between two non-word bytes, which includes the middle of a character: the VM
+    # only stops at character boundaries, so neither may this
+    if rev:
+        if (ctx & CTX_CONT) != 0:
+            return false
+    elif next >= 0x80 and next < 0xC0:
+        return false
+    return a == b
+
+# the transition from state id on byte b (-1: the end of the text): the next id, | MBIT if a
+# match ends before b, | SBIT if the next state is special
+fn _step(d: mut Dfa, id: int, b: int) int:
+    d.stamp += 1
+    stamp = d.stamp
+    next: [int] = []
+    matched = false
+    stack: [int] = []
+    off = d.st_off[id]
+    ctx = d.st_ctx[id]
+    for e in 0..d.st_n[id]:
+        if matched and d.cut:
+            break
+        stack.push(d.pool[off + e])
+        while len(stack) > 0:
+            pc = stack.pop()
+            if d.seen[pc] == stamp:
+                continue
+            d.seen[pc] = stamp
+            op = d.code.op[pc]
+            if op == B_JMP:
+                stack.push(d.code.x[pc])
+            elif op == B_SPLIT:
+                stack.push(d.code.y[pc])
+                stack.push(d.code.x[pc])
+            elif op == B_ASSERT:
+                if _bassert(d.code.x[pc], ctx, b, d.rev):
+                    stack.push(pc + 1)
+            elif op == B_MATCH:
+                matched = true
+                if d.cut:
+                    stack = []                        # lower-priority threads lose
+            elif b >= d.code.lo[pc] and b <= d.code.hi[pc]:
+                next.push(pc + 1)
+    nid = DEAD if b < 0 else _state(&d, ctx_of(b), next)
+    special = nid == DEAD or (d.mark_idle and len(next) == 1 and next[0] == 2)
+    return nid | (MBIT if matched else 0) | (SBIT if special else 0)
+
+fn _fill(d: mut Dfa, id: int, b: int, k: int) int:
+    t = _step(&d, id, b)
+    t = ((t & IDMASK) * d.stride) | (t & (MBIT | SBIT))
+    d.trans[id * d.stride + k] = t
+    d.dirty = true
+    return t
+
+fn _trans(d: mut Dfa, p: Prog, id: int, b: int) int:
+    k = d.stride - 1 if b < 0 else p.bcls[b]
+    t = d.trans[id * d.stride + k]
+    return t if t >= 0 else _fill(&d, id, b, k)
+
+# (the forward DFA starts both unanchored searches, at pc 2, and anchored ones, at bstart: a
+# start state is kept with the pc it was made for, or one would be taken for the other)
+fn _start(d: mut Dfa, pc: int, ctx: int) int:
+    slot = ctx & 15
+    if d.starts[slot] != 0 and d.start_pc[slot] == pc:
+        return d.starts[slot]
+    id = _state(&d, ctx, [pc])
+    d.starts[slot] = id
+    d.start_pc[slot] = pc
+    return id
+
+# room for another state: clears a cache that has grown too big (false if this search has
+# cleared it too often), keeping state id (renumbered)
+fn _room(d: mut Dfa, id: mut int) bool:
+    if len(d.st_n) < MAX_STATES:
+        return true
+    d.clears += 1
+    if d.clears > 3:
+        return false
+    off = d.st_off[id]
+    pcs: [int] = []
+    for e in 0..d.st_n[id]:
+        pcs.push(d.pool[off + e])
+    ctx = d.st_ctx[id]
+    _reset(&d)
+    id = _state(&d, ctx, pcs)
+    return true
+
+fn _idle(d: Dfa, id: int) bool:
+    return d.st_n[id] == 1 and d.pool[d.st_off[id]] == 2
+
+# The hot loops: known transitions from row `off` (state * stride), byte by byte, until one
+# isn't known or is special: (where they stopped, the row there, the last position a match
+# ended / started at, or -1). Plain parameters, so nothing is retained and the table can still
+# be added to (copy-on-write) after they return.
+fn _run(trans: [int], bcls: [int], s: str, i0: int, off0: int, quick: bool) (int, int, int):
+    n = len(s)
+    i = i0
+    off = off0
+    last = -1
+    while i < n:
+        t = trans[off + bcls[s.byte(i)]]
+        if t < 0 or (t & (MBIT | SBIT)) != 0:         # (one test on the common path)
+            if t < 0 or (t & SBIT) != 0 or quick:
+                break
+            last = i                                  # a match ends here: note it, go on
+            t = t & IDMASK
+        off = t
+        i += 1
+    return (i, off, last)
+
+fn _run_full(trans: [int], bcls: [int], s: str, i0: int, off0: int) (int, int):
+    n = len(s)
+    i = i0
+    off = off0
+    while i < n:
+        t = trans[off + bcls[s.byte(i)]]
+        if t < 0 or (t & SBIT) != 0:
+            break
+        off = t & IDMASK
+        i += 1
+    return (i, off)
+
+fn _run_back(trans: [int], bcls: [int], s: str, i0: int, at: int, off0: int) (int, int, int):
+    i = i0
+    off = off0
+    best = -1
+    while i > at:
+        t = trans[off + bcls[s.byte(i - 1)]]
+        if t < 0 or (t & (MBIT | SBIT)) != 0:
+            if t < 0 or (t & SBIT) != 0:
+                break
+            best = i                                  # a match starts here: note it, go on
+            t = t & IDMASK
+        off = t
+        i -= 1
+    return (i, off, best)
+
+# forward, leftmost-first: where the first match at or after `at` ends (-1: none; -2: the DFA
+# gave up). quick: stop at the first match of any kind (for test). anchored: only a match
+# starting at `at`
+fn dfa_scan(p: Prog, x: mut Dfas, s: str, at: int, quick: bool, anchored: bool) int:
+    x.f.clears = 0
+    n = len(s)
+    # unanchored: start at the JMP that closes the (?s:.)*? loop (pc 2), which is also the
+    # state the loop returns to after a byte where nothing started: "idle"
+    pc = p.bstart if anchored else 2
+    id = _start(&x.f, pc, CTX_EDGE if at == 0 else ctx_of(s.byte(at - 1)))
+    last = -1
+    i = at
+    stride = x.f.stride
+    skip = not anchored and p.skip
+    while true:
+        if skip and i < n and _idle(x.f, id):         # jump to where a match could begin
+            j = prefilter(p, s, i)
+            if j >= n:
+                return last                           # (a match needs one of those bytes)
+            if j > i:
+                i = j
+                id = _start(&x.f, pc, ctx_of(s.byte(i - 1)))
+        r = _run(x.f.trans, p.bcls, s, i, id * stride, quick)
+        i = r.0
+        if r.2 >= 0:
+            last = r.2
+        id = r.1 / stride
+        b = s.byte(i) if i < n else -1
+        t = _trans(&x.f, p, id, b)
+        if (t & MBIT) != 0:
+            last = i
+            if quick:
+                return i
+        id = (t & IDMASK) / stride
+        if id == DEAD or b < 0:
+            return last
+        i += 1
+        if not _room(&x.f, &id):
+            return -2
+    return -1
+
+# anchored at `at`, longest: does the whole of s[at..] match (1), not (0), or gave up (-2)
+fn dfa_full(p: Prog, x: mut Dfas, s: str, at: int) int:
+    x.l.clears = 0
+    n = len(s)
+    id = _start(&x.l, p.bstart, CTX_EDGE if at == 0 else ctx_of(s.byte(at - 1)))
+    i = at
+    stride = x.l.stride
+    while true:
+        r = _run_full(x.l.trans, p.bcls, s, i, id * stride)
+        i = r.0
+        id = r.1 / stride
+        b = s.byte(i) if i < n else -1
+        t = _trans(&x.l, p, id, b)
+        if b < 0:
+            return 1 if (t & MBIT) != 0 else 0
+        id = (t & IDMASK) / stride
+        if id == DEAD:
+            return 0
+        i += 1
+        if not _room(&x.l, &id):
+            return -2
+    return 0
+
+# reverse from `end` with d (the reverse DFA, or the inner literal's prefix program), longest:
+# the smallest start >= at of a match ending at end (-1: none; -2: gave up)
+fn dfa_back(p: Prog, d: mut Dfa, s: str, at: int, end: int) int:
+    d.clears = 0
+    n = len(s)
+    id = _start(&d, 0, CTX_EDGE if end == n else ctx_of(s.byte(end)))
+    best = -1
+    i = end
+    stride = d.stride
+    while true:
+        r = _run_back(d.trans, p.bcls, s, i, at, id * stride)
+        i = r.0
+        if r.2 >= 0:
+            best = r.2
+        id = r.1 / stride
+        b = s.byte(i - 1) if i > 0 else -1
+        t = _trans(&d, p, id, b)
+        if (t & MBIT) != 0:
+            best = i
+        if i <= at or b < 0:
+            break
+        id = (t & IDMASK) / stride
+        if id == DEAD:
+            break
+        i -= 1
+        if not _room(&d, &id):
+            best = -2
+            break
+    return best
+```
+
+## library/std/re/find.tn
+
+```tern
+# re: searching. A search runs the forward DFA to find where the first match ends, the
+# reverse DFA to find where it starts, and fills in groups (vm.tn) only when asked; the Pike
+# VM takes over where the DFA can't (invalid UTF-8 the pattern could match, or a DFA cache
+# that keeps overflowing). Prefilters skip to where a match could begin: a literal prefix,
+# the possible first bytes, Teddy for a few literal alternatives, an inner literal.
+#
+# The DFA's states are kept in the Regex (shared by every copy and every thread): a search
+# takes a copy, adds states to it as it goes (copy-on-write: only while states are new), and
+# puts it back if it added any.
+
+import binary
+import simd
+import task
+
+# a compiled pattern: the program (one element: copying an Engine is one retain, not one per
+# table) and its DFA states, shared by every copy
+struct Engine:
+    ps: [Prog]
+    cache: shared[Dfas]
+
+fn engine(pattern: str) Result[Engine, str]:
+    p = build(pattern)?
+    return Ok(Engine([p], task.shared(no_dfas())))
+
+# one search's state: the program's DFAs (a copy), scratch for the VM
+struct Search:
+    x: Dfas
+    sc: Scratch
+    has_sc: bool
+    dfa: bool                 # the DFA may run on this text
+
+fn _search(e: Engine, s: str) Search:
+    x = no_dfas()
+    if e.ps[0].dfa:
+        x = e.cache.get()
+        if not x.made:
+            x = make_dfas(e.ps[0])
+    return Search(x, Scratch([], [], 0, [], [], 0, [], 0, [], [], [], []), false, e.ps[0].dfa and (not e.ps[0].fffd or utf8_ok(s)))
+
+fn _done(e: Engine, sr: mut Search):
+    if not sr.x.made or not (sr.x.f.dirty or sr.x.l.dirty or sr.x.r.dirty or sr.x.i.dirty):
+        return
+    sr.x.f.dirty = false
+    sr.x.l.dirty = false
+    sr.x.r.dirty = false
+    sr.x.i.dirty = false
+    e.cache.set(sr.x)
+
+fn _sc(p: Prog, sr: mut Search):
+    if not sr.has_sc:
+        sr.sc = scratch(p)
+        sr.has_sc = true
+
+# is s valid UTF-8 (8 ASCII bytes at a time)
+fn utf8_ok(s: str) bool:
+    n = len(s)
+    i = 0
+    while i < n:
+        if i + 8 <= n and (binary.u64le(s, i) & 0x8080808080808080) == 0:
+            i += 8
+            continue
+        if s.byte(i) < 0x80:
+            i += 1
+            continue
+        d = decode(s, i)
+        if d.0 == 0xFFFD and d.1 == 1:
+            return false
+        i += d.1
+    return true
+
+# ---- prefilters
+
+# where needle occurs in s at or after i (-1: nowhere), looking for its rarest byte first
+fn memmem_rare(s: str, i: int, needle: str, rare: int) int:
+    m = len(needle)
+    if m == 0:
+        return i
+    n = len(s)
+    r = needle[rare..rare + 1]
+    at = i + rare
+    while at < n:
+        q = s.find_from(r, at)
+        if q < 0:
+            return -1
+        c = q - rare
+        if c + m <= n and s[c..c + m] == needle:
+            return c
+        at = q + 1
+    return -1
+
+# is literal l at s[j..): its end, or -1
+fn _lit_at(l: Lit, s: str, j: int) int:
+    m = len(l.b)
+    if m > len(s) - j:
+        return -1
+    for k in 0..m:
+        if (s.byte(j + k) | l.m.byte(k)) != l.b.byte(k):
+            return -1
+    return j + m
+
+# the first literal (in priority order) of the buckets in bits at s[j..): its end, or -1
+fn _lits_at(p: Prog, s: str, j: int, bits: int) int:
+    for i, l in p.lits:
+        if ((bits >> (i & 7)) & 1) == 0:
+            continue
+        e = _lit_at(l, s, j)
+        if e >= 0:
+            return e
+    return -1
+
+# from i: the first place one of the literals may start (verify: the first where one does,
+# its end in end). len(s): none. Each literal is in one of 8 buckets (a bit); for each of the
+# first tk bytes, two 16-entry tables map a byte's low and high nibble to the buckets that
+# allow it there: a lookup of each nibble of 16 text bytes, ANDed over the tk positions, leaves
+# the buckets that may start at each byte. That over-approximates (the nibbles are checked
+# apart), so each hit is then checked, or handed on as a place to look.
+fn teddy(p: Prog, s: str, i0: int, verify: bool, end: mut int) int:
+    n = len(s)
+    k = p.tk
+    i = i0
+    f = simd.splat(15)
+    while i + 16 + k - 1 <= n:
+        x = simd.load(s, i)
+        m = simd.lookup(p.vtlo[0], x & f) & simd.lookup(p.vthi[0], x >> 4)
+        if k > 1:
+            y = simd.load(s, i + 1)
+            m = m & simd.lookup(p.vtlo[1], y & f) & simd.lookup(p.vthi[1], y >> 4)
+        if k > 2:
+            z = simd.load(s, i + 2)
+            m = m & simd.lookup(p.vtlo[2], z & f) & simd.lookup(p.vthi[2], z >> 4)
+        bits = simd.bits(m)
+        while bits != 0:
+            lane = simd.first(bits)
+            if not verify:
+                return i + lane
+            e = _lits_at(p, s, i + lane, simd.lane(m, lane))
+            if e >= 0:
+                end = e
+                return i + lane
+            bits = bits & (bits - 1)
+        i += 16
+    while i + k <= n:                                 # (the last few bytes)
+        b = p.tb[s.byte(i)]
+        if k > 1:
+            b &= p.tb[256 + s.byte(i + 1)]
+        if k > 2:
+            b &= p.tb[512 + s.byte(i + 2)]
+        if b != 0:
+            if not verify:
+                return i
+            e = _lits_at(p, s, i, b)
+            if e >= 0:
+                end = e
+                return i
+        i += 1
+    return n
+
+# where a match could begin at or after i (len(s): nowhere)
+fn prefilter(p: Prog, s: str, i: int) int:
+    n = len(s)
+    if len(p.prefix) > 1:
+        f = memmem_rare(s, i, p.prefix, p.rare)
+        return n if f < 0 else f
+    if len(p.prefix) == 1:
+        f = s.find_from(p.prefix, i)
+        return n if f < 0 else f
+    j = i
+    nr = len(p.vlo)
+    if nr > 0:                                        # 16 bytes a step
+        lo0 = p.vlo[0]
+        sp0 = p.vspan[0]
+        if nr == 1:
+            while j + 16 <= n:
+                k = simd.first_lane(simd.le(simd.load(s, j) - lo0, sp0))
+                if k < 16:
+                    return j + k
+                j += 16
+        while j + 16 <= n:
+            x = simd.load(s, j)
+            hit = simd.le(x - lo0, sp0)
+            for r in 1..nr:
+                hit = hit | simd.le(x - p.vlo[r], p.vspan[r])
+            k = simd.first_lane(hit)
+            if k < 16:
+                return j + k
+            j += 16
+    if p.teddy:
+        e = 0
+        return teddy(p, s, j, false, &e)
+    while j < n and not p.first[s.byte(j)]:
+        j += 1
+    return j
+
+# ---- finding
+
+# the first match at or after `at` into out[0..2*ngroups): the DFA finds where it ends, the
+# reverse DFA where it starts, and groups() fills in groups (only if asked). end_only: just
+# its end is needed, when the match can't be empty (out[0] may then be -1)
+fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only: bool, out: mut [int]) bool:
+    n = len(s)
+    ns = 2 * p.ngroups
+    if p.literal:                                     # just a string: no automaton
+        f = memmem_rare(s, at, p.prefix, p.rare)
+        if f < 0:
+            return false
+        out[0] = f
+        out[1] = f + len(p.prefix)
+        return true
+    if p.lits_exact:                                  # a few strings: no automaton
+        if at >= n:
+            return false
+        e = -1
+        st = teddy(p, s, at, true, &e)
+        if st >= n:
+            return false
+        out[0] = st
+        out[1] = e
+        return true
+    if sr.dfa and p.inner:
+        pos = at
+        gave_up = false
+        while pos < n:
+            f = memmem_rare(s, pos, p.lit, p.lrare)
+            if f < 0:
+                return false
+            st = dfa_back(p, &sr.x.i, s, at, f)   # the earliest start of P before L
+            if st == -2:
+                gave_up = true
+                break
+            e = dfa_scan(p, &sr.x, s, st, false, true) if st >= 0 else -1
+            if e == -2:
+                gave_up = true
+                break
+            if e >= 0:
+                if not want_groups or p.ngroups == 1:
+                    out[0] = st
+                    out[1] = e
+                    for k in 2..ns:
+                        out[k] = -1
+                    return true
+                _sc(p, &sr)
+                if groups(p, &sr.sc, s, st, e, ns, &out):
+                    return true
+                gave_up = true
+                break
+            pos = f + 1                               # P or S failed around this L: the next one
+        if not gave_up and at >= n:
+            return false
+    if sr.dfa:
+        e = -1
+        if not (p.anchored and at > 0):
+            e = dfa_scan(p, &sr.x, s, at, false, p.anchored)
+        if e == -1:
+            return false
+        if e >= 0 and end_only and not p.nullable:
+            out[0] = -1
+            out[1] = e
+            return true
+        if e >= 0:
+            st = dfa_back(p, &sr.x.r, s, at, e)
+            if st >= 0:
+                if not want_groups or p.ngroups == 1:
+                    out[0] = st
+                    out[1] = e
+                    for k in 2..ns:
+                        out[k] = -1
+                    return true
+                _sc(p, &sr)
+                if groups(p, &sr.sc, s, st, e, ns, &out):
+                    return true
+    _sc(p, &sr)
+    if not run_vm(p, &sr.sc, s, at, 0, ns):
+        return false
+    for k in 0..ns:
+        out[k] = sr.sc.best[k]
+    return true
+
+# the first match at or after `at`: its slots, or [] if there's none
+fn e_search(e: Engine, s: str, at: int) [int]:
+    if at < 0 or at > len(s):
+        return []
+    sr = _search(e, s)
+    out = [0] * (2 * e.ps[0].ngroups)
+    ok = find_x(e.ps[0], &sr, s, at, true, false, &out)
+    _done(e, &sr)
+    return out if ok else []
+
+# does the whole of s match
+fn e_full(e: Engine, s: str) bool:
+    sr = _search(e, s)
+    if sr.dfa:
+        r = dfa_full(e.ps[0], &sr.x, s, 0)
+        _done(e, &sr)
+        if r >= 0:
+            return r == 1
+    _sc(e.ps[0], &sr)
+    return run_vm(e.ps[0], &sr.sc, s, 0, 1, 2 * e.ps[0].ngroups)
+
+# is there a match anywhere in s
+fn e_test(e: Engine, s: str) bool:
+    sr = _search(e, s)
+    if sr.dfa:
+        r = dfa_scan(e.ps[0], &sr.x, s, 0, true, e.ps[0].anchored)
+        _done(e, &sr)
+        if r != -2:
+            return r >= 0
+    _sc(e.ps[0], &sr)
+    return run_vm(e.ps[0], &sr.sc, s, 0, 2, 0)
+
+fn _width(s: str, i: int) int:
+    return decode(s, i).1 if i < len(s) else 1
+
+# where a walk over every match is: where to search from, the last match's end
+struct Walk:
+    at: int
+    last_end: int
+    count: int
+
+fn walk() Walk:
+    return Walk(0, -1, 0)
+
+# the next match of a walk (an empty match right after the previous match is skipped, and
+# after an empty match the search moves on one character): true and its slots in out
+fn walk_next(p: Prog, sr: mut Search, s: str, w: mut Walk, want_groups: bool, end_only: bool, out: mut [int]) bool:
+    n = len(s)
+    while w.at <= n:
+        if not find_x(p, &sr, s, w.at, want_groups, end_only, &out):
+            w.at = n + 1
+            return false
+        st = out[0]
+        e = out[1]
+        if st < 0:                                    # (counting a match that can't be empty)
+            w.at = e
+            w.last_end = e
+            w.count += 1
+            return true
+        if e == st and st == w.last_end:
+            if st >= n:
+                w.at = n + 1
+                return false
+            w.at = st + _width(s, st)
+            continue
+        w.at = e
+        if e == st:
+            w.at = e + _width(s, e)
+        w.last_end = e
+        w.count += 1
+        return true
+    return false
+
+fn e_count(e: Engine, s: str) int:
+    sr = _search(e, s)
+    w = walk()
+    out = [0] * (2 * e.ps[0].ngroups)
+    while walk_next(e.ps[0], &sr, s, &w, false, true, &out):
+        pass
+    _done(e, &sr)
+    return w.count
+
+# every match's slots, one after another (2 * ngroups each)
+fn e_find_all(e: Engine, s: str) [int]:
+    sr = _search(e, s)
+    w = walk()
+    ns = 2 * e.ps[0].ngroups
+    out = [0] * ns
+    all: [int] = []
+    while walk_next(e.ps[0], &sr, s, &w, true, false, &out):
+        for k in 0..ns:
+            all.push(out[k])
+    _done(e, &sr)
+    return all
+
+# repl with $1 ${name} $0 $$ filled in from the match at slots m
+fn expand(p: Prog, s: str, repl: str, m: [int], o: mut str):
+    n = len(repl)
+    run = 0
+    c = 0
+    while c < n:
+        if repl.byte(c) != 36 or c + 1 >= n:
+            c += 1
+            continue
+        o += repl[run..c]
+        g = -1
+        next = c + 1
+        d = repl.byte(c + 1)
+        if d == 36:
+            o += "$"
+            run = c + 2
+            c += 2
+            continue
+        if d >= 48 and d <= 57:
+            g = d - 48
+            next = c + 2
+        elif d == 123:
+            close = repl.find_from("}", c + 2)
+            if close < 0:
+                run = c
+                break
+            name = repl[c + 2..close]
+            digits = len(name) > 0
+            for k in 0..len(name):
+                if name.byte(k) < 48 or name.byte(k) > 57:
+                    digits = false
+            if digits:
+                g = 0
+                for k in 0..len(name):
+                    if g < 100000:
+                        g = g * 10 + name.byte(k) - 48
+            else:
+                for k in 1..p.ngroups:
+                    if p.names[k] != "" and p.names[k] == name:
+                        g = k
+            if g < 0:
+                g = 1 << 30                           # an unknown name: nothing
+            next = close + 1
+        else:
+            o += "$"
+            run = c + 1
+            c += 1
+            continue
+        if g < p.ngroups and m[2 * g] >= 0 and m[2 * g + 1] >= m[2 * g]:
+            o += s[m[2 * g]..m[2 * g + 1]]
+        run = next
+        c = next
+    o += repl[run..]
+
+# s with its matches (the first `limit`, or all if limit < 0) replaced by repl
+fn e_replace(e: Engine, s: str, repl: str, limit: int) str:
+    want = false                                      # $1 or ${...} need the groups
+    for i in 0..len(repl) - 1:
+        if repl.byte(i) == 36 and ((repl.byte(i + 1) >= 49 and repl.byte(i + 1) <= 57) or repl.byte(i + 1) == 123):
+            want = true
+    plain = repl.find("$") < 0
+    sr = _search(e, s)
+    w = walk()
+    out = [0] * (2 * e.ps[0].ngroups)
+    o = ""
+    last = 0
+    while (limit < 0 or w.count < limit) and walk_next(e.ps[0], &sr, s, &w, want, false, &out):
+        if w.count == 1:
+            o.reserve(len(s))                         # (like Rust's regex: one block, not doublings)
+        o += s[last..out[0]]
+        if plain:
+            o += repl
+        else:
+            expand(e.ps[0], s, repl, out, &o)
+        last = out[1]
+    _done(e, &sr)
+    if w.count == 0:
+        return s
+    o += s[last..]
+    return o
+```
+
 ## library/std/re/literals.tn
 
 ```tern
@@ -6929,13 +8759,18 @@ fn parse(pattern: str) Result[Tree, str]:
 #
 # Matching is by character on UTF-8 text: `.` is one character, however many bytes. Offsets
 # (start, end, starts) are in bytes, like everything else on str. Time is linear in the
-# text's length; a pattern is compiled once per program and shared by every thread.
+# text's length. A pattern is compiled once per program (the last 1000 are kept, so
+# re.must(p) in a loop is cheap) and shared by every thread, with its DFA's states.
+# The engine is in this directory: parse.tn (syntax), compile.tn (programs), vm.tn (Pike
+# VM, backtracker, one-pass), dfa.tn (lazy DFA), find.tn (searching, prefilters with simd).
+
+import task
 
 struct Regex:
-    handle: int
     pattern: str
     group_names: [str]      # each group's name ("" if unnamed); [0] is the whole match
     named_groups: bool      # any of them has a name
+    e: Engine
 
 struct Match:
     start: int
@@ -6945,12 +8780,23 @@ struct Match:
     starts: [int]
     named: {str: str}
 
-# with Result: r = re.compile("[0-9]+")?   (Err: "re: missing ) to close a group (at byte 3 of the pattern)")
-fn _names_of(h: int) [str]:
-    out: [str] = []
-    for i in 0..(_groups(h)):
-        out.push(_name(h, i))
-    return out
+# compiled patterns, by pattern (cleared when it holds CACHE_MAX)
+struct _Cache:
+    regs: {str: Regex}
+
+const CACHE_MAX = 1000
+const _CACHE = task.shared(_Cache({}))
+
+fn _look(c: mut _Cache, pattern: str) Option[Regex]:
+    if pattern in c.regs:
+        return Some(c.regs[pattern])
+    return None
+
+fn _keep(c: mut _Cache, r: Regex) int:
+    if len(c.regs) >= CACHE_MAX:
+        c.regs = {}
+    c.regs[r.pattern] = r
+    return 0
 
 fn _any_named(names: [str]) bool:
     for nm in names:
@@ -6958,40 +8804,53 @@ fn _any_named(names: [str]) bool:
             return true
     return false
 
+# with Result: r = re.compile("[0-9]+")?   (Err: "re: missing ) to close a group (at byte 3 of the pattern)")
 fn compile(pattern: str) Result[Regex, str]:
-    h = _compile(pattern)
-    if h == 0:
-        return Err(error())
-    names = _names_of(h)
-    return Ok(Regex(h, pattern, copy(names), _any_named(names)))
+    found = _CACHE.update(fn(c) _look(&c, pattern))
+    match found:
+        Some(r):
+            return Ok(r)
+        None:
+            pass
+    match engine(pattern):
+        Ok(e):
+            names = e.ps[0].names
+            r = Regex(pattern, names, _any_named(names), e)
+            _CACHE.update(fn(c) _keep(&c, r))
+            task.local_set("re.error", "")
+            return Ok(r)
+        Err(msg):
+            task.local_set("re.error", msg)
+            return Err(msg)
 
 # for a pattern written in the program: a bad one is a runtime error with the reason
 fn must(pattern: str) Regex:
-    h = _compile(pattern)
-    if h == 0:
-        panic(error() + ": " + pattern)
-    names = _names_of(h)
-    return Regex(h, pattern, copy(names), _any_named(names))
+    match compile(pattern):
+        Ok(r):
+            return r
+        Err(msg):
+            panic(msg + ": " + pattern)
+    return must(pattern)
+
+# why the last compile on this task failed ("" if it didn't)
+fn error() str:
+    return task.local_get("re.error")
 
 fn test(r: Regex, s: str) bool:
-    return _test(r.handle, s)
+    return e_test(r.e, s)
 
 fn full(r: Regex, s: str) bool:
-    return _exec(r.handle, s, 0, 1)
+    return e_full(r.e, s)
 
-# the match whose slots start at slot `base` (from _exec: 0; from _find_all: i * 2 * groups)
-fn _match(r: Regex, s: str, base: int) Match:
-    return _match_of(r, s, [], base)
-
-# the same from a copy of the slots (from the runtime's when slots is empty)
+# the match of slots[base..base + 2 * groups]
 fn _match_of(r: Regex, s: str, slots: [int], base: int) Match:
     n = len(r.group_names)
     groups: [str] = []
     starts: [int] = []
     named: {str: str} = {}
     for i in 0..n:
-        a = slots[base + 2 * i] if len(slots) > 0 else _slot(base + 2 * i)
-        b = slots[base + 2 * i + 1] if len(slots) > 0 else _slot(base + 2 * i + 1)
+        a = slots[base + 2 * i]
+        b = slots[base + 2 * i + 1]
         if a >= 0 and b >= a:
             groups.push(s[a..b])
             starts.push(a)
@@ -7001,57 +8860,68 @@ fn _match_of(r: Regex, s: str, slots: [int], base: int) Match:
     if r.named_groups:
         for i, nm in r.group_names:
             if nm != "":
-                named[copy(nm)] = copy(groups[i])
-    return Match(starts[0], starts[0] + len(groups[0]), copy(groups[0]), groups, starts, named)
+                named[nm] = groups[i]
+    return Match(starts[0], starts[0] + len(groups[0]), groups[0], groups, starts, named)
 
 fn search_at(r: Regex, s: str, at: int) Option[Match]:
-    if _exec(r.handle, s, at, 0):
-        return Some(_match(r, s, 0))
-    return None
+    sl = e_search(r.e, s, at)
+    if len(sl) == 0:
+        return None
+    return Some(_match_of(r, s, sl, 0))
 
 fn search(r: Regex, s: str) Option[Match]:
     return search_at(r, s, 0)
 
+# the matches one at a time (`for m in r.find_all(s)` runs on this: codegen find_all_foreach)
+struct _Iter:
+    sr: Search
+    w: Walk
+    out: [int]
+
+fn _iter(r: Regex, s: str) _Iter:
+    return _Iter(_search(r.e, s), walk(), [0] * (2 * len(r.group_names)))
+
+fn _iter_next(r: Regex, s: str, it: mut _Iter) bool:
+    if walk_next(r.e.ps[0], &it.sr, s, &it.w, true, false, &it.out):
+        return true
+    _done(r.e, &it.sr)
+    return false
+
+fn _iter_match(r: Regex, s: str, it: _Iter) Match:
+    return _match_of(r, s, it.out, 0)
+
 fn find_all(r: Regex, s: str) [Match]:
-    n = _find_all(r.handle, s)
-    per = 2 * len(r.group_names)
+    it = _iter(r, s)
     out: [Match] = []
-    for i in 0..n:
-        out.push(_match(r, s, i * per))
+    while _iter_next(r, s, &it):
+        out.push(_iter_match(r, s, it))
     return out
 
 fn count(r: Regex, s: str) int:
-    return _count(r.handle, s)
+    return e_count(r.e, s)
 
 fn replace_all(r: Regex, s: str, repl: str) str:
-    return _replace(r.handle, s, repl, -1)
+    return e_replace(r.e, s, repl, -1)
 
 fn replace_first(r: Regex, s: str, repl: str) str:
-    return _replace(r.handle, s, repl, 1)
+    return e_replace(r.e, s, repl, 1)
 
-# (the matches' slots are copied first: f may use a regex too, which reuses them)
 fn replace_with(r: Regex, s: str, f: fn(Match) str) str:
-    n = _find_all(r.handle, s)
-    per = 2 * len(r.group_names)
-    slots = [0] * (n * per)
-    for i in 0..len(slots):
-        slots[i] = _slot(i)
     out = ""
     last = 0
-    for i in 0..n:
-        m = _match_of(r, s, slots, i * per)
+    for m in find_all(r, s):
         out += s[last..m.start] + f(m)
         last = m.end
     return out + s[last..]
 
 fn split_all(r: Regex, s: str) [str]:
-    n = _find_all(r.handle, s)
+    sl = e_find_all(r.e, s)
     per = 2 * len(r.group_names)
     out: [str] = []
     last = 0
-    for i in 0..n:
-        a = _slot(i * per)
-        b = _slot(i * per + 1)
+    for i in 0..len(sl) / per:
+        a = sl[i * per]
+        b = sl[i * per + 1]
         if a == 0 and b == 0:
             continue
         out.push(s[last..a])
@@ -7084,6 +8954,365 @@ fn escape(s: str) str:
 fn literals(pattern: str, min: int) Result[[[str]], str]:
     t = parse(pattern)?
     return Ok(tree_literals(t, min))
+```
+
+## library/std/re/vm.tn
+
+```tern
+# re: the matchers that know groups. The Pike VM runs every possible match together, one
+# character at a time (linear in the text); the bounded backtracker fills in the groups of a
+# match already known to span s[st..e) by trying paths depth first without visiting an
+# (instruction, position) twice; the one-pass walk does it with no choices at all when the
+# next byte always says which branch to tk2.
+
+# where to keep threads and captures (made once per search, sized for the program)
+struct Scratch:
+    apc: [int]
+    acaps: [int]
+    an: int
+    bpc: [int]
+    bcaps: [int]
+    bn: int
+    seen: [int]
+    stamp: int
+    stack: [int]
+    best: [int]
+    caps: [int]
+    btseen: [int]
+
+fn scratch(p: Prog) Scratch:
+    nc = len(p.code.op)
+    ns = 2 * p.ngroups
+    return Scratch([0] * nc, [0] * (nc * ns), 0, [0] * nc, [0] * (nc * ns), 0, [0] * nc, 0, [], [0] * ns, [0] * ns, [])
+
+fn _assert(kind: int, s: str, pos: int) bool:
+    n = len(s)
+    if kind == A_BOT:
+        return pos == 0
+    if kind == A_EOT:
+        return pos == n
+    if kind == A_BOL:
+        return pos == 0 or s.byte(pos - 1) == 10
+    if kind == A_EOL:
+        return pos == n or s.byte(pos) == 10
+    a = pos > 0 and is_word(s.byte(pos - 1))
+    b = pos < n and is_word(s.byte(pos))
+    return a != b if kind == A_WORD else a == b
+
+fn _char_ok(p: Prog, pc: int, cp: int) bool:
+    op = p.code.op[pc]
+    if op == I_CHAR:
+        return (lower(cp) if p.code.fold[pc] else cp) == p.code.x[pc]
+    if op == I_ANY:
+        return cp != 10
+    if op == I_ANYNL:
+        return true
+    return class_has(p.classes[p.code.x[pc]], cp)
+
+# add the thread at pc (and everything it reaches without reading a character) to list b
+# (into_b) or a; caps (the thread's slots) is scratch, restored on the way back
+fn _addthread(p: Prog, sc: mut Scratch, into_b: bool, pc0: int, ns: int, s: str, pos: int):
+    st = [pc0, -1]
+    while len(st) > 0:
+        b = st.pop()
+        a = st.pop()
+        if b >= 0:                                    # restore a capture slot
+            sc.caps[a] = b
+            continue
+        if b == -2:                                   # (restore to "unset")
+            sc.caps[a] = -1
+            continue
+        pc = a
+        if sc.seen[pc] == sc.stamp:
+            continue
+        sc.seen[pc] = sc.stamp
+        op = p.code.op[pc]
+        if op == I_JMP:
+            st.push(p.code.x[pc])
+            st.push(-1)
+        elif op == I_SPLIT:
+            st.push(p.code.y[pc])
+            st.push(-1)
+            st.push(p.code.x[pc])
+            st.push(-1)
+        elif op == I_SAVE:
+            x = p.code.x[pc]
+            if x < ns:
+                old = sc.caps[x]
+                st.push(x)
+                st.push(old if old >= 0 else -2)
+                sc.caps[x] = pos
+            st.push(pc + 1)
+            st.push(-1)
+        elif op == I_ASSERT:
+            if _assert(p.code.x[pc], s, pos):
+                st.push(pc + 1)
+                st.push(-1)
+        elif into_b:
+            sc.bpc[sc.bn] = pc
+            for k in 0..ns:
+                sc.bcaps[sc.bn * ns + k] = sc.caps[k]
+            sc.bn += 1
+        else:
+            sc.apc[sc.an] = pc
+            for k in 0..ns:
+                sc.acaps[sc.an * ns + k] = sc.caps[k]
+            sc.an += 1
+
+fn _swap(sc: mut Scratch):
+    t = sc.apc
+    sc.apc = sc.bpc
+    sc.bpc = t
+    tc = sc.acaps
+    sc.acaps = sc.bcaps
+    sc.bcaps = tc
+    sc.an = sc.bn
+    sc.bn = 0
+
+# mode 0: the leftmost-first match at or after `at` (its slots in sc.best); 1: the same but
+# only one that starts at `at` and ends at the end of the text (full); 2: just whether one
+# exists; 3: only one that starts at `at`
+fn run_vm(p: Prog, sc: mut Scratch, s: str, at: int, mode: int, ns: int) bool:
+    n = len(s)
+    sc.an = 0
+    sc.bn = 0
+    matched = false
+    only_start = mode == 1 or mode == 3 or p.anchored
+    sc.stamp += 1
+    pos = at
+    while true:
+        if not matched and (pos == at or not only_start):
+            if sc.an == 0 and not only_start:         # nothing running: skip to a possible start
+                if len(p.prefix) > 1 or (len(p.prefix) == 1 and p.has_first):
+                    f = s.find_from(p.prefix, pos) if pos < n else -1
+                    if f < 0:
+                        return false
+                    pos = f
+                elif p.has_first:
+                    while pos < n and not p.first[s.byte(pos)]:
+                        pos += 1
+                    if pos >= n:
+                        return false
+            if sc.an == 0:
+                sc.stamp += 1
+            for k in 0..ns:
+                sc.caps[k] = -1
+            _addthread(p, &sc, false, 0, ns, s, pos)
+        if sc.an == 0:                                # nothing can match from here: the next start
+            if matched or only_start or pos >= n:
+                break
+            pos += decode(s, pos).1
+            continue
+        cp = -1
+        w = 0
+        if pos < n:
+            d = decode(s, pos)
+            cp = d.0
+            w = d.1
+        sc.stamp += 1
+        sc.bn = 0
+        i = 0
+        while i < sc.an:
+            pc = sc.apc[i]
+            op = p.code.op[pc]
+            if op == I_MATCH:
+                if mode == 1 and pos != n:
+                    i += 1
+                    continue
+                if mode == 2:
+                    return true
+                for k in 0..ns:
+                    sc.best[k] = sc.acaps[i * ns + k]
+                matched = true
+                break                                 # lower-priority threads lose
+            if cp >= 0 and _char_ok(p, pc, cp):
+                for k in 0..ns:
+                    sc.caps[k] = sc.acaps[i * ns + k]
+                _addthread(p, &sc, true, pc + 1, ns, s, pos + w)
+            i += 1
+        _swap(&sc)
+        if pos >= n:                                  # (MATCHes at the end were seen this round)
+            break
+        pos += w
+        if sc.an == 0 and (matched or only_start):
+            break
+    return matched
+
+const BT_MAX_BITS = 256 * 1024
+
+# groups for a match known to span s[st..e), depth first in priority order
+fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
+    width = e - st + 1
+    words = (len(p.code.op) * width + 63) / 64
+    if len(sc.btseen) < words:
+        sc.btseen = [0] * words
+    else:
+        for k in 0..words:
+            sc.btseen[k] = 0
+    for k in 0..ns:
+        sc.caps[k] = -1
+    jobs = [0, st, -1]                                # (pc, pos, -1): explore; (slot, value, -2): restore
+    n = len(s)
+    while len(jobs) > 0:
+        kind = jobs.pop()
+        b = jobs.pop()
+        a = jobs.pop()
+        if kind == -2:
+            sc.caps[a] = b
+            continue
+        pc = a
+        pos = b
+        while true:
+            bit = pc * width + (pos - st)
+            if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:
+                break
+            sc.btseen[bit >> 6] |= 1 << (bit & 63)
+            op = p.code.op[pc]
+            if op <= I_CLASS:                         # CHAR ANY ANYNL CLASS
+                if pos >= e:
+                    break
+                d = decode(s, pos)
+                if pos + d.1 > e or not _char_ok(p, pc, d.0):
+                    break
+                pc += 1
+                pos += d.1
+                continue
+            if op == I_SPLIT:
+                jobs.push(p.code.y[pc])
+                jobs.push(pos)
+                jobs.push(-1)
+                pc = p.code.x[pc]
+                continue
+            if op == I_JMP:
+                pc = p.code.x[pc]
+                continue
+            if op == I_SAVE:
+                x = p.code.x[pc]
+                if x < ns:
+                    jobs.push(x)
+                    jobs.push(sc.caps[x])
+                    jobs.push(-2)
+                    sc.caps[x] = pos
+                pc += 1
+                continue
+            if op == I_ASSERT:
+                if not _assert(p.code.x[pc], s, pos):
+                    break
+                pc += 1
+                continue
+            for k in 0..ns:                           # MATCH: the first reached wins
+                out[k] = sc.caps[k]
+            return true
+    return false
+
+# groups for a match known to span s[st..e) when the program is one-pass; false: it didn't
+# get there (the caller falls back to the backtracker)
+fn _onepass(p: Prog, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
+    if len(p.fixoff) > 0:
+        if e - st != p.fixlen:
+            return false
+        for k in 0..ns:
+            out[k] = -1 if p.fixoff[k] < 0 else st + p.fixoff[k]
+        return true
+    for k in 0..ns:
+        out[k] = -1
+    pc = 0
+    idle = 0                                          # steps since the last character
+    pos = st
+    n = len(s)
+    nc = len(p.code.op)
+    while true:
+        op = p.code.op[pc]
+        if op == I_SAVE:
+            x = p.code.x[pc]
+            if x < ns:
+                out[x] = pos
+            pc += 1
+        elif op == I_JMP:
+            pc = p.code.x[pc]
+        elif op == I_SPLIT:
+            b = s.byte(pos) if pos < e else 256
+            tk2 = (p.onepass[5 * pc + (b >> 6)] >> (b & 63)) & 1
+            pc = p.code.x[pc] if tk2 != 0 else p.code.y[pc]
+        elif op == I_ASSERT:
+            if not _assert(p.code.x[pc], s, pos):
+                return false
+            pc += 1
+        elif op == I_MATCH:
+            return pos == e
+        else:
+            if pos >= e:
+                return false
+            c = s.byte(pos)
+            cp = c
+            w = 1
+            if c >= 0x80:
+                d = decode(s, pos)
+                cp = d.0
+                w = d.1
+            if pos + w > e or not _char_ok(p, pc, cp):
+                return false
+            pc += 1
+            pos += w
+            idle = -1
+        idle += 1
+        if idle > nc:                                 # (a loop that reads nothing)
+            return false
+    return false
+
+# the groups of a match known to span s[st..e): one walk if the program is one-pass, else the
+# backtracker if the match is short, else the VM
+fn groups(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
+    if len(p.onepass) > 0 and _onepass(p, s, st, e, ns, &out):
+        return true
+    if len(p.code.op) * (e - st + 1) <= BT_MAX_BITS:
+        if _backtrack(p, &sc, s, st, e, ns, &out):
+            return true
+    if run_vm(p, &sc, s, st, 3, ns):
+        for k in 0..ns:
+            out[k] = sc.best[k]
+        return true
+    return false
+```
+
+## library/std/simd.tn
+
+```tern
+# simd: 16 bytes worked on at once. A bytes16 is a value like an int (no allocation), and
+# each operation is one instruction on ARM (NEON), x86 (SSE2/SSSE3) and wasm (SIMD128), or a
+# short loop elsewhere: for scanning text, parsing, checksums, byte tables.
+#
+#   import simd
+#   v = simd.load(s, i)            # bytes16: s[i..i+16] (a runtime error past the end)
+#   simd.of(t) bytes16             # a 16-byte string as a bytes16 (a table for lookup)
+#   simd.splat(b) bytes16          # every lane b (0 to 255)
+#   simd.to_str(v) str             # the 16 bytes as a string
+#   a & b, a | b, a ^ b, ~a        # lane by lane
+#   a + b, a - b                   # lane by lane, wrapping (250 + 10 is 4)
+#   a << n, a >> n                 # every lane shifted by n (0 to 7), zeros shifted in
+#   a == b, a != b                 # all 16 lanes equal (bool)
+#   simd.eq(a, b) bytes16          # 255 in the lanes where a == b, else 0
+#   simd.lt(a, b), simd.le(a, b)   # ... where a < b / a <= b (as bytes: 0 to 255)
+#   simd.min(a, b), simd.max(a, b) # lane by lane
+#   simd.lookup(t, i) bytes16      # lane k is t's lane i[k] (0 if i[k] >= 16): a table lookup
+#   simd.bits(v) int               # bit k set when lane k isn't 0 (16 bits)
+#   simd.any(v) bool               # a lane isn't 0
+#   simd.first_lane(v) int         # the first lane that isn't 0 (16 if none): cheaper than bits
+#   simd.lane(v, k) int            # lane k (0 to 15)
+#   simd.first(m) int              # the lowest set bit of m (64 if none): a bits mask's first lane
+#
+# Finding the first digit, 16 bytes a step:
+#
+#   fn first_digit(s: str) int:
+#       zero = simd.splat(48)
+#       nine = simd.splat(9)
+#       i = 0
+#       while i + 16 <= len(s):
+#           k = simd.first_lane(simd.le(simd.load(s, i) - zero, nine))   # '0'..'9': 0..9 after - '0'
+#           if k < 16:
+#               return i + k
+#           i += 16
+#       ...                                                         # the last few bytes one at a time
 ```
 
 ## library/std/task.tn

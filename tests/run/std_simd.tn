@@ -1,0 +1,37 @@
+# std simd: bytes16 values, operators, the table lookup, masks, in structs and arrays
+import simd
+
+struct Pair:
+    a: bytes16
+    n: int
+
+fn first_digit(s: str) int:
+    zero = simd.splat(48)
+    nine = simd.splat(9)
+    i = 0
+    while i + 16 <= len(s):
+        m = simd.bits(simd.le(simd.load(s, i) - zero, nine))
+        if m != 0:
+            return i + simd.first(m)
+        i += 16
+    while i < len(s):
+        if s.byte(i) >= 48 and s.byte(i) <= 57:
+            return i
+        i += 1
+    return -1
+
+fn main():
+    s = "hello, world! 0123456789abcdefXYZ"
+    v = simd.load(s, 0)
+    print(v)
+    print(simd.lane(v, 1), simd.bits(simd.eq(v, simd.splat(108))), simd.any(v), simd.any(simd.splat(0)))
+    t = simd.of("0123456789abcdef")
+    idx = simd.load(s, 14) & simd.splat(15)
+    print(simd.to_str(simd.lookup(t, idx)), simd.lookup(t, simd.splat(16)) == simd.splat(0))
+    print(simd.to_str(simd.splat(250) + simd.splat(10)) == simd.to_str(simd.splat(4)), (v >> 4) == (v >> 4), v != ~v)
+    print(simd.lane(simd.min(simd.splat(3), simd.splat(9)), 0), simd.lane(simd.max(simd.splat(3), simd.splat(200)), 15), simd.bits(simd.lt(simd.splat(1), v)))
+    p = Pair(v, 1)
+    q = p
+    print(p == q, first_digit(s), first_digit("no digits here at all, none"), first_digit("x9"), simd.first(0))
+    xs: [bytes16] = [v, simd.splat(1)]
+    print(len(xs), xs[1] == simd.splat(1))

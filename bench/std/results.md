@@ -145,6 +145,36 @@ the array on 20,000 random pattern/text cases (empty matches, `break`/`continue`
 in the body, another regex used inside it, matches kept, the text reassigned in the loop)
 on arm64, x86_64 and wasm; no leaks (`TERN_STATS`).
 
+### Update 2026-10-04: the engine is written in Tern
+
+`runtime/re.h` (2,231 lines of C) is gone: the parser, the compilers to character and byte
+programs, the Pike VM, the bounded backtracker, the one-pass walk, the lazy DFA and the
+prefilters are Tern in `library/std/re/`. What it took from the language and the compiler,
+all general: read-only struct parameters over 32 bytes passed by pointer (a call copied
+re's 400-byte program each time), `s[a..b] == t` compared in place, a `bytes16` SIMD type
+(`std simd`: the 16-byte first-byte scan and Teddy), lazily computed `const`s (the pattern
+cache), `task.shared` without the task runtime (re's DFA cache, on wasm too), `s.reserve(n)`,
+and split builds that keep a module's functions in one unit (a program importing `re` is
+over the 200 KB split threshold; scattered units cost it 20%). Best of 5, MB/s:
+
+| | Tern (C engine before) | Tern now | Go | Rust |
+|---|---|---|---|---|
+| literal `Sherlock` | 11,378 | 8,630 | 881 | 8,945 |
+| email | 1,957 | **1,297** | 45 | 1,257 |
+| `(?i)error\|warning\|fatal` | 2,157 | **1,848** | 26 | 902 |
+| `\b\d+\b` | 1,744 | **1,196** | 66 | 1,096 |
+| `(\d{4})-(\d{2})-(\d{2})` with groups | 2,451 | **2,172** | 59 | 1,966 |
+| `\s+` replace_all | 259 | 211 | 53 | **226** |
+| peak RSS (whole program) | 27 MB | **26.7 MB** | 54 MB | 30 MB |
+
+The Tern engine beats Rust on email, the case-insensitive alternation, digits and captures,
+and is 4-7% behind on the plain literal and on replace; it is 10-70x faster than Go. It is
+not yet the C engine's equal: it runs ~1.5x the instructions per match on short matches
+(email, digits). About half of that is bounds checks in the DFA's loops (the transition
+table and the byte classes), the rest per-match call overhead. Checked against the C engine
+before it was removed: ~180,000 random pattern/text cases (matches, groups, full, test,
+count, find_all, replace), 0 differences.
+
 ## strings: split (one thread)
 
 `s.split(sep)` on three ~36-40 MB texts: `uniform` (one 72-byte line 500,000 times, split on

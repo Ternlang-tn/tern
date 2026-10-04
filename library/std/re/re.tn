@@ -43,13 +43,18 @@
 #
 # Matching is by character on UTF-8 text: `.` is one character, however many bytes. Offsets
 # (start, end, starts) are in bytes, like everything else on str. Time is linear in the
-# text's length; a pattern is compiled once per program and shared by every thread.
+# text's length. A pattern is compiled once per program (the last 1000 are kept, so
+# re.must(p) in a loop is cheap) and shared by every thread, with its DFA's states.
+# The engine is in this directory: parse.tn (syntax), compile.tn (programs), vm.tn (Pike
+# VM, backtracker, one-pass), dfa.tn (lazy DFA), find.tn (searching, prefilters with simd).
+
+import task
 
 struct Regex:
-    handle: int
     pattern: str
     group_names: [str]      # each group's name ("" if unnamed); [0] is the whole match
     named_groups: bool      # any of them has a name
+    e: Engine
 
 struct Match:
     start: int
@@ -59,12 +64,23 @@ struct Match:
     starts: [int]
     named: {str: str}
 
-# with Result: r = re.compile("[0-9]+")?   (Err: "re: missing ) to close a group (at byte 3 of the pattern)")
-fn _names_of(h: int) [str]:
-    out: [str] = []
-    for i in 0..(_groups(h)):
-        out.push(_name(h, i))
-    return out
+# compiled patterns, by pattern (cleared when it holds CACHE_MAX)
+struct _Cache:
+    regs: {str: Regex}
+
+const CACHE_MAX = 1000
+const _CACHE = task.shared(_Cache({}))
+
+fn _look(c: mut _Cache, pattern: str) Option[Regex]:
+    if pattern in c.regs:
+        return Some(c.regs[pattern])
+    return None
+
+fn _keep(c: mut _Cache, r: Regex) int:
+    if len(c.regs) >= CACHE_MAX:
+        c.regs = {}
+    c.regs[r.pattern] = r
+    return 0
 
 fn _any_named(names: [str]) bool:
     for nm in names:
@@ -72,40 +88,53 @@ fn _any_named(names: [str]) bool:
             return true
     return false
 
+# with Result: r = re.compile("[0-9]+")?   (Err: "re: missing ) to close a group (at byte 3 of the pattern)")
 fn compile(pattern: str) Result[Regex, str]:
-    h = _compile(pattern)
-    if h == 0:
-        return Err(error())
-    names = _names_of(h)
-    return Ok(Regex(h, pattern, copy(names), _any_named(names)))
+    found = _CACHE.update(fn(c) _look(&c, pattern))
+    match found:
+        Some(r):
+            return Ok(r)
+        None:
+            pass
+    match engine(pattern):
+        Ok(e):
+            names = e.ps[0].names
+            r = Regex(pattern, names, _any_named(names), e)
+            _CACHE.update(fn(c) _keep(&c, r))
+            task.local_set("re.error", "")
+            return Ok(r)
+        Err(msg):
+            task.local_set("re.error", msg)
+            return Err(msg)
 
 # for a pattern written in the program: a bad one is a runtime error with the reason
 fn must(pattern: str) Regex:
-    h = _compile(pattern)
-    if h == 0:
-        panic(error() + ": " + pattern)
-    names = _names_of(h)
-    return Regex(h, pattern, copy(names), _any_named(names))
+    match compile(pattern):
+        Ok(r):
+            return r
+        Err(msg):
+            panic(msg + ": " + pattern)
+    return must(pattern)
+
+# why the last compile on this task failed ("" if it didn't)
+fn error() str:
+    return task.local_get("re.error")
 
 fn test(r: Regex, s: str) bool:
-    return _test(r.handle, s)
+    return e_test(r.e, s)
 
 fn full(r: Regex, s: str) bool:
-    return _exec(r.handle, s, 0, 1)
+    return e_full(r.e, s)
 
-# the match whose slots start at slot `base` (from _exec: 0; from _find_all: i * 2 * groups)
-fn _match(r: Regex, s: str, base: int) Match:
-    return _match_of(r, s, [], base)
-
-# the same from a copy of the slots (from the runtime's when slots is empty)
+# the match of slots[base..base + 2 * groups]
 fn _match_of(r: Regex, s: str, slots: [int], base: int) Match:
     n = len(r.group_names)
     groups: [str] = []
     starts: [int] = []
     named: {str: str} = {}
     for i in 0..n:
-        a = slots[base + 2 * i] if len(slots) > 0 else _slot(base + 2 * i)
-        b = slots[base + 2 * i + 1] if len(slots) > 0 else _slot(base + 2 * i + 1)
+        a = slots[base + 2 * i]
+        b = slots[base + 2 * i + 1]
         if a >= 0 and b >= a:
             groups.push(s[a..b])
             starts.push(a)
@@ -115,57 +144,68 @@ fn _match_of(r: Regex, s: str, slots: [int], base: int) Match:
     if r.named_groups:
         for i, nm in r.group_names:
             if nm != "":
-                named[copy(nm)] = copy(groups[i])
-    return Match(starts[0], starts[0] + len(groups[0]), copy(groups[0]), groups, starts, named)
+                named[nm] = groups[i]
+    return Match(starts[0], starts[0] + len(groups[0]), groups[0], groups, starts, named)
 
 fn search_at(r: Regex, s: str, at: int) Option[Match]:
-    if _exec(r.handle, s, at, 0):
-        return Some(_match(r, s, 0))
-    return None
+    sl = e_search(r.e, s, at)
+    if len(sl) == 0:
+        return None
+    return Some(_match_of(r, s, sl, 0))
 
 fn search(r: Regex, s: str) Option[Match]:
     return search_at(r, s, 0)
 
+# the matches one at a time (`for m in r.find_all(s)` runs on this: codegen find_all_foreach)
+struct _Iter:
+    sr: Search
+    w: Walk
+    out: [int]
+
+fn _iter(r: Regex, s: str) _Iter:
+    return _Iter(_search(r.e, s), walk(), [0] * (2 * len(r.group_names)))
+
+fn _iter_next(r: Regex, s: str, it: mut _Iter) bool:
+    if walk_next(r.e.ps[0], &it.sr, s, &it.w, true, false, &it.out):
+        return true
+    _done(r.e, &it.sr)
+    return false
+
+fn _iter_match(r: Regex, s: str, it: _Iter) Match:
+    return _match_of(r, s, it.out, 0)
+
 fn find_all(r: Regex, s: str) [Match]:
-    n = _find_all(r.handle, s)
-    per = 2 * len(r.group_names)
+    it = _iter(r, s)
     out: [Match] = []
-    for i in 0..n:
-        out.push(_match(r, s, i * per))
+    while _iter_next(r, s, &it):
+        out.push(_iter_match(r, s, it))
     return out
 
 fn count(r: Regex, s: str) int:
-    return _count(r.handle, s)
+    return e_count(r.e, s)
 
 fn replace_all(r: Regex, s: str, repl: str) str:
-    return _replace(r.handle, s, repl, -1)
+    return e_replace(r.e, s, repl, -1)
 
 fn replace_first(r: Regex, s: str, repl: str) str:
-    return _replace(r.handle, s, repl, 1)
+    return e_replace(r.e, s, repl, 1)
 
-# (the matches' slots are copied first: f may use a regex too, which reuses them)
 fn replace_with(r: Regex, s: str, f: fn(Match) str) str:
-    n = _find_all(r.handle, s)
-    per = 2 * len(r.group_names)
-    slots = [0] * (n * per)
-    for i in 0..len(slots):
-        slots[i] = _slot(i)
     out = ""
     last = 0
-    for i in 0..n:
-        m = _match_of(r, s, slots, i * per)
+    for m in find_all(r, s):
         out += s[last..m.start] + f(m)
         last = m.end
     return out + s[last..]
 
 fn split_all(r: Regex, s: str) [str]:
-    n = _find_all(r.handle, s)
+    sl = e_find_all(r.e, s)
     per = 2 * len(r.group_names)
     out: [str] = []
     last = 0
-    for i in 0..n:
-        a = _slot(i * per)
-        b = _slot(i * per + 1)
+    for i in 0..len(sl) / per:
+        a = sl[i * per]
+        b = sl[i * per + 1]
         if a == 0 and b == 0:
             continue
         out.push(s[last..a])

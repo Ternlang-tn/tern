@@ -1831,6 +1831,8 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
         BitNot(l, t0, x):
             nx = expr(&c, x, "")
             t = expr_ty(nx)
+            if t == "bytes16":
+                return Expr.BitNot(l, "bytes16", nx)
             if not compat(t, "int"):
                 err(&c, l, f"`~` works on an int, not {t}")
             return Expr.BitNot(l, "int", nx)
@@ -2152,6 +2154,8 @@ fn binop_on(c: mut Checker, line: int, op: str, a: Expr, r: Expr) Expr:
         at = "int"
     if bt == "byte":
         bt = "int"
+    if at == "bytes16" or bt == "bytes16":
+        return simd_binop(&c, line, op, at, bt, a, b)
     if is_bitop(op):
         bitop(&c, line, op, at, bt, b)
         return Expr.Bin(line, "int", op, a, b)
@@ -2179,6 +2183,25 @@ fn binop_on(c: mut Checker, line: int, op: str, a: Expr, r: Expr) Expr:
     elif op != "%" and t != "int" and t != "float" and t != "?":
         err(&c, line, f"`{op}` needs numbers, not {t}")
     return Expr.Bin(line, t, op, a, b)
+
+# bytes16 (16 bytes at once, std simd): & | ^ + - lane by lane, << >> by an int count, == and
+# != on the whole vector
+fn simd_binop(c: mut Checker, line: int, op: str, at: str, bt: str, a: Expr, b: Expr) Expr:
+    if at == "?" or bt == "?":
+        return Expr.Bin(line, "?", op, a, b)
+    if op == "<<" or op == ">>":
+        if at != "bytes16" or not compat(bt, "int"):
+            err(&c, line, f"`{op}` shifts a bytes16 by an int count, not {at} by {bt}")
+        return Expr.Bin(line, "bytes16", op, a, b)
+    if at != bt:
+        err(&c, line, f"`{op}` with mismatched types {at} and {bt} (simd.splat(x) makes a bytes16 of one byte)")
+        return Expr.Bin(line, "?", op, a, b)
+    if op == "==" or op == "!=":
+        return Expr.Bin(line, "bool", op, a, b)
+    if op == "&" or op == "|" or op == "^" or op == "+" or op == "-":
+        return Expr.Bin(line, "bytes16", op, a, b)
+    err(&c, line, f"`{op}` doesn't work on bytes16 (lanes: & | ^ + - << >>; simd.lt / simd.eq compare them)")
+    return Expr.Bin(line, "?", op, a, b)
 
 fn in_op(c: mut Checker, line: int, l: Expr, r: Expr) Expr:
     a = expr(&c, l, "")
@@ -2836,6 +2859,12 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
                         pass
             _:
                 pass
+        return "void"
+    if f == "reserve":
+        if at[0] != "?" and at[0] != "str":
+            err(&c, line, f"reserve() makes room in a str (s.reserve(n)), not {at[0]}")
+        if len(at) > 1 and at[1] != "?" and not compat(at[1], "int"):
+            err(&c, line, f"reserve(n) takes the number of bytes, not {at[1]}")
         return "void"
     if f == "push":
         if at[0] != "?" and not is_arr(at[0]):     # (the element type was checked with the call)

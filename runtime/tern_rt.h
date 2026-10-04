@@ -4,6 +4,7 @@
 #include "memory.h"
 #include "arrays.h"
 #include "strings.h"
+#include "simd.h"                        // bytes16 (std simd)
 #include "fn.h"
 #include "json.h"
 #include "std.h"
@@ -19,6 +20,9 @@
 #ifdef TERN_WITH_ASYNC
 #include "async.h"
 #else
+#ifdef TERN_WITH_SHARED
+#include "shared.h"                      // shared[T] without tasks
+#endif
 #define TERN_SCOPE_ENTER() ((void)0)     // (with tasks: code inside `parallel:` waits like a thread)
 #define TERN_SCOPE_EXIT() ((void)0)
 static inline uint64_t tern_cur_task_id(void) { return 0; }   // task.id() outside tasks
@@ -66,8 +70,5 @@ static inline uint64_t tern_cur_task_id(void) { return 0; }   // task.id() outsi
 #endif
 #ifdef TERN_STD_TERM
 #include "term.h"                        // import term
-#endif
-#ifdef TERN_STD_RE
-#include "re.h"                          // import re
 #endif
 #include "init.h"

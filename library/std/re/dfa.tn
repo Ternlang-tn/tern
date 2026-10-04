@@ -1,0 +1,364 @@
+# re: the lazy DFA. A state is an ordered list of byte-program instructions waiting for the
+# next byte, plus what the last byte was (a word character, a newline, a UTF-8 continuation
+# byte, or none: the edge of the text). Following a byte first expands the list (jumps,
+# splits and assertions, which can see the previous and next byte) in priority order, then
+# keeps the instructions that accept the byte. A MATCH reached while expanding means a match
+# ends before that byte; in leftmost-first mode (cut) everything of lower priority is dropped
+# there. Transitions are computed the first time they're used and kept; a cache that grows past
+# MAX_STATES is cleared, and a search that clears it too often finishes in the VM.
+#
+# A transition is the next state's id times the row width (so the hot loop just adds the
+# byte's class), | MBIT if a match ends before the byte, | SBIT if the next state needs a look
+# (dead, or idle: where the prefilter can jump ahead); -1: not computed yet.
+
+import binary
+
+const CTX_WORD = 1
+const CTX_NL = 2
+const CTX_EDGE = 4
+const CTX_CONT = 8
+
+const DEAD = 0
+const MBIT = 1 << 30
+const SBIT = 1 << 29
+const IDMASK = (1 << 29) - 1
+const MAX_STATES = 4096
+
+struct Dfa:
+    code: BCode
+    cut: bool
+    rev: bool
+    mark_idle: bool           # flag entering the idle state
+    stride: int               # byte classes + 1 (the end of the text)
+    st_off: [int]             # state -> its instructions in pool, how many, its context
+    st_n: [int]
+    st_ctx: [int]
+    pool: [int]
+    trans: [int]              # state * stride + class -> transition
+    ids: {str: int}           # (context, instructions) -> state
+    starts: [int]             # 16: the start state for each context (0: not made)
+    start_pc: [int]           # ... and the pc each was made for
+    clears: int
+    seen: [int]               # scratch for step: a stamp per instruction
+    stamp: int
+    dirty: bool               # states or transitions were added since it was copied
+
+# forward first-match, forward longest (full), reverse, and the inner literal's prefix
+struct Dfas:
+    f: Dfa
+    l: Dfa
+    r: Dfa
+    i: Dfa
+    made: bool
+
+fn _dfa(code: BCode, nclass: int, cut: bool, rev: bool) Dfa:
+    d = Dfa(code, cut, rev, false, nclass + 1, [], [], [], [], [], {}, [0] * 16, [0] * 16, 0, [0] * len(code.op), 0, true)
+    _reset(&d)
+    return d
+
+fn no_dfas() Dfas:
+    e = Dfa(_no_bcode(false), false, false, false, 1, [], [], [], [], [], {}, [], [], 0, [], 0, false)
+    return Dfas(e, e, e, e, false)
+
+fn make_dfas(p: Prog) Dfas:
+    f = _dfa(p.fwd, p.nbcls, true, false)
+    f.mark_idle = not p.anchored and p.skip           # (only worth a look with a prefilter)
+    l = _dfa(p.fwd, p.nbcls, false, false)
+    r = _dfa(p.rev, p.nbcls, false, true)
+    i = _dfa(p.icode, p.nbcls, false, true) if p.inner else r
+    return Dfas(f, l, r, i, true)
+
+# state 0: dead (no instructions)
+fn _reset(d: mut Dfa):
+    d.st_off = [0]
+    d.st_n = [0]
+    d.st_ctx = [0]
+    d.pool = []
+    d.ids = {}
+    d.starts = [0] * 16
+    d.start_pc = [0] * 16
+    d.trans = [DEAD] * d.stride
+    d.dirty = true
+
+fn _key(ctx: int, pcs: [int]) str:
+    w = binary.writer()
+    w.put_u8(ctx)
+    for pc in pcs:
+        w.put_u32le(pc)
+    return w.bytes()
+
+fn _state(d: mut Dfa, ctx: int, pcs: [int]) int:
+    if len(pcs) == 0:
+        return DEAD
+    k = _key(ctx, pcs)
+    found = d.ids.get(k, -1)
+    if found >= 0:
+        return found
+    id = len(d.st_n)
+    d.st_off.push(len(d.pool))
+    d.st_n.push(len(pcs))
+    d.st_ctx.push(ctx)
+    for pc in pcs:
+        d.pool.push(pc)
+    for c in 0..d.stride:
+        d.trans.push(-1)
+    d.ids[k] = id
+    d.dirty = true
+    return id
+
+fn ctx_of(b: int) int:
+    if b < 0:
+        return CTX_EDGE
+    c = 0
+    if is_word(b):
+        c = CTX_WORD
+    if b == 10:
+        c |= CTX_NL
+    if b >= 0x80 and b < 0xC0:
+        c |= CTX_CONT
+    return c
+
+# (rev: scanning backwards, so ctx is the byte after the position and next the one before)
+fn _bassert(kind: int, ctx: int, next: int, rev: bool) bool:
+    if kind == A_BOT:
+        return (ctx & CTX_EDGE) != 0
+    if kind == A_EOT:
+        return next < 0
+    if kind == A_BOL:
+        return (ctx & (CTX_EDGE | CTX_NL)) != 0
+    if kind == A_EOL:
+        return next < 0 or next == 10
+    a = (ctx & CTX_WORD) != 0
+    b = next >= 0 and is_word(next)
+    if kind == A_WORD:
+        return a != b
+    # \B holds between two non-word bytes, which includes the middle of a character: the VM
+    # only stops at character boundaries, so neither may this
+    if rev:
+        if (ctx & CTX_CONT) != 0:
+            return false
+    elif next >= 0x80 and next < 0xC0:
+        return false
+    return a == b
+
+# the transition from state id on byte b (-1: the end of the text): the next id, | MBIT if a
+# match ends before b, | SBIT if the next state is special
+fn _step(d: mut Dfa, id: int, b: int) int:
+    d.stamp += 1
+    stamp = d.stamp
+    next: [int] = []
+    matched = false
+    stack: [int] = []
+    off = d.st_off[id]
+    ctx = d.st_ctx[id]
+    for e in 0..d.st_n[id]:
+        if matched and d.cut:
+            break
+        stack.push(d.pool[off + e])
+        while len(stack) > 0:
+            pc = stack.pop()
+            if d.seen[pc] == stamp:
+                continue
+            d.seen[pc] = stamp
+            op = d.code.op[pc]
+            if op == B_JMP:
+                stack.push(d.code.x[pc])
+            elif op == B_SPLIT:
+                stack.push(d.code.y[pc])
+                stack.push(d.code.x[pc])
+            elif op == B_ASSERT:
+                if _bassert(d.code.x[pc], ctx, b, d.rev):
+                    stack.push(pc + 1)
+            elif op == B_MATCH:
+                matched = true
+                if d.cut:
+                    stack = []                        # lower-priority threads lose
+            elif b >= d.code.lo[pc] and b <= d.code.hi[pc]:
+                next.push(pc + 1)
+    nid = DEAD if b < 0 else _state(&d, ctx_of(b), next)
+    special = nid == DEAD or (d.mark_idle and len(next) == 1 and next[0] == 2)
+    return nid | (MBIT if matched else 0) | (SBIT if special else 0)
+
+fn _fill(d: mut Dfa, id: int, b: int, k: int) int:
+    t = _step(&d, id, b)
+    t = ((t & IDMASK) * d.stride) | (t & (MBIT | SBIT))
+    d.trans[id * d.stride + k] = t
+    d.dirty = true
+    return t
+
+fn _trans(d: mut Dfa, p: Prog, id: int, b: int) int:
+    k = d.stride - 1 if b < 0 else p.bcls[b]
+    t = d.trans[id * d.stride + k]
+    return t if t >= 0 else _fill(&d, id, b, k)
+
+# (the forward DFA starts both unanchored searches, at pc 2, and anchored ones, at bstart: a
+# start state is kept with the pc it was made for, or one would be taken for the other)
+fn _start(d: mut Dfa, pc: int, ctx: int) int:
+    slot = ctx & 15
+    if d.starts[slot] != 0 and d.start_pc[slot] == pc:
+        return d.starts[slot]
+    id = _state(&d, ctx, [pc])
+    d.starts[slot] = id
+    d.start_pc[slot] = pc
+    return id
+
+# room for another state: clears a cache that has grown too big (false if this search has
+# cleared it too often), keeping state id (renumbered)
+fn _room(d: mut Dfa, id: mut int) bool:
+    if len(d.st_n) < MAX_STATES:
+        return true
+    d.clears += 1
+    if d.clears > 3:
+        return false
+    off = d.st_off[id]
+    pcs: [int] = []
+    for e in 0..d.st_n[id]:
+        pcs.push(d.pool[off + e])
+    ctx = d.st_ctx[id]
+    _reset(&d)
+    id = _state(&d, ctx, pcs)
+    return true
+
+fn _idle(d: Dfa, id: int) bool:
+    return d.st_n[id] == 1 and d.pool[d.st_off[id]] == 2
+
+# The hot loops: known transitions from row `off` (state * stride), byte by byte, until one
+# isn't known or is special: (where they stopped, the row there, the last position a match
+# ended / started at, or -1). Plain parameters, so nothing is retained and the table can still
+# be added to (copy-on-write) after they return.
+fn _run(trans: [int], bcls: [int], s: str, i0: int, off0: int, quick: bool) (int, int, int):
+    n = len(s)
+    i = i0
+    off = off0
+    last = -1
+    while i < n:
+        t = trans[off + bcls[s.byte(i)]]
+        if t < 0 or (t & (MBIT | SBIT)) != 0:         # (one test on the common path)
+            if t < 0 or (t & SBIT) != 0 or quick:
+                break
+            last = i                                  # a match ends here: note it, go on
+            t = t & IDMASK
+        off = t
+        i += 1
+    return (i, off, last)
+
+fn _run_full(trans: [int], bcls: [int], s: str, i0: int, off0: int) (int, int):
+    n = len(s)
+    i = i0
+    off = off0
+    while i < n:
+        t = trans[off + bcls[s.byte(i)]]
+        if t < 0 or (t & SBIT) != 0:
+            break
+        off = t & IDMASK
+        i += 1
+    return (i, off)
+
+fn _run_back(trans: [int], bcls: [int], s: str, i0: int, at: int, off0: int) (int, int, int):
+    i = i0
+    off = off0
+    best = -1
+    while i > at:
+        t = trans[off + bcls[s.byte(i - 1)]]
+        if t < 0 or (t & (MBIT | SBIT)) != 0:
+            if t < 0 or (t & SBIT) != 0:
+                break
+            best = i                                  # a match starts here: note it, go on
+            t = t & IDMASK
+        off = t
+        i -= 1
+    return (i, off, best)
+
+# forward, leftmost-first: where the first match at or after `at` ends (-1: none; -2: the DFA
+# gave up). quick: stop at the first match of any kind (for test). anchored: only a match
+# starting at `at`
+fn dfa_scan(p: Prog, x: mut Dfas, s: str, at: int, quick: bool, anchored: bool) int:
+    x.f.clears = 0
+    n = len(s)
+    # unanchored: start at the JMP that closes the (?s:.)*? loop (pc 2), which is also the
+    # state the loop returns to after a byte where nothing started: "idle"
+    pc = p.bstart if anchored else 2
+    id = _start(&x.f, pc, CTX_EDGE if at == 0 else ctx_of(s.byte(at - 1)))
+    last = -1
+    i = at
+    stride = x.f.stride
+    skip = not anchored and p.skip
+    while true:
+        if skip and i < n and _idle(x.f, id):         # jump to where a match could begin
+            j = prefilter(p, s, i)
+            if j >= n:
+                return last                           # (a match needs one of those bytes)
+            if j > i:
+                i = j
+                id = _start(&x.f, pc, ctx_of(s.byte(i - 1)))
+        r = _run(x.f.trans, p.bcls, s, i, id * stride, quick)
+        i = r.0
+        if r.2 >= 0:
+            last = r.2
+        id = r.1 / stride
+        b = s.byte(i) if i < n else -1
+        t = _trans(&x.f, p, id, b)
+        if (t & MBIT) != 0:
+            last = i
+            if quick:
+                return i
+        id = (t & IDMASK) / stride
+        if id == DEAD or b < 0:
+            return last
+        i += 1
+        if not _room(&x.f, &id):
+            return -2
+    return -1
+
+# anchored at `at`, longest: does the whole of s[at..] match (1), not (0), or gave up (-2)
+fn dfa_full(p: Prog, x: mut Dfas, s: str, at: int) int:
+    x.l.clears = 0
+    n = len(s)
+    id = _start(&x.l, p.bstart, CTX_EDGE if at == 0 else ctx_of(s.byte(at - 1)))
+    i = at
+    stride = x.l.stride
+    while true:
+        r = _run_full(x.l.trans, p.bcls, s, i, id * stride)
+        i = r.0
+        id = r.1 / stride
+        b = s.byte(i) if i < n else -1
+        t = _trans(&x.l, p, id, b)
+        if b < 0:
+            return 1 if (t & MBIT) != 0 else 0
+        id = (t & IDMASK) / stride
+        if id == DEAD:
+            return 0
+        i += 1
+        if not _room(&x.l, &id):
+            return -2
+    return 0
+
+# reverse from `end` with d (the reverse DFA, or the inner literal's prefix program), longest:
+# the smallest start >= at of a match ending at end (-1: none; -2: gave up)
+fn dfa_back(p: Prog, d: mut Dfa, s: str, at: int, end: int) int:
+    d.clears = 0
+    n = len(s)
+    id = _start(&d, 0, CTX_EDGE if end == n else ctx_of(s.byte(end)))
+    best = -1
+    i = end
+    stride = d.stride
+    while true:
+        r = _run_back(d.trans, p.bcls, s, i, at, id * stride)
+        i = r.0
+        if r.2 >= 0:
+            best = r.2
+        id = r.1 / stride
+        b = s.byte(i - 1) if i > 0 else -1
+        t = _trans(&d, p, id, b)
+        if (t & MBIT) != 0:
+            best = i
+        if i <= at or b < 0:
+            break
+        id = (t & IDMASK) / stride
+        if id == DEAD:
+            break
+        i -= 1
+        if not _room(&d, &id):
+            best = -2
+            break
+    return best

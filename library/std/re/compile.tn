@@ -1,0 +1,997 @@
+# re: compiling a tree (parse.tn) into what the matchers run:
+#   - a program over characters for the Pike VM, the backtracker and the one-pass walk
+#     (I_* instructions: SPLIT and JMP, SAVE for group bounds, ASSERT, and CHAR / ANY / CLASS
+#     that read one character);
+#   - the same pattern over bytes, forwards and reversed, for the lazy DFA (B_* instructions;
+#     UTF-8 spelled out as byte ranges, the RE2 / Go way);
+#   - what lets a search skip ahead: a literal prefix, the bytes a match can start with, an
+#     inner literal (an email's @), or a few literal alternatives (Teddy, prefilter.tn).
+# Loops are compiled as Go's regexp does (k+ is `L: k; split L, out`), which gives Perl's order
+# of preference for empty iterations.
+
+import simd
+
+const I_CHAR = 0
+const I_ANY = 1
+const I_ANYNL = 2
+const I_CLASS = 3
+const I_SPLIT = 4
+const I_JMP = 5
+const I_SAVE = 6
+const I_MATCH = 7
+const I_ASSERT = 8
+
+const B_BYTE = 0
+const B_SPLIT = 1
+const B_JMP = 2
+const B_MATCH = 3
+const B_ASSERT = 4
+
+const MAX_CODE = 200000
+
+# a program over characters: instruction i is (op[i], x[i], y[i], fold[i]); x: the character,
+# class, first branch, slot or assertion; y: the second branch
+struct Code:
+    op: [int]
+    x: [int]
+    y: [int]
+    fold: [bool]
+    bad: bool
+
+# a program over bytes: B_BYTE reads a byte in lo..hi
+struct BCode:
+    op: [int]
+    lo: [int]
+    hi: [int]
+    x: [int]
+    y: [int]
+    bad: bool
+    rev: bool
+
+# a literal alternative for Teddy: bytes b, with a mask per byte (0x20: an ASCII letter in
+# either case: text byte t matches when t | m == b), and whether it's all of what matched
+struct Lit:
+    b: str
+    m: str
+    exact: bool
+
+struct Prog:
+    pattern: str
+    code: Code
+    classes: [Class]
+    ngroups: int
+    names: [str]
+    prefix: str               # a literal every match starts with (case-sensitive)
+    rare: int                 # the index of its rarest byte
+    literal: bool             # the whole pattern is that literal, no groups
+    first: [bool]             # 256: bytes a match can start with (when has_first)
+    has_first: bool
+    skip: bool                # the prefilter is worth using
+    rlo: [int]                # first as up to 6 byte ranges, for the 16-byte scan ([]: too many)
+    rhi: [int]
+    vlo: [bytes16]            # ... as vectors: each range's start, and its length - 1
+    vspan: [bytes16]
+    anchored: bool            # starts with \A (or ^ without m)
+    nullable: bool
+    fffd: bool                # can match U+FFFD (invalid UTF-8 must then go to the VM)
+    dfa: bool                 # the byte programs were built
+    fwd: BCode                # (?s:.)*? then the pattern; bstart: the pattern alone
+    bstart: int
+    rev: BCode
+    bcls: [int]               # 256: byte -> class (bytes that behave alike share one)
+    nbcls: int
+    inner: bool               # P L S, L a literal P can never contain
+    lit: str
+    lrare: int
+    icode: BCode              # P, reversed
+    lits: [Lit]
+    tk: int                   # Teddy compares this many first bytes (1-3)
+    teddy: bool
+    lits_exact: bool          # the pattern is exactly those strings, no groups
+    tb: [int]                 # 3 * 256: per position, byte -> buckets
+    tlo: [int]                # 3 * 16: low nibble -> buckets
+    thi: [int]
+    vtlo: [bytes16]           # ... as 3 vector tables each (Teddy, simd.lookup)
+    vthi: [bytes16]
+    onepass: [int]            # 5 words a SPLIT (bits 0..255: next bytes that tk2 x; 256: end); []: no
+    fixoff: [int]             # no SPLITs, ASCII only: each slot's offset in the match ([]: no)
+    fixlen: int
+
+# one byte as a string (chr encodes 128..255 as UTF-8)
+fn _byte_str(b: int) str:
+    return [byte(b)].to_str()
+
+fn _no_code() Code:
+    return Code([], [], [], [], false)
+
+fn _no_bcode(rev: bool) BCode:
+    return BCode([], [], [], [], [], false, rev)
+
+fn _op(m: mut Code, op: int, x: int, y: int) int:
+    if len(m.op) >= MAX_CODE:
+        m.bad = true
+        return len(m.op)
+    m.op.push(op)
+    m.x.push(x)
+    m.y.push(y)
+    m.fold.push(false)
+    return len(m.op) - 1
+
+fn nullable(t: Tree, i: int) bool:
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_EMPTY or k == N_ASSERT:
+        return true
+    if k == N_CAT:
+        for c in n.kids:
+            if not nullable(t, c):
+                return false
+        return true
+    if k == N_ALT:
+        for c in n.kids:
+            if nullable(t, c):
+                return true
+        return false
+    if k == N_REP:
+        return n.min == 0 or nullable(t, n.kids[0])
+    if k == N_GROUP:
+        return nullable(t, n.kids[0])
+    return false
+
+fn _prefer(m: mut Code, l: int, body: int, out: int, greedy: bool):
+    if m.bad:
+        return
+    if greedy:
+        m.x[l] = body
+        m.y[l] = out
+    else:
+        m.x[l] = out
+        m.y[l] = body
+
+fn _plus(m: mut Code, t: Tree, k: int, greedy: bool):
+    body = len(m.op)
+    _gen(&m, t, k)
+    l = _op(&m, I_SPLIT, 0, 0)
+    _prefer(&m, l, body, l + 1, greedy)
+
+fn _star(m: mut Code, t: Tree, k: int, greedy: bool):
+    if nullable(t, k):                              # (k+)?
+        q = _op(&m, I_SPLIT, 0, 0)
+        _plus(&m, t, k, greedy)
+        _prefer(&m, q, q + 1, len(m.op), greedy)
+        return
+    l = _op(&m, I_SPLIT, 0, 0)
+    _gen(&m, t, k)
+    _op(&m, I_JMP, l, 0)
+    _prefer(&m, l, l + 1, len(m.op), greedy)
+
+fn _gen_rep(m: mut Code, t: Tree, n: Node):
+    k = n.kids[0]
+    if n.max < 0:                                   # k{min,}: k^(min-1) k+, or k*
+        i = 0
+        while i + 1 < n.min and not m.bad:
+            _gen(&m, t, k)
+            i += 1
+        if n.min == 0:
+            _star(&m, t, k, n.greedy)
+        else:
+            _plus(&m, t, k, n.greedy)
+        return
+    i = 0
+    while i < n.min and not m.bad:
+        _gen(&m, t, k)
+        i += 1
+    splits: [int] = []                              # then up to max-min more, nested: (k(k)?)?
+    for j in 0..n.max - n.min:
+        if m.bad:
+            break
+        splits.push(_op(&m, I_SPLIT, 0, 0))
+        _gen(&m, t, k)
+    if not m.bad:
+        for s in splits:
+            _prefer(&m, s, s + 1, len(m.op), n.greedy)
+
+fn _gen(m: mut Code, t: Tree, i: int):
+    if m.bad:
+        return
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_CHAR:
+        j = _op(&m, I_CHAR, lower(n.c) if n.fold else n.c, 0)
+        if not m.bad:
+            m.fold[j] = n.fold
+    elif k == N_ANY:
+        _op(&m, I_ANYNL if n.dotnl else I_ANY, 0, 0)
+    elif k == N_CLASS:
+        _op(&m, I_CLASS, n.cls, 0)
+    elif k == N_ASSERT:
+        _op(&m, I_ASSERT, n.at, 0)
+    elif k == N_CAT:
+        for c in n.kids:
+            _gen(&m, t, c)
+    elif k == N_GROUP:
+        if n.group >= 0:
+            _op(&m, I_SAVE, 2 * n.group, 0)
+        _gen(&m, t, n.kids[0])
+        if n.group >= 0:
+            _op(&m, I_SAVE, 2 * n.group + 1, 0)
+    elif k == N_REP:
+        _gen_rep(&m, t, n)
+    elif k == N_ALT:
+        jmps: [int] = []
+        last = len(n.kids) - 1
+        for c, kid in n.kids:
+            s = -1
+            if c < last:
+                s = _op(&m, I_SPLIT, 0, 0)
+            if s >= 0 and not m.bad:
+                m.x[s] = len(m.op)
+            _gen(&m, t, kid)
+            if c < last:
+                jmps.push(_op(&m, I_JMP, 0, 0))
+            if s >= 0 and not m.bad:
+                m.y[s] = len(m.op)
+        if not m.bad:
+            for j in jmps:
+                m.x[j] = len(m.op)
+
+# roughly how often a byte occurs in typical text, per thousand bytes (English prose, code and
+# logs): to pick a literal's rarest byte, and to judge whether stopping at every possible first
+# byte of a match is worth it
+fn rank(b: int) int:
+    if b == 32:
+        return 150
+    if b == 10:
+        return 20
+    if b >= 97 and b <= 122:
+        return _letter_rank(b - 97)
+    if b >= 65 and b <= 90:
+        return 1 + _letter_rank(b - 65) / 12
+    if b >= 48 and b <= 57:
+        return 4
+    if b == 46 or b == 44 or b == 34 or b == 45 or b == 95 or b == 47 or b == 58 or b == 61 or b == 9:
+        return 8
+    if b >= 0x80:
+        return 3
+    return 1
+
+# per letter a..z (from "etaoinshrdlcumwfgypbvkjxqz" with 100 70 65 60 57 57 50 50 48 34 32 22
+# 22 20 19 18 16 16 15 12 8 6 2 2 1 1)
+fn _letter_rank(i: int) int:
+    t = [65, 12, 22, 34, 100, 18, 16, 50, 57, 2, 6, 32, 20, 57, 60, 15, 1, 48, 50, 70, 22, 8, 19, 2, 16, 1]
+    return t[i]
+
+# the literal every match starts with, from the tree (case-sensitive characters only); open
+# stays true while the whole pattern so far is that literal
+fn _prefix(t: Tree, i: int, buf: mut str, open: mut bool):
+    if not open:
+        return
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_CHAR:
+        if n.fold or len(buf) + 4 > 64:
+            open = false
+            return
+        buf += encode(n.c)
+        return
+    if k == N_CAT:
+        for c in n.kids:
+            if not open:
+                return
+            _prefix(t, c, &buf, &open)
+        return
+    if k == N_GROUP:
+        _prefix(t, n.kids[0], &buf, &open)
+        return
+    if k == N_EMPTY:
+        return
+    if k == N_REP:
+        if n.min >= 1:
+            _prefix(t, n.kids[0], &buf, &open)       # (its first copy)
+        open = false
+        return
+    open = false
+
+fn _set(set: mut [bool], b: int):
+    set[b] = true
+
+# the bytes a match can start with: follow the program from pc to the first characters
+fn _first(p: Prog, pc0: int, set: mut [bool], seen: mut [bool]) bool:
+    pc = pc0
+    while true:
+        if seen[pc]:
+            return true
+        seen[pc] = true
+        op = p.code.op[pc]
+        if op == I_JMP:
+            pc = p.code.x[pc]
+            continue
+        if op == I_SAVE or op == I_ASSERT:            # (an assertion only narrows where it starts)
+            pc += 1
+            continue
+        if op == I_SPLIT:
+            if not _first(p, p.code.x[pc], &set, &seen):
+                return false
+            pc = p.code.y[pc]
+            continue
+        if op == I_CHAR:
+            x = p.code.x[pc]
+            if x == 0xFFFD:                          # (any invalid byte reads as U+FFFD)
+                return false
+            set[encode(x).byte(0)] = true
+            if p.code.fold[pc]:
+                set[encode(upper(x)).byte(0)] = true
+            return true
+        if op == I_CLASS:
+            c = p.classes[p.code.x[pc]]
+            if c.neg:
+                return false
+            for x in 0..128:
+                if class_has(c, x):
+                    set[x] = true
+            # a character past ASCII starts with a byte >= 0xC2; U+FFFD also stands for any
+            # invalid byte, 0x80 and up
+            lead = 0x80 if class_has(c, 0xFFFD) else 0xC2
+            if len(c.hi) > 0 and c.hi[len(c.hi) - 1] >= 128:
+                for x in lead..256:
+                    set[x] = true
+            return true
+        return false                                  # . or an empty match: any start
+    return false
+
+# ---- literal alternatives, from the tree
+const LIT_LEN = 32
+const LIT_MAX = 16
+
+fn _lit_push(o: mut [Lit], l: Lit) bool:
+    for x in o:                                       # (a repeat can never win: the first would)
+        if x == l:
+            return true
+    if len(o) == LIT_MAX:
+        return false
+    o.push(l)
+    return true
+
+# the strings n's matches start with, in priority order (false: too many, or n can start with
+# something that isn't a string, like a class). zw: an assertion was passed
+fn _lits(t: Tree, i: int, o: mut [Lit], zw: mut bool) bool:
+    o = []
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_EMPTY:
+        o.push(Lit("", "", true))
+        return true
+    if k == N_ASSERT:
+        zw = true
+        o.push(Lit("", "", true))
+        return true
+    if k == N_GROUP:
+        return _lits(t, n.kids[0], &o, &zw)
+    if k == N_CHAR:
+        if n.c == 0xFFFD:                             # (it also stands for any invalid byte)
+            return false
+        if not n.fold or n.c < 0x80:                  # (an ASCII letter folds with the mask)
+            u = encode(lower(n.c) if n.fold else n.c)
+            m = chr(0x20) + "\x00" * (len(u) - 1) if n.fold else "\x00" * len(u)
+            o.push(Lit(u, m, true))
+            return true
+        a = lower(n.c)
+        b = upper(a)
+        o.push(Lit(encode(a), "\x00" * len(encode(a)), true))
+        if b != a:
+            o.push(Lit(encode(b), "\x00" * len(encode(b)), true))
+        return true
+    if k == N_REP:
+        if n.min == 0 or not _lits(t, n.kids[0], &o, &zw):
+            return false
+        if n.min != 1 or n.max != 1:
+            for j in 0..len(o):
+                o[j].exact = false
+        return true
+    if k == N_ALT:
+        for c in n.kids:
+            sub: [Lit] = []
+            if not _lits(t, c, &sub, &zw):
+                return false
+            for l in sub:
+                if not _lit_push(&o, l):
+                    return false
+        return true
+    if k == N_CAT:
+        # the cross product, left to right, in priority order (the order a backtracker tries
+        # them); where it can't go on, what it has so far starts every match
+        o.push(Lit("", "", true))
+        for c in n.kids:
+            open = false
+            for l in o:
+                if l.exact:
+                    open = true
+            if not open:
+                break
+            sub: [Lit] = []
+            ok = _lits(t, c, &sub, &zw)
+            x: [Lit] = []
+            for a in o:
+                if not ok:
+                    break
+                if not a.exact:
+                    ok = _lit_push(&x, a)
+                    continue
+                for b in sub:
+                    if not ok:
+                        break
+                    tk2 = len(b.b) if len(b.b) < LIT_LEN - len(a.b) else LIT_LEN - len(a.b)
+                    l = Lit(a.b + b.b[..tk2], a.m + b.m[..tk2], b.exact and tk2 == len(b.b))
+                    ok = _lit_push(&x, l)
+            if not ok:
+                for j in 0..len(o):
+                    o[j].exact = false
+                break
+            o = x
+        return true
+    return false
+
+# the literal alternatives and their Teddy tables, if the pattern has a few that are rare
+# enough to be worth looking for
+fn _teddy_build(p: mut Prog, t: Tree):
+    if p.anchored or len(p.prefix) > 0 or p.literal:
+        return
+    o: [Lit] = []
+    zw = false
+    if not _lits(t, t.root, &o, &zw) or len(o) == 0:
+        return
+    k = 3
+    exact = not zw and p.ngroups == 1
+    for l in o:
+        if len(l.b) < k:
+            k = len(l.b)
+        exact = exact and l.exact
+    # how often a place in the text starts one of them (per thousand bytes, roughly)
+    often = 0.0
+    if k > 0:
+        for l in o:
+            f = 1.0
+            for j in 0..k:
+                b = l.b.byte(j)
+                r = rank(b)
+                if l.m.byte(j) != 0:
+                    r += rank(b & ~0x20)
+                f *= float(r) / 1000.0
+            often += f * 1000.0
+    # with no automaton to run instead, even a common one pays; before the DFA, only a rare one
+    # (a lone first byte is what the first-byte prefilter already does)
+    if k == 0:
+        return
+    if exact:
+        if often > 300.0:
+            return
+    elif k < 2 or often > 20.0:
+        return
+    p.lits = o
+    p.tk = k
+    p.tb = [0] * (3 * 256)
+    p.tlo = [0] * (3 * 16)
+    p.thi = [0] * (3 * 16)
+    for i, l in o:
+        bucket = 1 << (i & 7)
+        for j in 0..k:
+            b = l.b.byte(j)
+            alt = b & ~l.m.byte(j)
+            p.tb[j * 256 + b] |= bucket
+            p.tb[j * 256 + alt] |= bucket
+            p.tlo[j * 16 + (b & 15)] |= bucket
+            p.thi[j * 16 + (b >> 4)] |= bucket
+            p.tlo[j * 16 + (alt & 15)] |= bucket
+            p.thi[j * 16 + (alt >> 4)] |= bucket
+    for j in 0..3:
+        lo = ""
+        hi = ""
+        for q in 0..16:
+            lo += chr(p.tlo[j * 16 + q]) if p.tlo[j * 16 + q] < 128 else _byte_str(p.tlo[j * 16 + q])
+            hi += chr(p.thi[j * 16 + q]) if p.thi[j * 16 + q] < 128 else _byte_str(p.thi[j * 16 + q])
+        p.vtlo.push(simd.of(lo))
+        p.vthi.push(simd.of(hi))
+    if exact:
+        p.lits_exact = true
+    else:
+        p.teddy = true
+        p.skip = true
+        p.rlo = []                                    # (instead of the first-byte scan)
+        p.rhi = []
+        p.vlo = []
+        p.vspan = []
+
+# ---- one-pass programs
+# A program is one-pass if at every SPLIT the next byte (or the end of the match) says which
+# branch to tk2: then a match's groups come from one walk down the program.
+fn _bit(set: mut [int], at: int, b: int):
+    set[at + (b >> 6)] |= 1 << (b & 63)
+
+# the bytes that can be read next from pc into words at..at+5 of set (bit 256: the match can
+# end); a character past ASCII counts as all its possible lead bytes
+fn _next_bytes(p: Prog, pc0: int, set: mut [int], at: int, seen: mut [int], stamp: int):
+    stack = [pc0]
+    while len(stack) > 0:
+        pc = stack.pop()
+        if seen[pc] == stamp:
+            continue
+        seen[pc] = stamp
+        op = p.code.op[pc]
+        if op == I_JMP:
+            stack.push(p.code.x[pc])
+        elif op == I_SPLIT:
+            stack.push(p.code.y[pc])
+            stack.push(p.code.x[pc])
+        elif op == I_SAVE or op == I_ASSERT:
+            stack.push(pc + 1)
+        elif op == I_MATCH:
+            _bit(&set, at, 256)
+        elif op == I_ANY or op == I_ANYNL:
+            for b in 0..256:
+                if b != 10 or op == I_ANYNL:
+                    _bit(&set, at, b)
+        elif op == I_CHAR:
+            x = p.code.x[pc]
+            if x < 0x80:
+                _bit(&set, at, x)
+                if p.code.fold[pc]:
+                    _bit(&set, at, upper(x))
+            else:
+                for b in 0x80..256:                   # (U+FFFD: any invalid byte)
+                    _bit(&set, at, b)
+        elif op == I_CLASS:
+            c = p.classes[p.code.x[pc]]
+            for b in 0..128:
+                if class_has(c, b):
+                    _bit(&set, at, b)
+            if c.neg or (len(c.hi) > 0 and c.hi[len(c.hi) - 1] >= 128):
+                for b in 0x80..256:
+                    _bit(&set, at, b)
+
+fn _ascii_class(c: Class) bool:
+    return not c.neg and (len(c.hi) == 0 or c.hi[len(c.hi) - 1] < 0x80)
+
+fn _onepass_build(p: mut Prog):
+    n = len(p.code.op)
+    if p.ngroups == 1 or n > 2000:                    # (only groups need it)
+        return
+    # straight through, one byte per step (like (\d{4})-(\d{2})): the slots are at fixed offsets
+    fix = [-1] * (2 * p.ngroups)                       # (a group repeated {0} times: never set)
+    ok = true
+    flen = 0
+    for pc in 0..n:
+        op = p.code.op[pc]
+        if op == I_SAVE:
+            fix[p.code.x[pc]] = flen
+        elif op == I_ASSERT:
+            continue
+        elif op == I_MATCH:
+            break
+        elif (op == I_CHAR and p.code.x[pc] < 0x80) or (op == I_CLASS and _ascii_class(p.classes[p.code.x[pc]])):
+            flen += 1
+        else:
+            ok = false
+            break
+    if ok:
+        p.fixoff = fix
+        p.fixlen = flen
+    sets = [0] * (5 * n)
+    seen = [0] * n
+    stamp = 0
+    for pc in 0..n:
+        if p.code.op[pc] != I_SPLIT:
+            continue
+        y = [0] * 5
+        stamp += 1
+        _next_bytes(p, p.code.x[pc], &sets, 5 * pc, &seen, stamp)
+        stamp += 1
+        _next_bytes(p, p.code.y[pc], &y, 0, &seen, stamp)
+        for i in 0..5:
+            if (sets[5 * pc + i] & y[i]) != 0:
+                return
+    p.onepass = sets
+
+# ---- byte programs for the lazy DFA
+fn _bop(m: mut BCode, op: int, lo: int, hi: int, x: int, y: int) int:
+    if len(m.op) >= MAX_CODE:
+        m.bad = true
+        return len(m.op)
+    m.op.push(op)
+    m.lo.push(lo)
+    m.hi.push(hi)
+    m.x.push(x)
+    m.y.push(y)
+    return len(m.op) - 1
+
+# a UTF-8 byte-range sequence: lo[k]..hi[k] for each of its bytes
+struct Seq:
+    lo: [int]
+    hi: [int]
+
+fn _seq_add(q: mut [Seq], lo: int, hi: int):
+    a = encode(lo)
+    b = encode(hi)
+    s = Seq([], [])
+    for j in 0..len(a):
+        s.lo.push(a.byte(j))
+        s.hi.push(b.byte(j))
+    q.push(s)
+
+# the code points lo..hi as UTF-8 byte-range sequences (the RE2 / Go algorithm)
+fn _u8(q: mut [Seq], lo: int, hi: int):
+    if lo > hi:
+        return
+    if lo <= 0xDFFF and hi >= 0xD800:                 # no surrogates
+        if lo < 0xD800:
+            _u8(&q, lo, 0xD7FF)
+        if hi > 0xDFFF:
+            _u8(&q, 0xE000, hi)
+        return
+    for mx in [0x7F, 0x7FF, 0xFFFF]:
+        if lo <= mx and hi > mx:
+            _u8(&q, lo, mx)
+            _u8(&q, mx + 1, hi)
+            return
+    if hi <= 0x7F:
+        _seq_add(&q, lo, hi)
+        return
+    n = 2 if hi <= 0x7FF else 3 if hi <= 0xFFFF else 4
+    for i in 1..n:
+        m = (1 << (6 * i)) - 1
+        if (lo & ~m) != (hi & ~m):
+            if (lo & m) != 0:
+                _u8(&q, lo, lo | m)
+                _u8(&q, (lo | m) + 1, hi)
+                return
+            if (hi & m) != m:
+                _u8(&q, lo, (hi & ~m) - 1)
+                _u8(&q, hi & ~m, hi)
+                return
+    _seq_add(&q, lo, hi)
+
+# any one of the sequences (in reverse byte order for the reverse program)
+fn _bseqs(m: mut BCode, q: [Seq]):
+    if len(q) == 0:
+        _bop(&m, B_BYTE, 1, 0, 0, 0)                  # matches nothing (lo > hi)
+        return
+    jmps: [int] = []
+    for i, s in q:
+        sp = -1
+        if i < len(q) - 1:
+            sp = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+        if sp >= 0 and not m.bad:
+            m.x[sp] = len(m.op)
+        n = len(s.lo)
+        for j in 0..n:
+            k = n - 1 - j if m.rev else j
+            _bop(&m, B_BYTE, s.lo[k], s.hi[k], 0, 0)
+        if i < len(q) - 1:
+            jmps.push(_bop(&m, B_JMP, 0, 0, 0, 0))
+        if sp >= 0 and not m.bad:
+            m.y[sp] = len(m.op)
+    if not m.bad:
+        for j in jmps:
+            m.x[j] = len(m.op)
+
+fn _bclass(m: mut BCode, c: Class):
+    q: [Seq] = []
+    if not c.neg:
+        for i in 0..len(c.lo):
+            _u8(&q, c.lo[i], c.hi[i])
+    else:
+        lo = 0
+        for i in 0..len(c.lo):
+            if c.lo[i] > lo:
+                _u8(&q, lo, c.lo[i] - 1)
+            lo = c.hi[i] + 1
+        _u8(&q, lo, 0x10FFFF)
+    _bseqs(&m, q)
+
+fn _bprefer(m: mut BCode, l: int, body: int, out: int, greedy: bool):
+    if m.bad:
+        return
+    if greedy:
+        m.x[l] = body
+        m.y[l] = out
+    else:
+        m.x[l] = out
+        m.y[l] = body
+
+fn _bplus(m: mut BCode, t: Tree, k: int, greedy: bool):
+    body = len(m.op)
+    _bgen(&m, t, k)
+    l = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+    _bprefer(&m, l, body, l + 1, greedy)
+
+fn _bstar(m: mut BCode, t: Tree, k: int, greedy: bool):
+    if nullable(t, k):
+        q = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+        _bplus(&m, t, k, greedy)
+        _bprefer(&m, q, q + 1, len(m.op), greedy)
+        return
+    l = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+    _bgen(&m, t, k)
+    _bop(&m, B_JMP, 0, 0, l, 0)
+    _bprefer(&m, l, l + 1, len(m.op), greedy)
+
+fn _flip(k: int) int:
+    if k == A_BOT:
+        return A_EOT
+    if k == A_EOT:
+        return A_BOT
+    if k == A_BOL:
+        return A_EOL
+    if k == A_EOL:
+        return A_BOL
+    return k
+
+fn _bgen(m: mut BCode, t: Tree, i: int):
+    if m.bad:
+        return
+    n = t.nodes[i]
+    k = n.kind
+    if k == N_CHAR:
+        q: [Seq] = []
+        cs = [n.c, lower(n.c) if n.fold else n.c, upper(n.c) if n.fold else n.c]
+        for a in 0..3:
+            dup = false
+            for b in 0..a:
+                if cs[b] == cs[a]:
+                    dup = true
+            if not dup:
+                _u8(&q, cs[a], cs[a])
+        _bseqs(&m, q)
+    elif k == N_ANY:
+        q: [Seq] = []
+        if n.dotnl:
+            _u8(&q, 0, 0x10FFFF)
+        else:
+            _u8(&q, 0, 9)
+            _u8(&q, 11, 0x10FFFF)
+        _bseqs(&m, q)
+    elif k == N_CLASS:
+        _bclass(&m, t.classes[n.cls])
+    elif k == N_ASSERT:
+        _bop(&m, B_ASSERT, 0, 0, _flip(n.at) if m.rev else n.at, 0)
+    elif k == N_CAT:
+        nk = len(n.kids)
+        for j in 0..nk:
+            _bgen(&m, t, n.kids[nk - 1 - j] if m.rev else n.kids[j])
+    elif k == N_GROUP:
+        _bgen(&m, t, n.kids[0])
+    elif k == N_REP:
+        kid = n.kids[0]
+        if n.max < 0:
+            j = 0
+            while j + 1 < n.min and not m.bad:
+                _bgen(&m, t, kid)
+                j += 1
+            if n.min == 0:
+                _bstar(&m, t, kid, n.greedy)
+            else:
+                _bplus(&m, t, kid, n.greedy)
+            return
+        j = 0
+        while j < n.min and not m.bad:
+            _bgen(&m, t, kid)
+            j += 1
+        splits: [int] = []
+        for r in 0..n.max - n.min:
+            if m.bad:
+                break
+            splits.push(_bop(&m, B_SPLIT, 0, 0, 0, 0))
+            _bgen(&m, t, kid)
+        if not m.bad:
+            for s in splits:
+                _bprefer(&m, s, s + 1, len(m.op), n.greedy)
+    elif k == N_ALT:
+        jmps: [int] = []
+        last = len(n.kids) - 1
+        for c, kid in n.kids:
+            sp = -1
+            if c < last:
+                sp = _bop(&m, B_SPLIT, 0, 0, 0, 0)
+            if sp >= 0 and not m.bad:
+                m.x[sp] = len(m.op)
+            _bgen(&m, t, kid)
+            if c < last:
+                jmps.push(_bop(&m, B_JMP, 0, 0, 0, 0))
+            if sp >= 0 and not m.bad:
+                m.y[sp] = len(m.op)
+        if not m.bad:
+            for j in jmps:
+                m.x[j] = len(m.op)
+
+# can the pattern match U+FFFD (what the VM reads an invalid byte as)
+fn _fffd(p: Prog) bool:
+    for i in 0..len(p.code.op):
+        op = p.code.op[i]
+        if op == I_ANY or op == I_ANYNL:
+            return true
+        if op == I_CLASS and class_has(p.classes[p.code.x[i]], 0xFFFD):
+            return true
+        if op == I_CHAR and p.code.x[i] == 0xFFFD:
+            return true
+    return false
+
+fn _is_plain_char(t: Tree, i: int) bool:
+    n = t.nodes[i]
+    return n.kind == N_CHAR and not n.fold
+
+# P L S (see Prog.inner): only where the ordinary prefilter doesn't apply
+fn _inner(p: mut Prog, t: Tree):
+    root = t.nodes[t.root]
+    if p.anchored or len(p.prefix) > 0 or root.kind != N_CAT:
+        return
+    kids = root.kids
+    k = 1
+    while k < len(kids) and not _is_plain_char(t, kids[k]):
+        k += 1
+    if k >= len(kids):
+        return
+    lit = ""
+    j = k
+    while j < len(kids) and _is_plain_char(t, kids[j]) and len(lit) + 4 <= 16:
+        lit += encode(t.nodes[kids[j]].c)
+        j += 1
+    f = _no_bcode(false)                              # the bytes P can read: L's first mustn't be one
+    for i in 0..k:
+        _bgen(&f, t, kids[i])
+    if f.bad:
+        return
+    l0 = lit.byte(0)
+    for i in 0..len(f.op):
+        if f.op[i] == B_BYTE and l0 >= f.lo[i] and l0 <= f.hi[i]:
+            return
+    if p.skip:              # a first-byte prefilter too: the literal only if it's much rarer
+        often = 0           # (dates: `-` beats stopping at every digit)
+        for b in 0..256:
+            if p.first[b]:
+                often += rank(b)
+        lr = 0
+        for i in 1..len(lit):
+            if rank(lit.byte(i)) < rank(lit.byte(lr)):
+                lr = i
+        if rank(lit.byte(lr)) * 2 >= often:
+            return
+    r = _no_bcode(true)
+    i = k - 1
+    while i >= 0:
+        _bgen(&r, t, kids[i])
+        i -= 1
+    _bop(&r, B_MATCH, 0, 0, 0, 0)
+    if r.bad:
+        return
+    p.icode = r
+    p.lit = lit
+    p.inner = true
+    p.lrare = 0
+    for q in 0..len(lit):
+        if rank(lit.byte(q)) < rank(lit.byte(p.lrare)):
+            p.lrare = q
+
+fn _bytes(p: mut Prog, t: Tree):
+    f = _no_bcode(false)
+    l0 = _bop(&f, B_SPLIT, 0, 0, 0, 0)                # (?s:.)*? over bytes, then the pattern
+    _bop(&f, B_BYTE, 0, 255, 0, 0)
+    _bop(&f, B_JMP, 0, 0, l0, 0)
+    f.x[l0] = len(f.op)
+    f.y[l0] = l0 + 1
+    p.bstart = len(f.op)
+    _bgen(&f, t, t.root)
+    _bop(&f, B_MATCH, 0, 0, 0, 0)
+    r = _no_bcode(true)
+    _bgen(&r, t, t.root)
+    _bop(&r, B_MATCH, 0, 0, 0, 0)
+    if f.bad or r.bad:
+        return
+    p.fwd = f
+    p.rev = r
+    # byte classes: split 0..255 wherever an instruction's range starts or ends, and around the
+    # bytes assertions look at (word characters, \n)
+    cut = [false] * 257
+    words = false
+    lines = false
+    for c in [f, r]:
+        for i in 0..len(c.op):
+            if c.op[i] == B_BYTE and c.lo[i] <= c.hi[i]:
+                cut[c.lo[i]] = true
+                cut[c.hi[i] + 1] = true
+            if c.op[i] == B_ASSERT:
+                if c.x[i] == A_WORD or c.x[i] == A_NWORD:
+                    words = true
+                if c.x[i] == A_BOL or c.x[i] == A_EOL:
+                    lines = true
+    if words:
+        for pr in [(48, 57), (65, 90), (95, 95), (97, 122)]:
+            cut[pr.0] = true
+            cut[pr.1 + 1] = true
+        cut[0x80] = true                              # (continuation bytes, for \B)
+        cut[0xC0] = true
+    if lines:
+        cut[10] = true
+        cut[11] = true
+    p.bcls = [0] * 256
+    c = 0
+    for b in 0..256:
+        if b > 0 and cut[b]:
+            c += 1
+        p.bcls[b] = c
+    p.nbcls = c + 1
+    p.fffd = _fffd(p)
+    _inner(&p, t)
+    for i in 0..len(f.op):
+        if f.op[i] == B_ASSERT and f.x[i] == A_NWORD:
+            p.fffd = true                             # \B's rule needs valid UTF-8
+    p.dfa = true
+
+fn _empty_prog(pattern: str, t: Tree) Prog:
+    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0)
+
+# The program for pattern, or why it isn't one.
+fn build(pattern: str) Result[Prog, str]:
+    t = parse(pattern)?
+    p = _empty_prog(pattern, t)
+    m = _no_code()
+    _op(&m, I_SAVE, 0, 0)
+    _gen(&m, t, t.root)
+    _op(&m, I_SAVE, 1, 0)
+    _op(&m, I_MATCH, 0, 0)
+    if m.bad:
+        return Err(f"re: the pattern is too big (over {MAX_CODE} steps once repetitions are expanded)")
+    p.code = m
+    buf = ""
+    open = true
+    _prefix(t, t.root, &buf, &open)
+    p.prefix = buf
+    p.literal = open and len(buf) > 0 and p.ngroups == 1
+    p.nullable = nullable(t, t.root)
+    for i in 0..len(buf):
+        if rank(buf.byte(i)) < rank(buf.byte(p.rare)):
+            p.rare = i
+    seen = [false] * len(m.op)
+    first = [false] * 256
+    p.has_first = _first(p, 0, &first, &seen)
+    p.first = first
+    # the prefilter pays when what it stops at is rare: a literal's rarest byte, or first bytes
+    # under ~8% of text (digits: yes; e, w, f or any letter: no, the DFA leaving its loop at
+    # every one costs more than reading on)
+    often = 0
+    for b in 0..256:
+        if p.first[b]:
+            often += rank(b)
+    if len(p.prefix) > 1:
+        p.skip = true
+    elif len(p.prefix) == 1:
+        p.skip = rank(p.prefix.byte(0)) < 80
+    else:
+        p.skip = p.has_first and often < 80
+    if p.has_first:
+        b = 0
+        while b < 256:
+            if not p.first[b]:
+                b += 1
+                continue
+            e = b
+            while e < 255 and p.first[e + 1]:
+                e += 1
+            if len(p.rlo) == 6:
+                p.rlo = []
+                p.rhi = []
+                p.vlo = []
+                p.vspan = []
+                break
+            p.rlo.push(b)
+            p.rhi.push(e)
+            p.vlo.push(simd.splat(b))
+            p.vspan.push(simd.splat(e - b))
+            b = e + 1
+    # anchored: the first thing that can happen is \A
+    pc = 0
+    while pc < len(m.op) and m.op[pc] == I_SAVE:
+        pc += 1
+    p.anchored = pc < len(m.op) and m.op[pc] == I_ASSERT and m.x[pc] == A_BOT
+    _bytes(&p, t)
+    _teddy_build(&p, t)
+    _onepass_build(&p)
+    return Ok(p)

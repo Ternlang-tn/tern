@@ -1,0 +1,3 @@
+fn main():
+    x = 5
+    x.reserve(3)

@@ -1,0 +1,452 @@
+# re: searching. A search runs the forward DFA to find where the first match ends, the
+# reverse DFA to find where it starts, and fills in groups (vm.tn) only when asked; the Pike
+# VM takes over where the DFA can't (invalid UTF-8 the pattern could match, or a DFA cache
+# that keeps overflowing). Prefilters skip to where a match could begin: a literal prefix,
+# the possible first bytes, Teddy for a few literal alternatives, an inner literal.
+#
+# The DFA's states are kept in the Regex (shared by every copy and every thread): a search
+# takes a copy, adds states to it as it goes (copy-on-write: only while states are new), and
+# puts it back if it added any.
+
+import binary
+import simd
+import task
+
+# a compiled pattern: the program (one element: copying an Engine is one retain, not one per
+# table) and its DFA states, shared by every copy
+struct Engine:
+    ps: [Prog]
+    cache: shared[Dfas]
+
+fn engine(pattern: str) Result[Engine, str]:
+    p = build(pattern)?
+    return Ok(Engine([p], task.shared(no_dfas())))
+
+# one search's state: the program's DFAs (a copy), scratch for the VM
+struct Search:
+    x: Dfas
+    sc: Scratch
+    has_sc: bool
+    dfa: bool                 # the DFA may run on this text
+
+fn _search(e: Engine, s: str) Search:
+    x = no_dfas()
+    if e.ps[0].dfa:
+        x = e.cache.get()
+        if not x.made:
+            x = make_dfas(e.ps[0])
+    return Search(x, Scratch([], [], 0, [], [], 0, [], 0, [], [], [], []), false, e.ps[0].dfa and (not e.ps[0].fffd or utf8_ok(s)))
+
+fn _done(e: Engine, sr: mut Search):
+    if not sr.x.made or not (sr.x.f.dirty or sr.x.l.dirty or sr.x.r.dirty or sr.x.i.dirty):
+        return
+    sr.x.f.dirty = false
+    sr.x.l.dirty = false
+    sr.x.r.dirty = false
+    sr.x.i.dirty = false
+    e.cache.set(sr.x)
+
+fn _sc(p: Prog, sr: mut Search):
+    if not sr.has_sc:
+        sr.sc = scratch(p)
+        sr.has_sc = true
+
+# is s valid UTF-8 (8 ASCII bytes at a time)
+fn utf8_ok(s: str) bool:
+    n = len(s)
+    i = 0
+    while i < n:
+        if i + 8 <= n and (binary.u64le(s, i) & 0x8080808080808080) == 0:
+            i += 8
+            continue
+        if s.byte(i) < 0x80:
+            i += 1
+            continue
+        d = decode(s, i)
+        if d.0 == 0xFFFD and d.1 == 1:
+            return false
+        i += d.1
+    return true
+
+# ---- prefilters
+
+# where needle occurs in s at or after i (-1: nowhere), looking for its rarest byte first
+fn memmem_rare(s: str, i: int, needle: str, rare: int) int:
+    m = len(needle)
+    if m == 0:
+        return i
+    n = len(s)
+    r = needle[rare..rare + 1]
+    at = i + rare
+    while at < n:
+        q = s.find_from(r, at)
+        if q < 0:
+            return -1
+        c = q - rare
+        if c + m <= n and s[c..c + m] == needle:
+            return c
+        at = q + 1
+    return -1
+
+# is literal l at s[j..): its end, or -1
+fn _lit_at(l: Lit, s: str, j: int) int:
+    m = len(l.b)
+    if m > len(s) - j:
+        return -1
+    for k in 0..m:
+        if (s.byte(j + k) | l.m.byte(k)) != l.b.byte(k):
+            return -1
+    return j + m
+
+# the first literal (in priority order) of the buckets in bits at s[j..): its end, or -1
+fn _lits_at(p: Prog, s: str, j: int, bits: int) int:
+    for i, l in p.lits:
+        if ((bits >> (i & 7)) & 1) == 0:
+            continue
+        e = _lit_at(l, s, j)
+        if e >= 0:
+            return e
+    return -1
+
+# from i: the first place one of the literals may start (verify: the first where one does,
+# its end in end). len(s): none. Each literal is in one of 8 buckets (a bit); for each of the
+# first tk bytes, two 16-entry tables map a byte's low and high nibble to the buckets that
+# allow it there: a lookup of each nibble of 16 text bytes, ANDed over the tk positions, leaves
+# the buckets that may start at each byte. That over-approximates (the nibbles are checked
+# apart), so each hit is then checked, or handed on as a place to look.
+fn teddy(p: Prog, s: str, i0: int, verify: bool, end: mut int) int:
+    n = len(s)
+    k = p.tk
+    i = i0
+    f = simd.splat(15)
+    while i + 16 + k - 1 <= n:
+        x = simd.load(s, i)
+        m = simd.lookup(p.vtlo[0], x & f) & simd.lookup(p.vthi[0], x >> 4)
+        if k > 1:
+            y = simd.load(s, i + 1)
+            m = m & simd.lookup(p.vtlo[1], y & f) & simd.lookup(p.vthi[1], y >> 4)
+        if k > 2:
+            z = simd.load(s, i + 2)
+            m = m & simd.lookup(p.vtlo[2], z & f) & simd.lookup(p.vthi[2], z >> 4)
+        bits = simd.bits(m)
+        while bits != 0:
+            lane = simd.first(bits)
+            if not verify:
+                return i + lane
+            e = _lits_at(p, s, i + lane, simd.lane(m, lane))
+            if e >= 0:
+                end = e
+                return i + lane
+            bits = bits & (bits - 1)
+        i += 16
+    while i + k <= n:                                 # (the last few bytes)
+        b = p.tb[s.byte(i)]
+        if k > 1:
+            b &= p.tb[256 + s.byte(i + 1)]
+        if k > 2:
+            b &= p.tb[512 + s.byte(i + 2)]
+        if b != 0:
+            if not verify:
+                return i
+            e = _lits_at(p, s, i, b)
+            if e >= 0:
+                end = e
+                return i
+        i += 1
+    return n
+
+# where a match could begin at or after i (len(s): nowhere)
+fn prefilter(p: Prog, s: str, i: int) int:
+    n = len(s)
+    if len(p.prefix) > 1:
+        f = memmem_rare(s, i, p.prefix, p.rare)
+        return n if f < 0 else f
+    if len(p.prefix) == 1:
+        f = s.find_from(p.prefix, i)
+        return n if f < 0 else f
+    j = i
+    nr = len(p.vlo)
+    if nr > 0:                                        # 16 bytes a step
+        lo0 = p.vlo[0]
+        sp0 = p.vspan[0]
+        if nr == 1:
+            while j + 16 <= n:
+                k = simd.first_lane(simd.le(simd.load(s, j) - lo0, sp0))
+                if k < 16:
+                    return j + k
+                j += 16
+        while j + 16 <= n:
+            x = simd.load(s, j)
+            hit = simd.le(x - lo0, sp0)
+            for r in 1..nr:
+                hit = hit | simd.le(x - p.vlo[r], p.vspan[r])
+            k = simd.first_lane(hit)
+            if k < 16:
+                return j + k
+            j += 16
+    if p.teddy:
+        e = 0
+        return teddy(p, s, j, false, &e)
+    while j < n and not p.first[s.byte(j)]:
+        j += 1
+    return j
+
+# ---- finding
+
+# the first match at or after `at` into out[0..2*ngroups): the DFA finds where it ends, the
+# reverse DFA where it starts, and groups() fills in groups (only if asked). end_only: just
+# its end is needed, when the match can't be empty (out[0] may then be -1)
+fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only: bool, out: mut [int]) bool:
+    n = len(s)
+    ns = 2 * p.ngroups
+    if p.literal:                                     # just a string: no automaton
+        f = memmem_rare(s, at, p.prefix, p.rare)
+        if f < 0:
+            return false
+        out[0] = f
+        out[1] = f + len(p.prefix)
+        return true
+    if p.lits_exact:                                  # a few strings: no automaton
+        if at >= n:
+            return false
+        e = -1
+        st = teddy(p, s, at, true, &e)
+        if st >= n:
+            return false
+        out[0] = st
+        out[1] = e
+        return true
+    if sr.dfa and p.inner:
+        pos = at
+        gave_up = false
+        while pos < n:
+            f = memmem_rare(s, pos, p.lit, p.lrare)
+            if f < 0:
+                return false
+            st = dfa_back(p, &sr.x.i, s, at, f)   # the earliest start of P before L
+            if st == -2:
+                gave_up = true
+                break
+            e = dfa_scan(p, &sr.x, s, st, false, true) if st >= 0 else -1
+            if e == -2:
+                gave_up = true
+                break
+            if e >= 0:
+                if not want_groups or p.ngroups == 1:
+                    out[0] = st
+                    out[1] = e
+                    for k in 2..ns:
+                        out[k] = -1
+                    return true
+                _sc(p, &sr)
+                if groups(p, &sr.sc, s, st, e, ns, &out):
+                    return true
+                gave_up = true
+                break
+            pos = f + 1                               # P or S failed around this L: the next one
+        if not gave_up and at >= n:
+            return false
+    if sr.dfa:
+        e = -1
+        if not (p.anchored and at > 0):
+            e = dfa_scan(p, &sr.x, s, at, false, p.anchored)
+        if e == -1:
+            return false
+        if e >= 0 and end_only and not p.nullable:
+            out[0] = -1
+            out[1] = e
+            return true
+        if e >= 0:
+            st = dfa_back(p, &sr.x.r, s, at, e)
+            if st >= 0:
+                if not want_groups or p.ngroups == 1:
+                    out[0] = st
+                    out[1] = e
+                    for k in 2..ns:
+                        out[k] = -1
+                    return true
+                _sc(p, &sr)
+                if groups(p, &sr.sc, s, st, e, ns, &out):
+                    return true
+    _sc(p, &sr)
+    if not run_vm(p, &sr.sc, s, at, 0, ns):
+        return false
+    for k in 0..ns:
+        out[k] = sr.sc.best[k]
+    return true
+
+# the first match at or after `at`: its slots, or [] if there's none
+fn e_search(e: Engine, s: str, at: int) [int]:
+    if at < 0 or at > len(s):
+        return []
+    sr = _search(e, s)
+    out = [0] * (2 * e.ps[0].ngroups)
+    ok = find_x(e.ps[0], &sr, s, at, true, false, &out)
+    _done(e, &sr)
+    return out if ok else []
+
+# does the whole of s match
+fn e_full(e: Engine, s: str) bool:
+    sr = _search(e, s)
+    if sr.dfa:
+        r = dfa_full(e.ps[0], &sr.x, s, 0)
+        _done(e, &sr)
+        if r >= 0:
+            return r == 1
+    _sc(e.ps[0], &sr)
+    return run_vm(e.ps[0], &sr.sc, s, 0, 1, 2 * e.ps[0].ngroups)
+
+# is there a match anywhere in s
+fn e_test(e: Engine, s: str) bool:
+    sr = _search(e, s)
+    if sr.dfa:
+        r = dfa_scan(e.ps[0], &sr.x, s, 0, true, e.ps[0].anchored)
+        _done(e, &sr)
+        if r != -2:
+            return r >= 0
+    _sc(e.ps[0], &sr)
+    return run_vm(e.ps[0], &sr.sc, s, 0, 2, 0)
+
+fn _width(s: str, i: int) int:
+    return decode(s, i).1 if i < len(s) else 1
+
+# where a walk over every match is: where to search from, the last match's end
+struct Walk:
+    at: int
+    last_end: int
+    count: int
+
+fn walk() Walk:
+    return Walk(0, -1, 0)
+
+# the next match of a walk (an empty match right after the previous match is skipped, and
+# after an empty match the search moves on one character): true and its slots in out
+fn walk_next(p: Prog, sr: mut Search, s: str, w: mut Walk, want_groups: bool, end_only: bool, out: mut [int]) bool:
+    n = len(s)
+    while w.at <= n:
+        if not find_x(p, &sr, s, w.at, want_groups, end_only, &out):
+            w.at = n + 1
+            return false
+        st = out[0]
+        e = out[1]
+        if st < 0:                                    # (counting a match that can't be empty)
+            w.at = e
+            w.last_end = e
+            w.count += 1
+            return true
+        if e == st and st == w.last_end:
+            if st >= n:
+                w.at = n + 1
+                return false
+            w.at = st + _width(s, st)
+            continue
+        w.at = e
+        if e == st:
+            w.at = e + _width(s, e)
+        w.last_end = e
+        w.count += 1
+        return true
+    return false
+
+fn e_count(e: Engine, s: str) int:
+    sr = _search(e, s)
+    w = walk()
+    out = [0] * (2 * e.ps[0].ngroups)
+    while walk_next(e.ps[0], &sr, s, &w, false, true, &out):
+        pass
+    _done(e, &sr)
+    return w.count
+
+# every match's slots, one after another (2 * ngroups each)
+fn e_find_all(e: Engine, s: str) [int]:
+    sr = _search(e, s)
+    w = walk()
+    ns = 2 * e.ps[0].ngroups
+    out = [0] * ns
+    all: [int] = []
+    while walk_next(e.ps[0], &sr, s, &w, true, false, &out):
+        for k in 0..ns:
+            all.push(out[k])
+    _done(e, &sr)
+    return all
+
+# repl with $1 ${name} $0 $$ filled in from the match at slots m
+fn expand(p: Prog, s: str, repl: str, m: [int], o: mut str):
+    n = len(repl)
+    run = 0
+    c = 0
+    while c < n:
+        if repl.byte(c) != 36 or c + 1 >= n:
+            c += 1
+            continue
+        o += repl[run..c]
+        g = -1
+        next = c + 1
+        d = repl.byte(c + 1)
+        if d == 36:
+            o += "$"
+            run = c + 2
+            c += 2
+            continue
+        if d >= 48 and d <= 57:
+            g = d - 48
+            next = c + 2
+        elif d == 123:
+            close = repl.find_from("}", c + 2)
+            if close < 0:
+                run = c
+                break
+            name = repl[c + 2..close]
+            digits = len(name) > 0
+            for k in 0..len(name):
+                if name.byte(k) < 48 or name.byte(k) > 57:
+                    digits = false
+            if digits:
+                g = 0
+                for k in 0..len(name):
+                    if g < 100000:
+                        g = g * 10 + name.byte(k) - 48
+            else:
+                for k in 1..p.ngroups:
+                    if p.names[k] != "" and p.names[k] == name:
+                        g = k
+            if g < 0:
+                g = 1 << 30                           # an unknown name: nothing
+            next = close + 1
+        else:
+            o += "$"
+            run = c + 1
+            c += 1
+            continue
+        if g < p.ngroups and m[2 * g] >= 0 and m[2 * g + 1] >= m[2 * g]:
+            o += s[m[2 * g]..m[2 * g + 1]]
+        run = next
+        c = next
+    o += repl[run..]
+
+# s with its matches (the first `limit`, or all if limit < 0) replaced by repl
+fn e_replace(e: Engine, s: str, repl: str, limit: int) str:
+    want = false                                      # $1 or ${...} need the groups
+    for i in 0..len(repl) - 1:
+        if repl.byte(i) == 36 and ((repl.byte(i + 1) >= 49 and repl.byte(i + 1) <= 57) or repl.byte(i + 1) == 123):
+            want = true
+    plain = repl.find("$") < 0
+    sr = _search(e, s)
+    w = walk()
+    out = [0] * (2 * e.ps[0].ngroups)
+    o = ""
+    last = 0
+    while (limit < 0 or w.count < limit) and walk_next(e.ps[0], &sr, s, &w, want, false, &out):
+        if w.count == 1:
+            o.reserve(len(s))                         # (like Rust's regex: one block, not doublings)
+        o += s[last..out[0]]
+        if plain:
+            o += repl
+        else:
+            expand(e.ps[0], s, repl, out, &o)
+        last = out[1]
+    _done(e, &sr)
+    if w.count == 0:
+        return s
+    o += s[last..]
+    return o

@@ -230,7 +230,7 @@ fn main():
 2 0 3
 ```
 - Types can't change: `x = 1` then `x = "a"` is an error.
-- Type syntax: `int float bool str byte`, `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
+- Type syntax: `int float bool str byte`, `bytes16` (16 bytes at once: std simd), `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
   `Point`, `http.Request` (a type from a module), `fn(int, str) bool`, `fn(str)` (returns nothing), `ptr` (C pointer).
 - Wrong type names from other languages are errors: `string`, `i32`, `i64`, `f64`,
   `list[int]`, `List<int>`, `dict`, `Vec<T>`. (`void` is accepted only as a return type,
@@ -923,6 +923,7 @@ cba hello, world: 24
 | `sep.join(parts)` | `str` (called on the separator, like Python) |
 | `s.to_int(default)`, `s.to_float(default)` | parsed number, or `default` if `s` isn't one (`to_int` doesn't allow spaces, and a number outside the int range gives `default`; `to_float` allows leading spaces) |
 | `s.byte(i)` | the byte at `i` as an `int` |
+| `s.reserve(n)` | room for `n` more bytes (`s` is changed: a `mut` place), so building a long string by `+=` doesn't grow and copy it on the way |
 | `s.repeat(n)`, `s * n` | repeated |
 | `str(x)` | `x` must be int, float, bool, or str |
 | `chr(n)` | one-byte string from a byte value (0 to 255; anything else is a runtime error) |
@@ -1336,6 +1337,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `crypto` | `sha256(s) str`, `sha512(s) str` (raw bytes), `hmac_sha256(key, msg) str`, `hmac_sha512`, `sha1`, `hmac_sha1` (for TOTP); `hash_password(pw) str` (Argon2id PHC string), `verify_password(pw, hash) bool`; `argon2id(pw, salt, t, m_kib, p, len) str`, `pbkdf2_sha256(pw, salt, iters, len) str`; `random_bytes(n) str`, `random_int(lo, hi) int` (OS secure random); `equal(a, b) bool` (constant time); `hex(s)`, `unhex(s)`, `base64(s)`, `base64_decode(s)`, `base64url(s)`, `base64url_decode(s)`; `uuid4() str`, `uuid7() str`; `error() str` (why a decode failed); Result forms: `try_unhex(s)`, `try_base64_decode(s)`, `try_base64url_decode(s)`; `seal(key, plaintext) str` / `unseal(key, sealed) str` / `try_unseal` (ChaCha20-Poly1305, 32-byte key), `chacha20_poly1305(key, nonce, aad, pt)` / `chacha20_poly1305_open(...)` |
 | `compress` | zstd and libdeflate, built in (linked only when imported). `zstd(data, level) str` (one frame; levels 1..19, 3 is the default, up to 22 or negative for faster; clamped), `unzstd(data) Result[str, str]` (every frame in data, with or without its size in the header), `unzstd_max(data, max_out) Result[str, str]` (Err past max_out bytes: for untrusted input), `zstd_bound(n) int`, `error() str`. Any bytes (NULs included); up to 4GB each way; `gzip(data, level) str` (levels 1..12, 6 default, 0 stores), `gunzip(data)` (every member) / `gunzip_max(data, max_out)` (`Result[str, str]`), `zlib`/`unzlib`/`unzlib_max`, `deflate`/`inflate`/`inflate_max` (raw) |
 | `re` | regular expressions, linear time (RE2 syntax: no backreferences or lookaround). `compile(pattern) Result[Regex, str]`, `must(pattern) Regex`; `r.test(s) bool`, `r.full(s) bool`, `r.search(s) Option[Match]`, `r.search_at(s, at)`, `r.find_all(s) [Match]`, `r.count(s) int`, `r.replace_all(s, repl) str` (`$1` `${name}` `$0` `$$`), `r.replace_first(s, repl)`, `r.replace_with(s, fn(Match) str)`, `r.split_all(s) [str]`, `r.names() [str]`; `escape(s) str`, `error() str`; `literals(pattern, min) Result[[[str]], str]` (literals every match contains, for searching an index first). `Match`: `start end text groups starts named`, `m.group(name) str`. Patterns are strings: `"\\d+"` |
+| `simd` | 16 bytes at once (NEON, SSE, wasm SIMD): `load(s, i) bytes16`, `of(t)`, `splat(b)`, `to_str(v)`; `& | ^ ~ + - << >> ==` lane by lane; `eq(a, b)`, `lt`, `le`, `min`, `max`, `lookup(t, i)` (a 16-entry table per lane), `bits(v) int`, `first_lane(v) int`, `any(v) bool`, `lane(v, k) int`, `first(m) int`. See [simd](std/simd.md) |
 | `flag` | command-line flags into a struct (a field per flag: `min_len` is `--min-len`; the struct's values are the defaults): `cli(name, about) Cli`, `c.flag(field, short, help)`, `c.env(field, var)`, `c.require(field)`, `c.args(text)`, `c.stop_at_args()`, `c.exit_on_help`; `parse(c, &out) Result[[str], str]` (os.args(); returns the positionals), `parse_from(c, args, &out)`, `usage(c, out) str`. Fields: int, float, str, bool (`--x`, `--no-x`, `-abc`), an enum (any case), `[T]` (repeatable), `Option[T]`; `--help` prints the usage and exits 0 |
 | `term` | `is_tty()`, `stderr_is_tty()`, `stdin_is_tty()`, `width()`, `height()`; `color() bool`, `set_color(on)`; `red green yellow blue magenta cyan gray bold dim italic underline (s) str` (plain text unless stdout is a terminal, `NO_COLOR` unset; `FORCE_COLOR=1`); `strip_ansi(s)`, `display_width(s)`, `pad(s, width)`, `table(rows: [[str]]) str`, `progress(done, total, label)` (stderr, only on a terminal), `clear_line()`, `secret(prompt) str` (no echo) |
 | `heap` | min or max heap, `T` int/float/str: `min_heap[T]()`, `max_heap[T]()`, `heap_of(xs, max) Heap[T]` (O(n)), `h.push(x)`, `h.pop() Option[T]`, `h.peek() Option[T]`, `h.len()`, `h.is_empty()`, `h.drain() [T]` |
@@ -1505,7 +1507,7 @@ These are the builtin functions:
 print len push pop chr copy float int sqrt abs sum min max str join split find contains
 starts_with ends_with replace trim upper lower to_int to_float byte repeat get remove
 keys values is_null string_at map filter sort_by reversed url_decode json_quote panic assert
-to_bytes to_str
+to_bytes to_str reserve
 ```
 
 A function of your own, in the program or in a module, may have one of these names. A call

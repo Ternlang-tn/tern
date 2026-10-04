@@ -1,0 +1,35 @@
+# simd: 16 bytes worked on at once. A bytes16 is a value like an int (no allocation), and
+# each operation is one instruction on ARM (NEON), x86 (SSE2/SSSE3) and wasm (SIMD128), or a
+# short loop elsewhere: for scanning text, parsing, checksums, byte tables.
+#
+#   import simd
+#   v = simd.load(s, i)            # bytes16: s[i..i+16] (a runtime error past the end)
+#   simd.of(t) bytes16             # a 16-byte string as a bytes16 (a table for lookup)
+#   simd.splat(b) bytes16          # every lane b (0 to 255)
+#   simd.to_str(v) str             # the 16 bytes as a string
+#   a & b, a | b, a ^ b, ~a        # lane by lane
+#   a + b, a - b                   # lane by lane, wrapping (250 + 10 is 4)
+#   a << n, a >> n                 # every lane shifted by n (0 to 7), zeros shifted in
+#   a == b, a != b                 # all 16 lanes equal (bool)
+#   simd.eq(a, b) bytes16          # 255 in the lanes where a == b, else 0
+#   simd.lt(a, b), simd.le(a, b)   # ... where a < b / a <= b (as bytes: 0 to 255)
+#   simd.min(a, b), simd.max(a, b) # lane by lane
+#   simd.lookup(t, i) bytes16      # lane k is t's lane i[k] (0 if i[k] >= 16): a table lookup
+#   simd.bits(v) int               # bit k set when lane k isn't 0 (16 bits)
+#   simd.any(v) bool               # a lane isn't 0
+#   simd.first_lane(v) int         # the first lane that isn't 0 (16 if none): cheaper than bits
+#   simd.lane(v, k) int            # lane k (0 to 15)
+#   simd.first(m) int              # the lowest set bit of m (64 if none): a bits mask's first lane
+#
+# Finding the first digit, 16 bytes a step:
+#
+#   fn first_digit(s: str) int:
+#       zero = simd.splat(48)
+#       nine = simd.splat(9)
+#       i = 0
+#       while i + 16 <= len(s):
+#           k = simd.first_lane(simd.le(simd.load(s, i) - zero, nine))   # '0'..'9': 0..9 after - '0'
+#           if k < 16:
+#               return i + k
+#           i += 16
+#       ...                                                         # the last few bytes one at a time

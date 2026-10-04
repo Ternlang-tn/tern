@@ -305,15 +305,6 @@ struct tern_tb {
     char fs_err[300], pg_err[512], web_err[200];     // std.h, pg.h, web.h
     uint64_t web_rng; int64_t web_date_sec; char web_date_buf[40];
     int64_t db_script_changed;          // db.h
-    char re_err[200];                   // re.h: its error, match scratch, and caches (pointers)
-    _Alignas(8) unsigned char re_sc[128];
-    int64_t *re_slots; int re_nslots, re_ntl;
-    uint64_t *re_bt_seen; size_t re_bt_capseen;
-    int64_t *re_bt_jobs; size_t re_bt_capjobs;
-    void **re_tl;
-    int *re_dstack; int re_capdstack;
-    uint32_t *re_dseen; uint32_t re_dstamp; int re_capdseen;
-    int *re_dnext; int re_capdnext;
 };
 #define TERN_TB_AT ((size_t)8 << 10)     // (the heap is below it, the unwinding flag at 12KB)
 #define TERN_TB() ((struct tern_tb *)(((uintptr_t)__builtin_frame_address(0) & ~(uintptr_t)(TERN_STACK - 1)) + TERN_TB_AT))
@@ -356,23 +347,6 @@ _Static_assert(sizeof(struct tern_tb) <= ((size_t)4 << 10), "thread block must f
 #define web_date_sec (*(time_t *)&TERN_TB()->web_date_sec)
 #define web_date_buf (TERN_TB()->web_date_buf)
 #define tern_db_script_changed (TERN_TB()->db_script_changed)
-#define tern_re_err (TERN_TB()->re_err)
-#define re_sc (*(re_scratch *)TERN_TB()->re_sc)
-#define tern_re_slots (TERN_TB()->re_slots)
-#define tern_re_nslots (TERN_TB()->re_nslots)
-#define re_bt_seen (TERN_TB()->re_bt_seen)
-#define re_bt_capseen (TERN_TB()->re_bt_capseen)
-#define re_bt_jobs (TERN_TB()->re_bt_jobs)
-#define re_bt_capjobs (TERN_TB()->re_bt_capjobs)
-#define re_tl (*(re_dfas ***)&TERN_TB()->re_tl)
-#define re_ntl (TERN_TB()->re_ntl)
-#define re_dstack (TERN_TB()->re_dstack)
-#define re_capdstack (TERN_TB()->re_capdstack)
-#define re_dseen (TERN_TB()->re_dseen)
-#define re_dstamp (TERN_TB()->re_dstamp)
-#define re_capdseen (TERN_TB()->re_capdseen)
-#define re_dnext (TERN_TB()->re_dnext)
-#define re_capdnext (TERN_TB()->re_capdnext)
 #endif
 TERN_TLS(tern_jmp_buf *tern_catch;)                // set while a web request (or an exported call) runs
 TERN_TLS(char tern_panic_msg[256];)
