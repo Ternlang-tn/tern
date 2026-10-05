@@ -24,6 +24,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
+#if defined(__wasi__)                 // (print locks stdout; wasi-libc declares these only with POSIX feature macros)
+void flockfile(FILE *);
+void funlockfile(FILE *);
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
