@@ -7087,7 +7087,6 @@ struct Dfas:
     r: Dfa
     i: Dfa
     made: bool
-    taken: bool               # a placeholder in a cell whose set a search has taken (find.tn)
 
 fn _dfa(code: BCode, which: int, nclass: int, cut: bool, rev: bool) Dfa:
     sh = 0
@@ -7103,21 +7102,15 @@ fn _no_dfa() Dfa:
 
 fn no_dfas() Dfas:
     e = _no_dfa()
-    return Dfas(e, e, e, e, false, false)
-
-fn taken_dfas() Dfas:
-    x = no_dfas()
-    x.taken = true
-    return x
+    return Dfas(e, e, e, e, false)
 
 fn make_dfas(p: Prog) Dfas:
     f = _dfa(p.fwd, 0, p.nbcls, true, false)
     f.mark_idle = not p.anchored and p.skip           # (only worth a look with a prefilter)
     r = _dfa(p.rev, 1, p.nbcls, false, true)
     i = _dfa(p.icode, 2, p.nbcls, false, true) if p.inner else _no_dfa()
-    # (l, for whole-text matches, is made when first used: the fewer tables, the cheaper a
-    # search's taking and giving back the set)
-    return Dfas(f, _no_dfa(), r, i, true, false)
+    # (l, for whole-text matches, is made when first used: most searches never need it)
+    return Dfas(f, _no_dfa(), r, i, true)
 
 # state 0: dead (no instructions)
 fn _reset(d: mut Dfa):
@@ -7441,73 +7434,71 @@ fn dfa_back(p: Prog, d: mut Dfa, s: str, at: int, end: int) int:
 # that keeps overflowing). Prefilters skip to where a match could begin: a literal prefix,
 # the possible first bytes, Teddy for a few literal alternatives, an inner literal.
 #
-# The DFA's states are kept in the Regex (shared by every copy), one set per thread: a search
-# takes its thread's set out of its cell (so it is the only holder, and adding states changes
-# the tables in place rather than copying them), and puts it back. A set another search holds
-# (a task on the same thread slot, a find_all loop still running) is skipped for the next free
-# one; only when none is free does a search start from nothing. (With one set for all threads,
-# threads searching at once kept replacing each other's states and contending for one cell:
-# 3x slower on 14.)
+# A search's state (the DFAs' states, the VM's scratch) is kept in the Regex, shared by every
+# copy, one per thread: a search takes its thread's state out of its cell, changes it in place
+# (adding DFA states as it goes) and puts it back. A state another search holds (a task on
+# the same thread slot, a find_all loop still running) is skipped for the next free one, and
+# only when none is free does a search start from nothing. (With one state for all threads,
+# each search copied it, and threads searching at once contended for it: 3x slower on 14.)
 
 import binary
 import simd
 import task
 
-const NCACHE = 16             # DFA state sets a pattern keeps: one per thread (by scheduler slot)
+const NCACHE = 16             # states a pattern keeps: one per thread (by scheduler slot)
 
 # a compiled pattern: the program (one element: copying an Engine is one retain, not one per
-# table) and its DFA state sets, shared by every copy
+# table) and its search states, shared by every copy
 struct Engine:
     ps: [Prog]
-    cache: [shared[Dfas]]
+    cache: [shared[[Search]]]
 
 fn engine(pattern: str) Result[Engine, str]:
     p = build(pattern)?
-    cs: [shared[Dfas]] = []
+    cs: [shared[[Search]]] = []
     for i in 0..NCACHE:
-        cs.push(task.shared(no_dfas()))
+        cs.push(task.shared([_fresh()]))
     return Ok(Engine([p], cs))
 
-# one search's state: the program's DFAs (taken from cell `slot`), scratch for the VM and the
-# backtracker
+# one search's state: the program's DFAs, scratch for the VM and the backtracker
 struct Search:
     x: Dfas
     sc: Scratch
     has_sc: bool
     dfa: bool                 # the DFA may run on this text
-    slot: int                 # where x came from (-1: given back)
+    slot: int                 # the cell it came from
 
-# the cell's set, leaving one marked taken (made, but not usable: ready false)
-fn _take(c: mut Dfas) Dfas:
+fn _fresh() Search:
+    return Search(no_dfas(), Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], []), false, false, 0)
+
+fn _take(c: mut [Search]) [Search]:
     t = c
-    c = taken_dfas()
+    c = []
     return t
 
-fn _search(e: Engine, s: str) Search:
-    sc = Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], [])
-    if not e.ps[0].dfa:
-        return Search(no_dfas(), sc, false, false, -1)
+# the state for a search of s, taken from a cell (one element: changed in place, given back
+# by _done)
+fn _search(e: Engine, s: str) [Search]:
     k0 = task.thread_slot()
-    k = k0 & (NCACHE - 1)
-    x = e.cache[k].update(_take)
-    j = 1
-    while x.taken and j < NCACHE:
+    xs: [Search] = []
+    k = 0
+    for j in 0..NCACHE:
         k = (k0 + j) & (NCACHE - 1)
-        x = e.cache[k].update(_take)
-        j += 1
-    if x.taken:
+        xs = e.cache[k].update(_take)
+        if len(xs) > 0:
+            break
+    if len(xs) == 0:
         k = k0 & (NCACHE - 1)
-        x = no_dfas()
-    if not x.made:
-        x = make_dfas(e.ps[0])
-    return Search(x, sc, false, not e.ps[0].fffd or utf8_ok(s), k)
+        xs = [_fresh()]
+    if e.ps[0].dfa and not xs[0].x.made:
+        xs[0].x = make_dfas(e.ps[0])
+    xs[0].dfa = e.ps[0].dfa and (not e.ps[0].fffd or utf8_ok(s))
+    xs[0].slot = k
+    return xs
 
-# give the DFA states back (once: the search goes on without them, in the VM)
-fn _done(e: Engine, sr: mut Search):
-    if sr.slot >= 0:
-        e.cache[sr.slot].set(sr.x)
-        sr.slot = -1
-    sr.dfa = false
+# give the state back to the cell it came from
+fn _done(e: Engine, sr: [Search]):
+    e.cache[sr[0].slot].set(sr)
 
 fn _sc(p: Prog, sr: mut Search):
     if not sr.has_sc:
@@ -7782,33 +7773,35 @@ fn e_search(e: Engine, s: str, at: int) [int]:
         return []
     sr = _search(e, s)
     out = [0] * (2 * e.ps[0].ngroups)
-    ok = find_x(e.ps[0], &sr, s, at, true, false, &out)
-    _done(e, &sr)
+    ok = find_x(e.ps[0], &sr[0], s, at, true, false, &out)
+    _done(e, sr)
     return out if ok else []
 
 # does the whole of s match
 fn e_full(e: Engine, s: str) bool:
     sr = _search(e, s)
-    if sr.dfa:
-        r = dfa_full(e.ps[0], &sr.x, s, 0)
-        _done(e, &sr)
+    if sr[0].dfa:
+        r = dfa_full(e.ps[0], &sr[0].x, s, 0)
         if r >= 0:
+            _done(e, sr)
             return r == 1
-    _done(e, &sr)
-    _sc(e.ps[0], &sr)
-    return run_vm(e.ps[0], &sr.sc, s, 0, 1, 2 * e.ps[0].ngroups)
+    _sc(e.ps[0], &sr[0])
+    ok = run_vm(e.ps[0], &sr[0].sc, s, 0, 1, 2 * e.ps[0].ngroups)
+    _done(e, sr)
+    return ok
 
 # is there a match anywhere in s
 fn e_test(e: Engine, s: str) bool:
     sr = _search(e, s)
-    if sr.dfa:
-        r = dfa_scan(e.ps[0], &sr.x, s, 0, true, e.ps[0].anchored)
-        _done(e, &sr)
+    if sr[0].dfa:
+        r = dfa_scan(e.ps[0], &sr[0].x, s, 0, true, e.ps[0].anchored)
         if r != -2:
+            _done(e, sr)
             return r >= 0
-    _done(e, &sr)
-    _sc(e.ps[0], &sr)
-    return run_vm(e.ps[0], &sr.sc, s, 0, 2, 0)
+    _sc(e.ps[0], &sr[0])
+    ok = run_vm(e.ps[0], &sr[0].sc, s, 0, 2, 0)
+    _done(e, sr)
+    return ok
 
 fn _width(s: str, i: int) int:
     return decode(s, i).1 if i < len(s) else 1
@@ -7868,9 +7861,9 @@ fn e_count(e: Engine, s: str) int:
     sr = _search(e, s)
     w = walk()
     out = [0] * (2 * e.ps[0].ngroups)
-    while walk_next(e.ps[0], &sr, s, &w, false, true, &out):
+    while walk_next(e.ps[0], &sr[0], s, &w, false, true, &out):
         pass
-    _done(e, &sr)
+    _done(e, sr)
     return w.count
 
 # every match's slots, one after another (2 * ngroups each)
@@ -7880,10 +7873,10 @@ fn e_find_all(e: Engine, s: str) [int]:
     ns = 2 * e.ps[0].ngroups
     out = [0] * ns
     all: [int] = []
-    while walk_next(e.ps[0], &sr, s, &w, true, false, &out):
+    while walk_next(e.ps[0], &sr[0], s, &w, true, false, &out):
         for k in 0..ns:
             all.push(out[k])
-    _done(e, &sr)
+    _done(e, sr)
     return all
 
 # repl with $1 ${name} $0 $$ filled in from the match at slots m
@@ -7952,7 +7945,7 @@ fn e_replace(e: Engine, s: str, repl: str, limit: int) str:
     out = [0] * (2 * e.ps[0].ngroups)
     o = ""
     last = 0
-    while (limit < 0 or w.count < limit) and walk_next(e.ps[0], &sr, s, &w, want, false, &out):
+    while (limit < 0 or w.count < limit) and walk_next(e.ps[0], &sr[0], s, &w, want, false, &out):
         if w.count == 1:
             o.reserve(len(s))                         # (like Rust's regex: one block, not doublings)
         o += s[last..out[0]]
@@ -7961,7 +7954,7 @@ fn e_replace(e: Engine, s: str, repl: str, limit: int) str:
         else:
             expand(e.ps[0], s, repl, out, &o)
         last = out[1]
-    _done(e, &sr)
+    _done(e, sr)
     if w.count == 0:
         return s
     o += s[last..]
@@ -9063,7 +9056,7 @@ fn search(r: Regex, s: str) Option[Match]:
 
 # the matches one at a time (`for m in r.find_all(s)` runs on this: codegen find_all_foreach)
 struct _Iter:
-    sr: Search
+    sr: [Search]
     w: Walk
     out: [int]
 
@@ -9071,9 +9064,12 @@ fn _iter(r: Regex, s: str) _Iter:
     return _Iter(_search(r.e, s), walk(), [0] * (2 * len(r.group_names)))
 
 fn _iter_next(r: Regex, s: str, it: mut _Iter) bool:
-    if walk_next(r.e.ps[0], &it.sr, s, &it.w, true, false, &it.out):
+    if len(it.sr) == 0:
+        return false
+    if walk_next(r.e.ps[0], &it.sr[0], s, &it.w, true, false, &it.out):
         return true
-    _done(r.e, &it.sr)
+    _done(r.e, it.sr)
+    it.sr = []
     return false
 
 fn _iter_match(r: Regex, s: str, it: _Iter) Match:

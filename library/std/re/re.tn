@@ -159,7 +159,7 @@ fn search(r: Regex, s: str) Option[Match]:
 
 # the matches one at a time (`for m in r.find_all(s)` runs on this: codegen find_all_foreach)
 struct _Iter:
-    sr: Search
+    sr: [Search]
     w: Walk
     out: [int]
 
@@ -167,9 +167,12 @@ fn _iter(r: Regex, s: str) _Iter:
     return _Iter(_search(r.e, s), walk(), [0] * (2 * len(r.group_names)))
 
 fn _iter_next(r: Regex, s: str, it: mut _Iter) bool:
-    if walk_next(r.e.ps[0], &it.sr, s, &it.w, true, false, &it.out):
+    if len(it.sr) == 0:
+        return false
+    if walk_next(r.e.ps[0], &it.sr[0], s, &it.w, true, false, &it.out):
         return true
-    _done(r.e, &it.sr)
+    _done(r.e, it.sr)
+    it.sr = []
     return false
 
 fn _iter_match(r: Regex, s: str, it: _Iter) Match:

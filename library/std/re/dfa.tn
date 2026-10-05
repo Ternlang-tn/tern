@@ -52,7 +52,6 @@ struct Dfas:
     r: Dfa
     i: Dfa
     made: bool
-    taken: bool               # a placeholder in a cell whose set a search has taken (find.tn)
 
 fn _dfa(code: BCode, which: int, nclass: int, cut: bool, rev: bool) Dfa:
     sh = 0
@@ -68,21 +67,15 @@ fn _no_dfa() Dfa:
 
 fn no_dfas() Dfas:
     e = _no_dfa()
-    return Dfas(e, e, e, e, false, false)
-
-fn taken_dfas() Dfas:
-    x = no_dfas()
-    x.taken = true
-    return x
+    return Dfas(e, e, e, e, false)
 
 fn make_dfas(p: Prog) Dfas:
     f = _dfa(p.fwd, 0, p.nbcls, true, false)
     f.mark_idle = not p.anchored and p.skip           # (only worth a look with a prefilter)
     r = _dfa(p.rev, 1, p.nbcls, false, true)
     i = _dfa(p.icode, 2, p.nbcls, false, true) if p.inner else _no_dfa()
-    # (l, for whole-text matches, is made when first used: the fewer tables, the cheaper a
-    # search's taking and giving back the set)
-    return Dfas(f, _no_dfa(), r, i, true, false)
+    # (l, for whole-text matches, is made when first used: most searches never need it)
+    return Dfas(f, _no_dfa(), r, i, true)
 
 # state 0: dead (no instructions)
 fn _reset(d: mut Dfa):

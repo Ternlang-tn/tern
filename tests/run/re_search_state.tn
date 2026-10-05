@@ -1,0 +1,20 @@
+# A pattern keeps its search state (a ~600-byte struct of DFA tables and VM scratch) in shared
+# cells, one element each, taken out and given back around every search. On wasm this once
+# failed: a capture replace saw its 4-slot `out` array as empty (index 0 out of bounds). The
+# runtime decoded stored references as `tern_base + offset`, C pointer arithmetic on a 16-byte
+# static object; clang marked it `inbounds`, and LLVM's ConstraintElimination took every
+# decoded offset to be 0 and folded live bounds checks (runtime/memory.h tern_dec).
+# (Keep this program to replace_first alone: the failure needed the search-state code
+# inlined into the replace, which more callers of it prevent.)
+import re
+
+fn main():
+    r = re.must("^https?://(?:www\\.)?([^/]+)/.*$")
+    n = 0
+    for i in 0..300:
+        s = f"https://www.site{i % 7}.example/path/{i}/item?q={i * 31}"
+        h = r.replace_first(s, "${1}")
+        if i < 3:
+            print(h)
+        n += len(h)
+    print(n)
