@@ -24,7 +24,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
-#if defined(__wasi__)                 // (print locks stdout; wasi-libc declares these only with POSIX feature macros)
+#if defined(__wasi__) && !defined(_REENTRANT)    // (print locks stdout; one thread needs no lock, and some wasi-libc builds lack these)
+#define flockfile(f) ((void)(f))
+#define funlockfile(f) ((void)(f))
+#elif defined(__wasi__)               // (wasi-libc declares them only with POSIX feature macros)
 void flockfile(FILE *);
 void funlockfile(FILE *);
 #endif
