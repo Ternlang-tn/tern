@@ -28,12 +28,12 @@
 <main class="home-main">
 <section class="hero wrap ts-hero">
   <div class="hero-text">
-    <p class="eyebrow">ternTS &middot; written in Tern &middot; coming soon</p>
+    <p class="eyebrow">ternTS &middot; written in Tern &middot; experimental</p>
     <h1>TypeScript, exactly like&nbsp;tsc. 6&times; faster than&nbsp;swc.</h1>
     <p class="lead">ternTS turns TypeScript into the JavaScript <code>tsc</code> would write, including the legacy decorators and <code>emitDecoratorMetadata</code> that NestJS, TypeORM and Angular run on. Same output on 37,000 real files; a fraction of the time.</p>
     <div class="cta">
       <a class="btn primary" href="#try">Try it in your browser</a>
-      <a class="btn" href="#install">Coming to npm soon</a>
+      <a class="btn" href="#install"><code class="plain">npm i -D @ternlang/ternts@experimental</code></a>
     </div>
   </div>
   <div class="stats ts-stats">
@@ -182,22 +182,22 @@
 </section>
 
 <section class="wrap" id="install">
-  <p class="eyebrow">Coming soon</p>
-  <h2>Coming to npm</h2>
-  <p class="sub">ternTS isn&rsquo;t released yet: for now, the playground above is the way to try it. When it ships, the npm package will carry a native binary for macOS and Linux (arm64 and x64) and WebAssembly for everything else, so you never install Tern. This is how it will work:</p>
-  <div class="block code"><pre data-hl="shell">npm i -D ternts
+  <p class="eyebrow">Experimental</p>
+  <h2>Install</h2>
+  <p class="sub">An early, experimental release: expect rough edges, and please tell us what breaks. The npm package carries a native binary for macOS and Linux (arm64 and x64) and WebAssembly for everything else, so you never install Tern.</p>
+  <div class="block code"><pre data-hl="shell">npm i -D @ternlang/ternts@experimental
 npx ternts build                # the project in ./tsconfig.json: files, outDir, module, decorators, jsx…
 npx ternts dev --warm           # build, run, and restart on every save (replaces nest start --watch)</pre></div>
   <div class="uses">
     <div><h3>Jest</h3><div class="block code"><pre>// jest.config.js
 transform: {
-  '^.+\\.(t|j|mj)sx?$': ['ternts/jest', { tsconfig: 'tsconfig.json' }],
+  '^.+\\.(t|j|mj)sx?$': ['@ternlang/ternts/jest', { tsconfig: 'tsconfig.json' }],
 }</pre></div></div>
     <div><h3>Vite and Vitest</h3><div class="block code"><pre>// vite.config.ts
-import ternts from 'ternts/vite';
+import ternts from '@ternlang/ternts/vite';
 export default defineConfig({ plugins: [ternts()] });</pre></div></div>
     <div><h3>Node</h3><div class="block code"><pre># run TypeScript directly (Node 22.15+)
-node --import ternts/register src/main.ts</pre></div></div>
+node --import @ternlang/ternts/register src/main.ts</pre></div></div>
   </div>
   <h3 class="limits-h">Not done yet</h3>
   <ul class="limits">
@@ -223,8 +223,8 @@ node --import ternts/register src/main.ts</pre></div></div>
 </main>
 
 <footer class="foot wrap">
-  <div><img src="../tern.svg" alt="" width="33" height="24"> ternTS will be MIT or Apache-2.0. Samples: <a href="https://github.com/nestjs/nest/tree/master/sample">NestJS</a> (MIT).</div>
-  <div class="links"><a href="../">Tern</a><a href="../#benchmarks">Benchmarks</a></div>
+  <div><img src="../tern.svg" alt="" width="33" height="24"> ternTS is MIT or Apache-2.0. Samples: <a href="https://github.com/nestjs/nest/tree/master/sample">NestJS</a> (MIT).</div>
+  <div class="links"><a href="../">Tern</a><a href="https://www.npmjs.com/package/@ternlang/ternts">npm</a></div>
 </footer>
 <script src="../home.js"></script>
 <script src="app.js"></script>
