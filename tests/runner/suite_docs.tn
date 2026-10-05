@@ -10,6 +10,7 @@
 # It also checks that llms-full.txt is current (tools/llms.tn). With --update, the
 # ```output / ```error blocks that differ are rewritten (review the diff).
 import fs
+import os
 from common import Ctx, Res, lines, last_line, leaked, par, rel, res, sh, strip_file, tern, walk, q
 
 struct Fence:
@@ -124,6 +125,10 @@ struct Edit:
     text: str
 
 fn docs_suite(c: Ctx) int:
+    # blocks run in c.tmp: give it the checkout's tern.mod and deps/ (roost, auth, ...)
+    if fs.exists(c.root + "/tern.mod"):
+        fs.write(c.tmp + "/tern.mod", fs.read(c.root + "/tern.mod"))
+        os.run("ln", ["-sfn", c.root + "/deps", c.tmp + "/deps"])
     docs = walk(c.root + "/docs", ".md")
     for f in ["README.md", "AGENTS.md"]:
         if fs.exists(c.root + "/" + f):

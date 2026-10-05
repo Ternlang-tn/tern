@@ -36,3 +36,8 @@ research_notes/
 reports/
 
 *.orig
+
+# packages fetched by `tern get` (tern.mod)
+/deps/
+/bench/deps/*/
+/templates/*/deps/

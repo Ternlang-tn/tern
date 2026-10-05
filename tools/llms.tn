@@ -72,6 +72,15 @@ fn build(root: str) str:
                 if n.ends_with(".tn"):
                     rel = "library/" + p + "/" + n
                     parts.push(f"## {rel}\n\n```tern\n{read(root, rel)}```\n")
+        if fs.exists(root + "/deps"):        # packages of their own (roost, auth, ...): `tern add NAME`
+            parts.push("# Packages (`tern add NAME`)\n\nImported by name once added (`import roost`).\n")
+            for p in fs.list(root + "/deps").sort_by(fn(x) x):
+                if not fs.stat(root + "/deps/" + p).is_dir:
+                    continue
+                for n in fs.list(root + "/deps/" + p).sort_by(fn(x) x):
+                    if n.ends_with(".tn") and not n.ends_with("_test.tn"):
+                        rel = "deps/" + p + "/" + n
+                        parts.push(f"## {rel}\n\n```tern\n{read(root, rel)}```\n")
     parts.push("# Example programs\n")
     for rel in examples():
         if not fs.exists(root + "/" + rel):
