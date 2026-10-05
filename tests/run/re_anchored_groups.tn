@@ -1,0 +1,22 @@
+# Anchored patterns with groups: the backtracker alone finds the match (no DFA pass first);
+# the same matches and groups as before, on valid and invalid UTF-8, with no match, and with
+# the match ending early or at a newline.
+import re
+
+fn show(r: re.Regex, s: str) str:
+    match r.search(s):
+        Some(m):
+            out = f"{m.start}-{m.end}"
+            for i in 1..len(m.groups):
+                out += f" [{m.starts[i]}:{m.groups[i]}]"
+            return out
+        None:
+            return "none"
+
+fn main():
+    pats = ["^https?://(?:www\\.)?([^/]+)/.*$", "^(a|ab)(c|bcd)(d*)", "^([^/]+)/", "\\A(\\w+)\\s*=\\s*(.*)", "^(.)(.)?", "^(x*)(y?)$"]
+    texts = ["https://www.go.mail/folder-1/x?y", "http://example.com/", "https://www.a/b\nc", "ftp://x/y", "abcd", "abcdd", "ab", "", "key = value", "k=", "\xff\xfe/", "é/ü", "\xc3", "xxy", "xxyz", "yy"]
+    for p in pats:
+        r = re.must(p)
+        for t in texts:
+            print(f"{p} | {t.replace("\n", "\\n")} | {show(r, t)} | {r.replace_first(t, "<$1|$2>")}")

@@ -213,7 +213,8 @@ fn _more_jobs(js: mut [int]):
         n[i] = x
     js = n
 
-# groups for a match known to span s[st..e), depth first in priority order
+# groups for a match known to span s[st..e), depth first in priority order (e: the end of
+# the text when the match's end isn't known: the first MATCH reached is the match)
 fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
     width = e - st + 1
     words = (len(p.code.op) * width + 63) / 64
@@ -252,12 +253,18 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                     break
                 cp = s.byte(pos)
                 w = 1
-                if cp >= 0x80:
+                if cp < 64:                           # (ASCII: the instruction's bits)
+                    if ((p.am0[pc] >> cp) & 1) == 0:
+                        break
+                elif cp < 0x80:
+                    if ((p.am1[pc] >> (cp - 64)) & 1) == 0:
+                        break
+                else:
                     d = decode(s, pos)
                     cp = d.0
                     w = d.1
-                if pos + w > e or not _cok(p, op, pc, cp):
-                    break
+                    if pos + w > e or not _cok(p, op, pc, cp):
+                        break
                 pc += 1
                 pos += w
                 continue
@@ -281,12 +288,18 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                             break
                         cp = s.byte(pos)
                         w = 1
-                        if cp >= 0x80:
+                        if cp < 64:
+                            if ((p.am0[bpc] >> cp) & 1) == 0:
+                                break
+                        elif cp < 0x80:
+                            if ((p.am1[bpc] >> (cp - 64)) & 1) == 0:
+                                break
+                        else:
                             d = decode(s, pos)
                             cp = d.0
                             w = d.1
-                        if pos + w > e or not _cok(p, bop, bpc, cp):
-                            break
+                            if pos + w > e or not _cok(p, bop, bpc, cp):
+                                break
                         pos += w
                         bit = pc * width + (pos - st)
                         if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:

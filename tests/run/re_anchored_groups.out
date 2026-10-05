@@ -1,0 +1,102 @@
+^https?://(?:www\.)?([^/]+)/.*$ | https://www.go.mail/folder-1/x?y | 0-32 [12:go.mail] | <go.mail|>
+^https?://(?:www\.)?([^/]+)/.*$ | http://example.com/ | 0-19 [7:example.com] | <example.com|>
+^https?://(?:www\.)?([^/]+)/.*$ | https://www.a/b\nc | none | https://www.a/b
+c
+^https?://(?:www\.)?([^/]+)/.*$ | ftp://x/y | none | ftp://x/y
+^https?://(?:www\.)?([^/]+)/.*$ | abcd | none | abcd
+^https?://(?:www\.)?([^/]+)/.*$ | abcdd | none | abcdd
+^https?://(?:www\.)?([^/]+)/.*$ | ab | none | ab
+^https?://(?:www\.)?([^/]+)/.*$ |  | none | 
+^https?://(?:www\.)?([^/]+)/.*$ | key = value | none | key = value
+^https?://(?:www\.)?([^/]+)/.*$ | k= | none | k=
+^https?://(?:www\.)?([^/]+)/.*$ | ÿþ/ | none | ÿþ/
+^https?://(?:www\.)?([^/]+)/.*$ | Ã©/Ã¼ | none | Ã©/Ã¼
+^https?://(?:www\.)?([^/]+)/.*$ | Ã | none | Ã
+^https?://(?:www\.)?([^/]+)/.*$ | xxy | none | xxy
+^https?://(?:www\.)?([^/]+)/.*$ | xxyz | none | xxyz
+^https?://(?:www\.)?([^/]+)/.*$ | yy | none | yy
+^(a|ab)(c|bcd)(d*) | https://www.go.mail/folder-1/x?y | none | https://www.go.mail/folder-1/x?y
+^(a|ab)(c|bcd)(d*) | http://example.com/ | none | http://example.com/
+^(a|ab)(c|bcd)(d*) | https://www.a/b\nc | none | https://www.a/b
+c
+^(a|ab)(c|bcd)(d*) | ftp://x/y | none | ftp://x/y
+^(a|ab)(c|bcd)(d*) | abcd | 0-4 [0:a] [1:bcd] [4:] | <a|bcd>
+^(a|ab)(c|bcd)(d*) | abcdd | 0-5 [0:a] [1:bcd] [4:d] | <a|bcd>
+^(a|ab)(c|bcd)(d*) | ab | none | ab
+^(a|ab)(c|bcd)(d*) |  | none | 
+^(a|ab)(c|bcd)(d*) | key = value | none | key = value
+^(a|ab)(c|bcd)(d*) | k= | none | k=
+^(a|ab)(c|bcd)(d*) | ÿþ/ | none | ÿþ/
+^(a|ab)(c|bcd)(d*) | Ã©/Ã¼ | none | Ã©/Ã¼
+^(a|ab)(c|bcd)(d*) | Ã | none | Ã
+^(a|ab)(c|bcd)(d*) | xxy | none | xxy
+^(a|ab)(c|bcd)(d*) | xxyz | none | xxyz
+^(a|ab)(c|bcd)(d*) | yy | none | yy
+^([^/]+)/ | https://www.go.mail/folder-1/x?y | 0-7 [0:https:] | <https:|>/www.go.mail/folder-1/x?y
+^([^/]+)/ | http://example.com/ | 0-6 [0:http:] | <http:|>/example.com/
+^([^/]+)/ | https://www.a/b\nc | 0-7 [0:https:] | <https:|>/www.a/b
+c
+^([^/]+)/ | ftp://x/y | 0-5 [0:ftp:] | <ftp:|>/x/y
+^([^/]+)/ | abcd | none | abcd
+^([^/]+)/ | abcdd | none | abcdd
+^([^/]+)/ | ab | none | ab
+^([^/]+)/ |  | none | 
+^([^/]+)/ | key = value | none | key = value
+^([^/]+)/ | k= | none | k=
+^([^/]+)/ | ÿþ/ | 0-3 [0:ÿþ] | <ÿþ|>
+^([^/]+)/ | Ã©/Ã¼ | 0-3 [0:Ã©] | <Ã©|>Ã¼
+^([^/]+)/ | Ã | none | Ã
+^([^/]+)/ | xxy | none | xxy
+^([^/]+)/ | xxyz | none | xxyz
+^([^/]+)/ | yy | none | yy
+\A(\w+)\s*=\s*(.*) | https://www.go.mail/folder-1/x?y | none | https://www.go.mail/folder-1/x?y
+\A(\w+)\s*=\s*(.*) | http://example.com/ | none | http://example.com/
+\A(\w+)\s*=\s*(.*) | https://www.a/b\nc | none | https://www.a/b
+c
+\A(\w+)\s*=\s*(.*) | ftp://x/y | none | ftp://x/y
+\A(\w+)\s*=\s*(.*) | abcd | none | abcd
+\A(\w+)\s*=\s*(.*) | abcdd | none | abcdd
+\A(\w+)\s*=\s*(.*) | ab | none | ab
+\A(\w+)\s*=\s*(.*) |  | none | 
+\A(\w+)\s*=\s*(.*) | key = value | 0-11 [0:key] [6:value] | <key|value>
+\A(\w+)\s*=\s*(.*) | k= | 0-2 [0:k] [2:] | <k|>
+\A(\w+)\s*=\s*(.*) | ÿþ/ | none | ÿþ/
+\A(\w+)\s*=\s*(.*) | Ã©/Ã¼ | none | Ã©/Ã¼
+\A(\w+)\s*=\s*(.*) | Ã | none | Ã
+\A(\w+)\s*=\s*(.*) | xxy | none | xxy
+\A(\w+)\s*=\s*(.*) | xxyz | none | xxyz
+\A(\w+)\s*=\s*(.*) | yy | none | yy
+^(.)(.)? | https://www.go.mail/folder-1/x?y | 0-2 [0:h] [1:t] | <h|t>tps://www.go.mail/folder-1/x?y
+^(.)(.)? | http://example.com/ | 0-2 [0:h] [1:t] | <h|t>tp://example.com/
+^(.)(.)? | https://www.a/b\nc | 0-2 [0:h] [1:t] | <h|t>tps://www.a/b
+c
+^(.)(.)? | ftp://x/y | 0-2 [0:f] [1:t] | <f|t>p://x/y
+^(.)(.)? | abcd | 0-2 [0:a] [1:b] | <a|b>cd
+^(.)(.)? | abcdd | 0-2 [0:a] [1:b] | <a|b>cdd
+^(.)(.)? | ab | 0-2 [0:a] [1:b] | <a|b>
+^(.)(.)? |  | none | 
+^(.)(.)? | key = value | 0-2 [0:k] [1:e] | <k|e>y = value
+^(.)(.)? | k= | 0-2 [0:k] [1:=] | <k|=>
+^(.)(.)? | ÿþ/ | 0-2 [0:ÿ] [1:þ] | <ÿ|þ>/
+^(.)(.)? | Ã©/Ã¼ | 0-3 [0:Ã©] [2:/] | <Ã©|/>Ã¼
+^(.)(.)? | Ã | 0-1 [0:Ã] [-1:] | <Ã|>
+^(.)(.)? | xxy | 0-2 [0:x] [1:x] | <x|x>y
+^(.)(.)? | xxyz | 0-2 [0:x] [1:x] | <x|x>yz
+^(.)(.)? | yy | 0-2 [0:y] [1:y] | <y|y>
+^(x*)(y?)$ | https://www.go.mail/folder-1/x?y | none | https://www.go.mail/folder-1/x?y
+^(x*)(y?)$ | http://example.com/ | none | http://example.com/
+^(x*)(y?)$ | https://www.a/b\nc | none | https://www.a/b
+c
+^(x*)(y?)$ | ftp://x/y | none | ftp://x/y
+^(x*)(y?)$ | abcd | none | abcd
+^(x*)(y?)$ | abcdd | none | abcdd
+^(x*)(y?)$ | ab | none | ab
+^(x*)(y?)$ |  | 0-0 [0:] [0:] | <|>
+^(x*)(y?)$ | key = value | none | key = value
+^(x*)(y?)$ | k= | none | k=
+^(x*)(y?)$ | ÿþ/ | none | ÿþ/
+^(x*)(y?)$ | Ã©/Ã¼ | none | Ã©/Ã¼
+^(x*)(y?)$ | Ã | none | Ã
+^(x*)(y?)$ | xxy | 0-3 [0:xx] [2:y] | <xx|y>
+^(x*)(y?)$ | xxyz | none | xxyz
+^(x*)(y?)$ | yy | none | yy

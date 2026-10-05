@@ -6115,6 +6115,8 @@ struct Prog:
     onepass: [int]            # 5 words a SPLIT (bits 0..255: next bytes that tk2 x; 256: end); []: no
     fixoff: [int]             # no SPLITs, ASCII only: each slot's offset in the match ([]: no)
     fixlen: int
+    am0: [int]                # per instruction that reads a character: the ASCII characters
+    am1: [int]                # it takes, as bits (am0: 0..63, am1: 64..127), for the backtracker
 
 # one byte as a string (chr encodes 128..255 as UTF-8)
 fn _byte_str(b: int) str:
@@ -6957,7 +6959,7 @@ fn _bytes(p: mut Prog, t: Tree):
     p.dfa = true
 
 fn _empty_prog(pattern: str, t: Tree) Prog:
-    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0)
+    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0, [], [])
 
 # The program for pattern, or why it isn't one.
 fn build(pattern: str) Result[Prog, str]:
@@ -7027,7 +7029,25 @@ fn build(pattern: str) Result[Prog, str]:
     _bytes(&p, t)
     _teddy_build(&p, t)
     _onepass_build(&p)
+    _ascii_masks(&p)
     return Ok(p)
+
+# am0/am1: for each instruction that reads a character, the ASCII ones it takes
+fn _ascii_masks(p: mut Prog):
+    n = len(p.code.op)
+    a0 = [0] * n
+    a1 = [0] * n
+    for pc in 0..n:
+        op = p.code.op[pc]
+        if op <= I_CLASS:
+            for c in 0..128:
+                if _char_ok(p, pc, c):
+                    if c < 64:
+                        a0[pc] = a0[pc] | (1 << c)
+                    else:
+                        a1[pc] = a1[pc] | (1 << (c - 64))
+    p.am0 = a0
+    p.am1 = a1
 ```
 
 ## library/std/re/dfa.tn
@@ -7465,11 +7485,12 @@ struct Search:
     x: Dfas
     sc: Scratch
     has_sc: bool
-    dfa: bool                 # the DFA may run on this text
+    dfa: bool                 # the DFA may run on this text (once chk is false)
+    chk: bool                 # whether the text is valid UTF-8 isn't known yet (and matters)
     slot: int                 # the cell it came from
 
 fn _fresh() Search:
-    return Search(no_dfas(), Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], []), false, false, 0)
+    return Search(no_dfas(), Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], []), false, false, false, 0)
 
 fn _take(c: mut [Search]) [Search]:
     t = c
@@ -7492,13 +7513,23 @@ fn _search(e: Engine, s: str) [Search]:
         xs = [_fresh()]
     if e.ps[0].dfa and not xs[0].x.made:
         xs[0].x = make_dfas(e.ps[0])
-    xs[0].dfa = e.ps[0].dfa and (not e.ps[0].fffd or utf8_ok(s))
+    # (valid UTF-8 matters when the pattern can match U+FFFD: checked when the DFA would
+    # first run, which an anchored search for groups doesn't)
+    xs[0].dfa = e.ps[0].dfa
+    xs[0].chk = e.ps[0].dfa and e.ps[0].fffd
     xs[0].slot = k
     return xs
 
 # give the state back to the cell it came from
 fn _done(e: Engine, sr: [Search]):
     e.cache[sr[0].slot].set(sr)
+
+# whether the DFA may run on s (valid UTF-8 checked the first time it matters)
+fn _dfa_ok(sr: mut Search, s: str) bool:
+    if sr.chk:
+        sr.chk = false
+        sr.dfa = utf8_ok(s)
+    return sr.dfa
 
 fn _sc(p: Prog, sr: mut Search):
     if not sr.has_sc:
@@ -7707,7 +7738,12 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
         out[0] = st
         out[1] = e
         return true
-    if sr.dfa and p.inner:
+    if want_groups and p.anchored and at == 0 and p.ngroups > 1 and len(p.onepass) == 0 and len(p.code.op) * (n + 1) <= BT_MAX_BITS:
+        # (anchored, groups wanted, a short text: the backtracker alone finds the match and
+        # its groups, as RE2 does; a DFA pass first would only find where the match ends)
+        _sc(p, &sr)
+        return _backtrack(p, &sr.sc, s, 0, n, ns, &out)
+    if p.inner and _dfa_ok(&sr, s):
         pos = at
         gave_up = false
         while pos < n:
@@ -7737,7 +7773,7 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
             pos = f + 1                               # P or S failed around this L: the next one
         if not gave_up and at >= n:
             return false
-    if sr.dfa:
+    if _dfa_ok(&sr, s):
         e = -1
         if not (p.anchored and at > 0):
             e = dfa_scan(p, &sr.x, s, at, false, p.anchored)
@@ -7780,7 +7816,7 @@ fn e_search(e: Engine, s: str, at: int) [int]:
 # does the whole of s match
 fn e_full(e: Engine, s: str) bool:
     sr = _search(e, s)
-    if sr[0].dfa:
+    if _dfa_ok(&sr[0], s):
         r = dfa_full(e.ps[0], &sr[0].x, s, 0)
         if r >= 0:
             _done(e, sr)
@@ -7793,7 +7829,7 @@ fn e_full(e: Engine, s: str) bool:
 # is there a match anywhere in s
 fn e_test(e: Engine, s: str) bool:
     sr = _search(e, s)
-    if sr[0].dfa:
+    if _dfa_ok(&sr[0], s):
         r = dfa_scan(e.ps[0], &sr[0].x, s, 0, true, e.ps[0].anchored)
         if r != -2:
             _done(e, sr)
@@ -9359,7 +9395,8 @@ fn _more_jobs(js: mut [int]):
         n[i] = x
     js = n
 
-# groups for a match known to span s[st..e), depth first in priority order
+# groups for a match known to span s[st..e), depth first in priority order (e: the end of
+# the text when the match's end isn't known: the first MATCH reached is the match)
 fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
     width = e - st + 1
     words = (len(p.code.op) * width + 63) / 64
@@ -9398,12 +9435,18 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                     break
                 cp = s.byte(pos)
                 w = 1
-                if cp >= 0x80:
+                if cp < 64:                           # (ASCII: the instruction's bits)
+                    if ((p.am0[pc] >> cp) & 1) == 0:
+                        break
+                elif cp < 0x80:
+                    if ((p.am1[pc] >> (cp - 64)) & 1) == 0:
+                        break
+                else:
                     d = decode(s, pos)
                     cp = d.0
                     w = d.1
-                if pos + w > e or not _cok(p, op, pc, cp):
-                    break
+                    if pos + w > e or not _cok(p, op, pc, cp):
+                        break
                 pc += 1
                 pos += w
                 continue
@@ -9427,12 +9470,18 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                             break
                         cp = s.byte(pos)
                         w = 1
-                        if cp >= 0x80:
+                        if cp < 64:
+                            if ((p.am0[bpc] >> cp) & 1) == 0:
+                                break
+                        elif cp < 0x80:
+                            if ((p.am1[bpc] >> (cp - 64)) & 1) == 0:
+                                break
+                        else:
                             d = decode(s, pos)
                             cp = d.0
                             w = d.1
-                        if pos + w > e or not _cok(p, bop, bpc, cp):
-                            break
+                            if pos + w > e or not _cok(p, bop, bpc, cp):
+                                break
                         pos += w
                         bit = pc * width + (pos - st)
                         if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:

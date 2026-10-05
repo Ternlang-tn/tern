@@ -98,6 +98,8 @@ struct Prog:
     onepass: [int]            # 5 words a SPLIT (bits 0..255: next bytes that tk2 x; 256: end); []: no
     fixoff: [int]             # no SPLITs, ASCII only: each slot's offset in the match ([]: no)
     fixlen: int
+    am0: [int]                # per instruction that reads a character: the ASCII characters
+    am1: [int]                # it takes, as bits (am0: 0..63, am1: 64..127), for the backtracker
 
 # one byte as a string (chr encodes 128..255 as UTF-8)
 fn _byte_str(b: int) str:
@@ -940,7 +942,7 @@ fn _bytes(p: mut Prog, t: Tree):
     p.dfa = true
 
 fn _empty_prog(pattern: str, t: Tree) Prog:
-    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0)
+    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0, [], [])
 
 # The program for pattern, or why it isn't one.
 fn build(pattern: str) Result[Prog, str]:
@@ -1010,4 +1012,22 @@ fn build(pattern: str) Result[Prog, str]:
     _bytes(&p, t)
     _teddy_build(&p, t)
     _onepass_build(&p)
+    _ascii_masks(&p)
     return Ok(p)
+
+# am0/am1: for each instruction that reads a character, the ASCII ones it takes
+fn _ascii_masks(p: mut Prog):
+    n = len(p.code.op)
+    a0 = [0] * n
+    a1 = [0] * n
+    for pc in 0..n:
+        op = p.code.op[pc]
+        if op <= I_CLASS:
+            for c in 0..128:
+                if _char_ok(p, pc, c):
+                    if c < 64:
+                        a0[pc] = a0[pc] | (1 << c)
+                    else:
+                        a1[pc] = a1[pc] | (1 << (c - 64))
+    p.am0 = a0
+    p.am1 = a1
