@@ -274,7 +274,15 @@ static int64_t tern_fs_open(const Str_t *path, int64_t mode) {    // 0 read, 1 w
     static bool hooked;
     char *p = tern_cstr(path);
     int flags = mode == 0 ? O_RDONLY : O_WRONLY | O_CREAT | (mode == 1 ? O_TRUNC : O_APPEND);
-    int fd;
+    int fd = -1, std_fd = -1;
+#ifndef __wasm__
+    // (Linux can't open /dev/stdin when it's a socket, as Node gives a child: duplicate the fd)
+    if (strcmp(p, "/dev/stdin") == 0) std_fd = 0;
+    else if (strcmp(p, "/dev/stdout") == 0) std_fd = 1;
+    else if (strcmp(p, "/dev/stderr") == 0) std_fd = 2;
+    if (std_fd >= 0) fd = fcntl(std_fd, F_DUPFD_CLOEXEC, 0);
+    else
+#endif
     do fd = open(p, flags | O_CLOEXEC, 0666); while (fd < 0 && errno == EINTR);
     if (fd < 0) { tern_fs_fail(mode == 0 ? "can't open" : "can't create", p); free(p); return -1; }
     free(p);
