@@ -4,47 +4,73 @@
 # that keeps overflowing). Prefilters skip to where a match could begin: a literal prefix,
 # the possible first bytes, Teddy for a few literal alternatives, an inner literal.
 #
-# The DFA's states are kept in the Regex (shared by every copy and every thread): a search
-# takes a copy, adds states to it as it goes (copy-on-write: only while states are new), and
-# puts it back if it added any.
+# The DFA's states are kept in the Regex (shared by every copy), one set per thread: a search
+# takes its thread's set out of its cell (so it is the only holder, and adding states changes
+# the tables in place rather than copying them), and puts it back. A set another search holds
+# (a task on the same thread slot, a find_all loop still running) is skipped for the next free
+# one; only when none is free does a search start from nothing. (With one set for all threads,
+# threads searching at once kept replacing each other's states and contending for one cell:
+# 3x slower on 14.)
 
 import binary
 import simd
 import task
 
+const NCACHE = 16             # DFA state sets a pattern keeps: one per thread (by scheduler slot)
+
 # a compiled pattern: the program (one element: copying an Engine is one retain, not one per
-# table) and its DFA states, shared by every copy
+# table) and its DFA state sets, shared by every copy
 struct Engine:
     ps: [Prog]
-    cache: shared[Dfas]
+    cache: [shared[Dfas]]
 
 fn engine(pattern: str) Result[Engine, str]:
     p = build(pattern)?
-    return Ok(Engine([p], task.shared(no_dfas())))
+    cs: [shared[Dfas]] = []
+    for i in 0..NCACHE:
+        cs.push(task.shared(no_dfas()))
+    return Ok(Engine([p], cs))
 
-# one search's state: the program's DFAs (a copy), scratch for the VM
+# one search's state: the program's DFAs (taken from cell `slot`), scratch for the VM and the
+# backtracker
 struct Search:
     x: Dfas
     sc: Scratch
     has_sc: bool
     dfa: bool                 # the DFA may run on this text
+    slot: int                 # where x came from (-1: given back)
+
+# the cell's set, leaving one marked taken (made, but not usable: ready false)
+fn _take(c: mut Dfas) Dfas:
+    t = c
+    c = taken_dfas()
+    return t
 
 fn _search(e: Engine, s: str) Search:
-    x = no_dfas()
-    if e.ps[0].dfa:
-        x = e.cache.get()
-        if not x.made:
-            x = make_dfas(e.ps[0])
-    return Search(x, Scratch([], [], 0, [], [], 0, [], 0, [], [], [], []), false, e.ps[0].dfa and (not e.ps[0].fffd or utf8_ok(s)))
+    sc = Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], [])
+    if not e.ps[0].dfa:
+        return Search(no_dfas(), sc, false, false, -1)
+    k0 = task.thread_slot()
+    k = k0 & (NCACHE - 1)
+    x = e.cache[k].update(_take)
+    j = 1
+    while x.taken and j < NCACHE:
+        k = (k0 + j) & (NCACHE - 1)
+        x = e.cache[k].update(_take)
+        j += 1
+    if x.taken:
+        k = k0 & (NCACHE - 1)
+        x = no_dfas()
+    if not x.made:
+        x = make_dfas(e.ps[0])
+    return Search(x, sc, false, not e.ps[0].fffd or utf8_ok(s), k)
 
+# give the DFA states back (once: the search goes on without them, in the VM)
 fn _done(e: Engine, sr: mut Search):
-    if not sr.x.made or not (sr.x.f.dirty or sr.x.l.dirty or sr.x.r.dirty or sr.x.i.dirty):
-        return
-    sr.x.f.dirty = false
-    sr.x.l.dirty = false
-    sr.x.r.dirty = false
-    sr.x.i.dirty = false
-    e.cache.set(sr.x)
+    if sr.slot >= 0:
+        e.cache[sr.slot].set(sr.x)
+        sr.slot = -1
+    sr.dfa = false
 
 fn _sc(p: Prog, sr: mut Search):
     if not sr.has_sc:
@@ -294,7 +320,8 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
             out[1] = e
             return true
         if e >= 0:
-            st = dfa_back(p, &sr.x.r, s, at, e)
+            # (an anchored match starts where the search did: at, which is 0)
+            st = at if p.anchored else dfa_back(p, &sr.x.r, s, at, e)
             if st >= 0:
                 if not want_groups or p.ngroups == 1:
                     out[0] = st
@@ -330,6 +357,7 @@ fn e_full(e: Engine, s: str) bool:
         _done(e, &sr)
         if r >= 0:
             return r == 1
+    _done(e, &sr)
     _sc(e.ps[0], &sr)
     return run_vm(e.ps[0], &sr.sc, s, 0, 1, 2 * e.ps[0].ngroups)
 
@@ -341,6 +369,7 @@ fn e_test(e: Engine, s: str) bool:
         _done(e, &sr)
         if r != -2:
             return r >= 0
+    _done(e, &sr)
     _sc(e.ps[0], &sr)
     return run_vm(e.ps[0], &sr.sc, s, 0, 2, 0)
 

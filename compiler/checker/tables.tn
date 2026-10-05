@@ -693,6 +693,8 @@ fn builtin_modes(name: str) [str]:
         return ["let", "inout", "let", "let"]
     if name == "task._id":
         return []
+    if name == "task._wid":
+        return []
     if name == "redis._worker":
         return []
     if name == "net._starttls":
@@ -1449,6 +1451,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "task._id":
         return true
+    if name == "task._wid":
+        return true
     if name == "redis._worker":
         return true
     if name == "net._starttls":
@@ -2072,6 +2076,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "str", "int", "int"], "int")]
     if name == "task._id":
         return [Spec([], "int")]
+    if name == "task._wid":
+        return [Spec([], "int")]
     if name == "redis._worker":
         return [Spec([], "int")]
     if name == "net._starttls":
@@ -2689,6 +2695,8 @@ fn std_template(name: str) str:
         return "tern_net_pending({0})"
     if name == "task._id":
         return "(int64_t)tern_cur_task_id()"
+    if name == "task._wid":                 # this thread's scheduler slot (sched.h): for per-thread caches
+        return "(int64_t)tern_wid"
     if name == "redis._worker":
         return "tern_cur_worker()"
     if name == "net._starttls":

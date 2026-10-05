@@ -44,7 +44,8 @@
 # Matching is by character on UTF-8 text: `.` is one character, however many bytes. Offsets
 # (start, end, starts) are in bytes, like everything else on str. Time is linear in the
 # text's length. A pattern is compiled once per program (the last 1000 are kept, so
-# re.must(p) in a loop is cheap) and shared by every thread, with its DFA's states.
+# re.must(p) in a loop is cheap) and shared by every thread; its DFA's states are kept per
+# thread, so threads searching with one pattern at once don't wait on each other.
 # The engine is in this directory: parse.tn (syntax), compile.tn (programs), vm.tn (Pike
 # VM, backtracker, one-pass), dfa.tn (lazy DFA), find.tn (searching, prefilters with simd).
 

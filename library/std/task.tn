@@ -39,6 +39,8 @@
 #            task starts with a copy of its spawner's, and they're freed with the task. Outside
 #            tasks there's one set per thread.
 # Id:        task.id() int: the running task's (0 outside tasks)
+#            task.thread_slot() int: the running thread's slot in the scheduler (0 ... cores),
+#            for a cache per thread that no other thread contends for
 #
 # Copying a chan / task / shared value shares it (they're handles). Values sent through
 # a channel are copied (copy-on-write, so O(1)). One worker per core (TERN_ASYNC_THREADS
@@ -61,6 +63,13 @@ fn local_clear():
 # For keeping things per task, like the connection a task's database transaction is on.
 fn id() int:
     return _id()
+
+# The running thread's slot in the scheduler: a small number (0 ... cores) no other thread
+# running at the same time has (threads outside the scheduler share 0). For keeping a cache
+# per thread, as re does with its DFA states. A task may move to another thread when it
+# waits, so read it again after a wait.
+fn thread_slot() int:
+    return _wid()
 
 # ---- groups (like Go's errgroup)
 #   task.all(fs) [T]                     run every f (fn() T) at once; their results in order.

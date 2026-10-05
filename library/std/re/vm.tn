@@ -18,11 +18,21 @@ struct Scratch:
     best: [int]
     caps: [int]
     btseen: [int]
+    jobs: [int]               # the backtracker's stack
 
+# (the VM's thread lists are made when it first runs: most searches only backtrack)
 fn scratch(p: Prog) Scratch:
+    ns = 2 * p.ngroups
+    return Scratch([], [], 0, [], [], 0, [], 0, [], [0] * ns, [0] * ns, [], [])
+
+fn _vm_scratch(p: Prog, sc: mut Scratch):
     nc = len(p.code.op)
     ns = 2 * p.ngroups
-    return Scratch([0] * nc, [0] * (nc * ns), 0, [0] * nc, [0] * (nc * ns), 0, [0] * nc, 0, [], [0] * ns, [0] * ns, [])
+    sc.apc = [0] * nc
+    sc.acaps = [0] * (nc * ns)
+    sc.bpc = [0] * nc
+    sc.bcaps = [0] * (nc * ns)
+    sc.seen = [0] * nc
 
 fn _assert(kind: int, s: str, pos: int) bool:
     n = len(s)
@@ -47,6 +57,21 @@ fn _char_ok(p: Prog, pc: int, cp: int) bool:
     if op == I_ANYNL:
         return true
     return class_has(p.classes[p.code.x[pc]], cp)
+
+# _char_ok for instruction op at pc, with ASCII classes inline (the backtracker's hot path)
+fn _cok(p: Prog, op: int, pc: int, cp: int) bool:
+    if op == I_ANY:
+        return cp != 10
+    if op == I_CLASS:
+        ci = p.code.x[pc]
+        if cp < 64:
+            return (((p.classes[ci].ascii0 >> cp) & 1) != 0) != p.classes[ci].neg
+        if cp < 128:
+            return (((p.classes[ci].ascii1 >> (cp - 64)) & 1) != 0) != p.classes[ci].neg
+        return class_has(p.classes[ci], cp)
+    if op == I_CHAR:
+        return (lower(cp) if p.code.fold[pc] else cp) == p.code.x[pc]
+    return true
 
 # add the thread at pc (and everything it reaches without reading a character) to list b
 # (into_b) or a; caps (the thread's slots) is scratch, restored on the way back
@@ -112,6 +137,8 @@ fn _swap(sc: mut Scratch):
 # only one that starts at `at` and ends at the end of the text (full); 2: just whether one
 # exists; 3: only one that starts at `at`
 fn run_vm(p: Prog, sc: mut Scratch, s: str, at: int, mode: int, ns: int) bool:
+    if len(sc.seen) == 0:
+        _vm_scratch(p, &sc)
     n = len(s)
     sc.an = 0
     sc.bn = 0
@@ -179,6 +206,13 @@ fn run_vm(p: Prog, sc: mut Scratch, s: str, at: int, mode: int, ns: int) bool:
 
 const BT_MAX_BITS = 256 * 1024
 
+# (apart: the backtracker's stack doubles, rarely)
+fn _more_jobs(js: mut [int]):
+    n = [0] * (len(js) * 2 + 48)
+    for i, x in js:
+        n[i] = x
+    js = n
+
 # groups for a match known to span s[st..e), depth first in priority order
 fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
     width = e - st + 1
@@ -190,12 +224,18 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
             sc.btseen[k] = 0
     for k in 0..ns:
         sc.caps[k] = -1
-    jobs = [0, st, -1]                                # (pc, pos, -1): explore; (slot, value, -2): restore
-    n = len(s)
-    while len(jobs) > 0:
-        kind = jobs.pop()
-        b = jobs.pop()
-        a = jobs.pop()
+    # jobs: (pc, pos, -1): explore; (slot, value, -2): restore; kept in sc, `top` long
+    if len(sc.jobs) < 3 * width + 48:                # (a job a position is the usual most)
+        sc.jobs = [0] * (3 * width + 48)
+    sc.jobs[0] = 0
+    sc.jobs[1] = st
+    sc.jobs[2] = -1
+    top = 3
+    while top > 0:
+        top -= 3
+        a = sc.jobs[top]
+        b = sc.jobs[top + 1]
+        kind = sc.jobs[top + 2]
         if kind == -2:
             sc.caps[a] = b
             continue
@@ -210,16 +250,55 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
             if op <= I_CLASS:                         # CHAR ANY ANYNL CLASS
                 if pos >= e:
                     break
-                d = decode(s, pos)
-                if pos + d.1 > e or not _char_ok(p, pc, d.0):
+                cp = s.byte(pos)
+                w = 1
+                if cp >= 0x80:
+                    d = decode(s, pos)
+                    cp = d.0
+                    w = d.1
+                if pos + w > e or not _cok(p, op, pc, cp):
                     break
                 pc += 1
-                pos += d.1
+                pos += w
                 continue
             if op == I_SPLIT:
-                jobs.push(p.code.y[pc])
-                jobs.push(pos)
-                jobs.push(-1)
+                bpc = p.code.x[pc]
+                bop = p.code.op[bpc]
+                if bop <= I_CLASS and (bpc == pc - 1 or (bpc == pc + 1 and p.code.op[pc + 2] == I_JMP and p.code.x[pc + 2] == pc)):
+                    # a greedy loop over one character (k+: k; SPLIT k,out. k*: SPLIT k,out; k;
+                    # JMP): run it here, a job (leave the loop) and a visited bit at each
+                    # position, not three instructions' worth. (The body and the JMP are only
+                    # reached through this SPLIT, so they needn't be marked.)
+                    out_pc = p.code.y[pc]
+                    while true:
+                        if top + 3 > len(sc.jobs):
+                            _more_jobs(&sc.jobs)
+                        sc.jobs[top] = out_pc
+                        sc.jobs[top + 1] = pos
+                        sc.jobs[top + 2] = -1
+                        top += 3
+                        if pos >= e:
+                            break
+                        cp = s.byte(pos)
+                        w = 1
+                        if cp >= 0x80:
+                            d = decode(s, pos)
+                            cp = d.0
+                            w = d.1
+                        if pos + w > e or not _cok(p, bop, bpc, cp):
+                            break
+                        pos += w
+                        bit = pc * width + (pos - st)
+                        if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:
+                            break
+                        sc.btseen[bit >> 6] |= 1 << (bit & 63)
+                    break
+                if top + 3 > len(sc.jobs):
+                    _more_jobs(&sc.jobs)
+                sc.jobs[top] = p.code.y[pc]
+                sc.jobs[top + 1] = pos
+                sc.jobs[top + 2] = -1
+                top += 3
                 pc = p.code.x[pc]
                 continue
             if op == I_JMP:
@@ -228,9 +307,12 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
             if op == I_SAVE:
                 x = p.code.x[pc]
                 if x < ns:
-                    jobs.push(x)
-                    jobs.push(sc.caps[x])
-                    jobs.push(-2)
+                    if top + 3 > len(sc.jobs):
+                        _more_jobs(&sc.jobs)
+                    sc.jobs[top] = x
+                    sc.jobs[top + 1] = sc.caps[x]
+                    sc.jobs[top + 2] = -2
+                    top += 3
                     sc.caps[x] = pos
                 pc += 1
                 continue

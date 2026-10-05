@@ -1371,7 +1371,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `log` | leveled structured logs on stderr: `debug/info/warn/error(msg)`, `debug_with/info_with/warn_with/error_with(msg, fields: {str: str})`; `set_level(name) bool` ("debug" "info" "warn" "error" "off"), `set_format(name) bool` ("logfmt" "json" "text"); env `TERN_LOG_LEVEL`, `TERN_LOG_FORMAT`; `recent(n) [Record]`, `keep(level)` |
 | `json` | `encode(any value) str`, `decode(text: str, out: mut T) bool` (all-or-nothing: on `false`, `out` is unchanged); an `Option[T]` field is `null` or the value (missing: `None`); an enum is `"Name"` or `{"Name": payload}` (names decode loosely: `"in_progress"` is `InProgress`), `schema[T]() str` (T's JSON Schema, made while compiling); `parse(text) Result[Value, str]` for JSON of unknown shape: `v.field(k)`, `v.at(i)` (Null when missing, so they chain), `v.str_or(d)`, `int_or`, `float_or`, `bool_or`, `v.fields()`, `v.elems()`, `v.size()`, `v.to_map()` (`{str: Value}`, for many lookups in a big object), `dump(v) str`; `Value` is `Null`, `Bool(b)`, `Num(x, text)`, `Str(s)`, `Arr(items)`, `Obj(keys, vals)` |
 | `sqlite` | SQLite (package). `open(path) sqlite.Db`; `d.exec(sql, params: [str]) int` (last insert id); `d.query(sql, params) [{str: str}]`; `d.query_into(sql, params, &structs_or_struct) int` (rows read); `sqlite.NULL` (a NULL parameter); `d.run_script(sql) Result[int, str]` (several statements; errors returned); `d.describe(sql) Result[Statement, str]` (params, columns: name decl_type table column not_null); `query_into` fields may be `Option[T]` (NULL is None) |
-| `task` | `spawn(f: fn() T) task[T]`; `h.join() T`, `h.done() bool`, `h.cancel()`; `channel(n) chan[T]` (give the variable its type; `n = 0`: unbounded); `ch.send(v)`, `ch.recv() T`, `for x in ch:`, `ch.next(&x) bool`, `ch.try_recv(&x) bool`, `ch.recv_timeout(&x, ms) bool`, `ch.close()`, `len(ch)`; `select(chans: [chan[T]], &x, ms) int` (index of the channel x came from; `-1` timed out, `-2` all closed); `shared(v) shared[T]`, `s.get() T`, `s.set(v)`, `s.update(f: fn(mut T) R) R`; `sleep(ms)`, `yield_now()`; `blocking(f: fn() T) T` (runs f on a pool thread: for blocking work like fsync or SQLite); `local_set(key, value)`, `local_get(key) str`, `local_clear()` (the running task's strings; spawned tasks inherit a copy) |
+| `task` | `spawn(f: fn() T) task[T]`; `h.join() T`, `h.done() bool`, `h.cancel()`; `channel(n) chan[T]` (give the variable its type; `n = 0`: unbounded); `ch.send(v)`, `ch.recv() T`, `for x in ch:`, `ch.next(&x) bool`, `ch.try_recv(&x) bool`, `ch.recv_timeout(&x, ms) bool`, `ch.close()`, `len(ch)`; `select(chans: [chan[T]], &x, ms) int` (index of the channel x came from; `-1` timed out, `-2` all closed); `shared(v) shared[T]`, `s.get() T`, `s.set(v)`, `s.update(f: fn(mut T) R) R`; `sleep(ms)`, `yield_now()`; `blocking(f: fn() T) T` (runs f on a pool thread: for blocking work like fsync or SQLite); `local_set(key, value)`, `local_get(key) str`, `local_clear()` (the running task's strings; spawned tasks inherit a copy); `id() int`; `thread_slot() int` (the running thread's scheduler slot: for per-thread caches) |
 | `net` | TCP for tasks. `listen(port) Listener`, `listen_on(host, port) Listener`, `l.accept() Conn`, `l.port() int`, `l.stop()`; `connect(host, port) Conn` (`c.ok()`, else `net.error() str`); `c.read(max) str`, `c.read_line() str` (with its `"\n"`; `""` at the end), `c.read_exact(n) str`, `c.write(s) bool`, `c.close()`, `c.peer() str`; `c.pending() bool` (a read wouldn't wait), `c.refill(&buf, used, max) int` (drop `buf[..used]`, read up to `max` bytes onto the end: a protocol parser's buffer without copies), `c.starttls(host, verify) bool` (needs `import tls`); `connect` resolves names off the worker (cached, `TERN_DNS_TTL`=30s, at most 16k names; `TERN_DNS_SERVERS=1.1.1.1,8.8.8.8` asks those servers over UDP from the task itself, within the request's deadline, keeping localhost, `.local` and /etc/hosts names for the system); `dial(host, port) Result[Conn, str]` |
 | `roost` | axum-style framework on tasks. `router() Router`; `r.get/post/put/delete/patch(path, h)`, `r.route(method, path, h)`, `r.any`, `r.nest(prefix, sub)`, `r.fallback(h)`, `r.ws(path, fn(req, ws))`, `r.sse(path, fn(req, out))`, `r.layer(mw)`, `r.wrap(mw)`; `serve(r, port)`, `start(r, port) Server`; handlers `fn(roost.Request) roost.Response`; `req.param/param_int/query/header/cookie/form/json(&v)`; `text html json status not_found redirect`; middleware `logger cors request_id timeout bearer_auth auth gzip`; client `get(url) post(url, body, type) fetch(ClientRequest)`; `serve_tls(r, port, cert, key)`; `req.peer()`, `req.client_ip()`, `roost.trust_proxies(n)`, `rate_limit(per_second, burst)`, `rate_limit_by(per_second, burst, key)`, `r.files(prefix, dir)`, `file_response(path, req)`, `req.parts()` / `req.part(name)`, `r.post_stream` / `r.put_stream` with `req.read_body(max)`, `save_body(path)`, `next_part(&p)`, `read_part(max)`, `save_part(path)`, `r.max_connections(n)`; `r.metrics(path)` (Prometheus), `metric_add/metric_set(name, labels, v)`; validation `check()` with `required/min_len/max_len/between/one_of/email/fail/valid/problems`; SIGINT/SIGTERM make `serve` drain in-flight requests (`TERN_WEB_DRAIN_SEC`=10) and return. See `library/roost/roost.tn`; `try_get(url)`, `try_fetch(req)` (`Result[Response, str]`); `req.matched_route()` (the route pattern, once `roost.track_routes()` was called) |
 | `crypto` | `sha256(s) str`, `sha512(s) str` (raw bytes), `hmac_sha256(key, msg) str`, `hmac_sha512`, `sha1`, `hmac_sha1` (for TOTP); `hash_password(pw) str` (Argon2id PHC string), `verify_password(pw, hash) bool`; `argon2id(pw, salt, t, m_kib, p, len) str`, `pbkdf2_sha256(pw, salt, iters, len) str`; `random_bytes(n) str`, `random_int(lo, hi) int` (OS secure random); `equal(a, b) bool` (constant time); `hex(s)`, `unhex(s)`, `base64(s)`, `base64_decode(s)`, `base64url(s)`, `base64url_decode(s)`; `uuid4() str`, `uuid7() str`; `error() str` (why a decode failed); Result forms: `try_unhex(s)`, `try_base64_decode(s)`, `try_base64url_decode(s)`; `seal(key, plaintext) str` / `unseal(key, sealed) str` / `try_unseal` (ChaCha20-Poly1305, 32-byte key), `chacha20_poly1305(key, nonce, aad, pt)` / `chacha20_poly1305_open(...)` |
@@ -7060,7 +7060,8 @@ const IDMASK = (1 << 29) - 1
 const MAX_STATES = 4096
 
 struct Dfa:
-    code: BCode
+    which: int                # its program: 0 the Prog's fwd, 1 its rev, 2 its icode (kept
+                              # there: every thread's Dfa shares it, so it isn't copied here)
     cut: bool
     rev: bool
     mark_idle: bool           # flag entering the idle state
@@ -7086,26 +7087,37 @@ struct Dfas:
     r: Dfa
     i: Dfa
     made: bool
+    taken: bool               # a placeholder in a cell whose set a search has taken (find.tn)
 
-fn _dfa(code: BCode, nclass: int, cut: bool, rev: bool) Dfa:
+fn _dfa(code: BCode, which: int, nclass: int, cut: bool, rev: bool) Dfa:
     sh = 0
     while (1 << sh) < nclass + 1:
         sh += 1
-    d = Dfa(code, cut, rev, false, 1 << sh, sh, [], [], [], [], [], {}, [0] * 16, [0] * 16, 0, [0] * len(code.op), 0, true)
+    d = Dfa(which, cut, rev, false, 1 << sh, sh, [], [], [], [], [], {}, [0] * 16, [0] * 16, 0, [0] * len(code.op), 0, true)
     _reset(&d)
     return d
 
+# a Dfa with no tables: not made yet (or not needed)
+fn _no_dfa() Dfa:
+    return Dfa(0, false, false, false, 1, 0, [], [], [], [], [], {}, [], [], 0, [], 0, false)
+
 fn no_dfas() Dfas:
-    e = Dfa(_no_bcode(false), false, false, false, 1, 0, [], [], [], [], [], {}, [], [], 0, [], 0, false)
-    return Dfas(e, e, e, e, false)
+    e = _no_dfa()
+    return Dfas(e, e, e, e, false, false)
+
+fn taken_dfas() Dfas:
+    x = no_dfas()
+    x.taken = true
+    return x
 
 fn make_dfas(p: Prog) Dfas:
-    f = _dfa(p.fwd, p.nbcls, true, false)
+    f = _dfa(p.fwd, 0, p.nbcls, true, false)
     f.mark_idle = not p.anchored and p.skip           # (only worth a look with a prefilter)
-    l = _dfa(p.fwd, p.nbcls, false, false)
-    r = _dfa(p.rev, p.nbcls, false, true)
-    i = _dfa(p.icode, p.nbcls, false, true) if p.inner else r
-    return Dfas(f, l, r, i, true)
+    r = _dfa(p.rev, 1, p.nbcls, false, true)
+    i = _dfa(p.icode, 2, p.nbcls, false, true) if p.inner else _no_dfa()
+    # (l, for whole-text matches, is made when first used: the fewer tables, the cheaper a
+    # search's taking and giving back the set)
+    return Dfas(f, _no_dfa(), r, i, true, false)
 
 # state 0: dead (no instructions)
 fn _reset(d: mut Dfa):
@@ -7182,7 +7194,7 @@ fn _bassert(kind: int, ctx: int, next: int, rev: bool) bool:
 
 # the transition from state id on byte b (-1: the end of the text): the next id, | MBIT if a
 # match ends before b, | SBIT if the next state is special
-fn _step(d: mut Dfa, id: int, b: int) int:
+fn _step(d: mut Dfa, c: BCode, id: int, b: int) int:
     d.stamp += 1
     stamp = d.stamp
     next: [int] = []
@@ -7199,27 +7211,27 @@ fn _step(d: mut Dfa, id: int, b: int) int:
             if d.seen[pc] == stamp:
                 continue
             d.seen[pc] = stamp
-            op = d.code.op[pc]
+            op = c.op[pc]
             if op == B_JMP:
-                stack.push(d.code.x[pc])
+                stack.push(c.x[pc])
             elif op == B_SPLIT:
-                stack.push(d.code.y[pc])
-                stack.push(d.code.x[pc])
+                stack.push(c.y[pc])
+                stack.push(c.x[pc])
             elif op == B_ASSERT:
-                if _bassert(d.code.x[pc], ctx, b, d.rev):
+                if _bassert(c.x[pc], ctx, b, d.rev):
                     stack.push(pc + 1)
             elif op == B_MATCH:
                 matched = true
                 if d.cut:
                     stack = []                        # lower-priority threads lose
-            elif b >= d.code.lo[pc] and b <= d.code.hi[pc]:
+            elif b >= c.lo[pc] and b <= c.hi[pc]:
                 next.push(pc + 1)
     nid = DEAD if b < 0 else _state(&d, ctx_of(b), next)
     special = nid == DEAD or (d.mark_idle and len(next) == 1 and next[0] == 2)
     return nid | (MBIT if matched else 0) | (SBIT if special else 0)
 
-fn _fill(d: mut Dfa, id: int, b: int, k: int) int:
-    t = _step(&d, id, b)
+fn _fill(d: mut Dfa, c: BCode, id: int, b: int, k: int) int:
+    t = _step(&d, c, id, b)
     t = ((t & IDMASK) << d.shift) | (t & (MBIT | SBIT))
     d.trans[id * d.stride + k] = t
     d.dirty = true
@@ -7228,7 +7240,13 @@ fn _fill(d: mut Dfa, id: int, b: int, k: int) int:
 fn _trans(d: mut Dfa, p: Prog, id: int, b: int) int:
     k = d.stride - 1 if b < 0 else p.bcls[b]
     t = d.trans[id * d.stride + k]
-    return t if t >= 0 else _fill(&d, id, b, k)
+    if t >= 0:
+        return t
+    if d.which == 0:
+        return _fill(&d, p.fwd, id, b, k)
+    if d.which == 1:
+        return _fill(&d, p.rev, id, b, k)
+    return _fill(&d, p.icode, id, b, k)
 
 # (the forward DFA starts both unanchored searches, at pc 2, and anchored ones, at bstart: a
 # start state is kept with the pc it was made for, or one would be taken for the other)
@@ -7358,6 +7376,8 @@ fn dfa_scan(p: Prog, x: mut Dfas, s: str, at: int, quick: bool, anchored: bool) 
 
 # anchored at `at`, longest: does the whole of s[at..] match (1), not (0), or gave up (-2)
 fn dfa_full(p: Prog, x: mut Dfas, s: str, at: int) int:
+    if len(x.l.starts) == 0:
+        x.l = _dfa(p.fwd, 0, p.nbcls, false, false)
     x.l.clears = 0
     n = len(s)
     id = _start(&x.l, p.bstart, CTX_EDGE if at == 0 else ctx_of(s.byte(at - 1)))
@@ -7421,47 +7441,73 @@ fn dfa_back(p: Prog, d: mut Dfa, s: str, at: int, end: int) int:
 # that keeps overflowing). Prefilters skip to where a match could begin: a literal prefix,
 # the possible first bytes, Teddy for a few literal alternatives, an inner literal.
 #
-# The DFA's states are kept in the Regex (shared by every copy and every thread): a search
-# takes a copy, adds states to it as it goes (copy-on-write: only while states are new), and
-# puts it back if it added any.
+# The DFA's states are kept in the Regex (shared by every copy), one set per thread: a search
+# takes its thread's set out of its cell (so it is the only holder, and adding states changes
+# the tables in place rather than copying them), and puts it back. A set another search holds
+# (a task on the same thread slot, a find_all loop still running) is skipped for the next free
+# one; only when none is free does a search start from nothing. (With one set for all threads,
+# threads searching at once kept replacing each other's states and contending for one cell:
+# 3x slower on 14.)
 
 import binary
 import simd
 import task
 
+const NCACHE = 16             # DFA state sets a pattern keeps: one per thread (by scheduler slot)
+
 # a compiled pattern: the program (one element: copying an Engine is one retain, not one per
-# table) and its DFA states, shared by every copy
+# table) and its DFA state sets, shared by every copy
 struct Engine:
     ps: [Prog]
-    cache: shared[Dfas]
+    cache: [shared[Dfas]]
 
 fn engine(pattern: str) Result[Engine, str]:
     p = build(pattern)?
-    return Ok(Engine([p], task.shared(no_dfas())))
+    cs: [shared[Dfas]] = []
+    for i in 0..NCACHE:
+        cs.push(task.shared(no_dfas()))
+    return Ok(Engine([p], cs))
 
-# one search's state: the program's DFAs (a copy), scratch for the VM
+# one search's state: the program's DFAs (taken from cell `slot`), scratch for the VM and the
+# backtracker
 struct Search:
     x: Dfas
     sc: Scratch
     has_sc: bool
     dfa: bool                 # the DFA may run on this text
+    slot: int                 # where x came from (-1: given back)
+
+# the cell's set, leaving one marked taken (made, but not usable: ready false)
+fn _take(c: mut Dfas) Dfas:
+    t = c
+    c = taken_dfas()
+    return t
 
 fn _search(e: Engine, s: str) Search:
-    x = no_dfas()
-    if e.ps[0].dfa:
-        x = e.cache.get()
-        if not x.made:
-            x = make_dfas(e.ps[0])
-    return Search(x, Scratch([], [], 0, [], [], 0, [], 0, [], [], [], []), false, e.ps[0].dfa and (not e.ps[0].fffd or utf8_ok(s)))
+    sc = Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], [])
+    if not e.ps[0].dfa:
+        return Search(no_dfas(), sc, false, false, -1)
+    k0 = task.thread_slot()
+    k = k0 & (NCACHE - 1)
+    x = e.cache[k].update(_take)
+    j = 1
+    while x.taken and j < NCACHE:
+        k = (k0 + j) & (NCACHE - 1)
+        x = e.cache[k].update(_take)
+        j += 1
+    if x.taken:
+        k = k0 & (NCACHE - 1)
+        x = no_dfas()
+    if not x.made:
+        x = make_dfas(e.ps[0])
+    return Search(x, sc, false, not e.ps[0].fffd or utf8_ok(s), k)
 
+# give the DFA states back (once: the search goes on without them, in the VM)
 fn _done(e: Engine, sr: mut Search):
-    if not sr.x.made or not (sr.x.f.dirty or sr.x.l.dirty or sr.x.r.dirty or sr.x.i.dirty):
-        return
-    sr.x.f.dirty = false
-    sr.x.l.dirty = false
-    sr.x.r.dirty = false
-    sr.x.i.dirty = false
-    e.cache.set(sr.x)
+    if sr.slot >= 0:
+        e.cache[sr.slot].set(sr.x)
+        sr.slot = -1
+    sr.dfa = false
 
 fn _sc(p: Prog, sr: mut Search):
     if not sr.has_sc:
@@ -7711,7 +7757,8 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
             out[1] = e
             return true
         if e >= 0:
-            st = dfa_back(p, &sr.x.r, s, at, e)
+            # (an anchored match starts where the search did: at, which is 0)
+            st = at if p.anchored else dfa_back(p, &sr.x.r, s, at, e)
             if st >= 0:
                 if not want_groups or p.ngroups == 1:
                     out[0] = st
@@ -7747,6 +7794,7 @@ fn e_full(e: Engine, s: str) bool:
         _done(e, &sr)
         if r >= 0:
             return r == 1
+    _done(e, &sr)
     _sc(e.ps[0], &sr)
     return run_vm(e.ps[0], &sr.sc, s, 0, 1, 2 * e.ps[0].ngroups)
 
@@ -7758,6 +7806,7 @@ fn e_test(e: Engine, s: str) bool:
         _done(e, &sr)
         if r != -2:
             return r >= 0
+    _done(e, &sr)
     _sc(e.ps[0], &sr)
     return run_vm(e.ps[0], &sr.sc, s, 0, 2, 0)
 
@@ -8899,7 +8948,8 @@ fn parse(pattern: str) Result[Tree, str]:
 # Matching is by character on UTF-8 text: `.` is one character, however many bytes. Offsets
 # (start, end, starts) are in bytes, like everything else on str. Time is linear in the
 # text's length. A pattern is compiled once per program (the last 1000 are kept, so
-# re.must(p) in a loop is cheap) and shared by every thread, with its DFA's states.
+# re.must(p) in a loop is cheap) and shared by every thread; its DFA's states are kept per
+# thread, so threads searching with one pattern at once don't wait on each other.
 # The engine is in this directory: parse.tn (syntax), compile.tn (programs), vm.tn (Pike
 # VM, backtracker, one-pass), dfa.tn (lazy DFA), find.tn (searching, prefilters with simd).
 
@@ -9118,11 +9168,21 @@ struct Scratch:
     best: [int]
     caps: [int]
     btseen: [int]
+    jobs: [int]               # the backtracker's stack
 
+# (the VM's thread lists are made when it first runs: most searches only backtrack)
 fn scratch(p: Prog) Scratch:
+    ns = 2 * p.ngroups
+    return Scratch([], [], 0, [], [], 0, [], 0, [], [0] * ns, [0] * ns, [], [])
+
+fn _vm_scratch(p: Prog, sc: mut Scratch):
     nc = len(p.code.op)
     ns = 2 * p.ngroups
-    return Scratch([0] * nc, [0] * (nc * ns), 0, [0] * nc, [0] * (nc * ns), 0, [0] * nc, 0, [], [0] * ns, [0] * ns, [])
+    sc.apc = [0] * nc
+    sc.acaps = [0] * (nc * ns)
+    sc.bpc = [0] * nc
+    sc.bcaps = [0] * (nc * ns)
+    sc.seen = [0] * nc
 
 fn _assert(kind: int, s: str, pos: int) bool:
     n = len(s)
@@ -9147,6 +9207,21 @@ fn _char_ok(p: Prog, pc: int, cp: int) bool:
     if op == I_ANYNL:
         return true
     return class_has(p.classes[p.code.x[pc]], cp)
+
+# _char_ok for instruction op at pc, with ASCII classes inline (the backtracker's hot path)
+fn _cok(p: Prog, op: int, pc: int, cp: int) bool:
+    if op == I_ANY:
+        return cp != 10
+    if op == I_CLASS:
+        ci = p.code.x[pc]
+        if cp < 64:
+            return (((p.classes[ci].ascii0 >> cp) & 1) != 0) != p.classes[ci].neg
+        if cp < 128:
+            return (((p.classes[ci].ascii1 >> (cp - 64)) & 1) != 0) != p.classes[ci].neg
+        return class_has(p.classes[ci], cp)
+    if op == I_CHAR:
+        return (lower(cp) if p.code.fold[pc] else cp) == p.code.x[pc]
+    return true
 
 # add the thread at pc (and everything it reaches without reading a character) to list b
 # (into_b) or a; caps (the thread's slots) is scratch, restored on the way back
@@ -9212,6 +9287,8 @@ fn _swap(sc: mut Scratch):
 # only one that starts at `at` and ends at the end of the text (full); 2: just whether one
 # exists; 3: only one that starts at `at`
 fn run_vm(p: Prog, sc: mut Scratch, s: str, at: int, mode: int, ns: int) bool:
+    if len(sc.seen) == 0:
+        _vm_scratch(p, &sc)
     n = len(s)
     sc.an = 0
     sc.bn = 0
@@ -9279,6 +9356,13 @@ fn run_vm(p: Prog, sc: mut Scratch, s: str, at: int, mode: int, ns: int) bool:
 
 const BT_MAX_BITS = 256 * 1024
 
+# (apart: the backtracker's stack doubles, rarely)
+fn _more_jobs(js: mut [int]):
+    n = [0] * (len(js) * 2 + 48)
+    for i, x in js:
+        n[i] = x
+    js = n
+
 # groups for a match known to span s[st..e), depth first in priority order
 fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [int]) bool:
     width = e - st + 1
@@ -9290,12 +9374,18 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
             sc.btseen[k] = 0
     for k in 0..ns:
         sc.caps[k] = -1
-    jobs = [0, st, -1]                                # (pc, pos, -1): explore; (slot, value, -2): restore
-    n = len(s)
-    while len(jobs) > 0:
-        kind = jobs.pop()
-        b = jobs.pop()
-        a = jobs.pop()
+    # jobs: (pc, pos, -1): explore; (slot, value, -2): restore; kept in sc, `top` long
+    if len(sc.jobs) < 3 * width + 48:                # (a job a position is the usual most)
+        sc.jobs = [0] * (3 * width + 48)
+    sc.jobs[0] = 0
+    sc.jobs[1] = st
+    sc.jobs[2] = -1
+    top = 3
+    while top > 0:
+        top -= 3
+        a = sc.jobs[top]
+        b = sc.jobs[top + 1]
+        kind = sc.jobs[top + 2]
         if kind == -2:
             sc.caps[a] = b
             continue
@@ -9310,16 +9400,55 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
             if op <= I_CLASS:                         # CHAR ANY ANYNL CLASS
                 if pos >= e:
                     break
-                d = decode(s, pos)
-                if pos + d.1 > e or not _char_ok(p, pc, d.0):
+                cp = s.byte(pos)
+                w = 1
+                if cp >= 0x80:
+                    d = decode(s, pos)
+                    cp = d.0
+                    w = d.1
+                if pos + w > e or not _cok(p, op, pc, cp):
                     break
                 pc += 1
-                pos += d.1
+                pos += w
                 continue
             if op == I_SPLIT:
-                jobs.push(p.code.y[pc])
-                jobs.push(pos)
-                jobs.push(-1)
+                bpc = p.code.x[pc]
+                bop = p.code.op[bpc]
+                if bop <= I_CLASS and (bpc == pc - 1 or (bpc == pc + 1 and p.code.op[pc + 2] == I_JMP and p.code.x[pc + 2] == pc)):
+                    # a greedy loop over one character (k+: k; SPLIT k,out. k*: SPLIT k,out; k;
+                    # JMP): run it here, a job (leave the loop) and a visited bit at each
+                    # position, not three instructions' worth. (The body and the JMP are only
+                    # reached through this SPLIT, so they needn't be marked.)
+                    out_pc = p.code.y[pc]
+                    while true:
+                        if top + 3 > len(sc.jobs):
+                            _more_jobs(&sc.jobs)
+                        sc.jobs[top] = out_pc
+                        sc.jobs[top + 1] = pos
+                        sc.jobs[top + 2] = -1
+                        top += 3
+                        if pos >= e:
+                            break
+                        cp = s.byte(pos)
+                        w = 1
+                        if cp >= 0x80:
+                            d = decode(s, pos)
+                            cp = d.0
+                            w = d.1
+                        if pos + w > e or not _cok(p, bop, bpc, cp):
+                            break
+                        pos += w
+                        bit = pc * width + (pos - st)
+                        if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:
+                            break
+                        sc.btseen[bit >> 6] |= 1 << (bit & 63)
+                    break
+                if top + 3 > len(sc.jobs):
+                    _more_jobs(&sc.jobs)
+                sc.jobs[top] = p.code.y[pc]
+                sc.jobs[top + 1] = pos
+                sc.jobs[top + 2] = -1
+                top += 3
                 pc = p.code.x[pc]
                 continue
             if op == I_JMP:
@@ -9328,9 +9457,12 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
             if op == I_SAVE:
                 x = p.code.x[pc]
                 if x < ns:
-                    jobs.push(x)
-                    jobs.push(sc.caps[x])
-                    jobs.push(-2)
+                    if top + 3 > len(sc.jobs):
+                        _more_jobs(&sc.jobs)
+                    sc.jobs[top] = x
+                    sc.jobs[top + 1] = sc.caps[x]
+                    sc.jobs[top + 2] = -2
+                    top += 3
                     sc.caps[x] = pos
                 pc += 1
                 continue
@@ -9510,6 +9642,8 @@ fn groups(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [
 #            task starts with a copy of its spawner's, and they're freed with the task. Outside
 #            tasks there's one set per thread.
 # Id:        task.id() int: the running task's (0 outside tasks)
+#            task.thread_slot() int: the running thread's slot in the scheduler (0 ... cores),
+#            for a cache per thread that no other thread contends for
 #
 # Copying a chan / task / shared value shares it (they're handles). Values sent through
 # a channel are copied (copy-on-write, so O(1)). One worker per core (TERN_ASYNC_THREADS
@@ -9532,6 +9666,13 @@ fn local_clear():
 # For keeping things per task, like the connection a task's database transaction is on.
 fn id() int:
     return _id()
+
+# The running thread's slot in the scheduler: a small number (0 ... cores) no other thread
+# running at the same time has (threads outside the scheduler share 0). For keeping a cache
+# per thread, as re does with its DFA states. A task may move to another thread when it
+# waits, so read it again after a wait.
+fn thread_slot() int:
+    return _wid()
 
 # ---- groups (like Go's errgroup)
 #   task.all(fs) [T]                     run every f (fn() T) at once; their results in order.
