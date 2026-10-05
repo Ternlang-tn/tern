@@ -69,6 +69,7 @@ fn usage() str:
         "    --native        tune for this machine's CPU (default: a portable baseline)",
         "    --strip         leave out the symbol table and the function and module names runtime",
         "                    errors use (they still give line numbers)",
+        "    --small         optimize for size over speed (a WebAssembly module people download)",
         "    --no-cache      don't use the build cache (~/.cache/tern)",
         "    --profile-generate  an instrumented build: running it writes default.profraw",
         "                    (LLVM_PROFILE_FILE=x.profraw picks the name)",
@@ -90,7 +91,7 @@ fn value_flags() [str]:
     return ["-o", "-l", "-L", "-I", "--target", "--filter", "--profile-use"]
 
 fn bool_flags() [str]:
-    return ["--json", "--symbols", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache", "--profile-generate", "--strip",
+    return ["--json", "--symbols", "--portable", "--lib", "--shared", "--native", "-g", "--debug", "--no-cache", "--profile-generate", "--strip", "--small",
             "-v", "--help", "--version"]
 
 struct Options:
@@ -114,6 +115,7 @@ struct Options:
     profile_gen: bool          # --profile-generate: an instrumented build that writes a profile
     profile_use: str           # --profile-use FILE: optimize with that (merged) profile
     strip: bool                # --strip: no symbol table, no function or module names in the binary
+    small: bool                # --small: optimize for size (less inlining, freeing out of line)
 
 fn quote(s: str) str:          # a shell word
     return "'" + s.replace("'", "'\\''") + "'"
@@ -160,7 +162,7 @@ fn all_flags() [str]:
     return xs
 
 fn parse_args(args: [str]) Options:
-    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native", false, false, "", false)
+    o = Options("", [], "", [], [], [], [], false, "exe", false, false, false, true, "", false, "native", false, false, "", false, false)
     o.cmd = args[1]
     i = 2
     while i < len(args):
@@ -237,6 +239,8 @@ fn set_flag(o: mut Options, name: str, v: str):
         o.cache = false                  # (the key doesn't cover the profile's contents)
     elif name == "-v":
         o.verbose = true
+    elif name == "--small":
+        o.small = true
     elif name == "--strip":
         o.strip = true
 
@@ -643,6 +647,9 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         cflags.push(arch_flag(o))
     else:
         for f in target_cflags(t, o.kind):
+            cflags.push(f)
+    if o.small:                         # (ternts.wasm: 27% smaller at the same speed; see runtime/arrays.h)
+        for f in ["-DTERN_OPT_SIZE", "-mllvm", "-inline-threshold=50"]:
             cflags.push(f)
     cflags.push("-std=gnu11")
     cflags.push("-w")

@@ -674,15 +674,18 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                         top = bs.hi + " - 1"
                     lines.push(p + f"if ({bs.step} > 0 && {bs.step} < 64 && {bs.j} >= 0 && {bound}) {bs.j} = Ab_stride({bs.arr}, {bs.j}, {top}, {bs.step}, {bs.v});")
                     lines.push(p + "else {")
-                if bit_loop(body_l):
-                    lines.push(p + "TERN_BITLOOP")
+                bl = bit_loop(body_l)                 # TERN_BITLOOP right before each copy of the loop
                 if vguard_c != "" and not bs.ok:      # every simd load in bounds: the copy without checks
                     lines.push(p + f"if ({vguard_c}) {{")
+                    if bl:
+                        lines.push(p + "TERN_BITLOOP")
                     lines.push(p + f"while ({c}) {{")
                     for x in fast_l:
                         lines.push(x)
                     lines.push(p + "}")
                     lines.push(p + "} else {")
+                if bl:
+                    lines.push(p + "TERN_BITLOOP")
                 lines.push(p + f"while ({c}) {{")
                 for x in body_l:
                     lines.push(x)
@@ -736,16 +739,19 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             if bc.ok:
                 lines.push(p + f"    if ({iv}_lo >= {hv} || ({iv}_lo >= 0 && {hv} <= {bc.n})) {bc.c} = (int64_t)((uint64_t){bc.c} + (uint64_t)Ab_count({bc.arr}, {iv}_lo, {hv}, {bc.v}));")
                 lines.push(p + "    else {")
-            if bit_loop(body_l):
-                lines.push(p + "    TERN_BITLOOP")
+            bl = bit_loop(body_l)             # TERN_BITLOOP right before each copy of the loop
             vfast = vguard_c != "" and not bc.ok
             if vfast:                         # every index in bounds: the copy without checks
                 lines.push(p + f"    if ({iv}_lo >= {hv} || ({vguard_c})) {{")
+                if bl:
+                    lines.push(p + "    TERN_BITLOOP")
                 lines.push(p + f"    for (int64_t {iv} = {iv}_lo; {iv} < {hv}; {iv}++) {{")
                 for x in fast_l:
                     lines.push(x)
                 lines.push(p + "    }")
                 lines.push(p + "    } else {")
+            if bl:
+                lines.push(p + "    TERN_BITLOOP")
             lines.push(p + f"    for (int64_t {iv} = {iv}_lo; {iv} < {hv}; {iv}++) {{")
             for x in body_l:
                 lines.push(x)

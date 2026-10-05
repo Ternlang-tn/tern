@@ -63,7 +63,18 @@ static bool tern_block_extend(void *p, size_t bytes, int64_t cap) {
     return true;
 }
 
-static inline void tern_block_free(void *p) {
+// --small (TERN_OPT_SIZE): freeing stays one shared function instead of being inlined into every
+// release site (the release itself still inlines), and literals are made by one shared call.
+// ternts.wasm: 2.26 -> 1.66 MB with the lower inline threshold, same speed; allocation-heavy
+// code (binary-trees) runs ~10% slower, so it isn't the default.
+#if defined(TERN_OPT_SIZE)
+#define TERN_SIZE_NOINLINE __attribute__((noinline))
+#define TERN_SIZE_COLD __attribute__((cold, noinline))
+#else
+#define TERN_SIZE_NOINLINE
+#define TERN_SIZE_COLD
+#endif
+static inline TERN_SIZE_NOINLINE void tern_block_free(void *p) {
     uint32_t c = tern_block_class(p);
     if (TERN_LIKELY(c != 0)) { tern_free_class(p, c); return; }
     TERN_COUNT(tern_n_free);
