@@ -6117,6 +6117,10 @@ struct Prog:
     fixlen: int
     am0: [int]                # per instruction that reads a character: the ASCII characters
     am1: [int]                # it takes, as bits (am0: 0..63, am1: 64..127), for the backtracker
+    ahi: [bool]               # ... and whether it takes every character past ASCII
+    poss: [bool]              # per SPLIT of a greedy one-character loop: what follows can't
+                              # start with a character the loop takes (the backtracker then
+                              # tries only the loop's end)
 
 # one byte as a string (chr encodes 128..255 as UTF-8)
 fn _byte_str(b: int) str:
@@ -6959,7 +6963,7 @@ fn _bytes(p: mut Prog, t: Tree):
     p.dfa = true
 
 fn _empty_prog(pattern: str, t: Tree) Prog:
-    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0, [], [])
+    return Prog(pattern, _no_code(), t.classes, len(t.names), t.names, "", 0, 0, false, [false] * 256, false, false, [], [], [], [], false, false, false, false, _no_bcode(false), 0, _no_bcode(true), [], 0, false, "", 0, 0, _no_bcode(true), [], 0, false, false, [], [], [], [], [], [], [], 0, [], [], [], [])
 
 # The program for pattern, or why it isn't one.
 fn build(pattern: str) Result[Prog, str]:
@@ -7048,6 +7052,65 @@ fn _ascii_masks(p: mut Prog):
                         a1[pc] = a1[pc] | (1 << (c - 64))
     p.am0 = a0
     p.am1 = a1
+    hi = [false] * n
+    poss = [false] * n
+    for pc in 0..n:
+        op = p.code.op[pc]
+        if op == I_ANY or op == I_ANYNL:
+            hi[pc] = true
+        elif op == I_CLASS:
+            c = p.classes[p.code.x[pc]]
+            hi[pc] = c.neg and (len(c.hi) == 0 or c.hi[len(c.hi) - 1] < 128)
+    p.ahi = hi
+    for pc in 0..n:
+        if p.code.op[pc] != I_SPLIT:
+            continue
+        b = p.code.x[pc]
+        if p.code.op[b] > I_CLASS or not (b == pc - 1 or (b == pc + 1 and pc + 2 < n and p.code.op[pc + 2] == I_JMP and p.code.x[pc + 2] == pc)):
+            continue
+        f0 = 0
+        f1 = 0
+        seen = [false] * n
+        ok = _first_ascii(p, p.code.y[pc], &f0, &f1, &seen)
+        poss[pc] = ok and (f0 & a0[b]) == 0 and (f1 & a1[b]) == 0
+    p.poss = poss
+
+# the ASCII characters a match from pc can start with (f0: 0..63, f1: 64..127); false when
+# it could start with anything else, or match nothing at all (reach MATCH reading nothing)
+fn _first_ascii(p: Prog, pc0: int, f0: mut int, f1: mut int, seen: mut [bool]) bool:
+    pc = pc0
+    while true:
+        if seen[pc]:
+            return true
+        seen[pc] = true
+        op = p.code.op[pc]
+        if op == I_JMP:
+            pc = p.code.x[pc]
+            continue
+        if op == I_SAVE or op == I_ASSERT:
+            pc += 1
+            continue
+        if op == I_SPLIT:
+            if not _first_ascii(p, p.code.x[pc], &f0, &f1, &seen):
+                return false
+            pc = p.code.y[pc]
+            continue
+        if op == I_CHAR and not p.code.fold[pc] and p.code.x[pc] < 128:
+            x = p.code.x[pc]
+            if x < 64:
+                f0 = f0 | (1 << x)
+            else:
+                f1 = f1 | (1 << (x - 64))
+            return true
+        if op == I_CLASS:
+            c = p.classes[p.code.x[pc]]
+            if c.neg or (len(c.hi) > 0 and c.hi[len(c.hi) - 1] >= 128):
+                return false
+            f0 = f0 | p.am0[pc]
+            f1 = f1 | p.am1[pc]
+            return true
+        return false
+    return false
 ```
 
 ## library/std/re/dfa.tn
@@ -9481,7 +9544,7 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                     d = decode(s, pos)
                     cp = d.0
                     w = d.1
-                    if pos + w > e or not _cok(p, op, pc, cp):
+                    if pos + w > e or not (p.ahi[pc] or _cok(p, op, pc, cp)):
                         break
                 pc += 1
                 pos += w
@@ -9494,14 +9557,20 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                     # JMP): run it here, a job (leave the loop) and a visited bit at each
                     # position, not three instructions' worth. (The body and the JMP are only
                     # reached through this SPLIT, so they needn't be marked.)
+                    # (possessive, when what follows the loop can't start with a character the
+                    # loop takes: leaving it early can't match, so only its end is tried)
                     out_pc = p.code.y[pc]
+                    poss = p.poss[pc]
+                    last = pos
                     while true:
-                        if top + 3 > len(sc.jobs):
-                            _more_jobs(&sc.jobs)
-                        sc.jobs[top] = out_pc
-                        sc.jobs[top + 1] = pos
-                        sc.jobs[top + 2] = -1
-                        top += 3
+                        last = pos
+                        if not poss:
+                            if top + 3 > len(sc.jobs):
+                                _more_jobs(&sc.jobs)
+                            sc.jobs[top] = out_pc
+                            sc.jobs[top + 1] = pos
+                            sc.jobs[top + 2] = -1
+                            top += 3
                         if pos >= e:
                             reach = e + 1
                             break
@@ -9520,13 +9589,17 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                             d = decode(s, pos)
                             cp = d.0
                             w = d.1
-                            if pos + w > e or not _cok(p, bop, bpc, cp):
+                            if pos + w > e or not (p.ahi[bpc] or _cok(p, bop, bpc, cp)):
                                 break
                         pos += w
                         bit = pc * width + (pos - st)
                         if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:
                             break
                         sc.btseen[bit >> 6] |= 1 << (bit & 63)
+                    if poss:
+                        pc = out_pc
+                        pos = last
+                        continue
                     break
                 if top + 3 > len(sc.jobs):
                     _more_jobs(&sc.jobs)

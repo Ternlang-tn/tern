@@ -271,7 +271,7 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                     d = decode(s, pos)
                     cp = d.0
                     w = d.1
-                    if pos + w > e or not _cok(p, op, pc, cp):
+                    if pos + w > e or not (p.ahi[pc] or _cok(p, op, pc, cp)):
                         break
                 pc += 1
                 pos += w
@@ -284,14 +284,20 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                     # JMP): run it here, a job (leave the loop) and a visited bit at each
                     # position, not three instructions' worth. (The body and the JMP are only
                     # reached through this SPLIT, so they needn't be marked.)
+                    # (possessive, when what follows the loop can't start with a character the
+                    # loop takes: leaving it early can't match, so only its end is tried)
                     out_pc = p.code.y[pc]
+                    poss = p.poss[pc]
+                    last = pos
                     while true:
-                        if top + 3 > len(sc.jobs):
-                            _more_jobs(&sc.jobs)
-                        sc.jobs[top] = out_pc
-                        sc.jobs[top + 1] = pos
-                        sc.jobs[top + 2] = -1
-                        top += 3
+                        last = pos
+                        if not poss:
+                            if top + 3 > len(sc.jobs):
+                                _more_jobs(&sc.jobs)
+                            sc.jobs[top] = out_pc
+                            sc.jobs[top + 1] = pos
+                            sc.jobs[top + 2] = -1
+                            top += 3
                         if pos >= e:
                             reach = e + 1
                             break
@@ -310,13 +316,17 @@ fn _backtrack(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: m
                             d = decode(s, pos)
                             cp = d.0
                             w = d.1
-                            if pos + w > e or not _cok(p, bop, bpc, cp):
+                            if pos + w > e or not (p.ahi[bpc] or _cok(p, bop, bpc, cp)):
                                 break
                         pos += w
                         bit = pc * width + (pos - st)
                         if ((sc.btseen[bit >> 6] >> (bit & 63)) & 1) != 0:
                             break
                         sc.btseen[bit >> 6] |= 1 << (bit & 63)
+                    if poss:
+                        pc = out_pc
+                        pos = last
+                        continue
                     break
                 if top + 3 > len(sc.jobs):
                     _more_jobs(&sc.jobs)
