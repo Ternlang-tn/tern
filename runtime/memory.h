@@ -108,9 +108,9 @@ static size_t tern_region_size_v;
 // On wasm32 all memory is below 4GB anyway: the region simply grows with the linear
 // memory. The base is a static object, the empty array itself: its address is a link-time
 // constant, so decoding needs no load (a base held in a variable had to be reloaded after
-// every store, which might have changed it) and a decoded pointer is known not to be null.
-// Blocks below it (string literals in the data section) get offsets that wrap around, and
-// decode back correctly: wasm32 addresses are computed modulo 2^32.
+// every store, which might have changed it). Decoding adds integers (tern_dec): blocks
+// below it (string literals in the data section) get offsets that wrap around, and decode
+// back correctly, since wasm32 addresses are computed modulo 2^32.
 // (16 bytes: the empty string is this object too, and C reads its bytes after the
 // header as a NUL-terminated string)
 __attribute__((aligned(16))) static int32_t tern_wasm_base[4] = { -1, 0, 0, 0 };   // rc immortal, len 0
@@ -141,8 +141,12 @@ static inline void *tern_dec(tern_ref r) { return tern_base + r; }
 static inline tern_ref tern_enc(const void *p) { return (tern_ref)((const char *)p - tern_base); }
 #else
 typedef uint32_t tern_ref;
-static inline void *tern_dec(tern_ref r) { return tern_base + ((uint64_t)r << 3); }
-static inline tern_ref tern_enc(const void *p) { return (tern_ref)((uint64_t)((const char *)p - tern_base) >> 3); }
+// (integer arithmetic, not `tern_base + off`: on wasm tern_base is a 16-byte static object,
+// and C pointer arithmetic past an object is undefined. clang marks such an add `inbounds`,
+// and LLVM then takes every decoded offset to be at most 16: ConstraintElimination folded
+// live bounds checks to "always out of bounds" (a 600-byte struct in an array, std re).)
+static inline void *tern_dec(tern_ref r) { return (void *)((uintptr_t)tern_base + (uintptr_t)((uint64_t)r << 3)); }
+static inline tern_ref tern_enc(const void *p) { return (tern_ref)((uint64_t)((uintptr_t)p - (uintptr_t)tern_base) >> 3); }
 #endif
 // a reference as an integer, whatever its width (a key for tables of blocks: locals.h)
 static inline uint64_t tern_ref_bits(tern_ref r) { uint64_t v = 0; memcpy(&v, &r, sizeof r); return v; }
