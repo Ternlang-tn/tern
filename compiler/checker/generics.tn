@@ -142,7 +142,7 @@ fn partial_type(pat: str, names: [str], bind: {str: str}) str:
 
 fn bound_ok(c: Checker, bound: str, t: str) bool:
     if bound == "Ord":
-        return t == "int" or t == "float" or t == "str" or t == "byte"
+        return t == "int" or t == "float" or t == "str" or t == "byte" or t == "f32"
     if bound == "Eq":
         return eq_ok(c, t, [])
     if bound == "Hash":

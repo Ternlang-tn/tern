@@ -19,7 +19,7 @@ struct Path:                # a.b[i].c -> root "a", segs ["b", "*", "c"]
     segs: [str]
 
 fn prims() [str]:
-    return ["int", "float", "bool", "str", "ptr", "byte", "bytes16"]
+    return ["int", "float", "bool", "str", "ptr", "byte", "bytes16", "f32", "f32x4"]
 
 fn is_tuple(t: str) bool:          # (int,str)
     return t.starts_with("(")
@@ -235,10 +235,10 @@ fn always_returns(ss: [Stmt]) bool:
 # ---------------------------------------------------------------- the C boundary (extern / export)
 
 fn c_scalar(t: str) bool:
-    return t == "int" or t == "float" or t == "bool" or t == "ptr"
+    return t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "f32"
 
 fn c_buffer(t: str) bool:                 # arrays C sees as a pointer to their elements
-    return t == "[int]" or t == "[float]" or t == "[byte]"
+    return t == "[int]" or t == "[float]" or t == "[byte]" or t == "[f32]"
 
 fn c_callback_ok(t: str) bool:
     if not is_fn(t):

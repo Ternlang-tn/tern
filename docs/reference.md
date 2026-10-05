@@ -230,7 +230,7 @@ fn main():
 2 0 3
 ```
 - Types can't change: `x = 1` then `x = "a"` is an error.
-- Type syntax: `int float bool str byte`, `bytes16` (16 bytes at once: std simd), `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
+- Type syntax: `int float bool str byte f32`, `bytes16` and `f32x4` (16 bytes / four f32s at once: std simd), `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
   `Point`, `http.Request` (a type from a module), `fn(int, str) bool`, `fn(str)` (returns nothing), `ptr` (C pointer).
 - Wrong type names from other languages are errors: `string`, `i32`, `i64`, `f64`,
   `list[int]`, `List<int>`, `dict`, `Vec<T>`. (`void` is accepted only as a return type,
@@ -696,6 +696,39 @@ fn main():
 - `s.to_bytes()` gives a string's bytes, `bs.to_str()` makes a string of them. Both share
   the block (a `str` and a `[byte]` are laid out the same); writing to either copies it first.
 - `print` and `json.encode` show bytes as numbers; `json.decode` rejects numbers outside 0-255.
+
+### 32-bit floats
+
+`f32` is a 32-bit float, for big arrays of numbers: vectors, embeddings, audio, model weights.
+An `[f32]` stores 4 bytes per element (a `[float]` uses eight), so a million 768-number
+embeddings take 3GB instead of 6GB. `std simd` works on four of them at once (`f32x4`), and
+`std binary` reads and writes them as raw bytes (`binary.f32s_le`, `binary.f16s_le`).
+
+```tern
+fn dot(a: [f32], b: [f32]) f32:
+    s: f32 = 0.0                        # a float literal is an f32 where one is expected
+    for i in 0..len(a):
+        s += a[i] * b[i]                # f32 * f32 is an f32
+    return s
+
+fn main():
+    xs: [f32] = [0.5, 1.5, -2.0]
+    ys = [f32(1), f32(2), 0.25 * xs[0]] # f32(n) converts an int or a float
+    d = dot(xs, ys)
+    print(d, float(d) * 2.0, xs.sorted(), sum(xs), f32(0.1), float(f32(0.1)))
+```
+
+```output
+3.25 6.5 [-2.0, 0.5, 1.5] 0.0 0.1 0.10000000149011612
+```
+
+- Math on f32s stays in f32, as in Rust, Go and C. An f32 and a float don't mix: write
+  `f32(x)` or `float(x)` (a literal like `0.5` adapts by itself).
+- `print`, `str` and f-strings show the shortest decimal that reads back as the same f32
+  (`0.1`, not `0.10000000149011612`); `json.encode` writes the same, and `json.decode` rounds.
+- `int(x)`, `abs`, `sqrt`, `min`, `max`, `sum`, `sorted` and `sort_by` keys take f32s. An f32
+  can't be a map key (nor can a float).
+- In an `extern` block an f32 is a C `float`, and an `[f32]` a `float*`.
 
 ## 9. Enums and `match`
 

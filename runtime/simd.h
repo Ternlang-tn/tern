@@ -14,6 +14,9 @@ typedef int8_t tern_b16s __attribute__((vector_size(16), aligned(1)));
 #elif defined(__wasm_simd128__)
 #include <wasm_simd128.h>
 #endif
+#if defined(__FMA__) && !defined(__ARM_NEON)
+#include <immintrin.h>
+#endif
 
 static inline bool tern_b16_same(tern_b16 a, tern_b16 b) { return memcmp(&a, &b, 16) == 0; }
 static inline uint64_t tern_b16_hash(tern_b16 v) {
@@ -121,9 +124,108 @@ static inline int64_t tern_b16_lane(tern_b16 v, int64_t k, int line) {
     if (TERN_UNLIKELY(k < 0 || k > 15)) tern_panic(line, "simd.lane: the lane is 0 to 15");
     return v[k];
 }
+// simd.popcount(v): lane k is the number of bits set in lane k (0 to 8)
+static inline tern_b16 tern_b16_popcount(tern_b16 v) {
+#if defined(__ARM_NEON)
+    return (tern_b16)vcntq_u8((uint8x16_t)v);
+#elif defined(__wasm_simd128__)
+    return (tern_b16)wasm_i8x16_popcnt((v128_t)v);
+#else
+    static const uint8_t nib[16] = { 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4 };
+    tern_b16 t;
+    memcpy(&t, nib, 16);
+    return tern_b16_lookup(t, v & (uint8_t)15) + tern_b16_lookup(t, v >> (uint8_t)4);
+#endif
+}
+// simd.sum(v): the 16 lanes added up (0 to 4080)
+static inline int64_t tern_b16_sum(tern_b16 v) {
+#if defined(__aarch64__)
+    return (int64_t)vaddlvq_u8((uint8x16_t)v);
+#elif defined(__SSE2__)
+    __m128i s = _mm_sad_epu8((__m128i)v, _mm_setzero_si128());
+    return (int64_t)(_mm_cvtsi128_si64(s) + _mm_extract_epi16(s, 4));
+#else
+    int64_t n = 0;
+    for (int k = 0; k < 16; k++) n += v[k];
+    return n;
+#endif
+}
 static void pr_v(tern_b16 v, bool nested) {
     (void)nested;
     fputs("bytes16[", stdout);
     for (int k = 0; k < 16; k++) printf(k ? ", %u" : "%u", (unsigned)v[k]);
+    putchar(']');
+}
+
+// f32x4: four f32 lanes (std simd). A clang vector: + - * / are one instruction each on
+// NEON, SSE and wasm SIMD; simd.fma is a fused multiply-add where the target has one.
+typedef float tern_f4 __attribute__((vector_size(16), aligned(4)));
+typedef int32_t tern_i4 __attribute__((vector_size(16), aligned(4)));
+// [f32] as the runtime sees it (the generated Ag_t has the same layout)
+typedef struct { int32_t rc; uint32_t len; float data[]; } F32Arr_t;
+static inline bool tern_f4_same(tern_f4 a, tern_f4 b) {     // every lane == (so -0.0 == 0.0, NaN != NaN)
+    tern_i4 m = (tern_i4)(a == b);
+    return (m[0] & m[1] & m[2] & m[3]) != 0;
+}
+static inline tern_f4 tern_f4_splat(float x) { return (tern_f4){ x, x, x, x }; }
+static inline tern_f4 tern_f4_of(float a, float b, float c, float d) { return (tern_f4){ a, b, c, d }; }
+__attribute__((noinline, cold, noreturn)) static void tern_f4_oob(int64_t i, int64_t len, int line) {
+    char m[120];
+    snprintf(m, sizeof m, "simd f32 load/store at %lld needs 4 elements, but the array has %lld", (long long)i, (long long)len);
+    tern_panic(line, m);
+}
+// simd.load_f32(xs, i): xs[i..i+4]
+static inline tern_f4 tern_f4_load(const void *a, int64_t i, int line) {
+    const F32Arr_t *x = (const F32Arr_t *)a;
+    if (TERN_UNLIKELY((uint64_t)i + 4 > (uint64_t)x->len)) tern_f4_oob(i, x->len, line);
+    tern_f4 v;
+    memcpy(&v, x->data + i, 16);
+    return v;
+}
+// simd.store_f32(&xs, i, v): xs[i..i+4] = v (a is already unique)
+static inline void tern_f4_store(void *a, int64_t i, tern_f4 v, int line) {
+    F32Arr_t *x = (F32Arr_t *)a;
+    if (TERN_UNLIKELY((uint64_t)i + 4 > (uint64_t)x->len)) tern_f4_oob(i, x->len, line);
+    memcpy(x->data + i, &v, 16);
+}
+static inline tern_f4 tern_f4_fma(tern_f4 a, tern_f4 b, tern_f4 c) {
+#if defined(__ARM_NEON)
+    return (tern_f4)vfmaq_f32((float32x4_t)c, (float32x4_t)a, (float32x4_t)b);
+#elif defined(__FMA__)
+    return (tern_f4)_mm_fmadd_ps((__m128)a, (__m128)b, (__m128)c);
+#else
+    return a * b + c;
+#endif
+}
+static inline float tern_f4_sum(tern_f4 v) {
+#if defined(__aarch64__)
+    return vaddvq_f32((float32x4_t)v);
+#else
+    return (v[0] + v[1]) + (v[2] + v[3]);
+#endif
+}
+static inline tern_f4 tern_f4_min(tern_f4 a, tern_f4 b) { tern_i4 m = (tern_i4)(a < b); return (tern_f4)(((tern_i4)a & m) | ((tern_i4)b & ~m)); }
+static inline tern_f4 tern_f4_max(tern_f4 a, tern_f4 b) { tern_i4 m = (tern_i4)(a > b); return (tern_f4)(((tern_i4)a & m) | ((tern_i4)b & ~m)); }
+static inline tern_f4 tern_f4_abs(tern_f4 a) { return (tern_f4)((tern_i4)a & (tern_i4){ 0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff }); }
+static inline tern_f4 tern_f4_sqrt(tern_f4 a) {
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    return (tern_f4)vsqrtq_f32((float32x4_t)a);
+#elif defined(__SSE2__)
+    return (tern_f4)_mm_sqrt_ps((__m128)a);
+#elif defined(__wasm_simd128__)
+    return (tern_f4)wasm_f32x4_sqrt((v128_t)a);
+#else
+    return (tern_f4){ sqrtf(a[0]), sqrtf(a[1]), sqrtf(a[2]), sqrtf(a[3]) };
+#endif
+}
+static inline float tern_f4_lane(tern_f4 v, int64_t k, int line) {
+    if (TERN_UNLIKELY(k < 0 || k > 3)) tern_panic(line, "simd.lane_f32: the lane is 0 to 3");
+    return v[k];
+}
+static void pr_w(tern_f4 v, bool nested) {
+    (void)nested;
+    char b[40];
+    fputs("f32x4[", stdout);
+    for (int k = 0; k < 4; k++) { if (k) fputs(", ", stdout); tern_fmt_f32(b, sizeof b, v[k]); fputs(b, stdout); }
     putchar(']');
 }

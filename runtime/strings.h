@@ -483,6 +483,19 @@ static void str_append_bool(Str_t **p, bool v) { if (v) str_append_raw(p, "true"
 static Str_t *str_of_int(int64_t v) { Str_t *s = TERN_EMPTY_STR; str_append_int(&s, v); return s; }
 static Str_t *str_of_float(double v) { Str_t *s = TERN_EMPTY_STR; str_append_float(&s, v); return s; }
 static Str_t *str_of_bool(bool v) { return str_from(v ? "true" : "false", v ? 4 : 5); }
+// an f32 as the shortest decimal that reads back as the same f32 (0.1, not 0.100000001),
+// written the way a float is
+static int tern_fmt_f32(char *b, size_t cap, float f) {
+    if (!isfinite(f) || f == 0) return tern_fmt_float(b, cap, (double)f);
+    char t[32];
+    for (int p = 1; p <= 9; p++) {
+        snprintf(t, sizeof t, "%.*g", p, (double)f);
+        if (strtof(t, NULL) == f) break;
+    }
+    return tern_fmt_float(b, cap, strtod(t, NULL));
+}
+static void str_append_f32(Str_t **p, float v) { char b[40]; str_append_raw(p, b, tern_fmt_f32(b, sizeof b, v)); }
+static Str_t *str_of_f32(float v) { Str_t *s = TERN_EMPTY_STR; str_append_f32(&s, v); return s; }
 
 static Str_t *str_concat(const Str_t *a, const Str_t *b) {
     if (a->len == 0) { Str_t *r = (Str_t *)b; rt_s(r); return r; }

@@ -237,7 +237,7 @@ fn main():
 2 0 3
 ```
 - Types can't change: `x = 1` then `x = "a"` is an error.
-- Type syntax: `int float bool str byte`, `bytes16` (16 bytes at once: std simd), `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
+- Type syntax: `int float bool str byte f32`, `bytes16` and `f32x4` (16 bytes / four f32s at once: std simd), `[int]`, `[[str]]`, `{str: int}`, `{int: [Point]}`, `(int, str)`,
   `Point`, `http.Request` (a type from a module), `fn(int, str) bool`, `fn(str)` (returns nothing), `ptr` (C pointer).
 - Wrong type names from other languages are errors: `string`, `i32`, `i64`, `f64`,
   `list[int]`, `List<int>`, `dict`, `Vec<T>`. (`void` is accepted only as a return type,
@@ -703,6 +703,39 @@ fn main():
 - `s.to_bytes()` gives a string's bytes, `bs.to_str()` makes a string of them. Both share
   the block (a `str` and a `[byte]` are laid out the same); writing to either copies it first.
 - `print` and `json.encode` show bytes as numbers; `json.decode` rejects numbers outside 0-255.
+
+### 32-bit floats
+
+`f32` is a 32-bit float, for big arrays of numbers: vectors, embeddings, audio, model weights.
+An `[f32]` stores 4 bytes per element (a `[float]` uses eight), so a million 768-number
+embeddings take 3GB instead of 6GB. `std simd` works on four of them at once (`f32x4`), and
+`std binary` reads and writes them as raw bytes (`binary.f32s_le`, `binary.f16s_le`).
+
+```tern
+fn dot(a: [f32], b: [f32]) f32:
+    s: f32 = 0.0                        # a float literal is an f32 where one is expected
+    for i in 0..len(a):
+        s += a[i] * b[i]                # f32 * f32 is an f32
+    return s
+
+fn main():
+    xs: [f32] = [0.5, 1.5, -2.0]
+    ys = [f32(1), f32(2), 0.25 * xs[0]] # f32(n) converts an int or a float
+    d = dot(xs, ys)
+    print(d, float(d) * 2.0, xs.sorted(), sum(xs), f32(0.1), float(f32(0.1)))
+```
+
+```output
+3.25 6.5 [-2.0, 0.5, 1.5] 0.0 0.1 0.10000000149011612
+```
+
+- Math on f32s stays in f32, as in Rust, Go and C. An f32 and a float don't mix: write
+  `f32(x)` or `float(x)` (a literal like `0.5` adapts by itself).
+- `print`, `str` and f-strings show the shortest decimal that reads back as the same f32
+  (`0.1`, not `0.10000000149011612`); `json.encode` writes the same, and `json.decode` rounds.
+- `int(x)`, `abs`, `sqrt`, `min`, `max`, `sum`, `sorted` and `sort_by` keys take f32s. An f32
+  can't be a map key (nor can a float).
+- In an `extern` block an f32 is a C `float`, and an `[f32]` a `float*`.
 
 ## 9. Enums and `match`
 
@@ -1814,6 +1847,11 @@ The comments at the top of each module document it.
 #   binary.f32be(s, i) float    f32le   f64be   f64le
 #   binary.set_u8(s: mut str, i int, v int)   set_u16be ... set_u64le, set_f32be ... set_f64le
 # Sizes: binary.uvarint_len(v int) int   binary.varint_len(v int) int   (bytes a put takes)
+# Many floats at once (vectors, embeddings, model weights), little-endian, one copy:
+#   binary.f32s_le(s, i, n) [f32]          n f32s from byte i (a runtime error past the end)
+#   binary.f16s_le(s, i, n) [f32]          n IEEE halves (2 bytes each) from byte i, widened
+#   binary.f32s_le_bytes(xs [f32]) str     4 bytes each
+#   binary.f16s_le_bytes(xs [f32]) str     2 bytes each: rounded to the nearest half (inf past 65504)
 
 const _BE = 16
 const _S = 32
@@ -1879,6 +1917,20 @@ fn f64be(s: str, i: int) float:
 
 fn f64le(s: str, i: int) float:
     return _getf(s, i, 8)
+
+# ---------------------------------------------------------------- many floats at once
+
+fn f32s_le(s: str, i: int, n: int) [f32]:
+    return _f32s(s, i, n, 4)
+
+fn f16s_le(s: str, i: int, n: int) [f32]:
+    return _f32s(s, i, n, 2)
+
+fn f32s_le_bytes(xs: [f32]) str:
+    return _f32s_bytes(xs, 4)
+
+fn f16s_le_bytes(xs: [f32]) str:
+    return _f32s_bytes(xs, 2)
 
 fn set_u8(s: mut str, i: int, v: int):
     _set(&s, i, v, 1)
@@ -3555,6 +3607,8 @@ fn cents(n: int) str:
 #   f = fs.open_append(path) File              check f.ok(); fs.error() says why not
 #   f.read_line() str        the next line with its "\n" ("" at the end of the file)
 #   f.read_some(max) str     up to max bytes: what has arrived, on a pipe ("" at the end)
+#   f.read_at(off, n) str    n bytes at offset off, fewer at the end ("" past it); doesn't move
+#                            where read_line / read_some read, and tasks may share the file
 #   f.put(text) bool         write text (buffered)   f.flush() bool   write out what was put so far
 #   f.close() bool           (the program's end writes out and closes the rest)
 #
@@ -3594,6 +3648,9 @@ fn read_line(f: File) str:
 
 fn read_some(f: File, max: int) str:
     return _read(f.h, max)
+
+fn read_at(f: File, off: int, n: int) str:
+    return _read_at(f.h, off, n)
 
 fn put(f: File, text: str) bool:
     return _write(f.h, text)
@@ -4977,6 +5034,7 @@ fn error_with(msg: str, fields: {str: str}):
 # math: floating-point functions.
 #   math.sqrt floor ceil round log exp sin cos tan (float) float
 #   math.pow(x, y) float    math.pi() float
+#   math.popcount(x) int    the bits set in x's 64 (the CPU's popcount: one instruction)
 ```
 
 ## library/std/net.tn
@@ -9380,7 +9438,19 @@ fn groups(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [
 #   simd.any(v) bool               # a lane isn't 0
 #   simd.first_lane(v) int         # the first lane that isn't 0 (16 if none): cheaper than bits
 #   simd.lane(v, k) int            # lane k (0 to 15)
+#   simd.popcount(v) bytes16       # lane k is the number of bits set in lane k (0 to 8)
+#   simd.sum(v) int                # the 16 lanes added up
 #   simd.first(m) int              # the lowest set bit of m (64 if none): a bits mask's first lane
+#
+# f32x4: four f32s at once, a value like a bytes16 (dot products and distances over [f32]):
+#   simd.load_f32(xs, i) f32x4     # xs[i..i+4] of an [f32]   simd.store_f32(&xs, i, v)
+#   simd.splat_f32(x) f32x4        # every lane x             simd.f32x4(a, b, c, d) f32x4
+#   a + b, a - b, a * b, a / b, -a # lane by lane (b may be an f32: every lane)
+#   a == b, a != b                 # all four lanes equal (bool)
+#   simd.fma(a, b, c) f32x4        # a * b + c, rounded once
+#   simd.sum_f32(v) f32            # the four lanes added up
+#   simd.min_f32(a, b), simd.max_f32(a, b), simd.abs_f32(v), simd.sqrt_f32(v)   # lane by lane
+#   simd.lane_f32(v, k) f32        # lane k (0 to 3)
 #
 # Finding the first digit, 16 bytes a step:
 #

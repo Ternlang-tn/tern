@@ -272,6 +272,8 @@ fn open_append(path: str) File       for writing at the end
 fn ok(f: File) bool
 fn read_line(f: File) str            the next line with its "\n" ("" at the end)
 fn read_some(f: File, max: int) str  up to max bytes: on a pipe, what has arrived ("" at the end)
+fn read_at(f: File, off: int, n: int) str   n bytes at offset off, fewer at the end ("" past it);
+                                     read_line / read_some's position doesn't move
 fn put(f: File, text: str) bool      buffered: see flush
 fn flush(f: File) bool               write out what was put so far (readers see it now)
 fn close(f: File) bool

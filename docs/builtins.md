@@ -159,8 +159,8 @@ else is a compile error; to parse a string, use `to_int`.
 fn float(n: int) float
 ```
 
-Converts an int to a float. Ints above 2<sup>53</sup> (about 9 × 10<sup>15</sup>) may be
-rounded to the nearest float. `float` of anything but an `int` is a compile error.
+Converts an int (or a byte or an f32) to a float. Ints above 2<sup>53</sup> (about 9 × 10<sup>15</sup>) may be
+rounded to the nearest float. `float` of anything else is a compile error.
 
 ```tern
 fn main():
@@ -171,6 +171,27 @@ fn main():
 
 ```output
 3.5 3 -2 3.0
+```
+
+### f32
+
+```text
+fn f32(x: float) f32
+fn f32(n: int) f32
+```
+
+Rounds a float (or an int) to the nearest [f32](reference.md#32-bit-floats), the 32-bit float:
+about 7 significant digits, up to about 3.4 × 10<sup>38</sup> (larger is `inf`). `float(x)`
+widens it back exactly.
+
+```tern
+fn main():
+    x = f32(0.1)
+    print(x, float(x), f32(16777217), f32(1e39), f32(3) / 2.0)
+```
+
+```output
+0.1 0.10000000149011612 16777216.0 inf 1.5
 ```
 
 ### str
@@ -422,7 +443,7 @@ fn sum(xs: [float]) float
 
 The elements added up, in order; `0` (or `0.0`) for an empty array. Int sums wrap on
 overflow, like `+`. Any other element type is a compile error:
-`sum() needs an array of numbers ([int] or [float]), not [str]`.
+`sum() needs an array of numbers ([int], [float] or [f32]), not [str]`.
 
 ### sorted, reversed
 

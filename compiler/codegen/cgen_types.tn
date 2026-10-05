@@ -185,6 +185,7 @@ fn gen_types(g: Gen) str:
     out.push("static void pr_i(int64_t v, bool nested) { (void)nested; printf(\"%lld\", (long long)v); }")
     out.push("static void pr_y(uint8_t v, bool nested) { (void)nested; printf(\"%u\", (unsigned)v); }")
     out.push("static void pr_f(double v, bool nested) { (void)nested; char b[40]; tern_fmt_float(b, sizeof b, v); fputs(b, stdout); }")
+    out.push("static void pr_g(float v, bool nested) { (void)nested; char b[40]; tern_fmt_f32(b, sizeof b, v); fputs(b, stdout); }")
     out.push("static void pr_b(bool v, bool nested) { (void)nested; fputs(v ? \"true\" : \"false\", stdout); }")
     out.push("static void pr_p(void* v, bool nested) { (void)nested; if (v) printf(\"ptr(%p)\", v); else fputs(\"null\", stdout); }")
     return "\n".join(out)
@@ -367,7 +368,9 @@ fn simple_key(t: str) bool:        # map keys hashed inline
 fn eq_of(t: str, a: str, b: str) str:
     if t == "bytes16":
         return f"tern_b16_same({a}, {b})"
-    if t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "byte":
+    if t == "f32x4":
+        return f"tern_f4_same({a}, {b})"
+    if t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "byte" or t == "f32":
         return f"({a} == {b})"
     if t == "str":
         return f"str_eq({a}, {b})"
@@ -395,7 +398,7 @@ fn parts_of(g: Gen, t: str) [str]:        # the types stored inside t
     return out
 
 fn eq_closure(g: Gen, t: str, out: mut {str: bool}):
-    if t in out or t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "str" or t == "byte" or t == "bytes16":
+    if t in out or t == "int" or t == "float" or t == "bool" or t == "ptr" or t == "str" or t == "byte" or t == "bytes16" or t == "f32" or t == "f32x4":
         return
     out[t] = true
     for p in parts_of(g, t):
@@ -724,7 +727,7 @@ fn array_helpers(g: Gen, t: str) str:
         fill_rt = f"rt_{em}(v);"
     store_v = enc("v", et)
     eq = ""
-    if et == "int" or et == "float" or et == "bool" or et == "ptr" or et == "str" or et == "byte" or t in g.contains_used:
+    if et == "int" or et == "float" or et == "bool" or et == "ptr" or et == "str" or et == "byte" or et == "f32" or t in g.contains_used:
         eq = eq_of(et, dec("a->data[i]", et), "x")
     contains = ""
     if eq != "":
@@ -733,7 +736,7 @@ fn array_helpers(g: Gen, t: str) str:
     zero_test = ""
     if et == "int" or et == "byte":
         zero_test = "v == 0"
-    elif et == "float":
+    elif et == "float" or et == "f32":
         zero_test = "v == 0.0 && !signbit(v)"
     elif et == "bool" or et == "ptr":
         zero_test = "!v"

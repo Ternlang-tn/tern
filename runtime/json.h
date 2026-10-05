@@ -55,6 +55,9 @@ static void str_append_json(Str_t **o, const Str_t *s) {
 static void str_append_json_float(Str_t **o, double v) {
     if (isfinite(v)) str_append_float(o, v); else str_append_raw(o, "null", 4);
 }
+static void str_append_json_f32(Str_t **o, float v) {
+    if (isfinite(v)) str_append_f32(o, v); else str_append_raw(o, "null", 4);
+}
 
 // Does text (a JSON string, a database label) name the enum variant `name`? Exactly, or
 // ignoring case and _ - and spaces: "in_progress", "IN-PROGRESS", "in progress" all name

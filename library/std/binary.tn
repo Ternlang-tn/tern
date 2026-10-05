@@ -44,6 +44,11 @@
 #   binary.f32be(s, i) float    f32le   f64be   f64le
 #   binary.set_u8(s: mut str, i int, v int)   set_u16be ... set_u64le, set_f32be ... set_f64le
 # Sizes: binary.uvarint_len(v int) int   binary.varint_len(v int) int   (bytes a put takes)
+# Many floats at once (vectors, embeddings, model weights), little-endian, one copy:
+#   binary.f32s_le(s, i, n) [f32]          n f32s from byte i (a runtime error past the end)
+#   binary.f16s_le(s, i, n) [f32]          n IEEE halves (2 bytes each) from byte i, widened
+#   binary.f32s_le_bytes(xs [f32]) str     4 bytes each
+#   binary.f16s_le_bytes(xs [f32]) str     2 bytes each: rounded to the nearest half (inf past 65504)
 
 const _BE = 16
 const _S = 32
@@ -109,6 +114,20 @@ fn f64be(s: str, i: int) float:
 
 fn f64le(s: str, i: int) float:
     return _getf(s, i, 8)
+
+# ---------------------------------------------------------------- many floats at once
+
+fn f32s_le(s: str, i: int, n: int) [f32]:
+    return _f32s(s, i, n, 4)
+
+fn f16s_le(s: str, i: int, n: int) [f32]:
+    return _f32s(s, i, n, 2)
+
+fn f32s_le_bytes(xs: [f32]) str:
+    return _f32s_bytes(xs, 4)
+
+fn f16s_le_bytes(xs: [f32]) str:
+    return _f32s_bytes(xs, 2)
 
 fn set_u8(s: mut str, i: int, v: int):
     _set(&s, i, v, 1)

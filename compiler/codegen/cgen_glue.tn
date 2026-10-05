@@ -60,6 +60,10 @@ fn zero(g: Gen, t: str) str:
         return "0"
     if t == "bytes16":
         return "((tern_b16){0})"
+    if t == "f32x4":
+        return "((tern_f4){0})"
+    if t == "f32":
+        return "0.0f"
     if t == "float":
         return "0.0"
     if t == "bool":
@@ -72,6 +76,8 @@ fn je_body(g: Gen, t: str) str:
         return "str_append_int(o, v);"
     if t == "float":
         return "str_append_json_float(o, v);"
+    if t == "f32":
+        return "str_append_json_f32(o, v);"
     if t == "bool":
         return "str_append_bool(o, v);"
     if t == "str":
@@ -115,6 +121,8 @@ fn jd_body(g: Gen, t: str) str:
         return "int64_t n; if (!jp_int(j, &n) || n < 0 || n > 255) return false; *out = (uint8_t)n; return true;"
     if t == "float":
         return "return jp_float(j, out);"
+    if t == "f32":
+        return "double d; if (!jp_float(j, &d)) return false; *out = (float)d; return true;"
     if t == "bool":
         return "return jp_bool(j, out);"
     if t == "str":
@@ -217,6 +225,8 @@ fn _schema(g: Gen, t: str, defs: mut {str: str}, order: mut [str]) str:
         return "{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}"
     if t == "float":
         return "{\"type\":\"number\",\"format\":\"double\"}"
+    if t == "f32":
+        return "{\"type\":\"number\",\"format\":\"float\"}"
     if t == "bool":
         return "{\"type\":\"boolean\"}"
     if t == "str":
@@ -571,6 +581,8 @@ fn c_scalar_type(t: str) str:
         return "int64_t"
     if t == "float":
         return "double"
+    if t == "f32":
+        return "float"
     if t == "bool":
         return "bool"
     if t == "ptr":
@@ -582,6 +594,8 @@ fn c_buffer_elem(t: str) str:
         return "int64_t"
     if t == "[byte]":
         return "uint8_t"
+    if t == "[f32]":
+        return "float"
     return "double"
 
 fn c_return_type(t: str) str:

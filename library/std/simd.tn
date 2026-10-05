@@ -19,7 +19,19 @@
 #   simd.any(v) bool               # a lane isn't 0
 #   simd.first_lane(v) int         # the first lane that isn't 0 (16 if none): cheaper than bits
 #   simd.lane(v, k) int            # lane k (0 to 15)
+#   simd.popcount(v) bytes16       # lane k is the number of bits set in lane k (0 to 8)
+#   simd.sum(v) int                # the 16 lanes added up
 #   simd.first(m) int              # the lowest set bit of m (64 if none): a bits mask's first lane
+#
+# f32x4: four f32s at once, a value like a bytes16 (dot products and distances over [f32]):
+#   simd.load_f32(xs, i) f32x4     # xs[i..i+4] of an [f32]   simd.store_f32(&xs, i, v)
+#   simd.splat_f32(x) f32x4        # every lane x             simd.f32x4(a, b, c, d) f32x4
+#   a + b, a - b, a * b, a / b, -a # lane by lane (b may be an f32: every lane)
+#   a == b, a != b                 # all four lanes equal (bool)
+#   simd.fma(a, b, c) f32x4        # a * b + c, rounded once
+#   simd.sum_f32(v) f32            # the four lanes added up
+#   simd.min_f32(a, b), simd.max_f32(a, b), simd.abs_f32(v), simd.sqrt_f32(v)   # lane by lane
+#   simd.lane_f32(v, k) f32        # lane k (0 to 3)
 #
 # Finding the first digit, 16 bytes a step:
 #

@@ -1,7 +1,7 @@
 # math
 
 The `math` module has the floating-point functions: square root, rounding, logarithms and
-exponentials, powers, trigonometry, and pi. Every function takes and returns `float`; this
+exponentials, powers, trigonometry, and pi, and `popcount` for bits. Every float function takes and returns `float`; this
 page shows how to get an `int` back out, and what happens at the edges (negative square
 roots, logarithms of zero, halfway rounding).
 
@@ -183,6 +183,27 @@ fn main():
 
 ```output
 0.49999999999999994 1.0 0.9999999999999999
+```
+
+## popcount
+
+```text
+fn popcount(x: int) int
+```
+
+How many of `x`'s 64 bits are set (a negative number counts its sign bits too: `-1` has 64).
+One CPU instruction; for comparing bit codes (Hamming distance is `popcount(a ^ b)`), bit sets
+and hashes. `simd.popcount` counts 16 bytes at once.
+
+```tern
+import math
+
+fn main():
+    print(math.popcount(0b1011), math.popcount(-1), math.popcount(0xF0 ^ 0x3C))
+```
+
+```output
+3 64 4
 ```
 
 ## A complete example

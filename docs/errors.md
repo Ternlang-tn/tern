@@ -3919,7 +3919,7 @@ fn main():
 [2]
 ```
 
-### sort_by(): the function should return an int, float, or str to sort by, not TYPE
+### sort_by(): the function should return an int, float, f32, or str to sort by, not TYPE
 
 `sort_by` takes a key function. It can't sort by a bool, array, or struct directly; turn it
 into a number or string.
@@ -3931,7 +3931,7 @@ fn main():
 ```
 
 ```error
-3: error: sort_by(): the function should return an int, float, or str to sort by, not bool
+3: error: sort_by(): the function should return an int, float, f32, or str to sort by, not bool
 ```
 
 ```tern

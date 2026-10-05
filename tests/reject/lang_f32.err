@@ -1,0 +1,10 @@
+6: error: `x` is declared as f32 but the value is float: convert with f32(...)
+8: error: can't assign float to `y` of type f32: convert with f32(...)
+9: error: `+` with mismatched types f32 and float (convert with f32(x) or float(x))
+11: error: `+` with mismatched types f32x4 and float (an f32x4 works with another f32x4 or an f32)
+12: error: `+` with mismatched types f32x4 and int (an f32x4 works with another f32x4 or an f32)
+13: error: `%` needs ints
+14: error: map keys must be int, str, bool, or arrays, structs, enums, or tuples of those (no floats or functions), not f32
+15: error: `<` doesn't work on f32x4 (lanes: + - * /; simd.fma, simd.sum_f32, simd.min_f32, simd.max_f32)
+16: error: f32() converts a float or an int to an f32, not str
+9 error(s); not compiled.

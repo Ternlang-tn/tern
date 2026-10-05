@@ -272,3 +272,56 @@ static inline int64_t tern_bin_varint(const Str_t *s, int64_t *pos) {
     uint64_t u = (uint64_t)tern_bin_uvarint(s, pos);
     return (int64_t)((u >> 1) ^ (0 - (u & 1)));
 }
+
+// binary.f32s_le / f16s_le (s, i, n): n floats from byte i as an [f32]; f32s_le_bytes /
+// f16s_le_bytes: the reverse. k is 4 (f32) or 2 (IEEE half: rounded to nearest even, inf
+// past 65504). Halves convert in one instruction per 4 lanes on arm64 (__fp16 vectorizes).
+static inline float tern_h2f(uint16_t h) {
+#if defined(__aarch64__)
+    __fp16 x; memcpy(&x, &h, 2); return (float)x;
+#else
+    uint32_t s = (uint32_t)(h & 0x8000u) << 16, e = (h >> 10) & 0x1f, m = h & 0x3ff, f;
+    if (e == 0) {
+        float v = (float)m * 0x1p-24f;         // zero or subnormal
+        memcpy(&f, &v, 4); f |= s;
+    } else if (e == 31) f = s | 0x7f800000u | (m << 13);
+    else f = s | ((e + 112) << 23) | (m << 13);
+    float r; memcpy(&r, &f, 4); return r;
+#endif
+}
+static inline uint16_t tern_f2h(float v) {
+#if defined(__aarch64__)
+    __fp16 x = (__fp16)v; uint16_t h; memcpy(&h, &x, 2); return h;
+#else
+    uint32_t x; memcpy(&x, &v, 4);
+    uint32_t s = (x >> 16) & 0x8000; x &= 0x7fffffff;
+    if (x >= 0x7f800000) return (uint16_t)(s | 0x7c00 | (x > 0x7f800000 ? 0x200 : 0));   // inf, NaN
+    if (x >= 0x477ff000) return (uint16_t)(s | 0x7c00);                                  // rounds past 65504
+    if (x < 0x38800000) {                                                                  // below 2^-14: subnormal
+        float a; memcpy(&a, &x, 4);
+        return (uint16_t)(s | (uint32_t)lrintf(a * 0x1p24f));
+    }
+    return (uint16_t)(s | ((x + 0xc8000fffu + ((x >> 13) & 1)) >> 13));                  // rebias, round to even
+#endif
+}
+static void *tern_bin_f32s(const Str_t *s, int64_t i, int64_t n, int k, int line) {
+    if (TERN_UNLIKELY(n < 0 || n > (INT64_MAX >> 3) || !tern_bin_fits_at(s->len, i, n * k))) tern_bin_short(i, n * k, s->len, line);
+    if (TERN_UNLIKELY(n > (int64_t)UINT32_MAX)) tern_panic(line, "array too large (over 4 billion elements)");
+    if (n == 0) return tern_base;
+    F32Arr_t *a = (F32Arr_t *)tern_block_new(sizeof(F32Arr_t) + 4 * (size_t)n, n);
+    a->len = (uint32_t)n;
+    const char *p = s->data + i;
+    if (k == 4) memcpy(a->data, p, 4 * (size_t)n);
+    else for (int64_t j = 0; j < n; j++) { uint16_t h; memcpy(&h, p + 2 * j, 2); a->data[j] = tern_h2f(h); }
+    return a;
+}
+static Str_t *tern_bin_f32s_bytes(const void *xs, int k) {
+    const F32Arr_t *a = (const F32Arr_t *)xs;
+    int64_t n = (int64_t)a->len * k;
+    Str_t *s = str_new(n);
+    if (n == 0) return s;
+    s->len = n;
+    if (k == 4) memcpy(s->data, a->data, (size_t)n);
+    else for (uint32_t j = 0; j < a->len; j++) { uint16_t h = tern_f2h(a->data[j]); memcpy(s->data + 2 * j, &h, 2); }
+    return s;
+}

@@ -884,7 +884,10 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
             x = expr(&c, e, annot)
             t = expr_ty(x)
             if annot != "" and annot_ok and not compat(t, annot):
-                err(&c, l, f"`{name}` is declared as {annot} but the value is {t}")
+                if annot == "f32" and t == "float":
+                    err(&c, l, f"`{name}` is declared as f32 but the value is float: convert with f32(...)")
+                else:
+                    err(&c, l, f"`{name}` is declared as {annot} but the value is {t}")
             ty = t
             if annot != "":
                 ty = annot
@@ -913,6 +916,8 @@ fn stmt(c: mut Checker, s: Stmt) Stmt:
                 t = "byte"
             if tt == "byte" and t == "int":
                 err(&c, l, f"can't assign int to `{show(target)}` of type byte: convert with byte(...), which keeps the low 8 bits")
+            elif tt == "f32" and t == "float":
+                err(&c, l, f"can't assign float to `{show(target)}` of type f32: convert with f32(...)")
             elif not compat(t, tt):
                 err(&c, l, f"can't assign {t} to `{show(target)}` of type {tt}")
             match pt.e:
@@ -1746,6 +1751,8 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
                 if v < 0 or v > 255:
                     err(&c, l, f"{text} doesn't fit in a byte (0 to 255); byte({text}) keeps its low 8 bits")
                 return Expr.Lit(l, "byte", kind, text)
+            if kind == "float" and (expected == "f32" or expected == "f32x4"):   # 0.5 where an f32 is expected
+                return Expr.Lit(l, "f32", kind, text)
             return Expr.Lit(l, kind, kind, text)
         Name(l, t0, n, fq):
             v = find_var(&c, n)
@@ -1816,11 +1823,11 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
         Bin(l, t0, op, a, b):
             return binop(&c, l, op, a, b)
         Neg(l, t0, x):
-            nx = expr(&c, x, "")
+            nx = expr(&c, x, "f32" if expected == "f32" or expected == "f32x4" else "")
             t = expr_ty(nx)
             if t == "byte":
                 t = "int"                                  # (-b is an int, like b in arithmetic)
-            if t != "int" and t != "float" and t != "?":
+            if t != "int" and t != "float" and t != "f32" and t != "f32x4" and t != "?":
                 err(&c, l, f"can't negate {t}")
             return Expr.Neg(l, t, nx)
         Not(l, t0, x):
@@ -1870,7 +1877,7 @@ fn expr(c: mut Checker, e: Expr, expected: str) Expr:
                 else:
                     x = expr(&c, p.e[0], "")
                     t = expr_ty(x)
-                    if t != "int" and t != "float" and t != "bool" and t != "str" and t != "byte" and t != "?":
+                    if t != "int" and t != "float" and t != "bool" and t != "str" and t != "byte" and t != "f32" and t != "?":
                         err(&c, l, f"f-strings can show int, float, bool, or str values, not {t}")
                     ps.push(FPart(false, "", [x]))
             return Expr.FStr(l, "str", ps)
@@ -2148,6 +2155,14 @@ fn binop_on(c: mut Checker, line: int, op: str, a: Expr, r: Expr) Expr:
         want = at
     b = expr(&c, r, want)
     bt = expr_ty(b)
+    if (bt == "f32" or bt == "f32x4") and at == "float" and is_float_lit(a):   # 0.5 * x: the literal is an f32
+        return binop_on_checked(&c, line, op, as_f32_lit(a), b)
+    return binop_on_checked(&c, line, op, a, b)
+
+# op applied to a and b, both checked
+fn binop_on_checked(c: mut Checker, line: int, op: str, a: Expr, b: Expr) Expr:
+    at = expr_ty(a)
+    bt = expr_ty(b)
     # a byte in arithmetic or a comparison counts as an int, and so does the result: `px[i] * 77`
     # can't overflow. (Storing the result back into a byte takes byte(x), except `b += x`.)
     if at == "byte":
@@ -2156,13 +2171,18 @@ fn binop_on(c: mut Checker, line: int, op: str, a: Expr, r: Expr) Expr:
         bt = "int"
     if at == "bytes16" or bt == "bytes16":
         return simd_binop(&c, line, op, at, bt, a, b)
+    if at == "f32x4" or bt == "f32x4":
+        return f32x4_binop(&c, line, op, at, bt, a, b)
     if is_bitop(op):
         bitop(&c, line, op, at, bt, b)
         return Expr.Bin(line, "int", op, a, b)
     if op == "*" and at == "str" and (bt == "int" or bt == "?"):
         return Expr.Bin(line, "str", op, a, b)          # "ab" * 3 == "ababab"
     if not compat(at, bt):
-        err(&c, line, f"`{op}` with mismatched types {at} and {bt} (use float()/int() to convert)")
+        if at == "f32" or bt == "f32":
+            err(&c, line, f"`{op}` with mismatched types {at} and {bt} (convert with f32(x) or float(x))")
+        else:
+            err(&c, line, f"`{op}` with mismatched types {at} and {bt} (use float()/int() to convert)")
     t = at
     if at == "?":
         t = bt
@@ -2171,7 +2191,7 @@ fn binop_on(c: mut Checker, line: int, op: str, a: Expr, r: Expr) Expr:
             err(&c, line, f"`{op}` can't compare {t}: functions, channels, tasks, and shared cells have no equality")
         return Expr.Bin(line, "bool", op, a, b)
     if op == "<" or op == "<=" or op == ">" or op == ">=":
-        if not (t == "int" or t == "float" or t == "str" or t == "?"):
+        if not (t == "int" or t == "float" or t == "f32" or t == "str" or t == "?"):
             err(&c, line, f"`{op}` needs numbers or strings, not {t}")
         return Expr.Bin(line, "bool", op, a, b)
     if t == "str":
@@ -2180,7 +2200,7 @@ fn binop_on(c: mut Checker, line: int, op: str, a: Expr, r: Expr) Expr:
         return Expr.Bin(line, "str", op, a, b)
     if op == "%" and t != "int" and t != "?":
         err(&c, line, "`%` needs ints")
-    elif op != "%" and t != "int" and t != "float" and t != "?":
+    elif op != "%" and t != "int" and t != "float" and t != "f32" and t != "?":
         err(&c, line, f"`{op}` needs numbers, not {t}")
     return Expr.Bin(line, t, op, a, b)
 
@@ -2203,6 +2223,41 @@ fn simd_binop(c: mut Checker, line: int, op: str, at: str, bt: str, a: Expr, b: 
     err(&c, line, f"`{op}` doesn't work on bytes16 (lanes: & | ^ + - << >>; simd.lt / simd.eq compare them)")
     return Expr.Bin(line, "?", op, a, b)
 
+# f32x4 (four f32 lanes, std simd): + - * / lane by lane, with another f32x4 or an f32 (every
+# lane); == and != on the whole vector
+fn f32x4_binop(c: mut Checker, line: int, op: str, at: str, bt: str, a: Expr, b: Expr) Expr:
+    if at == "?" or bt == "?":
+        return Expr.Bin(line, "?", op, a, b)
+    if at != bt and not ((at == "f32x4" and bt == "f32") or (at == "f32" and bt == "f32x4")):
+        err(&c, line, f"`{op}` with mismatched types {at} and {bt} (an f32x4 works with another f32x4 or an f32)")
+        return Expr.Bin(line, "?", op, a, b)
+    if op == "==" or op == "!=":
+        if at != bt:
+            err(&c, line, f"`{op}` compares two f32x4s, not {at} and {bt}")
+        return Expr.Bin(line, "bool", op, a, b)
+    if op == "+" or op == "-" or op == "*" or op == "/":
+        return Expr.Bin(line, "f32x4", op, a, b)
+    err(&c, line, f"`{op}` doesn't work on f32x4 (lanes: + - * /; simd.fma, simd.sum_f32, simd.min_f32, simd.max_f32)")
+    return Expr.Bin(line, "?", op, a, b)
+
+fn is_float_lit(e: Expr) bool:
+    match e:
+        Lit(l, t, kind, text):
+            return kind == "float"
+        Neg(l, t, x):
+            return is_float_lit(x)
+        _:
+            return false
+
+fn as_f32_lit(e: Expr) Expr:        # a checked float literal (or its negation) as an f32
+    match e:
+        Lit(l, t, kind, text):
+            return Expr.Lit(l, "f32", kind, text)
+        Neg(l, t, x):
+            return Expr.Neg(l, "f32", as_f32_lit(x))
+        _:
+            return e
+
 fn in_op(c: mut Checker, line: int, l: Expr, r: Expr) Expr:
     a = expr(&c, l, "")
     b = expr(&c, r, "")
@@ -2216,6 +2271,9 @@ fn in_op(c: mut Checker, line: int, l: Expr, r: Expr) Expr:
         if et == "byte" and at == "int":           # `3 in buf`: a literal 0-255 is a byte there
             a = expr(&c, l, "byte")
             at = expr_ty(a)
+        if et == "f32" and at == "float" and is_float_lit(a):    # `0.5 in xs`
+            a = as_f32_lit(a)
+            at = "f32"
         if not compat(at, et) or not eq_ok(c, et, []):
             err(&c, line, f"`in` needs an element of {bt}")
     elif is_map(bt):
@@ -2655,7 +2713,7 @@ fn check_args(c: mut Checker, line: int, fname: str, fn_attr: str, args: [Expr],
     return Checked(na, builtin_type(&c, line, fn_attr, na, atypes, expected), modes)
 
 fn json_ok(c: Checker, t: str, seen: [str]) bool:
-    if t == "int" or t == "float" or t == "bool" or t == "str" or t == "byte" or t == "?":
+    if t == "int" or t == "float" or t == "bool" or t == "str" or t == "byte" or t == "f32" or t == "?":
         return true
     if is_arr(t):
         return json_ok(c, elem(t), seen)
@@ -2778,7 +2836,7 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
             err(&c, line, f"json.decode can't fill a {at[1]}")
         return "bool"
     if f == "str":
-        if not (at[0] == "int" or at[0] == "float" or at[0] == "bool" or at[0] == "str" or at[0] == "byte" or at[0] == "?"):
+        if not (at[0] == "int" or at[0] == "float" or at[0] == "bool" or at[0] == "str" or at[0] == "byte" or at[0] == "f32" or at[0] == "?"):
             err(&c, line, f"str() converts int, float, bool, or str, not {at[0]}")
         return "str"
     if f == "byte":
@@ -2824,8 +2882,8 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
             return out
         if f == "filter" and p.ret != "bool":
             err(&c, line, f"filter(): the function should return bool, not {p.ret}")
-        if f == "sort_by" and not (p.ret == "int" or p.ret == "float" or p.ret == "str"):
-            err(&c, line, f"sort_by(): the function should return an int, float, or str to sort by, not {p.ret}")
+        if f == "sort_by" and not (p.ret == "int" or p.ret == "float" or p.ret == "f32" or p.ret == "str"):
+            err(&c, line, f"sort_by(): the function should return an int, float, f32, or str to sort by, not {p.ret}")
         return xs
     if f == "is_null":
         if not compat(at[0], "ptr"):
@@ -2871,14 +2929,14 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
             err(&c, line, f"push() needs an array, not {at[0]}")
         return "void"
     if f == "abs":
-        if at[0] != "int" and at[0] != "float" and at[0] != "?":
+        if at[0] != "int" and at[0] != "float" and at[0] != "f32" and at[0] != "?":
             err(&c, line, "abs() needs a number")
         return at[0]
     if f == "sum":
         if at[0] == "?":
             return "?"
-        if at[0] != "[int]" and at[0] != "[float]":
-            err(&c, line, f"sum() needs an array of numbers ([int] or [float]), not {at[0]}")
+        if at[0] != "[int]" and at[0] != "[float]" and at[0] != "[f32]":
+            err(&c, line, f"sum() needs an array of numbers ([int], [float] or [f32]), not {at[0]}")
             return "?"
         return elem(at[0])
     if f == "reversed":
@@ -2887,33 +2945,39 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
             return "?"
         return at[0]
     if (f == "min" or f == "max") and len(at) == 1:
-        if at[0] != "?" and at[0] != "[int]" and at[0] != "[float]":
-            err(&c, line, f"{f}() needs two numbers, or an array of numbers ([int] or [float]), not {at[0]}")
+        if at[0] != "?" and at[0] != "[int]" and at[0] != "[float]" and at[0] != "[f32]":
+            err(&c, line, f"{f}() needs two numbers, or an array of numbers ([int], [float] or [f32]), not {at[0]}")
             return "?"
         return elem(at[0]) if at[0] != "?" else "?"
     if (f == "min" or f == "max") and len(at) != 2:
         err(&c, line, f"{f}() takes two numbers, or one array of numbers, not {len(at)} arguments")
         return "?"
     if f == "min" or f == "max":
-        if not compat(at[0], at[1]) or not (at[0] == "int" or at[0] == "float" or at[0] == "?"):
+        if not compat(at[0], at[1]) or not (at[0] == "int" or at[0] == "float" or at[0] == "f32" or at[0] == "?"):
             err(&c, line, f"{f}() needs two numbers of the same type")
         if at[0] != "?":
             return at[0]
         return at[1]
     if f == "copy":
         return at[0]
+    if f == "f32":
+        if not (compat(at[0], "float") or at[0] == "int" or at[0] == "f32" or at[0] == "byte"):
+            err(&c, line, f"f32() converts a float or an int to an f32, not {at[0]}")
+        return "f32"
+    if f == "sqrt" and at[0] == "f32":
+        return "f32"
     if f == "float" or f == "sqrt":
         want = "float"
         if f == "float":
             want = "int"
-        if not compat(at[0], want) and not (f == "float" and at[0] == "byte"):
+        if not compat(at[0], want) and not (f == "float" and (at[0] == "byte" or at[0] == "f32")):
             article = "a"
             if want == "int":
                 article = "an"
             err(&c, line, f"{f}() needs {article} {want}")
         return "float"
     if f == "int":
-        if not compat(at[0], "float") and at[0] != "byte":
+        if not compat(at[0], "float") and at[0] != "byte" and at[0] != "f32":
             err(&c, line, "int() needs a float")
         return "int"
     return "?"

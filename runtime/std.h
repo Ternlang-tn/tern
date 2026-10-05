@@ -351,6 +351,27 @@ static Str_t *tern_file_read(int64_t id, int64_t max, int line) {
     tern_spin_unlock(&f->lock);
     return s;
 }
+// f.read_at(off, n): n bytes at offset off (fewer at the end of the file, "" past it), with
+// pread(2): the position read_line / read_some use doesn't move, and tasks may share the file
+static Str_t *tern_file_read_at(int64_t id, int64_t off, int64_t n, int line) {
+    tern_file *f = tern_file_get(id, line);
+    int fd = f->fd;
+    tern_spin_unlock(&f->lock);
+    if (n <= 0 || off < 0) return TERN_EMPTY_STR;
+    if (n > (int64_t)UINT32_MAX) tern_panic(line, "f.read_at: over 4 GB in one string");
+    Str_t *s = str_new(n);
+    int64_t got = 0;
+    while (got < n) {
+        ssize_t r = pread(fd, s->data + got, (size_t)(n - got), (off_t)(off + got));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += r;
+    }
+    if (got == 0) { rl_s(s); return TERN_EMPTY_STR; }
+    if (got < n / 2) { Str_t *t = str_from(s->data, got); rl_s(s); return t; }
+    s->len = (uint32_t)got;
+    return s;
+}
 static bool tern_file_write(int64_t id, const Str_t *data, int line) {
     tern_file *f = tern_file_get(id, line);
     bool ok = f->writing;

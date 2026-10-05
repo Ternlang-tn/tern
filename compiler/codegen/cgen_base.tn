@@ -203,6 +203,10 @@ fn mangle(t: str) str:
         return "y"
     if t == "bytes16":
         return "v"
+    if t == "f32":
+        return "g"
+    if t == "f32x4":
+        return "w"
     if is_arr(t):
         return "A" + mangle(elem(t))
     if is_map(t):
@@ -294,6 +298,10 @@ fn ctype(t: str) str:
         return "uint8_t"
     if t == "bytes16":
         return "tern_b16"
+    if t == "f32":
+        return "float"
+    if t == "f32x4":
+        return "tern_f4"
     if t == "str":
         return "Str_t*"
     if t == "ptr":
@@ -371,7 +379,7 @@ fn bodies(g: Gen) [Func]:              # functions written in Tern (extern ones 
     return out
 
 fn prims_set() [str]:
-    return ["bool", "byte", "float", "int", "ptr", "str"]
+    return ["bool", "byte", "f32", "float", "int", "ptr", "str"]
 
 # `mut` array parameters of f's `_u` variant whose length can't change during the call:
 # the caller passes the length alongside (like a Rust slice), so after inlining LLVM

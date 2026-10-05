@@ -143,6 +143,35 @@ Reading or writing past the end of `s` is a runtime error, as `s.byte(i)` is. `i
 so a `u64` above 2^63-1 reads as a negative number with the same bits: `u64be` of eight `FF`
 bytes is -1.
 
+## Many floats at once
+
+```text
+fn f32s_le(s: str, i: int, n: int) [f32]    n f32s from byte i (a runtime error past the end)
+fn f16s_le(s: str, i: int, n: int) [f32]    n IEEE halves (2 bytes each) from byte i, widened to f32
+fn f32s_le_bytes(xs: [f32]) str             4 bytes each
+fn f16s_le_bytes(xs: [f32]) str             2 bytes each, rounded to the nearest half (inf past 65504)
+```
+
+Vectors, embeddings and model weights are stored as raw little-endian floats (numpy's `.tofile`,
+`.npy` data, safetensors). These read a whole run into an `[f32]` in one copy, and write one
+back; halves save half the space where 3 significant digits are enough.
+
+```tern
+import binary
+
+fn main():
+    xs: [f32] = [0.1, -2.5, 1000.0]
+    raw = binary.f32s_le_bytes(xs)
+    print(len(raw), binary.f32s_le(raw, 4, 2), binary.f32s_le(raw, 0, 3) == xs)
+    half = binary.f16s_le_bytes(xs)
+    print(len(half), binary.f16s_le(half, 0, 3))
+```
+
+```output
+12 [-2.5, 1000.0] true
+6 [0.099975586, -2.5, 1000.0]
+```
+
 ## Speed and memory
 
 `bench/std` does the same work with Go's `encoding/binary` (`Append*`, the byte-order getters,

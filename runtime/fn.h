@@ -51,6 +51,7 @@ static inline uint64_t tern_key_float(double d) {
     if (d == 0) b = 0;                                   // -0.0 sorts with 0.0
     return (b >> 63) ? ~b : b | 0x8000000000000000ull;
 }
+static inline uint64_t tern_key_f32(float f) { return tern_key_float((double)f); }   // (exact: same order)
 // sort scratch memory goes straight back to the OS when freed (the C allocator may keep
 // large freed blocks around, which would count against the program's memory)
 static void *tern_tmp_alloc(size_t bytes) {

@@ -1941,6 +1941,8 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
                         f = "str_append_int"
                     elif pt == "float":
                         f = "str_append_float"
+                    elif pt == "f32":
+                        f = "str_append_f32"
                     elif pt == "bool":
                         f = "str_append_bool"
                     out.push(f"{f}(&{d}, {c});")
@@ -1972,6 +1974,8 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                 if text == "-9223372036854775808":
                     return CE("INT64_MIN", false)
                 return CE(f"INT64_C({text})", false)
+            if kind == "float" and t == "f32":
+                return CE(f"{text}f", false)
             if kind == "float" or kind == "bool":
                 return CE(text, false)
             if kind == "ptr":
@@ -2055,6 +2059,8 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                         f = "str_append_int"
                     elif pt == "float":
                         f = "str_append_float"
+                    elif pt == "f32":
+                        f = "str_append_f32"
                     elif pt == "bool":
                         f = "str_append_bool"
                     cx.pre.push(f"{f}(&{s}, {c});")
@@ -2356,14 +2362,14 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
         b = borrow(&g, &cx, expr(&g, r, &cx), rt)
         if rt == "str":
             return f"str_contains({b}, {a})"
-        if is_arr(rt) and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte"):
+        if is_arr(rt) and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte" or lt == "f32"):
             g.contains_used[rt] = true
         return f"{mangle(rt)}_contains({b}, {a})"
     if is_enum(g, lt) and not enum_payload(g, lt):     # payload-free enums compare by variant
         a = expr(&g, l, &cx).code
         b = expr(&g, r, &cx).code
         return f"(({a}).tag {op} ({b}).tag)"
-    if (op == "==" or op == "!=") and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte" or lt == "bytes16"):
+    if (op == "==" or op == "!=") and not (lt == "int" or lt == "float" or lt == "bool" or lt == "ptr" or lt == "str" or lt == "byte" or lt == "bytes16" or lt == "f32" or lt == "f32x4"):
         a = borrow(&g, &cx, expr(&g, l, &cx), lt)       # structural: eq_<type>
         b = borrow(&g, &cx, expr(&g, r, &cx), lt)
         g.eq_types[lt] = true
@@ -2377,6 +2383,16 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
             return f"tern_b16_same({va}, {vb})" if op == "==" else f"(!tern_b16_same({va}, {vb}))"
         if op == "<<" or op == ">>":
             return f"tern_b16_{"shl" if op == "<<" else "shr"}({va}, {vb}, {src_line(g, line)})"
+        return f"(({va}) {op} ({vb}))"
+    if lt == "f32x4" or rt == "f32x4":                 # lane by lane; an f32 goes to every lane
+        va = expr(&g, l, &cx).code
+        vb = expr(&g, r, &cx).code
+        if op == "==" or op == "!=":
+            return f"tern_f4_same({va}, {vb})" if op == "==" else f"(!tern_f4_same({va}, {vb}))"
+        if lt == "f32":
+            va = f"tern_f4_splat({va})"
+        if rt == "f32":
+            vb = f"tern_f4_splat({vb})"
         return f"(({va}) {op} ({vb}))"
     if lt == "str" and (op == "==" or op == "!="):
         se = slice_eq(&g, l, r, &cx)                  # s[a..b] == t: compared in place
@@ -2941,6 +2957,8 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         return CE(f"str_of_{t}({ce.code})", true)
     if f == "byte" and len(args) == 1:                 # byte(n): the low 8 bits
         return CE(f"((uint8_t)({expr(&g, args[0], &cx).code}))", false)
+    if f == "f32":                                     # f32(x): rounded to the nearest f32
+        return CE(f"((float)({expr(&g, args[0], &cx).code}))", false)
     sf = str_call(&g, line, f, args, &cx)
     if sf != "":
         return CE(sf, is_heap(ety))
@@ -2948,12 +2966,14 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
     if f == "float":
         return CE(f"((double)({c}))", false)
     if f == "int":
-        if expr_ty(args[0]) == "float":
+        if expr_ty(args[0]) == "float" or expr_ty(args[0]) == "f32":
             return CE(f"tern_f2i({c}, {src_line(g, line)})", false)
         return CE(f"((int64_t)({c}))", false)
     if f == "sqrt":
-        return CE(f"sqrt({c})", false)
+        return CE(f"sqrtf({c})" if ety == "f32" else f"sqrt({c})", false)
     if f == "abs":
+        if ety == "f32":
+            return CE(f"fabsf({c})", false)
         if ety == "float":
             return CE(f"fabs({c})", false)
         return CE(f"({c} < 0 ? (int64_t)(0 - (uint64_t)({c})) : {c})", false)
@@ -3201,7 +3221,7 @@ fn hof_sorted(g: mut Gen, kt: str, et: str, xt: str, xs: str, n: str, code: str,
     L: [str] = []
     out = tmp(&g, "_o")
     i = tmp(&g, "_i")
-    if kt == "int" or kt == "float":
+    if kt == "int" or kt == "float" or kt == "f32":
         # numbers: keys once into a flat array, stable radix sort, then gather
         ks = tmp(&g, "_ks")
         order = tmp(&g, "_ord")
@@ -3287,7 +3307,7 @@ fn hof(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCtx) C
         return CE(out, true)
     # sort_by of an owned temporary nothing else holds (xs.sort_by(a).sort_by(b), a map's
     # result): sorted where it is (runtime/fn.h tern_permute), not gathered into a new array
-    inplace = f == "sort_by" and xce.owned and is_rc(g, xt) and (kt == "int" or kt == "float" or kt == "str")
+    inplace = f == "sort_by" and xce.owned and is_rc(g, xt) and (kt == "int" or kt == "float" or kt == "f32" or kt == "str")
     if inplace:
         out = tmp(&g, "_o")
         ks = tmp(&g, "_ks")
@@ -3314,7 +3334,7 @@ fn hof(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCtx) C
         cx.pre.push(f"{out} = {sub.1};")
         cx.pre.push("}")
         return CE(out, true)
-    if kt == "int" or kt == "float" or kt == "str":
+    if kt == "int" or kt == "float" or kt == "f32" or kt == "str":
         sub = hof_sorted(&g, kt, et, xt, xs, n, code, fv)
         for x in sub.0:
             cx.pre.push(x)

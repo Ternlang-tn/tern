@@ -21,6 +21,8 @@
 #   f = fs.open_append(path) File              check f.ok(); fs.error() says why not
 #   f.read_line() str        the next line with its "\n" ("" at the end of the file)
 #   f.read_some(max) str     up to max bytes: what has arrived, on a pipe ("" at the end)
+#   f.read_at(off, n) str    n bytes at offset off, fewer at the end ("" past it); doesn't move
+#                            where read_line / read_some read, and tasks may share the file
 #   f.put(text) bool         write text (buffered)   f.flush() bool   write out what was put so far
 #   f.close() bool           (the program's end writes out and closes the rest)
 #
@@ -60,6 +62,9 @@ fn read_line(f: File) str:
 
 fn read_some(f: File, max: int) str:
     return _read(f.h, max)
+
+fn read_at(f: File, off: int, n: int) str:
+    return _read_at(f.h, off, n)
 
 fn put(f: File, text: str) bool:
     return _write(f.h, text)
