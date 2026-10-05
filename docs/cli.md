@@ -91,7 +91,6 @@ passed to the program by `run`. An unknown flag is an error that suggests the cl
 | `--native` | Tune the code for this machine's CPU (see [Build outputs](#build-outputs)). |
 | `--no-cache` | Build without the [build cache](#build-cache). |
 | `--strip` | Leave the symbol table and the function and module names out of the binary (see [Build outputs](#build-outputs)). |
-| `--small` | Optimize for size over speed: less inlining, and freeing memory through one shared function. For a WebAssembly module people download (ternts.wasm: 2.26 MB to 1.65 MB at the same speed); allocation-heavy code runs up to ~10% slower. |
 | `--filter TEXT` | (`test`) Run only the tests whose name contains `TEXT`. |
 | `-v` | (`test`) Also show the output of tests that pass. |
 | `-l LIB`, `-lLIB` | Link a C library, as with a C compiler. Repeatable. |

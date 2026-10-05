@@ -72,7 +72,7 @@ static inline Str_t *str_key_own(Str_t *k) {
     if (k->rc >= 0 && k->len <= 256 && str_cap(k) - (int64_t)k->len >= 8) { Str_t *c = str_from(k->data, k->len); rl_s(k); return c; }
     return k;
 }
-static TERN_SIZE_COLD Str_t *str_literal(const char *p, int64_t n) {    // immortal
+static Str_t *str_literal(const char *p, int64_t n) {    // immortal
     if (n == 0) return TERN_EMPTY_STR;
     Str_t *s = (Str_t *)tern_block_new4(str_bytes(n + 1), n + 1);   // + a NUL, so C can read it in place
     memcpy(s->data, p, (size_t)n);
