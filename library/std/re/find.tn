@@ -40,7 +40,7 @@ struct Search:
     slot: int                 # the cell it came from
 
 fn _fresh() Search:
-    return Search(no_dfas(), Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], []), false, false, false, 0)
+    return Search(no_dfas(), Scratch([], [], 0, [], [], 0, [], 0, [], [], [], [], [], 0), false, false, false, 0)
 
 fn _take(c: mut [Search]) [Search]:
     t = c
@@ -288,7 +288,7 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
         out[0] = st
         out[1] = e
         return true
-    if want_groups and p.anchored and at == 0 and p.ngroups > 1 and len(p.onepass) == 0 and len(p.code.op) * (n + 1) <= BT_MAX_BITS:
+    if want_groups and at == 0 and _bt_only(p, n):
         # (anchored, groups wanted, a short text: the backtracker alone finds the match and
         # its groups, as RE2 does; a DFA pass first would only find where the match ends)
         _sc(p, &sr)
@@ -352,6 +352,23 @@ fn find_x(p: Prog, sr: mut Search, s: str, at: int, want_groups: bool, end_only:
     for k in 0..ns:
         out[k] = sr.sc.best[k]
     return true
+
+# whether a search from 0 for groups is the backtracker's alone: anchored, groups, not
+# one-pass, a short text
+fn _bt_only(p: Prog, n: int) bool:
+    return p.anchored and p.ngroups > 1 and len(p.onepass) == 0 and len(p.code.op) * (n + 1) <= BT_MAX_BITS
+
+# e_search from 0, and how much of s it read (see _backtrack): len(s) + 1 unless it was the
+# backtracker's alone
+fn e_search_reach(e: Engine, s: str) ([int], int):
+    sr = _search(e, s)
+    out = [0] * (2 * e.ps[0].ngroups)
+    ok = find_x(e.ps[0], &sr[0], s, 0, true, false, &out)
+    reach = len(s) + 1
+    if _bt_only(e.ps[0], len(s)):
+        reach = sr[0].sc.reach
+    _done(e, sr)
+    return (out if ok else []), reach
 
 # the first match at or after `at`: its slots, or [] if there's none
 fn e_search(e: Engine, s: str, at: int) [int]:

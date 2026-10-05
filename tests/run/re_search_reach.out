@@ -1,0 +1,22 @@
+http://a.com/ -> reach 13
+  http://a.com/: match, as search: true
+https://go.mail/folder-1/a -> reach 16
+  https://go.mail/folder-1/a: match, as search: true
+  https://go.mail/folder-1/b: match, as search: true
+  https://go.mail/z: match, as search: true
+https://go.mailx/ -> reach 17
+  https://go.mailx/: match, as search: true
+https://www.x.org/p
+ -> reach 18
+  https://www.x.org/p
+: match, as search: true
+ftp://x/ -> reach 1
+  ftp://x/: none, as search: true
+https:// -> reach 9
+  https://: none, as search: true
+https://é.рф/путь -> reach 17
+  https://é.рф/путь: match, as search: true
+https://�/ -> reach 11
+  https://�/: match, as search: true
+8 searches for 10 strings
+unanchored: reach 4 (the whole text)

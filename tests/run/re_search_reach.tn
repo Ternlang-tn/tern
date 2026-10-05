@@ -1,0 +1,36 @@
+# r.search_reach(s): the first match's slots and how many first bytes the search read. Any
+# text that starts with those bytes (and is as long) gets the same slots, so in a sorted list
+# one search can stand for a run of strings.
+import re
+
+fn main():
+    r = re.must("^https?://(?:www\\.)?([^/]+)/")
+    xs = ["http://a.com/", "https://go.mail/folder-1/a", "https://go.mail/folder-1/b", "https://go.mail/z", "https://go.mailx/", "https://www.x.org/p\n", "ftp://x/", "https://", "https://é.рф/путь", "https://\xff/"]
+    searched = 0
+    prev = ""
+    pm: [int] = []
+    reach = 1 << 40
+    for s in xs:
+        m: [int] = []
+        if reach <= len(prev) and reach <= len(s) and s[..reach] == prev[..reach]:
+            m = pm
+        else:
+            mh = r.search_reach(s)
+            m = mh.0
+            prev = s
+            pm = m
+            reach = mh.1
+            searched += 1
+            print(f"{s} -> reach {reach}")
+        sr = r.search(s)
+        same = false
+        match sr:
+            Some(mm):
+                same = len(m) == 4 and m[0] == mm.start and m[1] == mm.end and m[2] == mm.starts[1]
+            None:
+                same = len(m) == 0
+        print(f"  {s}: {"match" if len(m) > 0 else "none"}, as search: {same}")
+    print(f"{searched} searches for {len(xs)} strings")
+    u = re.must("([a-z]+)\\d")
+    mh = u.search_reach("ab1")
+    print(f"unanchored: reach {mh.1} (the whole text)")

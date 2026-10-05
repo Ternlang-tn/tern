@@ -10,6 +10,14 @@
 #                                               (`for m in r.find_all(s):` takes them one at a
 #                                               time, without an array of all of them)
 #   r.count(s) int                              how many matches
+#   r.search_reach(s) ([int], int)              the first match as slots (each group's start
+#                                               and end, -1 if it didn't take part; [] for no
+#                                               match) and how many of s's first bytes the search
+#                                               read: any text with those bytes first (and at
+#                                               least as long) gets the same slots; len(s) + 1
+#                                               when the rest mattered. For many texts sharing
+#                                               prefixes (a sorted list), one search can stand
+#                                               for the next
 #   r.replace_all(s, repl) str                  every match replaced; repl may use $1, ${name},
 #                                               $0 (the whole match), $$ (a dollar sign)
 #   r.replace_first(s, repl) str                only the first match
@@ -156,6 +164,9 @@ fn search_at(r: Regex, s: str, at: int) Option[Match]:
 
 fn search(r: Regex, s: str) Option[Match]:
     return search_at(r, s, 0)
+
+fn search_reach(r: Regex, s: str) ([int], int):
+    return e_search_reach(r.e, s)
 
 # the matches one at a time (`for m in r.find_all(s)` runs on this: codegen find_all_foreach)
 struct _Iter:
