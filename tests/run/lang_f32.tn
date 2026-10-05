@@ -44,6 +44,14 @@ fn main():
     print(xs, len(xs), 2.5 in xs, x == 0.1, x < 0.2, xs.sorted(), sum(xs), min(xs), max(xs))
     zs: [f32] = [0.0] * 3
     print(zs, f32(16777217), f32(1e40), f32(-1e-50))
+    # every small size, made and dropped: [f32] of 125 is a 508-byte block request
+    made = 0
+    for r in 0..600:
+        ws2: [f32] = [0.0] * ((r * 37) % 300)
+        if len(ws2) > 0:
+            ws2[len(ws2) - 1] = 1.0
+        made += len(ws2)
+    print(made)
     p = P(0.5, xs)
     t = json.encode(p)
     print(t)
