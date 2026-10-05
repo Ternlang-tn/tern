@@ -91,9 +91,14 @@ fn main():
     print(len(h), binary.f16s_le(h, 0, 8))
 
     # f.read_at: a piece of a file at an offset, the read position unmoved
-    dir = fs.temp_dir("f32")
-    fs.write(dir + "/x.bin", raw)
-    fh = fs.open(dir + "/x.bin")
+    dir = fs.temp_dir("f32")               # ("" on wasm: the file goes in the working directory)
+    path = dir + "lang_f32_read_at.bin"
+    if dir != "":
+        path = dir + "/lang_f32_read_at.bin"
+    fs.write(path, raw)
+    fh = fs.open(path)
     print(binary.f32s_le(fh.read_at(8, 8), 0, 2), len(fh.read_at(28, 100)), fh.read_at(40, 4) == "", len(fh.read_some(100)))
     fh.close()
-    fs.remove_all(dir)
+    fs.remove(path)
+    if dir != "":
+        fs.remove_all(dir)
