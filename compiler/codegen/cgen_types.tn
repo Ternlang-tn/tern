@@ -786,6 +786,8 @@ fn array_helpers(g: Gen, t: str) str:
     s += "    if (TERN_UNLIKELY((uint64_t)i >= (uint64_t)n)) tern_oob(i, n, line);\n"
     s += "    return &a->data[i];\n"
     s += "}\n"
+    s += "// (in a loop that checked every index up front: cgen_vload.tn)\n"
+    s += "static inline " + ec + "* " + m + "_atu(" + ct + " a, int64_t i, int line) { (void)line; return &a->data[i]; }\n"
     s += "__attribute__((noinline)) static " + ct + " " + m + "_grow(" + ct + " a) {\n"
     s += "    if (TERN_UNLIKELY(a->len == UINT32_MAX)) tern_panic(0, \"array too large (over 4 billion elements)\");\n"
     s += "    int64_t nc = " + m + "_cap(a) * 2;\n"

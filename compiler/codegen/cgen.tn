@@ -705,10 +705,23 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             for x in hoist_params(&g, b, [], &lines, p):
                 hf.push(x)
             k = cur(g)
+            fw: {str: bool} = {}              # loads and reads that may go unchecked (cgen_vload.tn)
+            fv = vwrites(b, &fw) and not (v in fw)
+            if fv:
+                g.vloop_n += 1
+                g.vloops.push(VLoop(g.vloop_n, v, fw, []))
             g.fxs[k].loops.push(len(g.fxs[k].scopes))
             g.next_loop = true
             block(&g, b, &body_l, ind + 2, [PreDecl(v, "int", iv, false)])
             g.fxs[k].loops.pop()
+            vguard_c = ""
+            fast_l: [str] = []
+            if fv:
+                vl = g.vloops.pop()
+                if len(vl.loads) > 0 and vdup_ok(body_l):
+                    vguard_c = vguard(vl.loads, f"{iv}_lo", f"((__int128)({hv}) - 1)", "1")
+                    fast_l = vlines(body_l, vl.id, false)
+                body_l = vlines(body_l, vl.id, true)
             for i in added:
                 g.fxs[k].unique.remove(i)
             for x in hf:
@@ -725,11 +738,19 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                 lines.push(p + "    else {")
             if bit_loop(body_l):
                 lines.push(p + "    TERN_BITLOOP")
+            vfast = vguard_c != "" and not bc.ok
+            if vfast:                         # every index in bounds: the copy without checks
+                lines.push(p + f"    if ({iv}_lo >= {hv} || ({vguard_c})) {{")
+                lines.push(p + f"    for (int64_t {iv} = {iv}_lo; {iv} < {hv}; {iv}++) {{")
+                for x in fast_l:
+                    lines.push(x)
+                lines.push(p + "    }")
+                lines.push(p + "    } else {")
             lines.push(p + f"    for (int64_t {iv} = {iv}_lo; {iv} < {hv}; {iv}++) {{")
             for x in body_l:
                 lines.push(x)
             lines.push(p + "    }")
-            if bc.ok:
+            if bc.ok or vfast:
                 lines.push(p + "    }")
             lines.push(p + "}")
         Foreach(l, v, v2, iter, b, ts):
@@ -2043,7 +2064,10 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                 return CE(f"Ab_get({c}, {i}, {src_line(g, l)})", false)
             if ln != "":
                 return CE(dec(f"(*{mangle(ot)}_atn({c}, {i}, {ln}, {src_line(g, l)}))", t), false)
-            return CE(dec(f"(*{mangle(ot)}_at({c}, {i}, {src_line(g, l)}))", t), false)
+            mk = ""
+            if len(g.vloops) > 0:                     # in a loop that may run without its checks
+                mk = velem_mark(&g, obj, idx, c, &cx)
+            return CE(dec(f"(*{mangle(ot)}_at{mk}({c}, {i}, {src_line(g, l)}))", t), false)
         Slice(l, t, obj, lo, hi):
             c = borrow(&g, &cx, expr(&g, obj, &cx), expr_ty(obj))
             clo = "INT64_C(0)"

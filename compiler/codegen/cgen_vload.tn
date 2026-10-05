@@ -305,6 +305,32 @@ fn vload_call(g: mut Gen, f: str, args: [Expr], line: int, cx: mut StmtCtx) str:
     g.std_mods["simd"] = true
     return f"TERN_VL{vl.id}{kind}({ac}, {ic}, {src_line(g, line)})"
 
+# xs[e] read inside a candidate loop: when xs and e qualify, the marker to put after the
+# accessor's name (m_at<marker>(...)), which the loop makes _at or _atu; "" otherwise
+fn velem_mark(g: mut Gen, obj: Expr, idx: Expr, c: str, cx: mut StmtCtx) str:
+    li = len(g.vloops) - 1
+    vl = g.vloops[li]
+    arr = ""
+    match obj:
+        Name(l, t, n, q):
+            if q == "":
+                arr = n
+        _:
+            pass
+    if arr == "" or arr in vl.written or arr == vl.iv or not c_simple(c):
+        return ""
+    vi = vindex(idx, vl.iv, vl.written)
+    if not vi.ok:
+        return ""
+    inv: [str] = []
+    for nm in vi.names:
+        ic = expr(&g, nm, &cx).code
+        if not c_simple(ic):
+            return ""
+        inv.push(ic)
+    g.vloops[li].loads.push(VLoad(c, inv, str(vi.k), 1))
+    return f"TERN_VL{vl.id}"
+
 # a loop body's lines with its markers made checked loads, or unchecked ones
 fn vlines(body: [str], id: int, checked: bool) [str]:
     f4 = "tern_f4_load_nc("
@@ -312,12 +338,16 @@ fn vlines(body: [str], id: int, checked: bool) [str]:
     if checked:
         f4 = "tern_f4_load("
         b16 = "tern_b16_load("
+    at = "_atu("
+    if checked:
+        at = "_at("
     out: [str] = []
     m4 = f"TERN_VL{id}F4("
     m16 = f"TERN_VL{id}B16("
+    me = f"_atTERN_VL{id}("
     for x in body:
-        if x.contains(m4) or x.contains(m16):
-            out.push(x.replace(m4, f4).replace(m16, b16))
+        if x.contains(m4) or x.contains(m16) or x.contains(me):
+            out.push(x.replace(m4, f4).replace(m16, b16).replace(me, at))
         else:
             out.push(x)
     return out

@@ -39,12 +39,35 @@ fn skipping(xs: [f32]) f32:
         s += simd.sum_f32(v)
     return s
 
+# element reads xs[base + i + c] in `for i in lo..hi` loops, likewise
+fn window(xs: [int], at: int, n: int) int:
+    s = 0
+    for i in 0..n:
+        s += xs[at + i] * xs[i + 1]
+    return s
+
+fn argmin(xs: [float], from_: int) int:
+    best = from_
+    for j in from_ + 1..len(xs):
+        if xs[j] < xs[best]:
+            best = j
+    return best
+
+fn rewrites(xs: [int]) [int]:
+    ys = xs
+    for i in 0..len(ys) - 1:
+        ys[i] = ys[i + 1] * 2
+    return ys
+
 fn main():
+    ws = [3, 1, 4, 1, 5, 9, 2, 6]
+    print(window(ws, 0, 7), window(ws, 1, 6), window(ws, 2, 0), argmin([2.5, 0.5, 3.0, 0.25, 1.0], 0), argmin([1.0, 2.0], 1), rewrites(ws))
     xs: [f32] = []
     for i in 0..20:
         xs.push(f32(i))
     print(sum4(xs, 0, 20), sum4(xs, 4, 16), sum4(xs, 3, 16), sum4(xs, 0, 0))
     print(count_a("a".repeat(40) + "b".repeat(8), 0), count_a("xa".repeat(20), 4))
     print(early(xs, 20), skipping(xs))
+    print(window(ws, 2, 6))
     # in bounds until the last step: the checked loop runs, and stops on the same line
     print(sum4(xs, 8, 16))

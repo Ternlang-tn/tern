@@ -1,0 +1,11 @@
+# a `for` loop whose reads go past the end: the up-front test fails, the loop runs with its
+# checks, and the error names the same line and index as always (see simd_loop_checks.tn)
+fn window(xs: [int], at: int, n: int) int:
+    s = 0
+    for i in 0..n:
+        s += xs[at + i] * 2
+    return s
+
+fn main():
+    print(window([1, 2, 3, 4], 1, 3))
+    print(window([1, 2, 3, 4], 1, 4))
