@@ -3,6 +3,7 @@
 #     tern run tools/site/main.tn                  write build/site/ (open build/site/index.html)
 #     tern run tools/site/main.tn -- -o DIR        write somewhere else
 #     tern run tools/site/main.tn -- --check       fail on broken links between pages or anchors
+#     tern run tools/site/main.tn -- --no-docs     only the hand-written pages (no docs/, no llms.txt)
 #
 # The documentation (docs/*.md) goes to docs/; docs/_nav.md sets the sidebar and page order.
 # markdown.tn renders the subset of Markdown the docs use; highlight.tn colors Tern and shell
@@ -290,7 +291,7 @@ fn nav_index(nav: [NavItem], it: NavItem) int:
             return k
     return -1
 
-fn build(root: str, out_dir: str, check: bool) int:
+fn build(root: str, out_dir: str, check: bool, no_docs: bool) int:
     docs = root + "/docs"
     nav = read_nav(docs)
     ctx = Ctx(root, docs, "", {}, [], {})
@@ -337,13 +338,15 @@ fn build(root: str, out_dir: str, check: bool) int:
     if fs.exists(out_dir):
         fs.remove_all(out_dir)
     doc_out = out_dir + "/docs"
-    for page, p in rendered:
-        write_file(doc_out + "/" + out_path(page), page_html(page, p, live))
-    for f in ctx.files.keys():
-        copy_file(f, doc_out + "/src/" + relpath(f, root))
+    # --no-docs (the pre-launch site): only the hand-written pages, which still use the docs' CSS
+    if not no_docs:
+        for page, p in rendered:
+            write_file(doc_out + "/" + out_path(page), page_html(page, p, live))
+        for f in ctx.files.keys():
+            copy_file(f, doc_out + "/src/" + relpath(f, root))
+        write_file(doc_out + "/search.js", "window.TERN_SEARCH=[" + ",".join(index) + "];\n")
     for name in fs.list(docs + "/_site"):
         copy_file(docs + "/_site/" + name, doc_out + "/" + name)
-    write_file(doc_out + "/search.js", "window.TERN_SEARCH=[" + ",".join(index) + "];\n")
     home = docs + "/_home"
     for f in fs.walk(home):
         dest = out_dir + "/" + relpath(f, home)
@@ -358,8 +361,9 @@ fn build(root: str, out_dir: str, check: bool) int:
         copy_file(ternts, out_dir + "/ts/ternts.wasm")
     else:
         bad.push(f"{ternts} not found: the ternts page's playground won't run (set TERNTS_ROOT)")
-    copy_file(root + "/llms.txt", out_dir + "/llms.txt")
-    copy_file(root + "/llms-full.txt", out_dir + "/llms-full.txt")
+    if not no_docs:
+        copy_file(root + "/llms.txt", out_dir + "/llms.txt")
+        copy_file(root + "/llms-full.txt", out_dir + "/llms-full.txt")
     write_file(out_dir + "/CNAME", "ternlang.dev\n")
     write_file(out_dir + "/.nojekyll", "")
     for f in fs.walk(home):
@@ -369,7 +373,10 @@ fn build(root: str, out_dir: str, check: bool) int:
     for b in bad:
         print("warning:", b)
     shown = relpath(out_dir, os.cwd())
-    print(f"wrote {len(rendered)} pages to {shown}/ (open {shown}/index.html)")
+    if no_docs:
+        print(f"wrote the home pages without the docs to {shown}/ (open {shown}/index.html)")
+    else:
+        print(f"wrote {len(rendered)} pages to {shown}/ (open {shown}/index.html)")
     return 0
 
 fn main():
@@ -380,4 +387,4 @@ fn main():
         if a == "-o" and i + 1 < len(args):
             out = abspath(args[i + 1])
             break
-    os.exit(build(root, out, "--check" in args))
+    os.exit(build(root, out, "--check" in args, "--no-docs" in args))
