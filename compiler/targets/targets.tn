@@ -163,10 +163,10 @@ fn target_cflags(t: Target, kind: str) [str]:
         return ["-static", "-s"]
     if t.kind != "wasm":
         return []
-    # Tern code runs on the wasm stack (no threads to give it a big one): make it 8MB. The
-    # wasm cost model is conservative about unrolling; small fixed-length loops (n-body's 5
-    # bodies) only get unrolled with a higher budget, as they do natively.
-    flags = ["-Wl,-z,stack-size=8388608", "-mllvm", "-unroll-threshold=1000"]
+    # Tern code runs on the wasm stack (no threads to give it a big one): make it 8MB. (A
+    # raised -unroll-threshold, once needed for n-body's 5-body loops, no longer changes n-body
+    # and made sort 9%, the image filter 18% and json 9% slower: removed 2026-10-05.)
+    flags = ["-Wl,-z,stack-size=8388608"]
     # wasm SIMD (every current browser, Node, wasmtime): n-body 20% and the image filter 25%
     # faster. TERN_WASM_SIMD=0 leaves it out, for hosts that reject it (some blockchain VMs).
     if os.env("TERN_WASM_SIMD", "1") != "0":
