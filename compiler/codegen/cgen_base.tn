@@ -127,10 +127,12 @@ struct Gen:
     char_src: {str: str}    # `for c in s` loop variable (C name) -> the byte it is (c == "x" compares that)
     fsets: {str: bool}      # structs flag._set writes fields of (tern_fs_<m> glue)
     cold: {str: bool}       # functions only reached on the way to an error (cgen_cold.tn)
+    vloops: [VLoop]         # the while loops whose simd loads may go unchecked, innermost last (cgen_vload.tn)
+    vloop_n: int
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
     g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
-            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {}, {}, {}, {})
+            false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {}, {}, {}, {}, [], 0)
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i
     for i in 0..len(prog.fns):

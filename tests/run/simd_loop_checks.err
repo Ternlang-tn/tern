@@ -1,0 +1,1 @@
+runtime error in sum4 (simd_loop_checks.tn:10): simd f32 load/store at 20 needs 4 elements, but the array has 20

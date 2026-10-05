@@ -632,10 +632,24 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             c = expr(&g, cond, &cx).code
             body_l: [str] = []
             k = cur(g)
+            vs = vshape(cond, b)              # simd loads that may go unchecked (cgen_vload.tn)
+            if vs.ok:
+                g.vloop_n += 1
+                g.vloops.push(VLoop(g.vloop_n, vs.iv, vs.written, []))
             g.fxs[k].loops.push(len(g.fxs[k].scopes))
             g.next_loop = true
             block(&g, b, &body_l, ind + 1, [])
             g.fxs[k].loops.pop()
+            vguard_c = ""
+            fast_l: [str] = []
+            if vs.ok:
+                vl = g.vloops.pop()
+                if len(vl.loads) > 0 and vdup_ok(body_l):
+                    ivc = expr(&g, Expr.Name(l, "int", vs.iv, ""), &cx).code
+                    top = f"((__int128)({expr(&g, vs.bound, &cx).code}) - {vs.minus})"
+                    vguard_c = vguard(vl.loads, ivc, top, str(vs.step))
+                    fast_l = vlines(body_l, vl.id, false)
+                body_l = vlines(body_l, vl.id, true)
             is_done(&g)
             for i in added:
                 g.fxs[k].unique.remove(i)
@@ -662,11 +676,18 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                     lines.push(p + "else {")
                 if bit_loop(body_l):
                     lines.push(p + "TERN_BITLOOP")
+                if vguard_c != "" and not bs.ok:      # every simd load in bounds: the copy without checks
+                    lines.push(p + f"if ({vguard_c}) {{")
+                    lines.push(p + f"while ({c}) {{")
+                    for x in fast_l:
+                        lines.push(x)
+                    lines.push(p + "}")
+                    lines.push(p + "} else {")
                 lines.push(p + f"while ({c}) {{")
                 for x in body_l:
                     lines.push(x)
                 lines.push(p + "}")
-                if bs.ok:
+                if bs.ok or (vguard_c != "" and not bs.ok):
                     lines.push(p + "}")
                 closed = true
             if not closed:
@@ -2800,6 +2821,10 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         else:
             cx.pre.push(f"int64_t {n} = tern_net_refill({a[0]}, &{lv}, {a[1]}, {a[2]}, {ln});")
         return CE(n, false)
+    if (f == "simd.load_f32" or f == "simd.load") and len(g.vloops) > 0:
+        vc = vload_call(&g, f, args, line, &cx)   # in a loop that may run without its checks
+        if vc != "":
+            return CE(vc, false)
     tmpl = std_template(f)
     if tmpl != "":
         ret = std_spec(f)[0].ret

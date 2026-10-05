@@ -182,6 +182,19 @@ static inline tern_f4 tern_f4_load(const void *a, int64_t i, int line) {
     memcpy(&v, x->data + i, 16);
     return v;
 }
+// ... in a loop that checked every index up front (cgen_vload.tn)
+static inline tern_f4 tern_f4_load_nc(const void *a, int64_t i, int line) {
+    (void)line;
+    tern_f4 v;
+    memcpy(&v, ((const F32Arr_t *)a)->data + i, 16);
+    return v;
+}
+static inline tern_b16 tern_b16_load_nc(const Str_t *s, int64_t i, int line) {
+    (void)line;
+    tern_b16 v;
+    memcpy(&v, s->data + i, 16);
+    return v;
+}
 // simd.store_f32(&xs, i, v): xs[i..i+4] = v (a is already unique)
 static inline void tern_f4_store(void *a, int64_t i, tern_f4 v, int line) {
     F32Arr_t *x = (F32Arr_t *)a;

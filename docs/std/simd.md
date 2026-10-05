@@ -127,5 +127,12 @@ simd.lane_f32(v, k) f32                    lane k (0 to 3)
 ```
 
 The lanes are added in a different order than a loop over the elements would, so a sum can
-differ from one in the last bits. An `f32x4` can be a struct field or an array element and
+differ from one in the last bits.
+
+Loads in a loop shaped like the dot product's (`while i + k <= n:` or `while i < n:`, ending in
+`i += step`, and loading `xs[base + i + c]` where the loop never changes `i` otherwise, nor
+`n`, `xs`, or `base`) cost no bounds check: before the loop one test shows every index it can
+reach is in range, and then it runs without them. (If the test fails it runs with them, so an
+out-of-range load stops the program on the same line as always.) `simd.load` on a string works
+the same way. A tiled matrix multiply written like this runs at the speed of C's. An `f32x4` can be a struct field or an array element and
 compares with `==`; it can't be a map key or go to JSON.

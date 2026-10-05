@@ -1,0 +1,331 @@
+# Loops whose simd loads need no bounds checks (cgen.tn While). A loop
+#
+#   while iv + k <= b:        (or iv < b, iv <= b, iv + k < b)
+#       ... simd.load_f32(xs, base + iv + c) ... simd.load(s, base + iv + c) ...
+#       iv += step            (the last statement, step > 0)
+#
+# where the body never otherwise changes iv, b, the arrays loaded from, or the names in an
+# index, reads every such load from indexes between the one iv's starting value gives and
+# the one the bound allows. One test before the loop covers them all: when it passes the
+# loop runs with unchecked loads, and otherwise as written, so out-of-bounds errors and
+# their lines don't change. Kernels (dot products, matrix tiles) lose a compare and a
+# branch per load, which is what kept them from the C compiler's speed.
+
+struct VLoad:
+    arr: str          # the array or string (C)
+    inv: [str]        # the index's loop-invariant names (C)
+    k: str            # ... and its literal part (C)
+    width: int        # elements a load reads: 4 (f32x4) or 16 (bytes16)
+
+struct VLoop:
+    id: int
+    iv: str           # the induction variable (Tern)
+    written: {str: bool}  # names the body may change (Tern)
+    loads: [VLoad]
+
+# the loop's shape: iv, the bound expression, and what to subtract from the bound for
+# iv's largest value in the body; ok false when the loop doesn't qualify
+struct VShape:
+    ok: bool
+    iv: str
+    bound: Expr
+    minus: int
+    step: int
+    written: {str: bool}
+
+fn vshape(cond: Expr, body: [Stmt]) VShape:
+    no = VShape(false, "", cond, 0, 0, {})
+    if len(body) == 0:
+        return no
+    iv = ""
+    k = 0
+    lt = false
+    bound = cond
+    match cond:
+        Bin(l, t, op, a, b):
+            if op != "<=" and op != "<":
+                return no
+            lt = op == "<"
+            bound = b
+            match a:
+                Name(l2, t2, n, q):
+                    iv = n
+                Bin(l2, t2, op2, x, y):
+                    if op2 != "+":
+                        return no
+                    iv = vname(x)
+                    k = vlit(y)
+                    if k < 0:
+                        return no
+                _:
+                    return no
+        _:
+            return no
+    if iv == "" or not (vname(bound) != "" or vlit(bound) >= 0 or vlen(bound) != ""):
+        return no
+    # the last statement: iv += step
+    step = -1
+    match body[len(body) - 1]:
+        Assign(l, target, e):
+            if vplain(target) == iv:
+                match e:
+                    Bin(l2, t2, op, x, y):
+                        if op == "+" and vname(x) == iv:
+                            step = vlit(y)
+                    _:
+                        pass
+        _:
+            pass
+    if step <= 0:
+        return no
+    w: {str: bool} = {}
+    if not vwrites(body[..len(body) - 1], &w):
+        return no
+    if iv in w or (vname(bound) != "" and vname(bound) in w) or (vlen(bound) != "" and vlen(bound) in w):
+        return no
+    minus = k
+    if lt:
+        minus = k + 1
+    return VShape(true, iv, bound, minus, step, w)
+
+fn vname(e: Expr) str:
+    match e:
+        Name(l, t, n, q):
+            if t == "int" and q == "":
+                return n
+        _:
+            pass
+    return ""
+
+fn vlen(e: Expr) str:               # len(x) of a str or array variable: x
+    match e:
+        Call(l, t, f, args, kw, loc, md):
+            if f == "len" and len(args) == 1:
+                match args[0]:
+                    Name(l2, t2, n, q):
+                        if q == "" and (t2 == "str" or t2.starts_with("[")):
+                            return n
+                    _:
+                        pass
+        _:
+            pass
+    return ""
+
+fn vplain(e: Expr) str:             # a variable's name (an assignment's target is untyped)
+    match e:
+        Name(l, t, n, q):
+            if q == "":
+                return n
+        _:
+            pass
+    return ""
+
+fn vlit(e: Expr) int:               # a non-negative int literal, else -1
+    match e:
+        Lit(l, t, kind, text):
+            if kind == "int":
+                v = text.to_int(-1)
+                if v >= 0 and v < 1_000_000_000:
+                    return v
+        _:
+            pass
+    return -1
+
+# the names the statements may change (assigned, declared, passed with &, loop variables);
+# false if they hold something the analysis doesn't follow (closures, tasks)
+fn vwrites(ss: [Stmt], w: mut {str: bool}) bool:
+    for s in ss:
+        match s:
+            Decl(l, n, a, e, t):
+                w[n] = true
+                vrefs(e, &w)
+            Assign(l, target, e):
+                w[vroot(target)] = true
+                vrefs(target, &w)
+                vrefs(e, &w)
+            ExprStmt(l, e):
+                vrefs(e, &w)
+            Return(l, es):
+                for e in es:
+                    vrefs(e, &w)
+            If(l, c, a, b):
+                vrefs(c, &w)
+                if not vwrites(a, &w) or not vwrites(b, &w):
+                    return false
+            While(l, c, b):
+                vrefs(c, &w)
+                if not vwrites(b, &w):
+                    return false
+            For(l, v, lo, hi, b):
+                w[v] = true
+                vrefs(lo, &w)
+                vrefs(hi, &w)
+                if not vwrites(b, &w):
+                    return false
+            Foreach(l, v, v2, it, b, tys):
+                w[v] = true
+                w[v2] = true
+                vrefs(it, &w)
+                if not vwrites(b, &w):
+                    return false
+            Break(l):
+                pass
+            Continue(l):
+                pass
+            Pass(l):
+                pass
+            _:
+                return false
+    return true
+
+fn vroot(e: Expr) str:
+    match e:
+        Name(l, t, n, q):
+            return n
+        Field(l, t, o, n):
+            return vroot(o)
+        Index(l, t, o, i):
+            return vroot(o)
+        _:
+            return ""
+
+# names an expression passes with & (to be changed)
+fn vrefs(e: Expr, w: mut {str: bool}):
+    match e:
+        Ref(l, t, p):
+            w[vroot(p)] = true
+        Call(l, t, f, args, kw, loc, md):
+            for a in args:
+                vrefs(a, &w)
+        Bin(l, t, op, a, b):
+            vrefs(a, &w)
+            vrefs(b, &w)
+        Neg(l, t, x):
+            vrefs(x, &w)
+        Not(l, t, x):
+            vrefs(x, &w)
+        Field(l, t, o, n):
+            vrefs(o, &w)
+        Index(l, t, o, i):
+            vrefs(o, &w)
+            vrefs(i, &w)
+        IfExpr(l, t, c, a, b):
+            vrefs(c, &w)
+            vrefs(a, &w)
+            vrefs(b, &w)
+        CallV(l, t, c, args, md, ft):
+            for a in args:
+                vrefs(a, &w)
+        _:
+            pass
+
+# the terms of an index iv + names + literals: the names and the literal sum; ok false when
+# it has another shape, or iv isn't in it exactly once
+struct VIndex:
+    ok: bool
+    names: [Expr]
+    k: int
+
+fn vindex(e: Expr, iv: str, written: {str: bool}) VIndex:
+    terms: [Expr] = []
+    vterms(e, &terms)
+    names: [Expr] = []
+    k = 0
+    seen = 0
+    for t in terms:
+        n = vname(t)
+        lit = vlit(t)
+        if n == iv:
+            seen += 1
+        elif n != "" and not (n in written):
+            names.push(t)
+        elif lit >= 0:
+            k += lit
+        else:
+            return VIndex(false, [], 0)
+    return VIndex(seen == 1, names, k)
+
+fn vterms(e: Expr, out: mut [Expr]):
+    match e:
+        Bin(l, t, op, a, b):
+            if op == "+" and t == "int":
+                vterms(a, &out)
+                vterms(b, &out)
+                return
+        _:
+            pass
+    out.push(e)
+
+# the test before the loop: every load's first and last index in bounds (in 128 bits, so
+# no sum can wrap), and iv's last value plus its step still an int
+fn vguard(loads: [VLoad], iv: str, top: str, step_room: str) str:
+    parts: [str] = [f"(__int128){top} + {step_room} <= INT64_MAX"]
+    for ld in loads:
+        s = "(__int128)0"
+        for x in ld.inv:
+            s += f" + {x}"
+        s += f" + {ld.k}"
+        parts.push(f"{s} + {iv} >= 0 && {s} + {top} + {ld.width} <= (__int128)({ld.arr})->len")
+    return " && ".join(parts)
+
+# simd.load_f32(xs, i) / simd.load(s, i) inside a candidate loop: when its array and index
+# qualify, the C for it with a marker (TERN_VL<id>F4 / B16) the loop replaces with the
+# checked or the unchecked load; "" otherwise
+fn vload_call(g: mut Gen, f: str, args: [Expr], line: int, cx: mut StmtCtx) str:
+    li = len(g.vloops) - 1
+    vl = g.vloops[li]
+    arr = ""
+    match args[0]:
+        Name(l, t, n, q):
+            if q == "" and (t == "[f32]" or t == "str"):
+                arr = n
+        _:
+            pass
+    if arr == "" or arr in vl.written or arr == vl.iv:
+        return ""
+    vi = vindex(args[1], vl.iv, vl.written)
+    if not vi.ok:
+        return ""
+    ac = expr(&g, args[0], &cx).code
+    if not c_simple(ac):
+        return ""
+    inv: [str] = []
+    for nm in vi.names:
+        c = expr(&g, nm, &cx).code
+        if not c_simple(c):
+            return ""
+        inv.push(c)
+    ic = expr(&g, args[1], &cx).code
+    width = 16
+    kind = "B16"
+    if f == "simd.load_f32":
+        width = 4
+        kind = "F4"
+    g.vloops[li].loads.push(VLoad(ac, inv, str(vi.k), width))
+    g.std_mods["simd"] = true
+    return f"TERN_VL{vl.id}{kind}({ac}, {ic}, {src_line(g, line)})"
+
+# a loop body's lines with its markers made checked loads, or unchecked ones
+fn vlines(body: [str], id: int, checked: bool) [str]:
+    f4 = "tern_f4_load_nc("
+    b16 = "tern_b16_load_nc("
+    if checked:
+        f4 = "tern_f4_load("
+        b16 = "tern_b16_load("
+    out: [str] = []
+    m4 = f"TERN_VL{id}F4("
+    m16 = f"TERN_VL{id}B16("
+    for x in body:
+        if x.contains(m4) or x.contains(m16):
+            out.push(x.replace(m4, f4).replace(m16, b16))
+        else:
+            out.push(x)
+    return out
+
+# can the body's C appear twice in one function? (not with a label in it)
+fn vdup_ok(body: [str]) bool:
+    for x in body:
+        t = x.trim()
+        if t.ends_with(":") or t.ends_with(":;") or (t.contains(": ;") and not t.contains("?")):
+            return false
+    return true
