@@ -34,7 +34,7 @@ Same program in each language, same output, Apple M4 Pro:
 | JSON encode + decode | **172 ms** | 249 ms | 809 ms |
 | word count | **122 ms** | 166 ms | 207 ms |
 | sort | **169 ms** | 255 ms | 1,870 ms |
-| HTTP server, one thread | **169k req/s** | 146k | 115k |
+| HTTP server, one thread | **169k req/s** | 149k | 115k |
 
 Full results, including where Rust still wins, are in [bench/results.md](bench/results.md).
 
