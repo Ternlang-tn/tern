@@ -25,12 +25,19 @@ fn serve_echo(l: net.Listener, s: tls.Server, n: int):
     for h in hs:
         h.join()
 
+fn wss_echo(req: roost.Request, ws: roost.Socket):
+    ws.send("hello " + req.query("name"))
+    msg = ""
+    while ws.next(&msg):
+        ws.send("echo: " + msg)
+
 fn main():
     dir = "run/std_tls/"
     # before trusting the test CA, its certificates are rejected
     r = roost.router()
     r.get("/hello/{name}", fn(req) roost.text("hello " + req.param("name") + " over TLS"))
     r.post("/echo", fn(req) roost.text(req.body))
+    r.ws("/ws", fn(req, ws) wss_echo(req, ws))
     srv = roost.start_tls(r, "127.0.0.1", 0, dir + "cert.pem", dir + "key.pem")
     base = f"https://localhost:{srv.port}"
     res = http.get(base + "/hello/ada")
@@ -50,6 +57,23 @@ fn main():
     print(ip.body)
     plain = http.get(f"http://localhost:{srv.port}/hello/plain")   # plain HTTP to a TLS port
     print(plain.status)
+
+    # wss://: TLS with SNI and verification, default port 443, query right after the host
+    ws = http.ws_connect(f"wss://localhost:{srv.port}/ws?name=ada")
+    print("wss", ws.ok(), ws.recv())
+    ws.send("hi")
+    print(ws.recv())
+    big = "y".repeat(200000)
+    ws.send(big)
+    print(ws.recv() == "echo: " + big)
+    ws.close()
+    ws = http.ws_connect_with(f"wss://localhost:{srv.port}/ws?name=bob", "X-Test: 1")
+    print(ws.ok(), ws.recv())
+    ws.close()
+    wbad = http.ws_connect(f"ws://localhost:{srv.port}/ws")   # plain ws:// to a TLS port
+    print(wbad.ok())
+    wbad = http.ws_connect("wss://localhost:1/ws")
+    print(wbad.ok())
     srv.stop()
 
     # raw TLS sockets
