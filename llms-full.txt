@@ -5068,7 +5068,7 @@ fn error_with(msg: str, fields: {str: str}):
 # net.refill(c Conn, buf mut str, used int, max int) int    drop buf[..used], read onto buf's end
 # net.connect_within(host str, port int, ms int) Conn   connect (resolving too) within ms
 # net.wait_read(c Conn, ms int) bool          true once a read won't wait; false after ms
-# net.read_line_within(c Conn, ms int) str    a line, or "" if none came within ms (or the end)
+# net.read_line_within(c Conn, ms int) str    a whole line, or "" if none came within ms (or the end)
 # net.dns_query(name str, qtype int, ms int) str   one DNS question's raw answer ("" if none)
 # net.lookup_mx(domain str, ms int) Result[[Mx], str]   mail servers, most preferred first
 #
@@ -5118,11 +5118,10 @@ fn connect_within(host: str, port: int, ms: int) Conn:
 fn wait_read(c: Conn, ms: int) bool:
     return _readable(c.fd, ms)
 
-# the next line (with its "\n"), or "" when none starts arriving within ms or the peer closed
+# the next line (with its "\n"), or "" when no whole line came within ms or the peer closed
+# (a part of one stays buffered for the next read)
 fn read_line_within(c: Conn, ms: int) str:
-    if not _readable(c.fd, ms):
-        return ""
-    return read_line(c)
+    return _read_line_ms(c.fd, ms)
 
 # One DNS question (qtype: 1 A, 15 MX, 16 TXT, 28 AAAA, ...) over UDP to the servers in
 # TERN_DNS_SERVERS, else /etc/resolv.conf's: the answer's raw bytes (RFC 1035), "" if none
