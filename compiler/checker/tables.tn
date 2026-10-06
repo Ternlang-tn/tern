@@ -603,6 +603,12 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "net._pending":
         return ["let"]
+    if name == "net._readable":
+        return ["let", "let"]
+    if name == "net._connect_ms":
+        return ["let", "let", "let"]
+    if name == "net._dns":
+        return ["let", "let", "let"]
     if name == "csv._record":
         return ["let", "let", "let", "inout", "inout"]
     if name == "path._clean":
@@ -1361,6 +1367,12 @@ fn is_builtin(name: str) bool:
         return true
     if name == "net._pending":
         return true
+    if name == "net._readable":
+        return true
+    if name == "net._connect_ms":
+        return true
+    if name == "net._dns":
+        return true
     if name == "csv._record":
         return true
     if name == "path._clean":
@@ -1986,6 +1998,12 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "str")]
     if name == "net._pending":
         return [Spec(["int"], "bool")]
+    if name == "net._readable":
+        return [Spec(["int", "int"], "bool")]
+    if name == "net._connect_ms":
+        return [Spec(["str", "int", "int"], "int")]
+    if name == "net._dns":
+        return [Spec(["str", "int", "int"], "str")]
     if name == "csv._record":
         return [Spec(["str", "int", "int", "[str]", "int"], "int")]
     if name == "path._clean":
@@ -2693,6 +2711,12 @@ fn std_template(name: str) str:
         return "tern_pgd_take_error()"
     if name == "net._pending":
         return "tern_net_pending({0})"
+    if name == "net._readable":
+        return "tern_net_readable({0}, {1})"
+    if name == "net._connect_ms":
+        return "tern_net_connect_ms({0}, {1}, {2})"
+    if name == "net._dns":
+        return "tern_net_dns({0}, {1}, {2})"
     if name == "task._id":
         return "(int64_t)tern_cur_task_id()"
     if name == "task._wid":                 # this thread's scheduler slot (sched.h): for per-thread caches
