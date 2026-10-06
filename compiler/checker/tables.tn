@@ -605,6 +605,8 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "net._readable":
         return ["let", "let"]
+    if name == "net._read_line_ms":
+        return ["let", "let"]
     if name == "net._connect_ms":
         return ["let", "let", "let"]
     if name == "net._dns":
@@ -1369,6 +1371,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "net._readable":
         return true
+    if name == "net._read_line_ms":
+        return true
     if name == "net._connect_ms":
         return true
     if name == "net._dns":
@@ -2000,6 +2004,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "bool")]
     if name == "net._readable":
         return [Spec(["int", "int"], "bool")]
+    if name == "net._read_line_ms":
+        return [Spec(["int", "int"], "str")]
     if name == "net._connect_ms":
         return [Spec(["str", "int", "int"], "int")]
     if name == "net._dns":
@@ -2713,6 +2719,8 @@ fn std_template(name: str) str:
         return "tern_net_pending({0})"
     if name == "net._readable":
         return "tern_net_readable({0}, {1})"
+    if name == "net._read_line_ms":
+        return "tern_net_read_line_ms({0}, {1}, {line})"
     if name == "net._connect_ms":
         return "tern_net_connect_ms({0}, {1}, {2})"
     if name == "net._dns":

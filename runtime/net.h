@@ -615,6 +615,37 @@ static Str_t *tern_net_read_line(int64_t fd, int line) {
         scanned -= off - st->boff;                 // the buffer may have moved down
     }
 }
+// net.read_line_within: the next line as read_line gives it, or "" when no whole line came
+// within ms milliseconds (a part stays buffered for the next read)
+static bool tern_net_sock_ready(int fd, int64_t ms);
+static Str_t *tern_net_read_line_ms(int64_t fd, int64_t ms, int line) {
+    tern_net_check(fd, line);
+    tern_fd *st = tern_fdst((int)fd);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t deadline = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + ms;
+    uint32_t scanned = st->boff;
+    for (;;) {
+        char *nl = (char *)memchr(st->buf + scanned, '\n', st->blen - scanned);
+        if (nl) {
+            int64_t n = nl + 1 - (st->buf + st->boff);
+            Str_t *s = str_from(st->buf + st->boff, n);
+            st->boff += (uint32_t)n;
+            return s;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t left = deadline - ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+        if (left <= 0 || !tern_net_sock_ready((int)fd, left)) return TERN_EMPTY_STR;
+        uint32_t off = st->boff;
+        scanned = st->blen;
+        if (!tern_net_fill(st, (int)fd)) {
+            int64_t n = st->blen - st->boff;
+            Str_t *s = n ? str_from(st->buf + st->boff, n) : TERN_EMPTY_STR;
+            st->boff = st->blen;
+            return s;
+        }
+        scanned -= off - st->boff;
+    }
+}
 // exactly n bytes (a runtime error if the stream ends first)
 static Str_t *tern_net_read_exact(int64_t fd, int64_t n, int line) {
     tern_net_check(fd, line);
@@ -1003,16 +1034,21 @@ static int64_t tern_net_connect_ms(const Str_t *host, int64_t port, int64_t ms) 
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return tern_net_connect_until(host, port, (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + (ms > 0 ? ms : 1));
 }
+// the socket itself (not read_line's buffer) has data or the end within ms. After a wait the
+// poller's ready flag is spent, so the next read must not wait for another edge: drained = 0.
+static bool tern_net_sock_ready(int fd, int64_t ms) {
+    tern_fd *st = tern_fdst(fd);
+    struct pollfd pf = { fd, POLLIN, 0 };
+    if (poll(&pf, 1, 0) != 0 || (ms > 0 && tern_fd_wait(fd, false, ms))) { st->drained = 0; return true; }
+    return false;
+}
 // net.wait_read: true once a read would return at once (data, or the end), false after ms
 // milliseconds without (only the task waits)
 static bool tern_net_readable(int64_t fd, int64_t ms) {
     if (fd < 0) return false;
     tern_fd *st = tern_fdst((int)fd);
     if (st->blen > st->boff) return true;
-    struct pollfd pf = { (int)fd, POLLIN, 0 };
-    if (poll(&pf, 1, 0) != 0) return true;
-    if (ms <= 0) return false;
-    return tern_fd_wait((int)fd, false, ms);
+    return tern_net_sock_ready((int)fd, ms);
 }
 // net.dns_query: one question (qtype: 15 MX, 16 TXT, 1 A, ...) over UDP to TERN_DNS_SERVERS,
 // else to /etc/resolv.conf's IPv4 name servers; the answer's raw bytes, "" when none came in
