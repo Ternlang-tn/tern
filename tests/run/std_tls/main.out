@@ -4,6 +4,12 @@ true
 200 300000 true
 hello ip over TLS
 0
+wss true hello ada
+echo: hi
+true
+true hello bob
+false
+false
 true true true
 echo: one echo: two
 false tls handshake: certificate verify failed: hostname mismatch

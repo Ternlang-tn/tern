@@ -2748,9 +2748,13 @@ static int64_t web_ws_connect(const Str_t *url, const Str_t *hdrs, int64_t *gen)
     if (TERN_UNLIKELY(!__atomic_load_n(&tern_async_on, __ATOMIC_ACQUIRE))) tern_async_start();
     *gen = 0;
     const char *u = url->data, *ue = u + url->len;
-    if (!(url->len > 5 && web_ieqn(u, "ws://", 5))) { snprintf(web_err, sizeof web_err, "not a ws:// url"); return -1; }
-    const char *hs = u + 5, *pe = hs;
-    while (pe < ue && *pe != '/') pe++;
+    bool tls = url->len > 6 && web_ieqn(u, "wss://", 6);
+#ifndef TERN_STD_TLS
+    if (tls) { snprintf(web_err, sizeof web_err, "wss:// needs `import tls` (TLS is linked only into programs that import it)"); return -1; }
+#endif
+    if (!tls && !(url->len > 5 && web_ieqn(u, "ws://", 5))) { snprintf(web_err, sizeof web_err, "not a ws:// or wss:// url"); return -1; }
+    const char *hs = u + (tls ? 6 : 5), *pe = hs;
+    while (pe < ue && *pe != '/' && *pe != '?' && *pe != '#') pe++;
     const char *colon = NULL;
     for (const char *q = hs; q < pe; q++) if (*q == ':') colon = q;
     char host[256];
@@ -2758,10 +2762,17 @@ static int64_t web_ws_connect(const Str_t *url, const Str_t *hdrs, int64_t *gen)
     if (hl == 0 || hl > 200) { snprintf(web_err, sizeof web_err, "bad host in url"); return -1; }
     memcpy(host, hs, hl);
     host[hl] = 0;
-    int64_t port = 80;
+    int64_t port = tls ? 443 : 80;
     if (colon) { port = 0; for (const char *q = colon + 1; q < pe; q++) port = port * 10 + (*q - '0'); }
     Str_t *h = str_from(host, (int64_t)hl);
-    int fd = (int)tern_net_connect(h, port);
+    int64_t deadline = web_mono_ms() + 30000;
+    int fd = (int)tern_net_connect_until(h, port, deadline);
+#ifdef TERN_STD_TLS
+    if (fd >= 0 && tls && !tern_tls_client(fd, h, true, deadline - web_mono_ms() > 0 ? deadline - web_mono_ms() : 1)) {
+        tern_net_close(fd);
+        fd = -1;
+    }
+#endif
     rl_s(h);
     if (fd < 0) { snprintf(web_err, sizeof web_err, "%s", tern_net_err); return -1; }
     uint8_t kb[16];
@@ -2771,7 +2782,10 @@ static int64_t web_ws_connect(const Str_t *url, const Str_t *hdrs, int64_t *gen)
     key[24] = 0;
     Str_t *req = TERN_EMPTY_STR;
     str_append_raw(&req, "GET ", 4);
-    if (pe < ue) str_append_raw(&req, pe, ue - pe); else str_append_raw(&req, "/", 1);
+    size_t pathn = pe < ue ? (size_t)(ue - pe) : 0;
+    for (size_t i = 0; i < pathn; i++) if (pe[i] == '#') { pathn = i; break; }
+    if (pathn == 0 || pe[0] == '?') str_append_raw(&req, "/", 1);
+    str_append_raw(&req, pe, (int64_t)pathn);
     str_append_raw(&req, " HTTP/1.1\r\nHost: ", 17);
     str_append_raw(&req, hs, pe - hs);
     str_append_raw(&req, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ", 88);
@@ -2784,7 +2798,6 @@ static int64_t web_ws_connect(const Str_t *url, const Str_t *hdrs, int64_t *gen)
     char *buf = NULL;
     size_t len = 0, cap = 0;
     const char *end = NULL;
-    int64_t deadline = web_mono_ms() + 30000;
     while (ok && !end) {
         if (web_cfill(fd, &buf, &len, &cap, len + 1, deadline) <= 0 || len > 65536) { ok = false; break; }
         end = (const char *)memmem(buf, len, "\r\n\r\n", 4);

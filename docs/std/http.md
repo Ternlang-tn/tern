@@ -440,13 +440,17 @@ ws.next(&msg) bool   ws.recv() str   ws.is_binary() bool   ws.is_open() bool   w
 ws.send(text) bool   ws.send_binary(data) bool   ws.ping(data) bool     (false: the client is gone)
 out.send(data) bool   out.event(name, data) bool   out.comment(text) bool
 out.forward(ch) bool                        every message of a chan[str] as an event, until it closes
-fn ws_connect(url: str) Socket              a client ("ws://host:port/path"): ws.ok(), http.error()
+fn ws_connect(url: str) Socket              a client ("ws://host:port/path", "wss://" over TLS): ws.ok(), http.error()
 fn ws_connect_with(url: str, headers: str) Socket
 ```
 
 A WebSocket route answers the handshake with `http.ws_upgrade` and names its socket
 handler, which then has the connection to itself; an event-stream route does the same with
 `http.sse_open`. Pings are answered and fragmented messages put together for you.
+`wss://` URLs connect over TLS (default port 443) with SNI and certificate verification,
+like `https://`, and need `import tls` in the program; without it `ws_connect` fails with
+"wss:// needs `import tls`". The `Host` header carries the URL's host and port, and the
+handshake accepts what CDNs add (extra headers, `Connection: upgrade` in any case).
 `out.forward(ch)` notices a client that went away within a second, even when `ch` is
 quiet, and sends messages that are already waiting in one write.
 

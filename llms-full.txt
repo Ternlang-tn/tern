@@ -4060,7 +4060,8 @@ fn try_render_file(path: str, data: str) Result[str, str]:
 #
 # WebSockets (Socket): ws.next(&msg) bool, ws.recv() str, ws.is_binary() bool, ws.send(text) bool,
 #   ws.send_binary(data) bool, ws.ping(data) bool, ws.close(), ws.is_open() bool
-#   http.ws_connect(url) Socket     a client ("ws://host/path"); ws.ok(), http.error()
+#   http.ws_connect(url) Socket     a client ("ws://host/path", or "wss://" with `import tls`: verified,
+#                                   SNI, port 443); ws.ok(), http.error()
 #   http.ws_connect_with(url, headers) Socket
 # Server-sent events (Stream): out.send(data) bool, out.event(name, data) bool,
 #   out.comment(text) bool, out.forward(ch) bool (every message of a chan[str], until it closes)
