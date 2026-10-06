@@ -49,13 +49,17 @@ typedef struct {
     uint32_t ncold;
     tern_block *cold;                              // stack of sealed batches
 } tern_class;
-// Big blocks under 64KB that this thread freed wait on its own lists first (up to
+// Big blocks up to 1MB that this thread freed wait on its own lists first (up to
 // TERN_LOCAL_BIG bytes in all), so a server building a few-KB string per record (a JSON
 // line, growing 1KB -> 2KB -> 4KB) reuses them with no lock. Every thread going through the
 // shared buckets' one lock for each of those was 7-25% of strata's ingest CPU, mostly spinning.
-#define TERN_TBIG_LO 40                            // buckets 40..63: 1KB up to 56KB
-#define TERN_TBIG_N 24
-#define TERN_LOCAL_BIG ((size_t)256 << 10)
+// Blocks from 64KB (a parallel loop's per-item arrays: 500KB for 64K ints) were given back
+// to the OS when freed (MADV_FREE): every free then shot down the TLBs of all the process's
+// threads and every reuse faulted the pages in again, which stopped columnar queries
+// scaling past 8 threads (16 threads: 5-15% faster on ClickBench with them kept here).
+#define TERN_TBIG_LO 40                            // buckets 40..80: 1KB up to 1MB
+#define TERN_TBIG_N 41
+#define TERN_LOCAL_BIG ((size_t)4 << 20)
 typedef struct tern_heap {
     tern_class cls[TERN_CLASSES + 1];
     size_t cold_bytes;                             // in sealed batches, all classes
@@ -448,6 +452,15 @@ static void tern_big_cool(void *p, size_t sz, bool now) {
 // would otherwise keep every size it outgrew resident (words.tn: 103MB, Rust 42MB).
 static void tern_big_release_ex(void *p, uint32_t b, bool warm) {
     size_t sz = tern_bucket_size(b);
+    if (warm && b - TERN_TBIG_LO < TERN_TBIG_N) {     // (this thread's own list first: no lock)
+        tern_heap *h = tern_me();
+        if (h->big_bytes + sz <= TERN_LOCAL_BIG) {
+            *(void **)p = h->big[b - TERN_TBIG_LO];
+            h->big[b - TERN_TBIG_LO] = p;
+            h->big_bytes += sz;
+            return;
+        }
+    }
     if (sz < 65536) {                // (no pages to give back: straight to a free list)
         if (b - TERN_TBIG_LO < TERN_TBIG_N) {
             tern_heap *h = tern_me();
