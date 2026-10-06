@@ -998,6 +998,93 @@ static bool tern_net_starttls(int64_t fd, const Str_t *host, bool verify) {
     return false;
 #endif
 }
+// net.connect_within: connect, all of it (resolving included) within ms milliseconds
+static int64_t tern_net_connect_ms(const Str_t *host, int64_t port, int64_t ms) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return tern_net_connect_until(host, port, (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + (ms > 0 ? ms : 1));
+}
+// net.wait_read: true once a read would return at once (data, or the end), false after ms
+// milliseconds without (only the task waits)
+static bool tern_net_readable(int64_t fd, int64_t ms) {
+    if (fd < 0) return false;
+    tern_fd *st = tern_fdst((int)fd);
+    if (st->blen > st->boff) return true;
+    struct pollfd pf = { (int)fd, POLLIN, 0 };
+    if (poll(&pf, 1, 0) != 0) return true;
+    if (ms <= 0) return false;
+    return tern_fd_wait((int)fd, false, ms);
+}
+// net.dns_query: one question (qtype: 15 MX, 16 TXT, 1 A, ...) over UDP to TERN_DNS_SERVERS,
+// else to /etc/resolv.conf's IPv4 name servers; the answer's raw bytes, "" when none came in
+// ms milliseconds (each server gets a try, the next after 700 ms)
+#define TERN_DNS_RAW_MAX 4
+static struct sockaddr_in tern_dns_raw[TERN_DNS_RAW_MAX];
+static int tern_dns_nraw = 0;
+static pthread_once_t tern_dns_raw_once = PTHREAD_ONCE_INIT;
+static void tern_dns_raw_init(void) {
+    pthread_once(&tern_dns_serv_once, tern_dns_serv_init);
+    for (int i = 0; i < tern_dns_nserv && tern_dns_nraw < TERN_DNS_RAW_MAX; i++) tern_dns_raw[tern_dns_nraw++] = tern_dns_serv[i];
+    if (tern_dns_nraw > 0) return;
+    FILE *f = fopen("/etc/resolv.conf", "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f) && tern_dns_nraw < TERN_DNS_RAW_MAX) {
+        char ip[64];
+        if (sscanf(line, " nameserver %63s", ip) != 1) continue;
+        struct sockaddr_in *a = &tern_dns_raw[tern_dns_nraw];
+        memset(a, 0, sizeof *a);
+        a->sin_family = AF_INET; a->sin_port = htons(53);
+        if (inet_pton(AF_INET, ip, &a->sin_addr) == 1) tern_dns_nraw++;
+    }
+    fclose(f);
+}
+static Str_t *tern_net_dns(const Str_t *name, int64_t qtype, int64_t ms) {
+    if (TERN_UNLIKELY(!__atomic_load_n(&tern_async_on, __ATOMIC_ACQUIRE))) tern_async_start();
+    pthread_once(&tern_dns_raw_once, tern_dns_raw_init);
+    char h[256];
+    if (name->len == 0 || name->len >= sizeof h || tern_dns_nraw == 0) return str_from("", 0);
+    memcpy(h, name->data, name->len);
+    h[name->len] = 0;
+    uint8_t q[320], r[4096];
+    uint16_t id = 0;
+    if (getentropy(&id, sizeof id) != 0) id = (uint16_t)tern_rand();
+    int qn = tern_dns_query(q, id, h, (uint16_t)qtype);
+    if (qn < 0) return str_from("", 0);
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return str_from("", 0);
+    tern_fd_open(fd, 2);
+    tern_net_nonblock(fd);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t deadline = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + (ms > 0 ? ms : 5000);
+    Str_t *out = NULL;
+    for (int s = 0; s < tern_dns_nraw && !out; s++) {
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        int64_t until = s + 1 < tern_dns_nraw ? now + 700 : deadline;
+        if (until > deadline) until = deadline;
+        if (now >= until) break;
+        if (sendto(fd, q, (size_t)qn, 0, (struct sockaddr *)&tern_dns_raw[s], sizeof tern_dns_raw[s]) != qn) continue;
+        for (;;) {
+            ssize_t k = recvfrom(fd, r, sizeof r, 0, NULL, NULL);
+            if (k >= 12) {
+                if (((r[0] << 8) | r[1]) != id || !(r[2] & 0x80)) continue;    // a stray packet
+                int rc = r[3] & 0x0F;
+                if ((rc == 2 || rc == 5) && s + 1 < tern_dns_nraw) break;      // SERVFAIL / REFUSED: the next server
+                out = str_from((const char *)r, (int64_t)k);
+                break;
+            }
+            if (k >= 0) continue;
+            if (errno == EINTR) continue;
+            if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            int64_t left = until - ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+            if (left <= 0 || !tern_fd_wait(fd, false, left)) break;
+        }
+    }
+    tern_fd_open(fd, 0);
+    close(fd);
+    return out ? out : str_from("", 0);
+}
 // net.pending: would a read return at once (data, or the end, waiting)? A look, no wait
 static bool tern_net_pending(int64_t fd) {
     if (fd < 0) return false;
