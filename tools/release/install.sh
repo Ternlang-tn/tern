@@ -50,7 +50,7 @@ fetch "$BASE/SHA256SUMS" "$tmp/SHA256SUMS" || die "download failed: $BASE/SHA256
 want="$(grep " tern-$platform.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)"
 [ -n "$want" ] || die "SHA256SUMS has no entry for tern-$platform.tar.gz"
 [ "$(sha256 "$tmp/tern.tar.gz")" = "$want" ] || die "checksum mismatch for tern-$platform.tar.gz (try again)"
-tar -C "$tmp" -xzf "$tmp/tern.tar.gz"
+tar --no-same-owner -C "$tmp" -xzf "$tmp/tern.tar.gz"
 "$tmp/tern/bin/tern" version >/dev/null || die "the downloaded tern doesn't run on this machine"
 
 # swap the new root in whole (an update never mixes old and new runtime files)
