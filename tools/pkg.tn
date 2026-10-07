@@ -187,7 +187,8 @@ fn newer(a: Version, b: Version) bool:
 
 # The newest release tag, else the default branch's commit.
 fn latest(url: str) Result[str, str]:
-    r = os.run("git", ["ls-remote", "--tags", "--refs", url])
+    b = bundled(url)
+    r = os.run("git", ["ls-remote", "--tags", "--refs", b if b != "" else url])
     if r.status != 0:
         return Err(f"can't list the versions of {url}: {r.err.trim()}")
     best = Version([], "")
@@ -451,6 +452,31 @@ fn is_private(url: str) bool:
             return true
     return false
 
+# An installed Tern (tools/release/package.sh) carries the first-party packages as bare git
+# repositories, ROOT/bundled/NAME.git with NAME.url naming the repository it copies, so
+# `tern get` works without access to their private repositories. Same commits, so the same
+# tern.lock. "" when url has no bundled copy (always, in a checkout).
+fn bundled(url: str) str:
+    dir = root() + "/bundled"
+    if not fs.exists(dir):
+        return ""
+    want = repo_key(url)
+    for n in fs.list(dir):
+        if n.ends_with(".url") and repo_key(fs.read(dir + "/" + n).trim()) == want:
+            return dir + "/" + n.strip_suffix(".url") + ".git"
+    return ""
+
+# git@github.com:o/r.git, ssh://git@github.com/o/r and https://github.com/o/r all name github.com/o/r
+fn repo_key(url: str) str:
+    u = url.strip_suffix("/").strip_suffix(".git")
+    if u.contains("://"):
+        u = u[u.find("://") + 3..]
+    elif u.contains(":"):
+        u = u.replace(":", "/")
+    if u.contains("@"):
+        u = u[u.find("@") + 1..]
+    return u
+
 fn proxy() str:
     p = os.env("TERN_PROXY", "")
     if p == "off" or p == "direct":
@@ -612,6 +638,14 @@ fn url_escape(s: str) str:
 fn fetch(d: Dep, rev: str, tmp: str) Result[Fetched, str]:
     what = f"{d.name} ({d.url}@{d.version})"
     work = tmp + "/" + d.name
+    b = bundled(d.url)
+    if b != "":
+        match from_git(b, rev, work, what):
+            Ok(f):
+                return Ok(f)
+            Err(e):                        # (a version newer than the bundle: fetch it)
+                fs.remove_all(work)
+                fs.remove_all(work + ".git")
     p = proxy()
     if p != "" and not is_private(d.url):
         r = from_mirror(p, d.url, rev, work, what)

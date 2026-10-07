@@ -30,6 +30,18 @@ target_of() {
 
 [ "$(uname -s)-$(uname -m)" = "Darwin-arm64" ] || { echo "release: run on an arm64 Mac (macos-arm64 is the native build)" >&2; exit 1; }
 mkdir -p "$OUT"
+BUNDLE="$OUT/bundle"
+rm -rf "$BUNDLE"
+mkdir -p "$BUNDLE"
+bundle_names="$(sed -n 's/^\([a-z_][a-z0-9_]*\) = .*$/\1/p' "$ROOT/tern.mod")"
+for name in $bundle_names; do
+    url="$(sed -n "s/^$name = \(.*\)@[^@]*\$/\1/p" "$ROOT/tern.mod")"
+    git clone --quiet --bare --no-tags "$url" "$BUNDLE/$name.git"   # (main + every tag below)
+    git -C "$BUNDLE/$name.git" fetch --quiet origin '+refs/tags/*:refs/tags/*'
+    git -C "$BUNDLE/$name.git" remote remove origin
+    rm -rf "$BUNDLE/$name.git/hooks"
+    git -C "$BUNDLE/$name.git" gc --quiet --prune=now
+done
 for p in $platforms; do
     t="$(target_of "$p")"
     stage="$OUT/stage-$p/tern"
@@ -45,11 +57,20 @@ for p in $platforms; do
             mkdir -p "$stage/$(dirname "$f")"
             cp "$ROOT/$f" "$stage/$f"
         done
+    # the first-party packages (tern.mod: roost, auth, ...) as bare repositories with all their
+    # tags, which `tern get` uses before the network (tools/pkg.tn: bundled), so people
+    # without access to the private repositories can still use them
+    mkdir -p "$stage/bundled"
+    for name in $bundle_names; do
+        cp -R "$BUNDLE/$name.git" "$stage/bundled/$name.git"
+        printf '%s\n' "$(sed -n "s/^$name = \(.*\)@[^@]*\$/\1/p" "$ROOT/tern.mod")" > "$stage/bundled/$name.url"
+    done
     printf '%s\n' "$VERSION ($REV)" > "$stage/VERSION"
     # (no AppleDouble ._ files or xattrs: GNU tar warns, and tern would compile ._x.tn)
     COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$OUT/stage-$p" -czf "$OUT/tern-$p.tar.gz" tern
     rm -rf "$OUT/stage-$p"
 done
+rm -rf "$BUNDLE"
 (cd "$OUT" && shasum -a 256 tern-*.tar.gz > SHA256SUMS)
 cat "$OUT/SHA256SUMS"
 ls -la "$OUT"
