@@ -1,0 +1,55 @@
+#!/bin/sh
+# Packages Tern for the private hosted installer (tools/release/install.sh): one tarball per platform,
+# each a ready Tern root (bin/tern + runtime/, library/, tools/, templates/, docs/, index/),
+# plus SHA256SUMS. The compiler is cross-built by bin/tern: Linux builds are static (musl, via
+# Docker), so one binary runs on any distribution.
+#
+#     tools/release/package.sh              all four platforms into build/release/
+#     tools/release/package.sh macos-arm64  just the ones named
+#     OUT=dir tools/release/package.sh
+#
+# Tarballs are named tern-<platform>.tar.gz (no version, so the installer's URL stays fixed);
+# the version is in VERSION inside each and in `tern version`.
+set -eu
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT="${OUT:-$ROOT/build/release}"
+TERN="$ROOT/bin/tern"
+VERSION="$("$TERN" version | sed -n 's/^tern //p')"
+REV="$(git -C "$ROOT" rev-parse --short HEAD)"
+platforms="${*:-macos-arm64 macos-x86_64 linux-arm64 linux-x86_64}"
+
+target_of() {
+    case "$1" in
+        macos-arm64) echo native ;;
+        macos-x86_64) echo macos-x86_64 ;;
+        linux-arm64) echo linux-static ;;
+        linux-x86_64) echo linux-static-x86_64 ;;
+        *) echo "release: unknown platform $1 (macos-arm64 macos-x86_64 linux-arm64 linux-x86_64)" >&2; exit 64 ;;
+    esac
+}
+
+[ "$(uname -s)-$(uname -m)" = "Darwin-arm64" ] || { echo "release: run on an arm64 Mac (macos-arm64 is the native build)" >&2; exit 1; }
+mkdir -p "$OUT"
+for p in $platforms; do
+    t="$(target_of "$p")"
+    stage="$OUT/stage-$p/tern"
+    rm -rf "$OUT/stage-$p"
+    mkdir -p "$stage/bin" "$stage/compiler/targets"
+    echo "release: $p (tern build --target $t)"
+    TERN_ROOT="$ROOT" "$TERN" build "$ROOT/compiler/main.tn" --target "$t" -o "$stage/bin/tern"
+    # the source tree the compiler reads at build time (git-tracked files only: no scratch)
+    git -C "$ROOT" ls-files -z runtime library tools templates docs index llms.txt llms-full.txt \
+            README.md LICENSE-APACHE LICENSE-MIT compiler/targets/awslc.txt |
+        tr '\0' '\n' | grep -v -e '^tools/site/' -e '^docs/_home/' -e '^docs/_site/' -e '\.orig$' |
+        while IFS= read -r f; do
+            mkdir -p "$stage/$(dirname "$f")"
+            cp "$ROOT/$f" "$stage/$f"
+        done
+    printf '%s\n' "$VERSION ($REV)" > "$stage/VERSION"
+    # (no AppleDouble ._ files or xattrs: GNU tar warns, and tern would compile ._x.tn)
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$OUT/stage-$p" -czf "$OUT/tern-$p.tar.gz" tern
+    rm -rf "$OUT/stage-$p"
+done
+(cd "$OUT" && shasum -a 256 tern-*.tar.gz > SHA256SUMS)
+cat "$OUT/SHA256SUMS"
+ls -la "$OUT"
