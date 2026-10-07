@@ -48,6 +48,7 @@ docs/                the documentation: reference.md (the language on one page),
                      cli.md; _nav.md orders the site; _site/ holds its CSS and JS
 tests/               run/ reject/ embed/ cli/ (golden files and fixtures), runner/ (the test suites, in Tern)
 tools/new.tn         `tern new`: copies a project template from templates/ (cli, web, lib)
+tools/repl.tn        `tern repl`: the interactive prompt (recompiles the session per input)
 tools/pkg.tn         `tern add` / `remove` / `search` (the package index is index/)
 tools/openapi_client.tn  `tern openapi-client`: a typed client package from an OpenAPI 3 spec
 tools/llms.tn        regenerates llms-full.txt and llms.txt's module lists (`tern x llms`)

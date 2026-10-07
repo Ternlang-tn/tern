@@ -223,6 +223,14 @@ fn new_projects(c: Ctx, k: mut Check):
     r = run(c, ["guide", "json"])
     check(&k, "guide MODULE prints its API", r.status == 0 and r.out.contains("json.encode") and r.out.contains("the API of `import json`"), r.out + r.err)
 
+# `tern repl` on piped input: values, variables kept, blocks, redefinition, bad input dropped.
+fn repl(c: Ctx, k: mut Check):
+    input = "x = 20\nx + 1\n\"a\" + \"b\"\nfn sq(n: int) int:\n    return n * n\n\nsq(x)\nnope\nxs = [x]\nxs[3]\nfn sq(n: int) int:\n    return 0\n\nsq(2)\n:undo\nsq(3)\n"
+    r = tern_in(c, c.tmp, [], ["repl"], input)
+    want = "Tern repl: type an expression or a statement; :help for more, Ctrl-D to quit.\n21\n\"ab\"\n400\n0\n9\n"
+    errs_ok = r.err.contains("line 1: error: unknown variable `nope`") and r.err.contains("runtime error in main (line 1): index 3 out of bounds")
+    check(&k, "repl", r.status == 0 and r.out == want and errs_ok, r.out + r.err)
+
 # The link line for `import tls`: OpenSSL linked statically, or with TERN_OPENSSL_DYNAMIC=1 as -lssl.
 fn tls_link(c: Ctx, k: mut Check):
     logger = c.tmp + "/cc-log.sh"
@@ -252,6 +260,7 @@ fn cli_suite(c: Ctx) int:
     cache_and_debug(c, &k)
     packages(c, &k)
     new_projects(c, &k)
+    repl(c, &k)
     tls_link(c, &k)
     k.failed += lsp_suite(c)
     status = "ok"

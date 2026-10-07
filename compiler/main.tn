@@ -41,6 +41,7 @@ fn usage() str:
         "    tern run   prog.tn [-- args]     compile and run",
         "    tern build prog.tn [-o prog]     compile to a binary",
         "    tern check prog.tn               only type/safety check",
+        "    tern repl  [file.tn...]          type Tern a line at a time (file: load its fn/struct/...)",
         "    tern emit  prog.tn               print generated C",
         "    tern test  [files or dirs]       run the test_* functions in *_test.tn files",
         "    tern fmt   [--check] [paths]     format .tn files (paths default to the current directory)",
@@ -84,7 +85,7 @@ fn usage() str:
         "    -v              with test: show the output of passing tests too"])
 
 fn commands() [str]:
-    return ["run", "build", "check", "emit", "test", "fmt", "get", "lsp", "guide", "version", "help", "x", "sqlgen", "migrate", "new", "add", "remove", "search", "openapi-client", "audit"]
+    return ["run", "build", "check", "emit", "test", "fmt", "get", "lsp", "guide", "version", "help", "x", "sqlgen", "migrate", "new", "add", "remove", "search", "openapi-client", "audit", "repl"]
 
 fn value_flags() [str]:
     return ["-o", "-l", "-L", "-I", "--target", "--filter", "--profile-use"]
@@ -1156,7 +1157,7 @@ fn main():
     if cmd == "x":                     # `tern run ROOT/tools/x.tn -- args`
         line = quote(cli_exe()) + " run " + quote(root + "/tools/x.tn") + " --" + words(rest)
         os.exit(exit_status(c_system(line)))
-    if cmd == "sqlgen" or cmd == "migrate" or cmd == "new" or cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "openapi-client" or cmd == "get" or cmd == "audit":
+    if cmd == "sqlgen" or cmd == "migrate" or cmd == "new" or cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "openapi-client" or cmd == "get" or cmd == "audit" or cmd == "repl":
         tool = "pkg" if cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "get" or cmd == "audit" else cmd.replace("-", "_")   # commands written in Tern:
         pre = " " + cmd if tool == "pkg" else ""                                        # `tern run ROOT/tools/TOOL.tn -- args`
         line = "TERN_ROOT=" + quote(root) + " TERN=" + quote(cli_exe()) + " " + quote(cli_exe()) + " run " + quote(root + "/tools/" + tool + ".tn") + " --" + pre + words(rest)

@@ -39,6 +39,7 @@ tern <command> <file.tn> [flags] [-- program arguments]
 | `run FILE` | Checks, compiles, and runs the program, passing it the arguments after `--`. Exits with the program's exit status. |
 | `build FILE` | Checks and compiles the program to a file (see [Build outputs](#build-outputs)). |
 | `check FILE` | Only the type and safety checks; prints `FILE: ok`. Fast: no C compiler runs. |
+| `repl [FILE...]` | An interactive prompt: type an expression to see its value, or statements, `fn`s, `struct`s and `import`s that later lines use. Each FILE's definitions are loaded first (see [REPL](#repl)). |
 | `emit FILE` | Prints the generated C to standard output. |
 | `test [PATH...]` | Runs the `test_*` functions in `*_test.tn` files (see [Testing](#testing)). |
 | `fmt [--check] [PATH...]` | Formats `.tn` files in place (see [Formatting](#formatting)). |
@@ -105,6 +106,35 @@ The **portable runtime** finds each thread's heap through thread-local storage i
 from the thread's (specially aligned) stack. That lets Tern code run on threads it didn't
 create, which libraries and callbacks from C need, at a cost of about 20% on
 allocation-heavy code. Every target except `native` uses it.
+
+## REPL
+
+`tern repl` reads Tern a line at a time. An expression prints its value (strings quoted);
+`x = 5` makes a variable later lines can use; `fn`, `struct`, `enum`, `const` and `import`
+add to the program, and typing a `fn` or `struct` again replaces it. A line ending in `:`
+starts a block, ended by an empty line.
+
+```text
+$ tern repl
+>>> xs = [3, 1, 2]
+>>> xs.sorted()
+[1, 2, 3]
+>>> fn sq(n: int) int:
+...     return n * n
+...
+>>> sq(xs[0])
+9
+```
+
+Commands: `:show` prints the program so far, `:undo` takes back the last input, `:reset`
+starts over, `:load FILE` adds a file's definitions (not its `main`), `:quit` or Ctrl-D ends.
+
+Tern is compiled, so the session is one program that is compiled and run again for each input
+(about a third of a second for a small one, thanks to the [build cache](#build-cache)); only
+the new input's output is shown. Input that doesn't compile, or fails when it runs, isn't
+kept. Earlier lines run again each time, so their side effects (writing a file, reading the
+clock, drawing a random number) happen again, and a value such as `random.int(0, 9)` may
+differ from the one shown when it was typed.
 
 ## Exit codes
 
