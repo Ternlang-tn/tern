@@ -1329,8 +1329,9 @@ touches. For those two cases there are faster handles (copies share one, like ch
   `m.get_or(k, default)`, `m.has(k)`, `m.remove(k)`, `m.count()`), plus an `int` per key for
   counting (`m.add_int(k, n)`, `m.get_int(k)`).
 
-Under contention they are hundreds of times faster than `shared[T]`. Make them once at startup:
-they live until the program ends.
+Under contention they are hundreds of times faster than `shared[T]`. Copies share the same one
+(like a channel), and the last copy gone frees it, entries and all: a cache can start again
+with a fresh map.
 
 ```tern
 import task
@@ -10014,11 +10015,11 @@ fn try_all_limit[T, E](fs: [fn() Result[T, E]], limit: int) Result[[T], E]:
 #   m = task.shared_map()       task.SharedMap: str -> str, safe from any task or thread
 #   m.put(k, v)   m.get_or(k, default) str   m.has(k) bool   m.remove(k) bool   m.count() int
 #   m.add_int(k, n) int   m.get_int(k) int   a per-key int, for counting (0 until added to)
-# Copies share the same one (like channels). Make them once, at startup: they live until the
-# program ends.
+# Copies share the same one (like channels), and the last copy gone frees it: a cache may start
+# again with a fresh map.
 
 struct Atomic:
-    _h: int
+    _h: shared[int]
 
 fn atomic(v: int) Atomic:
     return Atomic(_atomic_new(v))
@@ -10036,7 +10037,7 @@ fn cas(a: Atomic, old: int, v: int) bool:
     return _atomic_cas(a._h, old, v)
 
 struct SharedMap:
-    _h: int
+    _h: shared[int]
 
 fn shared_map() SharedMap:
     return SharedMap(_smap_new())

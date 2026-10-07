@@ -1,0 +1,25 @@
+# a cache that starts again with a fresh map, many times: each old map (and its entries) is
+# freed when its last copy goes (they used to live until the program ended)
+import task
+
+struct Cache:
+    m: shared[task.SharedMap]
+    hits: task.Atomic
+
+fn main():
+    c = Cache(task.shared(task.shared_map()), task.atomic(0))
+    big = "x".repeat(10_000)
+    for round in 0..200:
+        m = c.m.get()
+        if m.count() >= 100:
+            c.m.set(task.shared_map())
+            m = c.m.get()
+        m.put("k" + str(round), big)
+        c.hits.add(1)
+        a = task.atomic(round)
+        a.add(1)
+    print(c.m.get().count())
+    print(c.hits.load())
+    copy = c.m.get()
+    copy.put("shared", "yes")
+    print(c.m.get().get_or("shared", "no"))

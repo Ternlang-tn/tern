@@ -8,23 +8,31 @@
 //     busy counters don't share a cache line).
 //   task.shared_map(): str -> str (and a per-key int for counting), in 64 shards, each an
 //     open-addressing table behind a mutex held for one lookup.
-// Both live until the program ends (like an open database): make them once, at startup.
+// Each is a shared[int] (a refcounted handle, shared by its copies) holding a pointer to the
+// cell or table, whose type descriptor frees it: the last copy dropped frees it, like a
+// channel. (They used to live until the program ended, and a cache that started again with a
+// new map leaked the old one whole: a server grew 1.8 GB in hours.)
 #include <pthread.h>
+#if defined(TERN_WITH_ASYNC) || defined(TERN_WITH_SHARED)   // (any program using them has shared[int])
 
-static int64_t tern_atomic_new(int64_t v) {
+static inline int64_t tern_cell_ptr(tern_shared *s) { return *(int64_t *)(void *)s->val; }
+static void tern_atomic_rl(void *slot) { free((void *)(intptr_t)*(int64_t *)slot); }
+static const tern_ty tern_atomic_ty = { 8, NULL, tern_atomic_rl };
+static tern_shared *tern_atomic_new(int64_t v) {
     int64_t *cell = (int64_t *)aligned_alloc(64, 64);
     if (!cell) tern_oom();
     __atomic_store_n(cell, v, __ATOMIC_RELEASE);
-    return (int64_t)(intptr_t)cell;
+    int64_t p = (int64_t)(intptr_t)cell;
+    return tern_shared_new(&p, &tern_atomic_ty);
 }
-static inline int64_t *tern_atomic_cell(int64_t h) {
-    if (TERN_UNLIKELY(!h)) tern_panic(0, "task.Atomic: not made with task.atomic(v)");
-    return (int64_t *)(intptr_t)h;
+static inline int64_t *tern_atomic_cell(tern_shared *h) {
+    if (TERN_UNLIKELY(!h || (char *)h == tern_base)) tern_panic(0, "task.Atomic: not made with task.atomic(v)");
+    return (int64_t *)(intptr_t)tern_cell_ptr(h);
 }
-static int64_t tern_atomic_get(int64_t h) { return __atomic_load_n(tern_atomic_cell(h), __ATOMIC_ACQUIRE); }
-static void tern_atomic_set(int64_t h, int64_t v) { __atomic_store_n(tern_atomic_cell(h), v, __ATOMIC_RELEASE); }
-static int64_t tern_atomic_add(int64_t h, int64_t d) { return __atomic_add_fetch(tern_atomic_cell(h), d, __ATOMIC_ACQ_REL); }
-static bool tern_atomic_cas(int64_t h, int64_t old, int64_t v) {
+static int64_t tern_atomic_get(tern_shared *h) { return __atomic_load_n(tern_atomic_cell(h), __ATOMIC_ACQUIRE); }
+static void tern_atomic_set(tern_shared *h, int64_t v) { __atomic_store_n(tern_atomic_cell(h), v, __ATOMIC_RELEASE); }
+static int64_t tern_atomic_add(tern_shared *h, int64_t d) { return __atomic_add_fetch(tern_atomic_cell(h), d, __ATOMIC_ACQ_REL); }
+static bool tern_atomic_cas(tern_shared *h, int64_t old, int64_t v) {
     return __atomic_compare_exchange_n(tern_atomic_cell(h), &old, v, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
@@ -43,15 +51,31 @@ typedef struct {
 } tern_smap_shard;
 typedef struct { tern_smap_shard s[TERN_SMAP_SHARDS]; int64_t live; } tern_smap;
 
-static int64_t tern_smap_new(void) {
-    tern_smap *m = (tern_smap *)calloc(1, sizeof *m);
-    if (!m) tern_oom();
-    for (int i = 0; i < TERN_SMAP_SHARDS; i++) pthread_mutex_init(&m->s[i].mu, NULL);
-    return (int64_t)(intptr_t)m;
+// the last copy is gone: every key and value and the tables (the map itself is the shared
+// cell's value: no pointer to follow on each lookup)
+static void tern_smap_rl(void *slot) {
+    tern_smap *m = (tern_smap *)slot;
+    for (int i = 0; i < TERN_SMAP_SHARDS; i++) {
+        tern_smap_shard *s = &m->s[i];
+        for (uint32_t j = 0; j < s->cap; j++)
+            if (s->e[j].hash >= 2) { free(s->e[j].key); free(s->e[j].val); }
+        free(s->e);
+        pthread_mutex_destroy(&s->mu);
+    }
 }
-static inline tern_smap *tern_smap_of(int64_t h) {
-    if (TERN_UNLIKELY(!h)) tern_panic(0, "task.SharedMap: not made with task.shared_map()");
-    return (tern_smap *)(intptr_t)h;
+static const tern_ty tern_smap_ty = { sizeof(tern_smap), NULL, tern_smap_rl };
+static tern_shared *tern_smap_new(void) {
+    tern_smap *z = (tern_smap *)calloc(1, sizeof *z);     // (zeroed, copied in, then set up in place)
+    if (!z) tern_oom();
+    tern_shared *h = tern_shared_new(z, &tern_smap_ty);
+    free(z);
+    tern_smap *m = (tern_smap *)(void *)h->val;
+    for (int i = 0; i < TERN_SMAP_SHARDS; i++) pthread_mutex_init(&m->s[i].mu, NULL);
+    return h;
+}
+static inline tern_smap *tern_smap_of(tern_shared *h) {
+    if (TERN_UNLIKELY(!h || (char *)h == tern_base)) tern_panic(0, "task.SharedMap: not made with task.shared_map()");
+    return (tern_smap *)(void *)h->val;
 }
 static uint64_t tern_smap_hash(const Str_t *k) {
     uint64_t x = 1469598103934665603ULL;                  // FNV-1a, then a mix
@@ -105,7 +129,7 @@ static tern_smap_ent *tern_smap_slot(tern_smap *m, tern_smap_shard *s, const Str
     tern_smap *m = tern_smap_of(mh); uint64_t h = tern_smap_hash(k); \
     tern_smap_shard *s = &m->s[h & (TERN_SMAP_SHARDS - 1)]; pthread_mutex_lock(&s->mu)
 
-static void tern_smap_put(int64_t mh, const Str_t *k, const Str_t *v) {
+static void tern_smap_put(tern_shared *mh, const Str_t *k, const Str_t *v) {
     char *copy = (char *)malloc(v->len + 1);        // (outside the lock)
     if (!copy) tern_oom();
     memcpy(copy, v->data, v->len);
@@ -116,7 +140,7 @@ static void tern_smap_put(int64_t mh, const Str_t *k, const Str_t *v) {
     pthread_mutex_unlock(&s->mu);
     free(old);
 }
-static Str_t *tern_smap_get_or(int64_t mh, const Str_t *k, const Str_t *dflt) {
+static Str_t *tern_smap_get_or(tern_shared *mh, const Str_t *k, const Str_t *dflt) {
     TERN_SMAP_LOCK(m, k, h, s);
     tern_smap_ent *e = s->cap ? tern_smap_find(s, k, h) : NULL;
     Str_t *out;
@@ -125,14 +149,14 @@ static Str_t *tern_smap_get_or(int64_t mh, const Str_t *k, const Str_t *dflt) {
     pthread_mutex_unlock(&s->mu);
     return out;
 }
-static bool tern_smap_has(int64_t mh, const Str_t *k) {
+static bool tern_smap_has(tern_shared *mh, const Str_t *k) {
     TERN_SMAP_LOCK(m, k, h, s);
     tern_smap_ent *e = s->cap ? tern_smap_find(s, k, h) : NULL;
     bool r = e && e->hash >= 2;
     pthread_mutex_unlock(&s->mu);
     return r;
 }
-static bool tern_smap_remove(int64_t mh, const Str_t *k) {
+static bool tern_smap_remove(tern_shared *mh, const Str_t *k) {
     TERN_SMAP_LOCK(m, k, h, s);
     tern_smap_ent *e = s->cap ? tern_smap_find(s, k, h) : NULL;
     char *key = NULL, *val = NULL;
@@ -147,15 +171,15 @@ static bool tern_smap_remove(int64_t mh, const Str_t *k) {
     free(key); free(val);
     return r;
 }
-static int64_t tern_smap_len(int64_t mh) { return __atomic_load_n(&tern_smap_of(mh)->live, __ATOMIC_RELAXED); }
-static int64_t tern_smap_add(int64_t mh, const Str_t *k, int64_t d) {
+static int64_t tern_smap_len(tern_shared *mh) { return __atomic_load_n(&tern_smap_of(mh)->live, __ATOMIC_RELAXED); }
+static int64_t tern_smap_add(tern_shared *mh, const Str_t *k, int64_t d) {
     TERN_SMAP_LOCK(m, k, h, s);
     tern_smap_ent *e = tern_smap_slot(m, s, k, h);
     int64_t r = e->n += d;
     pthread_mutex_unlock(&s->mu);
     return r;
 }
-static int64_t tern_smap_get_int(int64_t mh, const Str_t *k) {
+static int64_t tern_smap_get_int(tern_shared *mh, const Str_t *k) {
     TERN_SMAP_LOCK(m, k, h, s);
     tern_smap_ent *e = s->cap ? tern_smap_find(s, k, h) : NULL;
     int64_t r = e && e->hash >= 2 ? e->n : 0;
@@ -163,6 +187,7 @@ static int64_t tern_smap_get_int(int64_t mh, const Str_t *k) {
     return r;
 }
 #undef TERN_SMAP_LOCK
+#endif
 
 // ---- lazy constants (`const X = f()`, codegen gen_lazy): computed on first use, once
 // who is computing one (a task, or a thread outside tasks): a const whose value needs itself
