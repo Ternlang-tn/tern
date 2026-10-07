@@ -538,7 +538,13 @@ fn git(args: [str], what: str) Result[str, str]:
 # core.autocrlf rewrites the bytes: the hash is the mirror's), into work.
 fn from_git(url: str, rev: str, work: str, what: str) Result[Fetched, str]:
     bare = work + ".git"
-    git(["-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--bare", "--", url, bare], what)?
+    args = ["-c", "core.hooksPath=/dev/null"]
+    if url.starts_with(root() + "/bundled/"):      # (ours; unpacked by root, it isn't the user's)
+        args.push("-c")
+        args.push("safe.directory=*")
+    for a in ["clone", "--quiet", "--bare", "--", url, bare]:
+        args.push(a)
+    git(args, what)?
     commit = git(["-C", bare, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"], what)?
     tree = os.run("git", ["-C", bare, "ls-tree", "-r", "-z", "--full-tree", commit])
     if tree.status != 0:
@@ -639,11 +645,13 @@ fn fetch(d: Dep, rev: str, tmp: str) Result[Fetched, str]:
     what = f"{d.name} ({d.url}@{d.version})"
     work = tmp + "/" + d.name
     b = bundled(d.url)
+    from_bundle = ""
     if b != "":
         match from_git(b, rev, work, what):
             Ok(f):
                 return Ok(f)
             Err(e):                        # (a version newer than the bundle: fetch it)
+                from_bundle = e
                 fs.remove_all(work)
                 fs.remove_all(work + ".git")
     p = proxy()
@@ -657,7 +665,14 @@ fn fetch(d: Dep, rev: str, tmp: str) Result[Fetched, str]:
                     return Err(e)                  # (a mirror that lies is an error, not a miss)
                 os.eprint(f"tern: {what}: not from the mirror ({e}); fetching it with git")
                 fs.remove_all(work)
-    f = from_git(d.url, rev, work, what)?
+    f = Fetched("", "", "", "", "")
+    match from_git(d.url, rev, work, what):
+        Ok(got):
+            f = got
+        Err(e):
+            if from_bundle != "":
+                return Err(f"{e}\n(and from the copy this Tern bundles: {from_bundle})")
+            return Err(e)
     recorded = mirror_sum(d.url, rev, tmp)
     if recorded != "" and recorded != f.hash:
         return Err(f"{what}: git gives files hashing to {f.hash}, but the mirror first saw {recorded}: the tag was moved or the repository was tampered with")
