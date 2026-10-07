@@ -623,6 +623,8 @@ fn builtin_modes(name: str) [str]:
         return []
     if name == "term._secret":
         return ["let"]
+    if name == "term._read_line":
+        return ["let"]
     if name == "term._color_on":
         return []
     if name == "term.set_color":
@@ -1389,6 +1391,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "term._secret":
         return true
+    if name == "term._read_line":
+        return true
     if name == "term._color_on":
         return true
     if name == "term.set_color":
@@ -2022,6 +2026,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "int")]
     if name == "term._secret":
         return [Spec(["str"], "str")]
+    if name == "term._read_line":
+        return [Spec(["str"], "str")]
     if name == "term._color_on":
         return [Spec([], "bool")]
     if name == "term.set_color":
@@ -2245,6 +2251,8 @@ fn std_template(name: str) str:
         return "tern_term_size()"
     if name == "term._secret":
         return "tern_term_secret({0})"
+    if name == "term._read_line":
+        return "tern_term_read_line({0})"
     if name == "term._color_on":
         return "tern_term_color_on()"
     if name == "term.set_color":

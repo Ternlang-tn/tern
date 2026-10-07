@@ -1,0 +1,361 @@
+# `tern repl`: type Tern a line at a time and see the result.
+#
+# Tern is compiled, so the session is kept as one program (imports, top-level items, and the
+# statements of `main` so far) that is recompiled and rerun for each input; only the output of
+# the new input is shown. An expression on its own line prints its value. Input that doesn't
+# compile, or fails when run, is dropped from the session, so it can be retyped.
+#
+# A line ending in `:` starts a block (fn, struct, for, if ...): the lines after it are read
+# until an empty line. Commands: :help :show :undo :reset :load FILE :quit (or Ctrl-D).
+#
+# Because earlier statements are run again for each input, their side effects happen again
+# (files written, random numbers drawn, the clock read); only their output is hidden.
+import fs
+import os
+import term
+
+const MARK = "\x1etern-repl\x1e"
+
+struct Session:
+    imports: [str]
+    items: [str]              # fn / struct / enum / const ..., one entry each (several lines)
+    names: [str]              # each item's name, to replace an item when it's typed again
+    stmts: [str]              # the body of main so far, each entry one input
+    history: [str]            # what each accepted input added, for :undo ("i", "item", "s")
+    replaced: [str]           # for each "item" in history: the item it replaced ("" if new)
+
+struct Run:
+    ok: bool
+    out: str                  # what the new input printed
+    err: str
+
+fn starts_word(s: str, w: str) bool:
+    return s == w or s.starts_with(w + " ") or s.starts_with(w + "(") or s.starts_with(w + ":")
+
+fn is_item(first: str) bool:
+    for w in ["fn", "struct", "enum", "const", "extern", "export"]:
+        if starts_word(first, w):
+            return true
+    return false
+
+fn is_import(first: str) bool:
+    return starts_word(first, "import") or (starts_word(first, "from") and first.contains(" import "))
+
+# The name an item defines: `fn area(...)` -> "area", `struct P:` -> "P".
+fn item_name(first: str) str:
+    words = first.replace("(", " ").replace(":", " ").replace("[", " ").replace("=", " ").split(" ").filter(fn(w) w != "")
+    k = 1
+    if len(words) > 0 and (words[0] == "export" or words[0] == "extern"):
+        k = 2
+    if k < len(words):
+        return copy(words[k])
+    return first
+
+# Could this single line be an expression whose value we print? A wrong guess costs a
+# second compile, nothing more: the statement form is tried when this one doesn't compile.
+fn maybe_expr(line: str) bool:
+    for w in ["if", "for", "while", "match", "return", "break", "continue", "pass", "assert", "defer", "parallel", "with"]:
+        if starts_word(line, w):
+            return false
+    depth = 0
+    quote = 0
+    i = 0
+    n = len(line)
+    while i < n:
+        c = line.byte(i)
+        if quote != 0:
+            if c == 92:
+                i += 1
+            elif c == quote:
+                quote = 0
+        elif c == 34 or c == 39:
+            quote = c
+        elif c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            depth -= 1
+        elif c == 61 and depth == 0:              # `=` outside brackets: an assignment, unless
+            prev = line.byte(i - 1) if i > 0 else 0   # it's ==, !=, <=, >=
+            next = line.byte(i + 1) if i + 1 < n else 0
+            if next == 61:
+                i += 1
+            elif not (prev == 33 or prev == 60 or prev == 62 or prev == 61):
+                return false
+        elif c == 58 and depth == 0:              # `x: int = 0`
+            return false
+        i += 1
+    return true
+
+fn rtrim(s: str) str:
+    e = len(s)
+    while e > 0 and (s.byte(e - 1) == 32 or s.byte(e - 1) == 9 or s.byte(e - 1) == 10 or s.byte(e - 1) == 13):
+        e -= 1
+    return s[..e]
+
+fn indent(text: str, by: str) str:
+    out = ""
+    for l in text.split("\n"):
+        out += by + l + "\n"
+    return out
+
+# The program for the session plus `new_items` / `new_stmt`, and the line in it where the new
+# input starts (to point errors at the input rather than the generated program).
+fn program(s: Session, new_imports: [str], new_items: [str], skip_item: str, new_stmt: str) (str, int):
+    src = ""
+    if not ("import os" in s.imports or "import os" in new_imports):
+        src += "import os\n"           # for the marker on stderr
+    for i in s.imports:
+        src += i + "\n"
+    for i in new_imports:
+        src += i + "\n"
+    for k, it in s.items:
+        if s.names[k] != skip_item:
+            src += it + "\n"
+    start = len(src.split("\n"))
+    for it in new_items:
+        src += it + "\n"
+    src += "fn main():\n    pass\n"
+    for st in s.stmts:
+        src += indent(st, "    ")
+    src += "    print(" + json_str(MARK) + ")\n    os.eprint(" + json_str(MARK) + ")\n"
+    if len(new_items) == 0 and len(new_imports) == 0:
+        start = len(src.split("\n"))
+    if new_stmt != "":
+        src += indent(new_stmt, "    ")
+    return (src, start)
+
+fn json_str(s: str) str:
+    return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\x1e", "\\x1e") + "\""
+
+fn after_mark(s: str) str:
+    at = s.find(MARK)
+    if at < 0:
+        return ""
+    rest = s[at + len(MARK)..]
+    if rest.starts_with("\n"):
+        return rest[1..]
+    return rest
+
+# Compiler messages are `PATH:LINE: error: ...`; show them as `LINE: error: ...` counted from
+# the first line of the input.
+fn tidy_errors(err: str, path: str, start: int) str:
+    out = ""
+    for line in err.split("\n"):
+        if line == "" or line.ends_with("not compiled."):
+            continue
+        l = line
+        if l.starts_with(path + ":"):
+            rest = l[len(path) + 1..]
+            colon = rest.find(":")
+            if colon > 0:
+                n = rest[..colon].to_int(0)
+                if n >= start:
+                    l = "line " + str(n - start + 1) + ":" + rest[colon + 1..]
+                else:
+                    l = rest[colon + 1..].trim()
+        out += l + "\n"
+    return out
+
+# A runtime error says `(repl.tn:17)`: make that `(line 1)` of the input.
+fn runtime_lines(err: str, start: int) str:
+    at = err.find("repl.tn:")
+    if at < 0:
+        return err
+    e = at + len("repl.tn:")
+    while e < len(err) and err.byte(e) >= 48 and err.byte(e) <= 57:
+        e += 1
+    n = err[at + len("repl.tn:")..e].to_int(0)
+    return err[..at] + "line " + str(n - start + 1) + runtime_lines(err[e..], start)
+
+fn run(tern: str, dir: str, src: str, start: int) Run:
+    path = dir + "/repl.tn"
+    fs.write(path, src)
+    r = os.run(tern, ["run", path])
+    if r.out.contains(MARK) or r.err.contains(MARK):
+        return Run(r.status == 0, after_mark(r.out), runtime_lines(after_mark(r.err), start))
+    return Run(false, "", tidy_errors(r.err, path, start))
+
+fn show(r: Run):
+    if r.out != "":
+        print(r.out.rtrim())
+    if r.err != "":
+        os.eprint(r.err.rtrim())
+    os.flush()
+
+# One input (a line, or a block of lines), added to the session when it compiles and runs.
+fn eval(s: mut Session, tern: str, dir: str, text: str) bool:
+    first = text.split("\n")[0].trim()
+    if is_import(first):
+        src, start = program(s, [text], [], "", "")
+        r = run(tern, dir, src, start)
+        show(r)
+        if r.ok:
+            s.imports.push(text)
+            s.history.push("i")
+        return r.ok
+    if is_item(first):
+        name = item_name(first)
+        src, start = program(s, [], [text], name, "")
+        r = run(tern, dir, src, start)
+        show(r)
+        if r.ok:
+            s.replaced.push(drop_item(&s, name))
+            s.items.push(text)
+            s.names.push(name)
+            s.history.push("item")
+        return r.ok
+    if not text.contains("\n") and maybe_expr(first):
+        # `print([v])` quotes a string (`["hi"]`); the brackets are taken off again.
+        src, start = program(s, [], [], "", "print([" + first + "])")
+        r = run(tern, dir, src, start)
+        if r.ok or r.out != "" or (r.err != "" and not r.err.starts_with("line ")):
+            # It compiled: an expression (whether or not it then failed when run).
+            out = r.out.rtrim()
+            if out.starts_with("[") and out.ends_with("]"):
+                out = out[1..len(out) - 1] + "\n"
+            elif out != "":
+                out += "\n"
+            show(Run(r.ok, out, r.err))
+            return r.ok
+    src, start = program(s, [], [], "", text)
+    r = run(tern, dir, src, start)
+    show(r)
+    if r.ok:
+        s.stmts.push(text)
+        s.history.push("s")
+    return r.ok
+
+# Takes the item named `name` out of the session and returns it ("" if there's none).
+fn drop_item(s: mut Session, name: str) str:
+    old = ""
+    items: [str] = []
+    names: [str] = []
+    for k, n in s.names:
+        if n == name:
+            old = s.items[k]
+        else:
+            items.push(s.items[k])
+            names.push(n)
+    s.items = items
+    s.names = names
+    return old
+
+fn undo(s: mut Session):
+    if len(s.history) == 0:
+        print("nothing to undo")
+        return
+    h = s.history.pop()
+    if h == "i":
+        s.imports.pop()
+    elif h == "item":
+        s.items.pop()
+        name = s.names.pop()
+        old = s.replaced.pop()
+        if old != "":
+            s.items.push(old)
+            s.names.push(name)
+    else:
+        s.stmts.pop()
+
+fn session_text(s: Session) str:
+    src, start = program(s, [], [], "", "")
+    src = src.split("    print(" + json_str(MARK))[0]
+    if not ("import os" in s.imports):
+        src = src[len("import os\n")..]
+    return src
+
+fn help() str:
+    return """Type Tern: an expression prints its value; `x = 5` makes a variable that later lines can use;
+fn / struct / enum / const / import add to the program. A line ending in `:` starts a block,
+which ends at an empty line. Redefining a fn, struct or enum replaces it.
+  :show       the program so far          :undo   take back the last input
+  :reset      start over                  :load FILE   add a file's items and imports
+  :help       this                        :quit   (or Ctrl-D)
+Earlier lines are rerun (silently) for each input, so their side effects happen again."""
+
+# The top-level parts of a file: each import, and each item with the indented lines under it.
+fn chunks(text: str) [str]:
+    out: [str] = []
+    cur = ""
+    for l in text.split("\n"):
+        if l.trim() == "" or l.trim().starts_with("#"):
+            if cur != "" and (l.starts_with(" ") or l.starts_with("\t")):
+                cur += "\n" + l
+            continue
+        if l.starts_with(" ") or l.starts_with("\t"):
+            cur += "\n" + l
+            continue
+        if cur != "":
+            out.push(cur.rtrim())
+        cur = l
+    if cur != "":
+        out.push(cur.rtrim())
+    return out
+
+fn load(s: mut Session, tern: str, dir: str, file: str):
+    text = fs.read(file)
+    if text == "" and not fs.exists(file):
+        os.eprint("can't read " + file)
+        return
+    n = 0
+    for c in chunks(text):
+        first = c.split("\n")[0].trim()
+        if first.starts_with("fn main("):
+            continue
+        if not (is_import(first) or is_item(first)):
+            continue
+        if eval(&s, tern, dir, c):
+            n += 1
+    print(f"loaded {n} definitions from {file}")
+
+fn main():
+    tern = os.env("TERN", "tern")
+    dir = fs.temp_dir("tern-repl")
+    s = Session([], [], [], [], [], [])
+    print("Tern repl: type an expression or a statement; :help for more, Ctrl-D to quit.")
+    args = os.args()
+    for k in 1..len(args):
+        load(&s, tern, dir, args[k])
+    while true:
+        line = term.read_line(">>> ")       # (the prompt goes to stderr; stdout holds results)
+        if line == "":
+            break
+        if line == "\x03":                    # Ctrl-C: drop the line
+            continue
+        line = line.rtrim()
+        t = line.trim()
+        if t == "":
+            continue
+        if t == ":quit" or t == ":q" or t == ":exit" or t == "exit" or t == "quit":
+            break
+        if t == ":help" or t == "help":
+            print(help())
+            continue
+        if t == ":show":
+            print(session_text(s).rtrim())
+            continue
+        if t == ":undo":
+            undo(&s)
+            continue
+        if t == ":reset":
+            s = Session([], [], [], [], [], [])
+            continue
+        if t.starts_with(":load "):
+            load(&s, tern, dir, t[6..].trim())
+            continue
+        if t.starts_with(":"):
+            print(f"unknown command {t}; :help lists them")
+            continue
+        text = line
+        if t.ends_with(":"):
+            while true:
+                more = term.read_line("... ")
+                if more == "\x03":
+                    text = ""
+                    break
+                if more == "" or more.trim() == "":
+                    break
+                text += "\n" + more.rtrim()
+        if text != "":
+            eval(&s, tern, dir, text)
+    fs.remove_all(dir)

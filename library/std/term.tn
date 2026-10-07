@@ -23,6 +23,10 @@
 #                               a terminal
 #   term.clear_line() str       goes to the start of the line and clears it ("\r\x1b[2K")
 #   term.secret(prompt) str     prompt on stderr, then a line from stdin without echoing it
+#   term.read_line(prompt) str  prompt on stderr, then a line from stdin with its "\n" ("" at the
+#                               end of input), like os.read_line; on a terminal it can be edited
+#                               (arrows, Home/End, Ctrl-A/E/K/U/W) and Up/Down bring back the lines
+#                               read before. Ctrl-C returns "\x03"
 
 import os
 
@@ -144,3 +148,6 @@ fn progress(done: int, total: int, label: str):
 
 fn secret(prompt: str) str:
     return _secret(prompt)
+
+fn read_line(prompt: str) str:
+    return _read_line(prompt)
