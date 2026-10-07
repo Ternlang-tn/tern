@@ -531,12 +531,42 @@ fn cache_dir() str:
     v = os.env("TERN_CACHE", "")
     if v == "0" or v == "off":
         return ""
-    if v != "":
-        return v
-    base = os.env("XDG_CACHE_HOME", "")
-    if base == "":
-        base = os.env("HOME", "/tmp") + "/.cache"
-    return base + "/tern"
+    dir = v
+    if dir == "":
+        base = os.env("XDG_CACHE_HOME", "")
+        if base == "":
+            base = os.env("HOME", "/tmp") + "/.cache"
+        dir = base + "/tern"
+    if cache_writable(dir):
+        return dir
+    # A sandbox (an agent's, CI's) that only lets us write the workspace and the temp
+    # directory: cache there, or every build prints mkdir errors and anything that needs
+    # a cached piece (aws-lc for `import tls`) fails. Remembered in TERN_CACHE for the
+    # rest of this build and the processes it starts.
+    alt = os.env("TMPDIR", "/tmp") + "/tern-cache-" + os.env("USER", "user")
+    if alt != dir and cache_writable(alt):
+        setenv("TERN_CACHE", alt)
+        return alt
+    setenv("TERN_CACHE", "off")
+    return ""
+
+# Whether `dir` (or, before it exists, its nearest existing parent) takes a new file;
+# it leaves nothing behind (--no-cache must not create the directory).
+fn cache_writable(dir: str) bool:
+    parts = dir.split("/")
+    d = dir
+    while not fs.exists(d):
+        parts.pop()
+        if len(parts) <= 1:
+            return false
+        d = "/".join(parts)
+    probe = d + "/.tern-probe"
+    match fs.try_write(probe, ""):
+        Ok(_):
+            fs.remove(probe)
+            return true
+        Err(_):
+            return false
 
 fn header_files(d: str) [str]:
     out: [str] = []
