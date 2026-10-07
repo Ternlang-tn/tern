@@ -301,7 +301,9 @@ without it. A release build never reuses a `tern run` / `tern test` binary.
 
 `--no-cache` skips it for one build, `TERN_CACHE=off` turns it off, and `TERN_CACHE=DIR`
 moves it. Debug builds aren't cached. The cache doesn't notice a change in a system
-library or the C compiler itself; delete the directory after upgrading clang.
+library or the C compiler itself; delete the directory after upgrading clang. If the
+directory can't be written (a sandbox that only allows the workspace and the temp directory),
+the cache moves to `$TMPDIR/tern-cache-$USER` for that build, with no messages.
 
 ## Debugging
 

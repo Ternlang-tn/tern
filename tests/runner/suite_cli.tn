@@ -103,6 +103,14 @@ fn cache_and_debug(c: Ctx, k: mut Check):
     check(&k, "build cache stores and reuses", r1.status == 0 and r2.status == 0 and len(entries) == 1 and len(fs.list(cache)) == 1 and ran == "49\n", r1.err + r2.err)
     r = tern_in(c, c.tmp, ["TERN_CACHE=" + c.tmp + "/unused"], ["build", "--no-cache", prog, "-o", out], "")
     check(&k, "--no-cache", r.status == 0 and not fs.exists(c.tmp + "/unused"), r.err)
+    ro = c.tmp + "/readonly"               # a sandbox that can't write the cache: $TMPDIR instead, quietly
+    alt = c.tmp + "/alt_tmp"
+    fs.mkdir(ro)
+    fs.mkdir(alt)
+    sh(f"chmod 555 {q(ro)}")
+    r = tern_in(c, c.tmp, ["TERN_CACHE=" + ro + "/tern", "TMPDIR=" + alt], ["run", prog], "")
+    sh(f"chmod 755 {q(ro)}")
+    check(&k, "unwritable cache falls back to $TMPDIR", r.status == 0 and r.out == "49\n" and r.err == "" and len(fs.list(alt)) > 0, r.err)
     split = c.tmp + "/split_cache"         # tern run: one runtime object, shared by both programs
     other = c.tmp + "/other.tn"
     fs.write(other, "fn main():\n    print(\"other\")\n")
