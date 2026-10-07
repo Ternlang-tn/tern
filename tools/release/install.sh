@@ -75,4 +75,7 @@ if ! command -v clang >/dev/null 2>&1; then
         say "Tern needs clang: e.g. \`sudo apt install clang\` (Debian/Ubuntu) or \`sudo dnf install clang\`"
     fi
 fi
+if [ "$os" = linux ] && [ ! -f /usr/include/sqlite3.h ]; then
+    say "for \`import sqlite\` (and the web template): \`sudo apt install libsqlite3-dev\` or \`sudo dnf install sqlite-devel\`"
+fi
 say "try: tern new hello && cd hello && tern run main.tn"
