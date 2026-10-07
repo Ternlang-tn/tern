@@ -1977,31 +1977,31 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
     if name == "task._local_clear":
         return [Spec([], "void")]
     if name == "task._atomic_new":
-        return [Spec(["int"], "int")]
+        return [Spec(["int"], "shared[int]")]
     if name == "task._atomic_get":
-        return [Spec(["int"], "int")]
+        return [Spec(["shared[int]"], "int")]
     if name == "task._atomic_set":
-        return [Spec(["int", "int"], "void")]
+        return [Spec(["shared[int]", "int"], "void")]
     if name == "task._atomic_add":
-        return [Spec(["int", "int"], "int")]
+        return [Spec(["shared[int]", "int"], "int")]
     if name == "task._atomic_cas":
-        return [Spec(["int", "int", "int"], "bool")]
+        return [Spec(["shared[int]", "int", "int"], "bool")]
     if name == "task._smap_new":
-        return [Spec([], "int")]
+        return [Spec([], "shared[int]")]
     if name == "task._smap_put":
-        return [Spec(["int", "str", "str"], "void")]
+        return [Spec(["shared[int]", "str", "str"], "void")]
     if name == "task._smap_get_or":
-        return [Spec(["int", "str", "str"], "str")]
+        return [Spec(["shared[int]", "str", "str"], "str")]
     if name == "task._smap_has":
-        return [Spec(["int", "str"], "bool")]
+        return [Spec(["shared[int]", "str"], "bool")]
     if name == "task._smap_remove":
-        return [Spec(["int", "str"], "bool")]
+        return [Spec(["shared[int]", "str"], "bool")]
     if name == "task._smap_len":
-        return [Spec(["int"], "int")]
+        return [Spec(["shared[int]"], "int")]
     if name == "task._smap_add":
-        return [Spec(["int", "str", "int"], "int")]
+        return [Spec(["shared[int]", "str", "int"], "int")]
     if name == "task._smap_get_int":
-        return [Spec(["int", "str"], "int")]
+        return [Spec(["shared[int]", "str"], "int")]
     if name == "pg._decode_error":
         return [Spec([], "str")]
     if name == "net._pending":

@@ -1322,8 +1322,9 @@ touches. For those two cases there are faster handles (copies share one, like ch
   `m.get_or(k, default)`, `m.has(k)`, `m.remove(k)`, `m.count()`), plus an `int` per key for
   counting (`m.add_int(k, n)`, `m.get_int(k)`).
 
-Under contention they are hundreds of times faster than `shared[T]`. Make them once at startup:
-they live until the program ends.
+Under contention they are hundreds of times faster than `shared[T]`. Copies share the same one
+(like a channel), and the last copy gone frees it, entries and all: a cache can start again
+with a fresh map.
 
 ```tern
 import task
