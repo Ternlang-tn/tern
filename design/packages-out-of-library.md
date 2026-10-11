@@ -1,7 +1,7 @@
 # Moving pg, sqlite, redis, migrate and sqlgen out of library/
 
-Status: steps 1 and 2 done (2026-10-11: migrate and sqlgen are Ternlang-tn/migrate and
-Ternlang-tn/sqlgen; std `sql` decodes rows for every driver, and pg uses it); 3-5 in progress. Decided with the user: only the standard library
+Status: steps 1, 2 and 4 done (2026-10-11: migrate, sqlgen and pg are Ternlang-tn/NAME; std
+`sql` decodes rows for every driver); 3 (sqlite) and 5 (redis) in progress. Decided with the user: only the standard library
 is built in. These five are packages, and like roost, auth, grpc, queue, openapi and sentry
 (moved 2026-10-05, commit 00def0a) they belong in their own repositories, added with
 `tern add NAME`. Today they still ship inside an install (library/NAME/) because the compiler
@@ -54,7 +54,8 @@ This is Go's shape: `database/sql` (the generic part) is in the standard library
    primitives (per-thread connections, task pinning, a background writer task). Remove the
    sqlite C from the runtime and codegen, and the `sqlite` target feature. Benchmark against
    bench/agent_app numbers (67k/s durable, 180k/s exec_later) and tests/run/std_sqlite_batch.tn.
-4. **pg**: pure Tern over std `net`/`tls`, using step 2 for decoding. Remove runtime/pg.h and
+4. **Done.** **pg**: pure Tern over std `net`/`tls`, using step 2 for decoding. Ternlang-tn/pg v0.1.0;
+   migrate and sqlgen v0.2.0 list it in their tern.mod. Remove runtime/pg.h and
    the codegen intrinsic.
 5. **redis**: pure Tern over std `net`/`tls`/`task` (pipelining/multiplexing as a Tern task).
    Remove its builtins from tables.tn and its C from the runtime. Benchmark pipelined
