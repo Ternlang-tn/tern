@@ -41,6 +41,8 @@
 # Id:        task.id() int: the running task's (0 outside tasks)
 #            task.thread_slot() int: the running thread's slot in the scheduler (0 ... cores),
 #            for a cache per thread that no other thread contends for
+#            task.workers() int: the scheduler's threads (how many `parallel` iterations run
+#            at once), for sizing batches of work
 #
 # Copying a chan / task / shared value shares it (they're handles). Values sent through
 # a channel are copied (copy-on-write, so O(1)). One worker per core (TERN_ASYNC_THREADS
@@ -70,6 +72,11 @@ fn id() int:
 # waits, so read it again after a wait.
 fn thread_slot() int:
     return _wid()
+
+# The threads the scheduler runs tasks on (TERN_THREADS, or the cores this process may use):
+# how many `parallel` iterations run at once. For sizing work batches to the machine.
+fn workers() int:
+    return _workers()
 
 # ---- groups (like Go's errgroup)
 #   task.all(fs) [T]                     run every f (fn() T) at once; their results in order.
