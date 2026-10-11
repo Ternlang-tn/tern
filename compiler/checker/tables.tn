@@ -431,26 +431,6 @@ fn builtin_modes(name: str) [str]:
         return ["let", "inout"]
     if name == "sql.decode_error":
         return []
-    if name == "redis._set_error":
-        return ["let"]
-    if name == "redis.error":
-        return []
-    if name == "redis._tls":
-        return ["let", "let"]
-    if name == "redis._mux_new":
-        return ["let"]
-    if name == "redis._mux_reset":
-        return ["let", "let"]
-    if name == "redis._mux_broken":
-        return ["let"]
-    if name == "redis._mux_close":
-        return ["let"]
-    if name == "redis._call":
-        return ["let", "let", "let"]
-    if name == "redis._call1":
-        return ["let", "let"]
-    if name == "redis._crlf":
-        return ["let", "let"]
     if name == "html.escape":
         return ["let"]
     if name == "html.render":
@@ -702,8 +682,6 @@ fn builtin_modes(name: str) [str]:
     if name == "task._wid":
         return []
     if name == "task._workers":
-        return []
-    if name == "redis._worker":
         return []
     if name == "net._starttls":
         return ["let", "let", "let"]
@@ -1197,26 +1175,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "sql.decode_error":
         return true
-    if name == "redis._set_error":
-        return true
-    if name == "redis.error":
-        return true
-    if name == "redis._tls":
-        return true
-    if name == "redis._mux_new":
-        return true
-    if name == "redis._mux_reset":
-        return true
-    if name == "redis._mux_broken":
-        return true
-    if name == "redis._mux_close":
-        return true
-    if name == "redis._call":
-        return true
-    if name == "redis._call1":
-        return true
-    if name == "redis._crlf":
-        return true
     if name == "html.escape":
         return true
     if name == "html.render":
@@ -1468,8 +1426,6 @@ fn is_builtin(name: str) bool:
     if name == "task._wid":
         return true
     if name == "task._workers":
-        return true
-    if name == "redis._worker":
         return true
     if name == "net._starttls":
         return true
@@ -1828,26 +1784,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "str", "bool", "int", "str"], "bool")]
     if name == "tls.trust":
         return [Spec(["str"], "bool")]
-    if name == "redis._set_error":
-        return [Spec(["str"], "void")]
-    if name == "redis.error":
-        return [Spec([], "str")]
-    if name == "redis._tls":
-        return [Spec(["int", "str"], "bool")]
-    if name == "redis._mux_new":
-        return [Spec(["int"], "int")]
-    if name == "redis._mux_reset":
-        return [Spec(["int", "int"], "bool")]
-    if name == "redis._mux_broken":
-        return [Spec(["int"], "bool")]
-    if name == "redis._mux_close":
-        return [Spec(["int"], "void")]
-    if name == "redis._call":
-        return [Spec(["int", "str", "int"], "str")]
-    if name == "redis._call1":
-        return [Spec(["int", "str"], "redis.Reply")]
-    if name == "redis._crlf":
-        return [Spec(["str", "int"], "int")]
     if name == "html.escape":
         return [Spec(["str"], "str")]
     if name == "html.render":
@@ -2101,8 +2037,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
     if name == "task._wid":
         return [Spec([], "int")]
     if name == "task._workers":
-        return [Spec([], "int")]
-    if name == "redis._worker":
         return [Spec([], "int")]
     if name == "net._starttls":
         return [Spec(["int", "str", "bool"], "bool")]
@@ -2541,26 +2475,6 @@ fn std_template(name: str) str:
         return "tern_tls_client_alpn({0}, {1}, {2}, {3}, {4})"
     if name == "tls.trust":
         return "tern_tls_trust({0})"
-    if name == "redis._set_error":
-        return "tern_redis_set_error({0})"
-    if name == "redis.error":
-        return "tern_redis_error()"
-    if name == "redis._tls":
-        return "tern_redis_tls({0}, {1})"
-    if name == "redis._mux_new":
-        return "tern_rmux_new({0})"
-    if name == "redis._mux_reset":
-        return "tern_rmux_reset({0}, {1})"
-    if name == "redis._mux_broken":
-        return "tern_rmux_broken({0})"
-    if name == "redis._mux_close":
-        return "tern_rmux_close({0})"
-    if name == "redis._call":
-        return "tern_rmux_calln({0}, {1}, {2})"
-    if name == "redis._call1":
-        return "({{ tern_rrep _r = tern_rmux_call1({0}, {1}); (Sredis__Reply_t){{ .kind = tern_enc(_r.kind), .text = tern_enc(_r.text), .num = _r.num, .items = 0 }}; }})"
-    if name == "redis._crlf":
-        return "tern_redis_crlf({0}, {1})"
     if name == "html.escape":
         return "tern_html_escape({0})"
     if name == "html.render":
@@ -2729,8 +2643,6 @@ fn std_template(name: str) str:
         return "(int64_t)tern_wid"
     if name == "task._workers":             # the scheduler's threads (init.h: TERN_THREADS or the cores)
         return "(int64_t)tern_nworkers"
-    if name == "redis._worker":
-        return "tern_cur_worker()"
     if name == "net._starttls":
         return "tern_net_starttls({0}, {1}, {2})"
     if name == "os.load_avg":
