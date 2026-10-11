@@ -43,13 +43,20 @@ fn dump(v: json.Value) Result[str, str]:
     return _from(json.dump(v))
 
 fn _to_json(text: str) Result[str, str]:
-    j = _json(text, false)
-    if j != "" and j.byte(0) == 1:
-        return Err("toml: " + j[1..])
-    return Ok(j)
+    return _json_text(text, false)
+
+# the text as JSON, or "toml: line N: why". tagged writes scalars the way the toml-test suite
+# checks them ({"type": "integer", "value": "1"})
+fn _json_text(text: str, tagged: bool) Result[str, str]:
+    match _parse(text):
+        Ok(c):
+            return Ok(_json_of(c, tagged))
+        Err(e):
+            return Err("toml: " + e)
 
 fn _from(j: str) Result[str, str]:
-    t = _from_json(j)
-    if t != "" and t.byte(0) == 1:
-        return Err("toml: " + t[t.find(": ") + 2..])     # (no line: it is our own JSON)
-    return Ok(t)
+    match _toml_of(j):
+        Ok(t):
+            return Ok(t)
+        Err(e):
+            return Err("toml: " + e)

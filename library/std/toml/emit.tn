@@ -1,0 +1,174 @@
+# toml: the parsed tree as JSON text. tagged writes scalars as toml-test wants them
+# ({"type": "integer", "value": "1"}).
+
+import simd
+
+const _HEX = "0123456789abcdef"
+
+fn _json_of(c: Doc, tagged: bool) str:
+    out = ""
+    out.reserve(len(c.text) + len(c.text) / 4 + 64)
+    _emit(c, 0, &out, tagged)
+    return out
+
+# s[a..a+n] as a JSON string
+fn _jstr(out: mut str, s: str, a: int, n: int):
+    out += "\""
+    _jbody(&out, s, a, n)
+    out += "\""
+
+# s[a..a+n] escaped for a JSON string (without its quotes)
+fn _jbody(out: mut str, s: str, a: int, n: int):
+    e = a + n
+    q = simd.splat(34)
+    bs = simd.splat(92)
+    sp = simd.splat(32)
+    p = a
+    ls = len(s)
+    while true:
+        r = p
+        while r < e:              # (16 at a time while s has 16 more bytes, even past e)
+            if r + 16 <= ls:
+                v = simd.load(s, r)
+                k = simd.first_lane(simd.lt(v, sp) | simd.eq(v, q) | simd.eq(v, bs))
+                r += k
+                if k < 16:
+                    break
+            else:
+                ch = s.byte(r)
+                if ch < 32 or ch == 34 or ch == 92:
+                    break
+                r += 1
+        if r > e:
+            r = e
+        out += s[p..r]
+        if r >= e:
+            break
+        ch = s.byte(r)
+        if ch == 34:
+            out += "\\\""
+        elif ch == 92:
+            out += "\\\\"
+        elif ch == 10:
+            out += "\\n"
+        elif ch == 9:
+            out += "\\t"
+        elif ch == 13:
+            out += "\\r"
+        elif ch == 8:
+            out += "\\b"
+        elif ch == 12:
+            out += "\\f"
+        else:
+            out += "\\u00"
+            out += _HEX[ch >> 4]
+            out += _HEX[ch & 15]
+        p = r + 1
+
+# a float's text without "_" and a leading "+"
+fn _float_text(out: mut str, s: str, a: int, n: int):
+    p = a
+    e = a + n
+    if s.byte(p) == 43:
+        p += 1
+    u = s.find_from("_", p)
+    while u >= 0 and u < e:
+        out += s[p..u]
+        p = u + 1
+        u = s.find_from("_", p)
+    out += s[p..e]
+
+# a date-time as RFC 3339: "T" between the date and the time, "Z" in upper case
+fn _date_text(out: mut str, s: str, a: int, n: int, kind: int):
+    if kind == T_ODT or kind == T_LDT:
+        out += s[a..a + 10]
+        out += "T"
+        if s.byte(a + n - 1) == 122:
+            out += s[a + 11..a + n - 1]
+            out += "Z"
+        else:
+            out += s[a + 11..a + n]
+    else:
+        out += s[a..a + n]
+
+const _TYPES = ["", "string", "integer", "float", "bool", "datetime", "datetime-local", "date-local", "time-local"]
+
+# Output is a few appends per member: the punctuation around a key or a string value is one
+# literal (`,"` before a key, `":"` after one when a string follows, `","` between strings)
+fn _emit(c: Doc, v: int, out: mut str, tagged: bool):
+    m = c.nd[v].meta
+    kind = m & 255
+    if kind == T_TAB or kind == T_ARR:
+        tab = kind == T_TAB
+        if c.nd[v].val == 0:
+            out += "{}" if tab else "[]"
+            return
+        x = c.nd[v].val & LO
+        first = true
+        q = false                 # the last value was a string: its closing quote is to come
+        while x != 0:
+            sv = not tagged and c.nd[x].meta & 255 == T_STR
+            if tab:
+                out += "{\"" if first else "\",\"" if q else ",\""
+                k = c.nd[x].key
+                _jbody(&out, c.buf, k & LO, k >>> 32)
+                out += "\":\"" if sv else "\":"
+            elif sv:
+                out += "[\"" if first else "\",\"" if q else ",\""
+            else:
+                out += "[" if first else "\"," if q else ","
+            if sv:
+                val = c.nd[x].val
+                _jbody(&out, c.buf, val & LO, val >>> 32)
+            else:
+                _emit(c, x, &out, tagged)
+            q = sv
+            first = false
+            x = c.nd[x].meta >>> 32
+        if tab:
+            out += "\"}" if q else "}"
+        else:
+            out += "\"]" if q else "]"
+        return
+    val = c.nd[v].val
+    if tagged:
+        out += "{\"type\":\""
+        out += _TYPES[kind]
+        out += "\",\"value\":"
+        if kind == T_STR:
+            _scalar(c, &out, kind, val, true)
+        else:
+            out += "\""
+            _scalar(c, &out, kind, val, true)
+            out += "\""
+        out += "}"
+        return
+    _scalar(c, &out, kind, val, false)
+
+fn _scalar(c: Doc, out: mut str, kind: int, val: int, tagged: bool):
+    a = val & LO
+    n = val >>> 32
+    if kind == T_STR:
+        _jstr(&out, c.buf, a, n)
+    elif kind == T_INT:
+        out += str(val)
+    elif kind == T_BOOL:
+        out += "true" if val == 1 else "false"
+    elif kind == T_FLOAT:
+        last = c.buf.byte(a + n - 1)
+        if last == 110:                     # nan
+            out += "nan" if tagged else "null"
+        elif last == 102:                   # inf: JSON has none, so a number too big for a double
+            neg = c.buf.byte(a) == 45
+            if tagged:
+                out += "-inf" if neg else "inf"
+            else:
+                out += "-1e999" if neg else "1e999"
+        else:
+            _float_text(&out, c.buf, a, n)
+    elif tagged:
+        _date_text(&out, c.buf, a, n, kind)
+    else:
+        out += "\""
+        _date_text(&out, c.buf, a, n, kind)
+        out += "\""
