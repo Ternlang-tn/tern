@@ -37,6 +37,32 @@ static inline tern_b16 tern_b16_load(const Str_t *s, int64_t i, int line) {
     memcpy(&v, s->data + i, 16);
     return v;
 }
+// simd.load_upto(s, i): s[i..i+16] with zeros past the end of s, for a string's last few
+// bytes or a short string (i up to len(s)). Fewer than 16: overlapping 8-, 4- or 1-byte
+// loads put together in two words (no byte loop, nothing through memory).
+static inline tern_b16 tern_b16_load_upto(const Str_t *s, int64_t i, int line) {
+    tern_b16 v;
+    if (TERN_LIKELY((uint64_t)i + 16 <= (uint64_t)s->len)) { memcpy(&v, s->data + i, 16); return v; }
+    if (TERN_UNLIKELY((uint64_t)i > (uint64_t)s->len)) tern_b16_oob(i, s->len, line);
+    const unsigned char *p = (const unsigned char *)s->data + i;
+    uint64_t n = s->len - (uint64_t)i, lo = 0, hi = 0;
+    if (n >= 8) {
+        uint64_t b;
+        memcpy(&lo, p, 8);
+        memcpy(&b, p + n - 8, 8);
+        if (n > 8) hi = b >> (8 * (16 - n));
+    } else if (n >= 4) {
+        uint32_t x, y;
+        memcpy(&x, p, 4);
+        memcpy(&y, p + n - 4, 4);
+        lo = (uint64_t)x | (uint64_t)y << (8 * (n - 4));
+    } else if (n > 0) {
+        lo = (uint64_t)p[0] | (uint64_t)p[n / 2] << (8 * (n / 2)) | (uint64_t)p[n - 1] << (8 * (n - 1));
+    }
+    uint64_t w[2] = {lo, hi};
+    memcpy(&v, w, 16);
+    return v;
+}
 // simd.of(s): a 16-byte string as a bytes16 (a table for simd.lookup)
 static inline tern_b16 tern_b16_of(const Str_t *s, int line) {
     if (TERN_UNLIKELY(s->len != 16)) {

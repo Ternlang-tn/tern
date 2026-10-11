@@ -35,3 +35,7 @@ fn main():
     print(p == q, first_digit(s), first_digit("no digits here at all, none"), first_digit("x9"), simd.first(0))
     xs: [bytes16] = [v, simd.splat(1)]
     print(len(xs), xs[1] == simd.splat(1))
+    short = "abc"
+    u = simd.load_upto(short, 1)
+    print(simd.lane(u, 0), simd.lane(u, 1), simd.lane(u, 2), simd.lane(u, 15), simd.any(simd.load_upto(short, 3)))
+    print(simd.load_upto(s, 0) == simd.load(s, 0), simd.lane(simd.load_upto(s, 30), 2), simd.lane(simd.load_upto(s, 30), 3))
