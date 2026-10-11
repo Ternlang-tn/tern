@@ -10595,7 +10595,1178 @@ fn dial(host: str, port: int) Result[net.Conn, str]:
     return Ok(c)
 ```
 
-## library/std/toml.tn
+## library/std/toml/emit.tn
+
+```tern
+# toml: the parsed tree as JSON text. tagged writes scalars as toml-test wants them
+# ({"type": "integer", "value": "1"}).
+
+import simd
+
+const _HEX = "0123456789abcdef"
+
+fn _json_of(c: Doc, tagged: bool) str:
+    out = ""
+    out.reserve(len(c.text) + len(c.text) / 4 + 64)
+    _emit(c, 0, &out, tagged)
+    return out
+
+# s[a..a+n] as a JSON string
+fn _jstr(out: mut str, s: str, a: int, n: int):
+    out += "\""
+    _jbody(&out, s, a, n)
+    out += "\""
+
+# s[a..a+n] escaped for a JSON string (without its quotes)
+fn _jbody(out: mut str, s: str, a: int, n: int):
+    e = a + n
+    q = simd.splat(34)
+    bs = simd.splat(92)
+    sp = simd.splat(32)
+    p = a
+    ls = len(s)
+    while true:
+        r = p
+        while r < e:              # (16 at a time while s has 16 more bytes, even past e)
+            if r + 16 <= ls:
+                v = simd.load(s, r)
+                k = simd.first_lane(simd.lt(v, sp) | simd.eq(v, q) | simd.eq(v, bs))
+                r += k
+                if k < 16:
+                    break
+            else:
+                ch = s.byte(r)
+                if ch < 32 or ch == 34 or ch == 92:
+                    break
+                r += 1
+        if r > e:
+            r = e
+        out += s[p..r]
+        if r >= e:
+            break
+        ch = s.byte(r)
+        if ch == 34:
+            out += "\\\""
+        elif ch == 92:
+            out += "\\\\"
+        elif ch == 10:
+            out += "\\n"
+        elif ch == 9:
+            out += "\\t"
+        elif ch == 13:
+            out += "\\r"
+        elif ch == 8:
+            out += "\\b"
+        elif ch == 12:
+            out += "\\f"
+        else:
+            out += "\\u00"
+            out += _HEX[ch >> 4]
+            out += _HEX[ch & 15]
+        p = r + 1
+
+# a float's text without "_" and a leading "+"
+fn _float_text(out: mut str, s: str, a: int, n: int):
+    p = a
+    e = a + n
+    if s.byte(p) == 43:
+        p += 1
+    u = s.find_from("_", p)
+    while u >= 0 and u < e:
+        out += s[p..u]
+        p = u + 1
+        u = s.find_from("_", p)
+    out += s[p..e]
+
+# a date-time as RFC 3339: "T" between the date and the time, "Z" in upper case
+fn _date_text(out: mut str, s: str, a: int, n: int, kind: int):
+    if kind == T_ODT or kind == T_LDT:
+        out += s[a..a + 10]
+        out += "T"
+        if s.byte(a + n - 1) == 122:
+            out += s[a + 11..a + n - 1]
+            out += "Z"
+        else:
+            out += s[a + 11..a + n]
+    else:
+        out += s[a..a + n]
+
+const _TYPES = ["", "string", "integer", "float", "bool", "datetime", "datetime-local", "date-local", "time-local"]
+
+# Output is a few appends per member: the punctuation around a key or a string value is one
+# literal (`,"` before a key, `":"` after one when a string follows, `","` between strings)
+fn _emit(c: Doc, v: int, out: mut str, tagged: bool):
+    m = c.nd[v].meta
+    kind = m & 255
+    if kind == T_TAB or kind == T_ARR:
+        tab = kind == T_TAB
+        if c.nd[v].val == 0:
+            out += "{}" if tab else "[]"
+            return
+        x = c.nd[v].val & LO
+        first = true
+        q = false                 # the last value was a string: its closing quote is to come
+        while x != 0:
+            sv = not tagged and c.nd[x].meta & 255 == T_STR
+            if tab:
+                out += "{\"" if first else "\",\"" if q else ",\""
+                k = c.nd[x].key
+                _jbody(&out, c.buf, k & LO, k >>> 32)
+                out += "\":\"" if sv else "\":"
+            elif sv:
+                out += "[\"" if first else "\",\"" if q else ",\""
+            else:
+                out += "[" if first else "\"," if q else ","
+            if sv:
+                val = c.nd[x].val
+                _jbody(&out, c.buf, val & LO, val >>> 32)
+            else:
+                _emit(c, x, &out, tagged)
+            q = sv
+            first = false
+            x = c.nd[x].meta >>> 32
+        if tab:
+            out += "\"}" if q else "}"
+        else:
+            out += "\"]" if q else "]"
+        return
+    val = c.nd[v].val
+    if tagged:
+        out += "{\"type\":\""
+        out += _TYPES[kind]
+        out += "\",\"value\":"
+        if kind == T_STR:
+            _scalar(c, &out, kind, val, true)
+        else:
+            out += "\""
+            _scalar(c, &out, kind, val, true)
+            out += "\""
+        out += "}"
+        return
+    _scalar(c, &out, kind, val, false)
+
+fn _scalar(c: Doc, out: mut str, kind: int, val: int, tagged: bool):
+    a = val & LO
+    n = val >>> 32
+    if kind == T_STR:
+        _jstr(&out, c.buf, a, n)
+    elif kind == T_INT:
+        out += str(val)
+    elif kind == T_BOOL:
+        out += "true" if val == 1 else "false"
+    elif kind == T_FLOAT:
+        last = c.buf.byte(a + n - 1)
+        if last == 110:                     # nan
+            out += "nan" if tagged else "null"
+        elif last == 102:                   # inf: JSON has none, so a number too big for a double
+            neg = c.buf.byte(a) == 45
+            if tagged:
+                out += "-inf" if neg else "inf"
+            else:
+                out += "-1e999" if neg else "1e999"
+        else:
+            _float_text(&out, c.buf, a, n)
+    elif tagged:
+        _date_text(&out, c.buf, a, n, kind)
+    else:
+        out += "\""
+        _date_text(&out, c.buf, a, n, kind)
+        out += "\""
+```
+
+## library/std/toml/parse.tn
+
+```tern
+# toml: the parser. TOML 1.0 (https://toml.io/en/v1.0.0) in one pass into a tree of nodes
+# held in one [Node] (a node is an index: no allocation per value), then written out as JSON
+# (emit.tn) for the json module's decoders and Value. A table's members are a list in the
+# order written; a table with more than SMALL of them is also in a hash index shared by the
+# whole document.
+#
+# Text is never copied: values and keys are offsets into buf, which is the text itself until a
+# string with escapes has to be decoded somewhere (it is appended to buf, past the text).
+
+import binary
+import simd
+
+const T_STR = 1
+const T_INT = 2
+const T_FLOAT = 3
+const T_BOOL = 4
+const T_ODT = 5               # an offset date-time, a local one, a local date, a local time
+const T_LDT = 6
+const T_LD = 7
+const T_LT = 8
+const T_ARR = 9
+const T_TAB = 10
+
+const F_EXPLICIT = 1 << 8     # a [table] header made it (or it is the root)
+const F_DOTTED = 2 << 8       # made by a dotted key
+const F_INLINE = 4 << 8       # an inline table (or inside one): closed
+const F_AOT = 8 << 8          # an array of tables
+const F_INDEXED = 16 << 8     # a table whose members are in the hash index
+
+const LO = 0xffffffff
+const MAX_KEYS = 128
+const SMALL = 8               # tables up to this many members aren't indexed
+
+struct Node:
+    meta: int                 # kind | flags | next << 32: the next member of its table or
+                              # array (0: none. The root, node 0, is no one's member)
+    val: int                  # string, float, date: offset | length << 32 in buf; int: its
+                              # value; bool: 0 or 1; table, array: first | last << 32 member
+                              # (0: none)
+    key: int                  # a table member's key: offset | length << 32 in buf
+
+struct Doc:
+    text: str
+    buf: str                  # text, then decoded strings
+    p: int
+    e: int
+    err: str
+    errat: int                # where err is (-1: no error)
+    depth: int
+    nd: [Node]                # node 0 is the root table
+    ht: [int]                 # (table, key) -> node + 1, open addressing, made when a table
+                              # first needs it; hp: the slot's table
+    hp: [int]
+    hn: int
+    ks: [int]                 # the key just read, a part at a time
+    nks: int
+    ksat: int
+    cur: int                  # the table key = value lines go into
+
+fn _doc(text: str) Doc:
+    return Doc(text, text, 0, len(text), "", -1, 0, [], [], [], 0, [0] * 8, 0, 0, 0)
+
+# the first error is kept; every function returns as soon as err is set
+fn _fail(c: mut Doc, at: int, msg: str):
+    if c.errat < 0:
+        c.err = msg
+        c.errat = at
+
+fn _fail_here(c: mut Doc, msg: str):
+    at = c.p
+    _fail(&c, at, msg)
+
+fn _fail_key(c: mut Doc, msg: str):
+    at = c.ksat
+    _fail(&c, at, msg)
+
+fn _new(c: mut Doc, kind: int, key: int) int:
+    n = len(c.nd)
+    c.nd.push(Node(kind, 0, key))
+    return n
+
+fn _new_val(c: mut Doc, kind: int, key: int, val: int) int:
+    n = len(c.nd)
+    c.nd.push(Node(kind, val, key))
+    return n
+
+# ---------------------------------------------------------------- tables
+
+fn _hash(c: Doc, t: int, k: int) int:
+    a = k & LO
+    n = k >>> 32
+    h = (0xcbf2_9ce4_8422_2325 ^ n) + t * 0x9e37_79b9_7f4a_7c15
+    for i in a..a + n:
+        h = (h ^ c.buf.byte(i)) * 0x100_0000_01b3
+    return h ^ (h >>> 29)
+
+fn _same(c: Doc, k1: int, k2: int) bool:
+    n = k1 >>> 32
+    if n != k2 >>> 32:
+        return false
+    a = k1 & LO
+    b = k2 & LO
+    t = c.buf
+    if n >= 8:                    # 8 bytes at a time, the last 8 overlapping
+        i = 0
+        while i + 8 < n:
+            if binary.u64le(t, a + i) != binary.u64le(t, b + i):
+                return false
+            i += 8
+        return binary.u64le(t, a + n - 8) == binary.u64le(t, b + n - 8)
+    if n >= 4:
+        return binary.u32le(t, a) == binary.u32le(t, b) and binary.u32le(t, a + n - 4) == binary.u32le(t, b + n - 4)
+    for i in 0..n:
+        if t.byte(a + i) != t.byte(b + i):
+            return false
+    return true
+
+# table t's member named k, or (none) -1 - the number of members it has if it isn't indexed:
+# _put's miss. A small table is a scan of its members; one past SMALL members is also in the
+# hash index (F_INDEXED)
+fn _get(c: Doc, t: int, k: int) int:
+    if c.nd[t].meta & F_INDEXED == 0:
+        x = c.nd[t].val & LO
+        if x == 0:
+            return -1
+        n = 1
+        while true:
+            kx = c.nd[x].key
+            if kx == k or _same(c, kx, k):
+                return x
+            x = c.nd[x].meta >>> 32
+            if x == 0:
+                return -1 - n
+            n += 1
+    hm = len(c.ht) - 1
+    s = _hash(c, t, k) & hm
+    while c.ht[s] != 0:
+        v = c.ht[s] - 1
+        if c.hp[s] == t and _same(c, c.nd[v].key, k):
+            return v
+        s = (s + 1) & hm
+    return -1
+
+fn _slot(c: mut Doc, t: int, v: int):
+    m = len(c.ht) - 1
+    s = _hash(c, t, c.nd[v].key) & m
+    while c.ht[s] != 0:
+        s = (s + 1) & m
+    c.ht[s] = v + 1
+    c.hp[s] = t
+
+fn _grow(c: mut Doc):
+    old = c.ht
+    oldp = c.hp
+    n = max(64, len(old) * 2)
+    c.ht = [0] * n
+    c.hp = [0] * n
+    for i in 0..len(old):
+        if old[i] != 0:
+            _slot(&c, oldp[i], old[i] - 1)
+
+# a member at the end of table or array a
+fn _link(c: mut Doc, a: int, v: int):
+    x = c.nd[a].val
+    if x == 0:
+        c.nd[a].val = v | (v << 32)
+    else:
+        l = x >>> 32
+        c.nd[l].meta = c.nd[l].meta | (v << 32)
+        c.nd[a].val = (x & LO) | (v << 32)
+
+fn _index(c: mut Doc, t: int, v: int):
+    c.hn += 1
+    if c.hn * 2 > len(c.ht):
+        _grow(&c)
+    _slot(&c, t, v)
+
+# node v (made with its key) into table t, where _get(t, its key) gave miss
+fn _put(c: mut Doc, t: int, v: int, miss: int):
+    _link(&c, t, v)
+    m = c.nd[t].meta
+    if m & F_INDEXED != 0:
+        _index(&c, t, v)
+    elif -miss > SMALL:
+        c.nd[t].meta = m | F_INDEXED
+        x = c.nd[t].val & LO
+        while x != 0:
+            _index(&c, t, x)
+            x = c.nd[x].meta >>> 32
+
+fn _last(c: Doc, a: int) int:
+    return c.nd[a].val >>> 32
+
+# ---------------------------------------------------------------- text
+
+# TOML text must be UTF-8 (no overlong forms, surrogates or code points past U+10FFFF);
+# the offset of the first bad byte, or -1
+fn _bad_utf8(s: str) int:
+    hi = simd.splat(128)
+    e = len(s)
+    p = 0
+    while p < e:
+        if p + 64 <= e and not simd.any((simd.load(s, p) | simd.load(s, p + 16) | simd.load(s, p + 32) | simd.load(s, p + 48)) & hi):
+            p += 64
+            continue
+        if p + 16 <= e and not simd.any(simd.load(s, p) & hi):
+            p += 16
+            continue
+        b = s.byte(p)
+        if b < 128:
+            p += 1
+            continue
+        n = 3 if b >= 0xf0 else 2 if b >= 0xe0 else 1 if b >= 0xc2 else -1
+        if n < 0 or b > 0xf4 or e - p <= n:
+            return p
+        cp = b & (0x3f >> n)
+        for i in 1..n + 1:
+            x = s.byte(p + i)
+            if x & 0xc0 != 0x80:
+                return p
+            cp = (cp << 6) | (x & 0x3f)
+        if (n == 2 and cp < 0x800) or (n == 3 and (cp < 0x10000 or cp > 0x10ffff)) or (cp >= 0xd800 and cp <= 0xdfff):
+            return p
+        p += n + 1
+    return -1
+
+fn _ws(c: mut Doc):
+    p = c.p
+    while p < c.e:
+        ch = c.text.byte(p)
+        if ch != 32 and ch != 9:
+            break
+        p += 1
+    c.p = p
+
+# a comment: "#" to the end of the line, with no control characters but tab
+fn _comment(c: mut Doc):
+    if c.p >= c.e or c.text.byte(c.p) != 35:
+        return
+    p = c.p + 1
+    e = c.e
+    while p < e:
+        ch = c.text.byte(p)
+        if ch == 10:
+            break
+        if (ch < 32 and ch != 9 and not (ch == 13 and p + 1 < e and c.text.byte(p + 1) == 10)) or ch == 127:
+            _fail(&c, p, "control character in a comment")
+            return
+        p += 1
+    c.p = p
+
+# the end of a line (or of the text); false if something else is there
+fn _eol(c: mut Doc) bool:
+    if c.p >= c.e:
+        return true
+    ch = c.text.byte(c.p)
+    if ch == 10:
+        c.p += 1
+        return true
+    if ch == 13 and c.p + 1 < c.e and c.text.byte(c.p + 1) == 10:
+        c.p += 2
+        return true
+    return false
+
+# blank lines and comments inside an array
+fn _ws_nl(c: mut Doc):
+    while true:
+        _ws(&c)
+        _comment(&c)
+        if c.errat >= 0:
+            return
+        if c.p < c.e and (c.text.byte(c.p) == 10 or c.text.byte(c.p) == 13):
+            if not _eol(&c):
+                _fail_here(&c, "a carriage return must be followed by a newline")
+                return
+            continue
+        return
+
+fn _utf8(c: mut Doc, cp: int):
+    if cp < 0x80:
+        c.buf += chr(cp)
+    elif cp < 0x800:
+        c.buf += chr(0xc0 | (cp >> 6))
+        c.buf += chr(0x80 | (cp & 0x3f))
+    elif cp < 0x10000:
+        c.buf += chr(0xe0 | (cp >> 12))
+        c.buf += chr(0x80 | ((cp >> 6) & 0x3f))
+        c.buf += chr(0x80 | (cp & 0x3f))
+    else:
+        c.buf += chr(0xf0 | (cp >> 18))
+        c.buf += chr(0x80 | ((cp >> 12) & 0x3f))
+        c.buf += chr(0x80 | ((cp >> 6) & 0x3f))
+        c.buf += chr(0x80 | (cp & 0x3f))
+
+fn _hexval(ch: int) int:
+    if ch >= 48 and ch <= 57:
+        return ch - 48
+    l = ch | 32
+    if l >= 97 and l <= 102:
+        return l - 87
+    return -1
+
+# where the run of plain bytes from p ends: the first control byte, DEL, backslash or quote q
+fn _plain_end(s: str, p0: int, e: int, q: int) int:
+    p = p0
+    sp = simd.splat(32)
+    qq = simd.splat(q)
+    bs = simd.splat(92)
+    del = simd.splat(127)
+    while p + 16 <= e:
+        v = simd.load(s, p)
+        k = simd.first_lane(simd.lt(v, sp) | simd.eq(v, qq) | simd.eq(v, bs) | simd.eq(v, del))
+        if k < 16:
+            return p + k
+        p += 16
+    while p < e:
+        ch = s.byte(p)
+        if ch < 32 or ch == q or ch == 92 or ch == 127:
+            return p
+        p += 1
+    return e
+
+# The string at c.p (its opening quote), decoded: offset | length << 32 in buf. Basic strings
+# ("...", """...""") take escapes; literal ones ('...', '''...''') don't. Multi-line ones
+# can't be keys. Decoding (into buf) starts only once an escape needs it.
+fn _string(c: mut Doc, key: bool) int:
+    p = c.p
+    e = c.e
+    q = c.text.byte(p)
+    multi = e - p >= 3 and c.text.byte(p + 1) == q and c.text.byte(p + 2) == q
+    if multi and key:
+        _fail(&c, p, "a multi-line string can't be a key")
+        return 0
+    p += 3 if multi else 1
+    if multi:                     # a newline right after the quotes isn't part of it
+        if p < e and c.text.byte(p) == 10:
+            p += 1
+        elif e - p >= 2 and c.text.byte(p) == 13 and c.text.byte(p + 1) == 10:
+            p += 2
+    start = p
+    w = -1                        # where the decoded copy starts in buf (-1: none yet)
+    run = p                       # (decoding: the plain bytes from run are still to be copied)
+    while true:
+        p = _plain_end(c.text, p, e, q)
+        if p >= e:
+            _fail_here(&c, "unterminated multi-line string" if multi else "unterminated string")
+            return 0
+        ch = c.text.byte(p)
+        if ch == q:
+            if not multi:
+                break
+            if e - p >= 3 and c.text.byte(p + 1) == q and c.text.byte(p + 2) == q:
+                extra = 0             # up to two more quotes belong to the string
+                while extra < 3 and p + 3 + extra < e and c.text.byte(p + 3 + extra) == q:
+                    extra += 1
+                if extra > 2:
+                    _fail(&c, p, "too many quotes at the end of a multi-line string")
+                    return 0
+                p += extra
+                break
+            p += 1
+            continue
+        if ch == 92 and q == 34:
+            if w < 0:
+                w = len(c.buf)
+            c.buf += c.text[run..p]
+            p += 1
+            if p >= e:
+                _fail(&c, p, "unterminated string")
+                return 0
+            x = c.text.byte(p)
+            p += 1
+            if x == 98:
+                c.buf += "\x08"
+            elif x == 116:
+                c.buf += "\t"
+            elif x == 110:
+                c.buf += "\n"
+            elif x == 102:
+                c.buf += "\x0c"
+            elif x == 114:
+                c.buf += "\r"
+            elif x == 34:
+                c.buf += "\""
+            elif x == 92:
+                c.buf += "\\"
+            elif x == 117 or x == 85:
+                nd = 4 if x == 117 else 8
+                if e - p < nd:
+                    _fail(&c, p - 2, "bad \\u escape")
+                    return 0
+                cp = 0
+                for i in 0..nd:
+                    h = _hexval(c.text.byte(p + i))
+                    if h < 0:
+                        _fail(&c, p - 2, "bad \\u escape")
+                        return 0
+                    cp = (cp << 4) | h
+                if cp > 0x10ffff or (cp >= 0xd800 and cp <= 0xdfff):
+                    _fail(&c, p - 2, "\\u escape isn't a Unicode scalar value")
+                    return 0
+                p += nd
+                _utf8(&c, cp)
+            elif multi and (x == 32 or x == 9 or x == 10 or x == 13):
+                # a line ending backslash: the newline and the whitespace after it go
+                b = p - 1
+                while b < e and (c.text.byte(b) == 32 or c.text.byte(b) == 9):
+                    b += 1
+                if b + 1 < e and c.text.byte(b) == 13 and c.text.byte(b + 1) == 10:
+                    b += 1
+                if b >= e or c.text.byte(b) != 10:
+                    _fail(&c, p - 2, "a \\ before spaces must end the line")
+                    return 0
+                while b < e:
+                    y = c.text.byte(b)
+                    if y == 32 or y == 9 or y == 10 or (y == 13 and b + 1 < e and c.text.byte(b + 1) == 10):
+                        b += 1
+                    else:
+                        break
+                p = b
+            else:
+                _fail(&c, p - 2, "unknown escape")
+                return 0
+            run = p
+            continue
+        if ch == 10 or ch == 13:
+            if not multi:
+                _fail(&c, p, "newline in a single-line string")
+                return 0
+            if ch == 13 and not (p + 1 < e and c.text.byte(p + 1) == 10):
+                _fail(&c, p, "a carriage return must be followed by a newline")
+                return 0
+        elif (ch < 32 and ch != 9) or ch == 127:
+            _fail(&c, p, "control character in a string")
+            return 0
+        p += 1
+    c.p = p + (3 if multi else 1)
+    if w < 0:
+        return start | ((p - start) << 32)
+    c.buf += c.text[run..p]
+    return w | ((len(c.buf) - w) << 32)
+
+# ---------------------------------------------------------------- keys
+
+fn _bare(ch: int) bool:
+    l = ch | 32
+    return (l >= 97 and l <= 122) or (ch >= 48 and ch <= 57) or ch == 95 or ch == 45
+
+# where the run of bare key bytes (A-Za-z0-9_-) from p ends
+fn _bare_end(t: str, p0: int, e: int) int:
+    p = p0
+    a = simd.splat(97)
+    z = simd.splat(25)
+    zero = simd.splat(48)
+    nine = simd.splat(9)
+    us = simd.splat(95)
+    dash = simd.splat(45)
+    sp = simd.splat(32)
+    while p + 16 <= e:
+        v = simd.load(t, p)
+        bare = simd.le((v | sp) - a, z) | simd.le(v - zero, nine) | simd.eq(v, us) | simd.eq(v, dash)
+        k = simd.first_lane(~bare)
+        if k < 16:
+            return p + k
+        p += 16
+    while p < e and _bare(t.byte(p)):
+        p += 1
+    return p
+
+# a key (dotted: several parts) into c.ks
+fn _key(c: mut Doc):
+    c.nks = 0
+    c.ksat = c.p
+    while true:
+        if c.nks == len(c.ks):
+            if c.nks == MAX_KEYS:
+                _fail_here(&c, "key has too many parts")
+                return
+            c.ks.extend([0] * c.nks)
+        ch = c.text.byte(c.p) if c.p < c.e else 0
+        if ch == 34 or ch == 39:
+            k = _string(&c, true)
+            if c.errat >= 0:
+                return
+            c.ks[c.nks] = k
+        else:
+            s = c.p
+            p = _bare_end(c.text, s, c.e)
+            if p == s:
+                _fail(&c, s, "expected a key")
+                return
+            c.p = p
+            c.ks[c.nks] = s | ((p - s) << 32)
+        c.nks += 1
+        _ws(&c)
+        if c.p < c.e and c.text.byte(c.p) == 46:
+            c.p += 1
+            _ws(&c)
+            continue
+        return
+
+# ---------------------------------------------------------------- values
+
+fn _digit(ch: int) bool:
+    return ch >= 48 and ch <= 57
+
+fn _num2(c: mut Doc, p: int) int:
+    a = c.text.byte(p)
+    b = c.text.byte(p + 1)
+    if not _digit(a) or not _digit(b):
+        _fail(&c, p, "bad date or time")
+        return 0
+    return (a - 48) * 10 + b - 48
+
+# HH:MM:SS(.frac)? at p; returns its end
+fn _time(c: mut Doc, p0: int) int:
+    p = p0
+    if c.e - p < 8 or c.text.byte(p + 2) != 58 or c.text.byte(p + 5) != 58:
+        _fail(&c, p, "bad time (HH:MM:SS)")
+        return c.e
+    h = _num2(&c, p)
+    m = _num2(&c, p + 3)
+    s = _num2(&c, p + 6)
+    if c.errat >= 0:
+        return c.e
+    if h > 23 or m > 59 or s > 60:
+        _fail(&c, p, "time out of range")
+        return c.e
+    p += 8
+    if p < c.e and c.text.byte(p) == 46:
+        p += 1
+        if p >= c.e or not _digit(c.text.byte(p)):
+            _fail(&c, p, "bad fraction of a second")
+            return c.e
+        while p < c.e and _digit(c.text.byte(p)):
+            p += 1
+    return p
+
+fn _leap(y: int) bool:
+    return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+
+fn _mdays(m: int, y: int) int:
+    if m == 2:
+        return 29 if _leap(y) else 28
+    if m == 4 or m == 6 or m == 9 or m == 11:
+        return 30
+    return 31
+
+# a date, a time, or a date and time (with an offset or without) at c.p, into node v (new:
+# its meta is only its kind)
+fn _datetime(c: mut Doc, v: int):
+    p = c.p
+    s = p
+    t = c.text
+    if c.e - p >= 3 and t.byte(p + 2) == 58:
+        p = _time(&c, p)
+        if c.errat >= 0:
+            return
+        c.nd[v].meta = T_LT
+        c.nd[v].val = s | ((p - s) << 32)
+        c.p = p
+        return
+    if c.e - p < 10 or t.byte(p + 4) != 45 or t.byte(p + 7) != 45:
+        _fail(&c, p, "bad date (YYYY-MM-DD)")
+        return
+    for i in 0..4:
+        if not _digit(t.byte(p + i)):
+            _fail(&c, p, "bad date (YYYY-MM-DD)")
+            return
+    y = (t.byte(p) - 48) * 1000 + (t.byte(p + 1) - 48) * 100 + (t.byte(p + 2) - 48) * 10 + t.byte(p + 3) - 48
+    mo = _num2(&c, p + 5)
+    d = _num2(&c, p + 8)
+    if c.errat >= 0:
+        return
+    if mo < 1 or mo > 12 or d < 1 or d > _mdays(mo, y):
+        _fail(&c, p, "date out of range")
+        return
+    p += 10
+    sep = false
+    if p < c.e:
+        ch = t.byte(p)
+        sep = ch == 84 or ch == 116 or (ch == 32 and p + 1 < c.e and _digit(t.byte(p + 1)))
+    if not sep:
+        c.nd[v].meta = T_LD
+        c.nd[v].val = s | (10 << 32)
+        c.p = p
+        return
+    p = _time(&c, p + 1)
+    if c.errat >= 0:
+        return
+    kind = T_LDT
+    if p < c.e and (t.byte(p) == 90 or t.byte(p) == 122):
+        p += 1
+        kind = T_ODT
+    elif p < c.e and (t.byte(p) == 43 or t.byte(p) == 45):
+        if c.e - p < 6 or t.byte(p + 3) != 58:
+            _fail(&c, p, "bad offset (+HH:MM)")
+            return
+        oh = _num2(&c, p + 1)
+        om = _num2(&c, p + 4)
+        if c.errat >= 0:
+            return
+        if oh > 23 or om > 59:
+            _fail(&c, p, "offset out of range")
+            return
+        p += 6
+        kind = T_ODT
+    c.nd[v].meta = kind              # (emit writes it as RFC 3339: "T" and "Z" in upper case)
+    c.nd[v].val = s | ((p - s) << 32)
+    c.p = p
+
+fn _is_digit_of(ch: int, base: int) bool:
+    if base == 16:
+        return _hexval(ch) >= 0
+    return ch >= 48 and ch < 48 + base
+
+# digits of a base with "_" only between digits; returns the end (any: whether there was one)
+fn _digits(c: mut Doc, p0: int, base: int, any: mut bool) int:
+    p = p0
+    s = p
+    any = false
+    while p < c.e:
+        ch = c.text.byte(p)
+        if _is_digit_of(ch, base):
+            any = true
+            p += 1
+            continue
+        if ch == 95:
+            if p == s or c.text.byte(p - 1) == 95 or p + 1 >= c.e or not _is_digit_of(c.text.byte(p + 1), base):
+                _fail(&c, p, "\"_\" must be between digits")
+                return c.e
+            p += 1
+            continue
+        break
+    return p
+
+fn _number(c: mut Doc, v: int):
+    p = c.p
+    s = p
+    e = c.e
+    t = c.text
+    neg = false
+    sign = false
+    any = false
+    ch = t.byte(p)
+    if ch == 43 or ch == 45:
+        neg = ch == 45
+        sign = true
+        p += 1
+    if e - p >= 3 and (t.byte(p) == 105 or t.byte(p) == 110) and (t[p..p + 3] == "inf" or t[p..p + 3] == "nan"):
+        c.nd[v].meta = T_FLOAT       # (the text: emit knows inf and nan by their last byte)
+        c.nd[v].val = s | ((p + 3 - s) << 32)
+        c.p = p + 3
+        return
+    if not sign and e - p >= 2 and t.byte(p) == 48 and (t.byte(p + 1) == 120 or t.byte(p + 1) == 111 or t.byte(p + 1) == 98):
+        b1 = t.byte(p + 1)
+        base = 16 if b1 == 120 else 8 if b1 == 111 else 2
+        d0 = p + 2
+        d1 = _digits(&c, d0, base, &any)
+        if c.errat >= 0:
+            return
+        if not any or t.byte(d0) == 95:
+            _fail(&c, s, "expected digits after 0x, 0o or 0b")
+            return
+        x = 0
+        for q in d0..d1:
+            dc = t.byte(q)
+            if dc == 95:
+                continue
+            dv = _hexval(dc)
+            if x > (0x7fff_ffff_ffff_ffff - dv) / base:
+                _fail(&c, s, "integer too big for 64 bits")
+                return
+            x = x * base + dv
+        c.nd[v].meta = T_INT
+        c.nd[v].val = x
+        c.p = d1
+        return
+    if p >= e or not _digit(t.byte(p)):
+        _fail(&c, s, "expected a value")
+        return
+    i0 = p
+    i1 = _digits(&c, p, 10, &any)
+    if c.errat >= 0:
+        return
+    if t.byte(i0) == 48 and i1 - i0 > 1:
+        _fail(&c, s, "leading zeros aren't allowed")
+        return
+    p = i1
+    flt = false
+    if p < e and t.byte(p) == 46:
+        flt = true
+        if p + 1 >= e or not _digit(t.byte(p + 1)):
+            _fail(&c, p, "expected digits after \".\"")
+            return
+        p = _digits(&c, p + 1, 10, &any)
+        if c.errat >= 0:
+            return
+    if p < e and (t.byte(p) == 101 or t.byte(p) == 69):
+        flt = true
+        p += 1
+        if p < e and (t.byte(p) == 43 or t.byte(p) == 45):
+            p += 1
+        if p >= e or not _digit(t.byte(p)):
+            _fail(&c, p, "expected digits in the exponent")
+            return
+        p = _digits(&c, p, 10, &any)
+        if c.errat >= 0:
+            return
+    if flt:
+        c.nd[v].meta = T_FLOAT       # (emit drops "_" and a leading "+")
+        c.nd[v].val = s | ((p - s) << 32)
+        c.p = p
+        return
+    # an integer must fit in 64 bits: built negative, where there is room for the smallest
+    x = 0
+    for q in i0..i1:
+        dc = t.byte(q)
+        if dc == 95:
+            continue
+        d = dc - 48
+        if x < -922_3372_0368_5477_580 or (x == -922_3372_0368_5477_580 and d > 8):
+            _fail(&c, s, "integer too big for 64 bits")
+            return
+        x = x * 10 - d
+    if not neg:
+        if x == -0x7fff_ffff_ffff_ffff - 1:
+            _fail(&c, s, "integer too big for 64 bits")
+            return
+        x = -x
+    c.nd[v].meta = T_INT
+    c.nd[v].val = x
+    c.p = p
+
+fn _freeze(c: mut Doc, t: int):
+    c.nd[t].meta = c.nd[t].meta | F_INLINE
+    if c.nd[t].val == 0:
+        return
+    m = c.nd[t].val & LO
+    while m != 0:
+        if c.nd[m].meta & 255 == T_TAB:
+            _freeze(&c, m)
+        m = c.nd[m].meta >>> 32
+
+# a value, as a node with key k (0: an array's element)
+fn _value(c: mut Doc, k: int) int:
+    p = c.p
+    e = c.e
+    if p >= e:
+        _fail(&c, p, "expected a value")
+        return 0
+    c.depth += 1
+    if c.depth > 1000:
+        _fail(&c, p, "nested too deeply")
+        return 0
+    v = 0
+    ch = c.text.byte(p)
+    if ch == 34 or ch == 39:
+        sv = _string(&c, false)
+        if c.errat >= 0:
+            return 0
+        v = _new_val(&c, T_STR, k, sv)
+    elif ch == 116 and e - p >= 4 and binary.u32le(c.text, p) == 0x6575_7274:          # true
+        v = _new_val(&c, T_BOOL, k, 1)
+        c.p += 4
+    elif ch == 102 and e - p >= 5 and binary.u32le(c.text, p + 1) == 0x6573_6c61:      # (f)alse
+        v = _new(&c, T_BOOL, k)
+        c.p += 5
+    elif ch == 91:
+        v = _new(&c, T_ARR, k)
+        c.p += 1
+        while true:
+            _ws_nl(&c)
+            if c.errat >= 0:
+                return 0
+            if c.p < e and c.text.byte(c.p) == 93:
+                c.p += 1
+                break
+            x = _value(&c, 0)
+            if c.errat >= 0:
+                return 0
+            _link(&c, v, x)
+            _ws_nl(&c)
+            if c.errat >= 0:
+                return 0
+            if c.p < e and c.text.byte(c.p) == 44:
+                c.p += 1
+                continue
+            if c.p < e and c.text.byte(c.p) == 93:
+                c.p += 1
+                break
+            _fail_here(&c, "expected \",\" or \"]\" in an array")
+            return 0
+    elif ch == 123:
+        v = _new(&c, T_TAB, k)
+        c.p += 1
+        _ws(&c)
+        if c.p < e and c.text.byte(c.p) == 125:
+            c.p += 1
+        else:
+            while true:
+                if c.p < e and (c.text.byte(c.p) == 10 or c.text.byte(c.p) == 13):
+                    _fail_here(&c, "an inline table must be on one line")
+                    return 0
+                _keyval(&c, v)
+                if c.errat >= 0:
+                    return 0
+                _ws(&c)
+                if c.p < e and c.text.byte(c.p) == 44:
+                    c.p += 1
+                    _ws(&c)
+                    if c.p < e and c.text.byte(c.p) == 125:
+                        _fail_here(&c, "no \",\" after an inline table's last pair")
+                        return 0
+                    continue
+                if c.p < e and c.text.byte(c.p) == 125:
+                    c.p += 1
+                    break
+                _fail_here(&c, "expected \",\" or \"}\" in an inline table (all on one line)")
+                return 0
+        _freeze(&c, v)
+    elif _digit(ch) or ch == 43 or ch == 45 or ch == 105 or ch == 110:
+        v = _new(&c, T_INT, k)
+        # a date (YYYY-) or a time (HH:)
+        if e - p >= 5 and _digit(ch) and _digit(c.text.byte(p + 1)) and ((_digit(c.text.byte(p + 2)) and _digit(c.text.byte(p + 3)) and c.text.byte(p + 4) == 45) or c.text.byte(p + 2) == 58):
+            _datetime(&c, v)
+        else:
+            _number(&c, v)
+        if c.errat >= 0:
+            return 0
+    else:
+        _fail(&c, p, "expected a value")
+        return 0
+    c.depth -= 1
+    return v
+
+fn _is_table(c: Doc, x: int) bool:
+    return c.nd[x].meta & 255 == T_TAB
+
+# key = value into table t (dotted keys make tables on the way)
+fn _keyval(c: mut Doc, t0: int):
+    t = t0
+    _key(&c)
+    if c.errat >= 0:
+        return
+    if c.p >= c.e or c.text.byte(c.p) != 61:
+        _fail_here(&c, "expected \"=\" after a key")
+        return
+    c.p += 1
+    _ws(&c)
+    for i in 0..c.nks - 1:
+        ki = c.ks[i]
+        x = _get(c, t, ki)
+        if x < 0:
+            miss = x
+            x = _new(&c, T_TAB | F_DOTTED, ki)
+            _put(&c, t, x, miss)
+        elif not _is_table(c, x):
+            _fail_key(&c, "key already has a value that isn't a table")
+            return
+        elif c.nd[x].meta & F_INLINE != 0:
+            _fail_key(&c, "an inline table can't be added to")
+            return
+        elif c.nd[x].meta & F_EXPLICIT != 0:
+            _fail_key(&c, "a [table] can't be added to with dotted keys")
+            return
+        t = x
+    k = c.ks[c.nks - 1]
+    miss = _get(c, t, k)
+    if miss >= 0:
+        _fail_key(&c, "key defined twice")
+        return
+    v = _value(&c, k)
+    if c.errat >= 0:
+        return
+    _put(&c, t, v, miss)
+
+# [a.b.c] and [[a.b.c]]
+fn _header(c: mut Doc):
+    aot = c.e - c.p >= 2 and c.text.byte(c.p + 1) == 91
+    c.p += 2 if aot else 1
+    _ws(&c)
+    _key(&c)
+    if c.errat >= 0:
+        return
+    if aot:
+        if c.e - c.p < 2 or c.text.byte(c.p) != 93 or c.text.byte(c.p + 1) != 93:
+            _fail_here(&c, "expected \"]]\"")
+            return
+        c.p += 2
+    else:
+        if c.p >= c.e or c.text.byte(c.p) != 93:
+            _fail_here(&c, "expected \"]\"")
+            return
+        c.p += 1
+    t = 0
+    for i in 0..c.nks - 1:
+        ki = c.ks[i]
+        x = _get(c, t, ki)
+        if x < 0:
+            miss = x
+            x = _new(&c, T_TAB, ki)
+            _put(&c, t, x, miss)
+        elif c.nd[x].meta & 255 == T_ARR and c.nd[x].meta & F_AOT != 0:
+            x = _last(c, x)
+        elif not _is_table(c, x) or c.nd[x].meta & F_INLINE != 0:
+            _fail_key(&c, "key already has a value that isn't a table")
+            return
+        t = x
+    k = c.ks[c.nks - 1]
+    x = _get(c, t, k)
+    if aot:
+        if x < 0:
+            miss = x
+            x = _new(&c, T_ARR | F_AOT, k)
+            _put(&c, t, x, miss)
+        elif c.nd[x].meta & 255 != T_ARR or c.nd[x].meta & F_AOT == 0:
+            _fail_key(&c, "key already has a value that isn't an array of tables")
+            return
+        n = _new(&c, T_TAB | F_EXPLICIT, 0)
+        _link(&c, x, n)
+        c.cur = n
+        return
+    if x < 0:
+        miss = x
+        x = _new(&c, T_TAB, k)
+        _put(&c, t, x, miss)
+    else:
+        m = c.nd[x].meta
+        if m & 255 != T_TAB:
+            _fail_key(&c, "key already has a value that isn't a table")
+            return
+        if m & F_DOTTED != 0:
+            _fail_key(&c, "table already made by dotted keys")
+            return
+        if m & F_INLINE != 0:
+            _fail_key(&c, "an inline table can't be added to")
+            return
+        if m & F_EXPLICIT != 0:
+            _fail_key(&c, "table defined twice")
+            return
+    c.nd[x].meta = c.nd[x].meta | F_EXPLICIT
+    c.cur = x
+
+fn _document(c: mut Doc):
+    while c.p < c.e:
+        _ws(&c)
+        if c.p >= c.e:
+            break
+        ch = c.text.byte(c.p)
+        if ch == 91:
+            _header(&c)
+        elif ch != 35 and ch != 10 and ch != 13:
+            cur = c.cur
+            _keyval(&c, cur)
+        if c.errat >= 0:
+            return
+        _ws(&c)
+        _comment(&c)
+        if c.errat >= 0:
+            return
+        if not _eol(&c):
+            _fail_here(&c, "expected the end of the line")
+            return
+
+# "line N: msg" for an error at offset at
+fn _error(text: str, at: int, msg: str) str:
+    line = 1
+    i = text.find_from("\n", 0)
+    while i >= 0 and i < at:
+        line += 1
+        i = text.find_from("\n", i + 1)
+    return f"line {line}: {msg}"
+
+# the text parsed; the root is node 0
+fn _parse(text: str) Result[Doc, str]:
+    bad = _bad_utf8(text)
+    if bad >= 0:
+        return Err(_error(text, bad, "not valid UTF-8"))
+    c = _doc(text)
+    if len(text) >= 3 and text[..3] == "\xef\xbb\xbf":     # a byte order mark
+        c.p = 3
+    _new(&c, T_TAB | F_EXPLICIT, 0)
+    _document(&c)
+    if c.errat >= 0:
+        return Err(_error(text, c.errat, c.err))
+    return Ok(c)
+```
+
+## library/std/toml/toml.tn
 
 ```tern
 # toml: TOML 1.0 (config files) into a struct or a json.Value, and structs back to TOML.
@@ -10643,16 +11814,355 @@ fn dump(v: json.Value) Result[str, str]:
     return _from(json.dump(v))
 
 fn _to_json(text: str) Result[str, str]:
-    j = _json(text, false)
-    if j != "" and j.byte(0) == 1:
-        return Err("toml: " + j[1..])
-    return Ok(j)
+    return _json_text(text, false)
+
+# the text as JSON, or "toml: line N: why". tagged writes scalars the way the toml-test suite
+# checks them ({"type": "integer", "value": "1"})
+fn _json_text(text: str, tagged: bool) Result[str, str]:
+    match _parse(text):
+        Ok(c):
+            return Ok(_json_of(c, tagged))
+        Err(e):
+            return Err("toml: " + e)
 
 fn _from(j: str) Result[str, str]:
-    t = _from_json(j)
-    if t != "" and t.byte(0) == 1:
-        return Err("toml: " + t[t.find(": ") + 2..])     # (no line: it is our own JSON)
-    return Ok(t)
+    match _toml_of(j):
+        Ok(t):
+            return Ok(t)
+        Err(e):
+            return Err("toml: " + e)
+```
+
+## library/std/toml/write.tn
+
+```tern
+# toml: JSON text (as json.encode and json.dump write it) straight to TOML, with no tree: a
+# table's plain keys first, then, in a second walk over its members, its tables and arrays of
+# tables under [headers]. null is left out (TOML has none). One pass first finds where each
+# "{" and "[" closes, so skipping a value is a lookup, not a scan.
+
+import simd
+
+struct Tj:
+    s: str
+    e: int
+    br: [int]                 # every "{" and "[", in order: its offset | its match's << 32
+    aot: [byte]               # per bracket: 0 not known yet, 1 an array of tables, 2 not
+    out: str
+    path: str
+    later: [int]              # a table's members that go under headers: key, value offsets
+    ln: int
+
+fn _ws_at(s: str, p0: int, e: int) int:
+    p = p0
+    while p < e:
+        ch = s.byte(p)
+        if ch != 32 and ch != 10 and ch != 13 and ch != 9:
+            return p
+        p += 1
+    return p
+
+# past a string's closing quote (p at its opening one)
+fn _strend(s: str, p0: int, e: int) int:
+    p = p0
+    q = simd.splat(34)
+    bs = simd.splat(92)
+    p += 1
+    while p < e:
+        if p + 16 <= e:
+            v = simd.load(s, p)
+            k = simd.first_lane(simd.eq(v, q) | simd.eq(v, bs))
+            if k == 16:
+                p += 16
+                continue
+            p += k
+        ch = s.byte(p)
+        if ch == 34:
+            return p + 1
+        p += 2 if ch == 92 else 1
+    return e
+
+# the bracket at p: its number in br (len(br) if p isn't one)
+fn _ord(j: Tj, p: int) int:
+    lo = 0
+    hi = len(j.br)
+    while lo < hi:
+        m = (lo + hi) / 2
+        if j.br[m] & LO < p:
+            lo = m + 1
+        else:
+            hi = m
+    return lo
+
+# the matching close of the bracket at p
+fn _close(j: Tj, p: int) int:
+    o = _ord(j, p)
+    return j.br[o] >>> 32 if o < len(j.br) and j.br[o] & LO == p else j.e - 1
+
+fn _skip(j: Tj, p0: int) int:
+    p = p0
+    e = j.e
+    p = _ws_at(j.s, p, e)
+    if p >= e:
+        return e
+    ch = j.s.byte(p)
+    if ch == 34:
+        return _strend(j.s, p, e)
+    if ch == 123 or ch == 91:
+        return _close(j, p) + 1
+    while p < e:
+        ch = j.s.byte(p)
+        if ch == 44 or ch == 125 or ch == 93 or ch == 32 or ch == 10 or ch == 13 or ch == 9:
+            return p
+        p += 1
+    return p
+
+fn _next(s: str, p0: int, e: int) int:
+    p = p0
+    p = _ws_at(s, p, e)
+    if p < e and s.byte(p) == 44:
+        p += 1
+    return _ws_at(s, p, e)
+
+fn _null(s: str, p: int, e: int) bool:
+    return e - p >= 4 and s[p..p + 4] == "null"
+
+fn _hex4(s: str, p: int) int:
+    cp = 0
+    for k in 0..4:
+        h = _hexval(s.byte(p + k))
+        cp = (cp << 4) | (0 if h < 0 else h)
+    return cp
+
+const _UHEX = "0123456789ABCDEF"
+
+# the JSON string at p (its opening quote) as a TOML basic string, or a bare key; returns the
+# end of the JSON string
+fn _tj_str(s: str, p0: int, e: int, out: mut str, key: bool) int:
+    p = p0
+    p += 1
+    if key:
+        r = p
+        while r < e and _bare(s.byte(r)):
+            r += 1
+        if r > p and r < e and s.byte(r) == 34:
+            out += s[p..r]
+            return r + 1
+    q = simd.splat(34)
+    bs = simd.splat(92)
+    del = simd.splat(127)
+    out += "\""
+    while true:
+        r = p
+        while r + 16 <= e:
+            v = simd.load(s, r)
+            k = simd.first_lane(simd.eq(v, q) | simd.eq(v, bs) | simd.eq(v, del))
+            if k < 16:
+                r += k
+                break
+            r += 16
+        if r + 16 > e:
+            while r < e:
+                ch = s.byte(r)
+                if ch == 34 or ch == 92 or ch == 127:
+                    break
+                r += 1
+        out += s[p..r]
+        if r >= e:
+            out += "\""
+            return e
+        ch = s.byte(r)
+        if ch == 34:
+            out += "\""
+            return r + 1
+        if ch == 127:
+            out += "\\u007F"
+            p = r + 1
+            continue
+        x = s.byte(r + 1) if r + 1 < e else 92
+        if x == 47:
+            out += "/"
+            p = r + 2
+            continue
+        if x == 117 and e - r >= 6:
+            cp = _hex4(s, r + 2)
+            p = r + 6
+            if cp >= 0xd800 and cp < 0xdc00 and e - p >= 6 and s.byte(p) == 92 and s.byte(p + 1) == 117:
+                lo = _hex4(s, p + 2)
+                if lo >= 0xdc00 and lo < 0xe000:
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                    p += 6
+            if cp >= 0xd800 and cp < 0xe000:
+                cp = 0xfffd
+            nd = 8 if cp > 0xffff else 4
+            out += "\\U" if cp > 0xffff else "\\u"
+            for k in 0..nd:
+                out += _UHEX[(cp >> (4 * (nd - 1 - k))) & 15]
+            continue
+        out += "\\"                 # \" \\ \b \f \n \r \t are TOML's too
+        out += s[r + 1..r + 2] if r + 1 < e else "\\"
+        p = r + 2
+    return e
+
+# a non-empty array of nothing but objects (null aside): an array of tables
+fn _is_aot(j: mut Tj, p0: int) bool:
+    p = p0
+    o = _ord(j, p)
+    known = o < len(j.br) and j.br[o] & LO == p
+    if known and j.aot[o] != 0:
+        return j.aot[o] == 1
+    e = j.e
+    p = _ws_at(j.s, p + 1, e)
+    any = false
+    ok = true
+    while p < e and j.s.byte(p) != 93:
+        if j.s.byte(p) == 123:
+            any = true
+        elif not _null(j.s, p, e):
+            ok = false
+            break
+        p = _next(j.s, _skip(j, p), e)
+    ok = ok and any
+    if known:
+        j.aot[o] = 1 if ok else 2
+    return ok
+
+fn _inline(j: mut Tj, p0: int, depth: int) int:
+    p = p0
+    e = j.e
+    p = _ws_at(j.s, p, e)
+    if p >= e or depth > 1000:
+        return e
+    ch = j.s.byte(p)
+    if ch == 34:
+        return _tj_str(j.s, p, e, &j.out, false)
+    if ch == 91 or ch == 123:
+        obj = ch == 123
+        end = 125 if obj else 93
+        j.out += "{ " if obj else "["
+        p = _ws_at(j.s, p + 1, e)
+        first = true
+        while p < e and j.s.byte(p) != end:
+            k = p
+            if obj:
+                p = _ws_at(j.s, _strend(j.s, p, e), e)
+                if p < e and j.s.byte(p) == 58:
+                    p = _ws_at(j.s, p + 1, e)
+            if _null(j.s, p, e):
+                p = _next(j.s, p + 4, e)
+                continue
+            if not first:
+                j.out += ", "
+            first = false
+            if obj:
+                _tj_str(j.s, k, e, &j.out, true)
+                j.out += " = "
+            r = _inline(&j, p, depth + 1)
+            p = _next(j.s, r, e)
+        if obj:
+            j.out += "}" if first else " }"
+        else:
+            j.out += "]"
+        return p + 1 if p < e else e
+    s = p
+    p = _skip(j, p)
+    j.out += j.s[s..p]
+    return p
+
+fn _later(j: mut Tj, x: int):
+    if j.ln < len(j.later):
+        j.later[j.ln] = x
+    else:
+        j.later.push(x)
+    j.ln += 1
+
+# the object at obj: its plain keys, then its tables and arrays of tables
+fn _table(j: mut Tj, obj: int, depth: int):
+    e = j.e
+    if depth > 1000:
+        return
+    base = j.ln
+    p = _ws_at(j.s, obj + 1, e)
+    while p < e and j.s.byte(p) != 125:
+        k = p
+        p = _ws_at(j.s, _strend(j.s, p, e), e)
+        if p < e and j.s.byte(p) == 58:
+            p = _ws_at(j.s, p + 1, e)
+        v = p
+        if v >= e:
+            break
+        if _null(j.s, v, e):
+            p = _next(j.s, v + 4, e)
+            continue
+        ch = j.s.byte(v)
+        if ch == 123 or (ch == 91 and _is_aot(&j, v)):
+            _later(&j, k)
+            _later(&j, v)
+            p = _next(j.s, _close(j, v) + 1, e)
+            continue
+        _tj_str(j.s, k, e, &j.out, true)
+        j.out += " = "
+        r = _inline(&j, v, depth + 1)
+        p = _next(j.s, r, e)
+        j.out += "\n"
+    top = j.ln
+    i = base
+    while i < top:
+        k = j.later[i]
+        v = j.later[i + 1]
+        mark = len(j.path)
+        if mark > 0:
+            j.path += "."
+        _tj_str(j.s, k, e, &j.path, true)
+        if j.s.byte(v) == 123:
+            if len(j.out) > 0:
+                j.out += "\n"
+            j.out += "["
+            j.out += j.path
+            j.out += "]\n"
+            _table(&j, v, depth + 1)
+        else:
+            q = _ws_at(j.s, v + 1, e)
+            while q < e and j.s.byte(q) != 93:
+                if j.s.byte(q) == 123:
+                    if len(j.out) > 0:
+                        j.out += "\n"
+                    j.out += "[["
+                    j.out += j.path
+                    j.out += "]]\n"
+                    _table(&j, q, depth + 1)
+                    q = _next(j.s, _close(j, q) + 1, e)
+                else:
+                    q = _next(j.s, _skip(j, q), e)
+        j.path = j.path[..mark]
+        i += 2
+    j.ln = base
+
+fn _toml_of(js: str) Result[str, str]:
+    e = len(js)
+    p = _ws_at(js, 0, e)
+    if p >= e or js.byte(p) != 123:
+        return Err("only a struct or a map can be a TOML document")
+    j = Tj(js, e, [], [], "", "", [], 0)
+    # where each bracket closes
+    stack: [int] = []
+    q = p
+    while q < e:
+        ch = js.byte(q)
+        if ch == 34:
+            q = _strend(js, q, e)
+            continue
+        if ch == 123 or ch == 91:
+            stack.push(len(j.br))
+            j.br.push(q | ((e - 1) << 32))    # (unclosed: the end)
+        elif (ch == 125 or ch == 93) and len(stack) > 0:
+            o = stack.pop()
+            j.br[o] = (j.br[o] & LO) | (q << 32)
+        q += 1
+    j.aot = [byte(0)] * len(j.br)
+    j.out.reserve(e + 4096)               # (about as long as the JSON; past that it grows in place)
+    _table(&j, p, 0)
+    return Ok(j.out)
 ```
 
 ## library/std/url/escape.tn

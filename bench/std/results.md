@@ -682,34 +682,46 @@ URL-like strings: every part, format, resolve, escapes, parse_query; and old vs
 new on 500k parses, 300k random Parts and 400k resolves (only raw_path differs, by design:
 Go's RawPath is the input as written, even when it is not a valid escaping).
 
-## toml (2026-10-03)
+## toml (2026-10-11: Tern, was C)
 
 `tern run bench/std/run.tn -- toml`: a 9.7 MB Cargo.lock-like file of 40,000 packages from one
 LCG, parsed into a dynamic value (json.Value / map[string]any / toml::Table), decoded into
 structs, and the structs encoded (MB/s of the text); then a 1.2 KB service config (nested
 tables, an inline table, arrays of tables, a date) decoded into a struct 20,000 times. Best of
-5 interleaved runs, load ~3. Go: pelletier/go-toml v2.3 (the fastest Go TOML library); Rust:
+5 interleaved runs, load ~10. Go: pelletier/go-toml v2.3 (the fastest Go TOML library); Rust:
 toml 0.9.12 with serde.
 
 | | Tern | Go | Rust |
 |---|---|---|---|
-| parse | **378 MB/s** | 170 | 216 |
-| decode into structs | **473 MB/s** | 252 | 244 |
-| encode structs | **398 MB/s** | 205 | 315 |
-| config decode | **4.2 us** | 9.8 | 7.6 |
-| peak RSS | **83 MB** | 91-105 | 294 |
+| parse | **396 MB/s** | 167 | 209 |
+| decode into structs | **528 MB/s** | 240 | 231 |
+| encode structs | **510 MB/s** | 197 | 315 |
+| config decode | **4.3 us** | 10.6 | 7.6 |
+| peak RSS | **86 MB** | 110 | 318 |
 
-The parser is C (runtime/toml.h): TOML 1.0 into an arena tree, then JSON for the json
-module's decoders and Value. It passes all 709 TOML 1.0 cases of toml-test (valid ones to the
-expected values, invalid ones rejected), checked under ASan/UBSan, plus 6,000 mutated documents
-(no crash) and 4,000 random JSON documents written as TOML and read back by Python's tomllib.
-What it took: the first version ran 305 / 354 / 350 MB/s at 273 MB peak (Go 102). Memory:
-scalar nodes of 16 bytes, JSON written to a string of exactly its size (measured first)
-instead of a doubling buffer plus a copy, arena chunks mapped and unmapped (free() kept them
-resident on macOS), and encode streaming JSON to TOML with no tree (one pass finds where each
-bracket closes; each table is walked once, setting its sub-tables aside): 273 -> 83 MB. Speed:
-no setjmp (it saved the signal mask: a system call per document; errors now return), the
-arena's first 8 KB on the stack, UTF-8 checks and string runs 8 bytes at a time.
+Against the C parser it replaced (the same program built before the port, 5 runs interleaved
+with the Tern one): parse 385 vs 354 MB/s, decode 526 vs 438, encode 507 vs 373, config
+4.41 vs 4.39 us (a tie), peak RSS 86.3 vs 87.1 MB.
+
+The module is Tern (library/std/toml/: parse.tn, emit.tn, write.tn), replacing runtime/toml.h.
+It gives byte-identical results to the C parser on all 777 files of toml-test plus 311,000
+mutated documents (values in toml-test's tagged form, plain JSON, and the JSON written back as
+TOML), 63,000 random documents with wide tables, dotted keys and quoted/bare/escaped
+spellings of one key (33,000 of them valid), and 200,000 random JSON documents written as
+TOML. The first port ran parse 264 / decode 300 MB/s, config 5.4 us (C 390 / 474 / 4.1).
+What closed the gap: a table with up to 8 members is a scan of its member list (the C did
+this too); only bigger ones go in the document's hash index, which is made when first needed
+(the first version hashed every key twice into one global table). Nodes became one [Node] of
+three ints (kind, flags and the next member packed in one), with the key and value set when
+the node is pushed (one push instead of four, two writes fewer per member). Keys, string
+runs and JSON escaping scan 16 bytes at a time even near a string's end (the text goes on),
+UTF-8 is checked 64 at a time, and key comparison and true/false/inf/nan are word compares.
+JSON output appends the punctuation around a key or a string as one literal (`,"`, `":"`,
+`","`). Two compiler changes help other programs too (bench/guard: words 8% fewer
+instructions): `s += "lit"` (and a choice of literals) appends with its length known to
+clang, and `s += t[a..b]` is inline. Memory: the TOML
+writer's output starts at the JSON's size instead of 1.25x (it grows in place past that) and
+its bracket table is one int per bracket plus a byte: 95 -> 86 MB.
 
 ## binary (2026-10-03)
 

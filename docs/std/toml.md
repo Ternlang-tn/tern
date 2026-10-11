@@ -134,19 +134,19 @@ config decoded into a struct 20,000 times.
 
 | | Tern | Go (go-toml v2) | Rust (toml 0.9) |
 |---|---|---|---|
-| parse into a dynamic value | **378 MB/s** | 170 | 216 |
-| decode into structs | **473 MB/s** | 252 | 244 |
-| encode the structs | **398 MB/s** | 205 | 315 |
-| decode a 1.2 KB config | **4.2 us** | 9.8 | 7.6 |
-| peak RSS | **83 MB** | 91 | 294 |
+| parse into a dynamic value | **396 MB/s** | 167 | 209 |
+| decode into structs | **528 MB/s** | 240 | 231 |
+| encode the structs | **510 MB/s** | 197 | 315 |
+| decode a 1.2 KB config | **4.3 us** | 10.6 | 7.6 |
+| peak RSS | **86 MB** | 91-110 | 318 |
 
-(best of 5 interleaved runs; Go's peak memory moves between 91 and 105 MB with its collector.)
+(best of 5 interleaved runs; Go's peak memory moves between 91 and 110 MB with its collector.)
 
-The parser is C in the runtime: one pass over the text into a compact tree in an arena (16
-bytes a scalar, strings with no escapes point into the text), checking UTF-8 eight bytes at
-a time and skipping plain runs of strings the same way, then the JSON written to a string of
-exactly its size (measured first), which the json module turns into a struct or a Value. The
-arena's first 8 KB is on the stack, so a small config needs no allocation for it, and larger
-documents map their chunks and unmap them after. Writing reads the JSON from json.encode
-directly: one pass finds where each bracket closes, then each table is written in one walk
-(its plain keys, then the tables and arrays of tables it set aside).
+The module is Tern (`library/std/toml/`); it replaced a C parser in the runtime and is faster
+than it was. The parser makes one pass over the text into a tree of 24-byte nodes in one array
+(strings with no escapes point into the text), checking UTF-8 64 bytes at a time and scanning
+keys and plain runs of strings 16 at a time. A table's members are a list in the order
+written; a table with more than 8 is also in a hash index for the whole document. The tree is
+written out as JSON, which the json module turns into a struct or a Value. Writing reads the
+JSON from json.encode directly: one pass finds where each bracket closes, then each table is
+written in one walk (its plain keys, then the tables and arrays of tables it set aside).

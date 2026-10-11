@@ -1,0 +1,327 @@
+# toml: JSON text (as json.encode and json.dump write it) straight to TOML, with no tree: a
+# table's plain keys first, then, in a second walk over its members, its tables and arrays of
+# tables under [headers]. null is left out (TOML has none). One pass first finds where each
+# "{" and "[" closes, so skipping a value is a lookup, not a scan.
+
+import simd
+
+struct Tj:
+    s: str
+    e: int
+    br: [int]                 # every "{" and "[", in order: its offset | its match's << 32
+    aot: [byte]               # per bracket: 0 not known yet, 1 an array of tables, 2 not
+    out: str
+    path: str
+    later: [int]              # a table's members that go under headers: key, value offsets
+    ln: int
+
+fn _ws_at(s: str, p0: int, e: int) int:
+    p = p0
+    while p < e:
+        ch = s.byte(p)
+        if ch != 32 and ch != 10 and ch != 13 and ch != 9:
+            return p
+        p += 1
+    return p
+
+# past a string's closing quote (p at its opening one)
+fn _strend(s: str, p0: int, e: int) int:
+    p = p0
+    q = simd.splat(34)
+    bs = simd.splat(92)
+    p += 1
+    while p < e:
+        if p + 16 <= e:
+            v = simd.load(s, p)
+            k = simd.first_lane(simd.eq(v, q) | simd.eq(v, bs))
+            if k == 16:
+                p += 16
+                continue
+            p += k
+        ch = s.byte(p)
+        if ch == 34:
+            return p + 1
+        p += 2 if ch == 92 else 1
+    return e
+
+# the bracket at p: its number in br (len(br) if p isn't one)
+fn _ord(j: Tj, p: int) int:
+    lo = 0
+    hi = len(j.br)
+    while lo < hi:
+        m = (lo + hi) / 2
+        if j.br[m] & LO < p:
+            lo = m + 1
+        else:
+            hi = m
+    return lo
+
+# the matching close of the bracket at p
+fn _close(j: Tj, p: int) int:
+    o = _ord(j, p)
+    return j.br[o] >>> 32 if o < len(j.br) and j.br[o] & LO == p else j.e - 1
+
+fn _skip(j: Tj, p0: int) int:
+    p = p0
+    e = j.e
+    p = _ws_at(j.s, p, e)
+    if p >= e:
+        return e
+    ch = j.s.byte(p)
+    if ch == 34:
+        return _strend(j.s, p, e)
+    if ch == 123 or ch == 91:
+        return _close(j, p) + 1
+    while p < e:
+        ch = j.s.byte(p)
+        if ch == 44 or ch == 125 or ch == 93 or ch == 32 or ch == 10 or ch == 13 or ch == 9:
+            return p
+        p += 1
+    return p
+
+fn _next(s: str, p0: int, e: int) int:
+    p = p0
+    p = _ws_at(s, p, e)
+    if p < e and s.byte(p) == 44:
+        p += 1
+    return _ws_at(s, p, e)
+
+fn _null(s: str, p: int, e: int) bool:
+    return e - p >= 4 and s[p..p + 4] == "null"
+
+fn _hex4(s: str, p: int) int:
+    cp = 0
+    for k in 0..4:
+        h = _hexval(s.byte(p + k))
+        cp = (cp << 4) | (0 if h < 0 else h)
+    return cp
+
+const _UHEX = "0123456789ABCDEF"
+
+# the JSON string at p (its opening quote) as a TOML basic string, or a bare key; returns the
+# end of the JSON string
+fn _tj_str(s: str, p0: int, e: int, out: mut str, key: bool) int:
+    p = p0
+    p += 1
+    if key:
+        r = p
+        while r < e and _bare(s.byte(r)):
+            r += 1
+        if r > p and r < e and s.byte(r) == 34:
+            out += s[p..r]
+            return r + 1
+    q = simd.splat(34)
+    bs = simd.splat(92)
+    del = simd.splat(127)
+    out += "\""
+    while true:
+        r = p
+        while r + 16 <= e:
+            v = simd.load(s, r)
+            k = simd.first_lane(simd.eq(v, q) | simd.eq(v, bs) | simd.eq(v, del))
+            if k < 16:
+                r += k
+                break
+            r += 16
+        if r + 16 > e:
+            while r < e:
+                ch = s.byte(r)
+                if ch == 34 or ch == 92 or ch == 127:
+                    break
+                r += 1
+        out += s[p..r]
+        if r >= e:
+            out += "\""
+            return e
+        ch = s.byte(r)
+        if ch == 34:
+            out += "\""
+            return r + 1
+        if ch == 127:
+            out += "\\u007F"
+            p = r + 1
+            continue
+        x = s.byte(r + 1) if r + 1 < e else 92
+        if x == 47:
+            out += "/"
+            p = r + 2
+            continue
+        if x == 117 and e - r >= 6:
+            cp = _hex4(s, r + 2)
+            p = r + 6
+            if cp >= 0xd800 and cp < 0xdc00 and e - p >= 6 and s.byte(p) == 92 and s.byte(p + 1) == 117:
+                lo = _hex4(s, p + 2)
+                if lo >= 0xdc00 and lo < 0xe000:
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                    p += 6
+            if cp >= 0xd800 and cp < 0xe000:
+                cp = 0xfffd
+            nd = 8 if cp > 0xffff else 4
+            out += "\\U" if cp > 0xffff else "\\u"
+            for k in 0..nd:
+                out += _UHEX[(cp >> (4 * (nd - 1 - k))) & 15]
+            continue
+        out += "\\"                 # \" \\ \b \f \n \r \t are TOML's too
+        out += s[r + 1..r + 2] if r + 1 < e else "\\"
+        p = r + 2
+    return e
+
+# a non-empty array of nothing but objects (null aside): an array of tables
+fn _is_aot(j: mut Tj, p0: int) bool:
+    p = p0
+    o = _ord(j, p)
+    known = o < len(j.br) and j.br[o] & LO == p
+    if known and j.aot[o] != 0:
+        return j.aot[o] == 1
+    e = j.e
+    p = _ws_at(j.s, p + 1, e)
+    any = false
+    ok = true
+    while p < e and j.s.byte(p) != 93:
+        if j.s.byte(p) == 123:
+            any = true
+        elif not _null(j.s, p, e):
+            ok = false
+            break
+        p = _next(j.s, _skip(j, p), e)
+    ok = ok and any
+    if known:
+        j.aot[o] = 1 if ok else 2
+    return ok
+
+fn _inline(j: mut Tj, p0: int, depth: int) int:
+    p = p0
+    e = j.e
+    p = _ws_at(j.s, p, e)
+    if p >= e or depth > 1000:
+        return e
+    ch = j.s.byte(p)
+    if ch == 34:
+        return _tj_str(j.s, p, e, &j.out, false)
+    if ch == 91 or ch == 123:
+        obj = ch == 123
+        end = 125 if obj else 93
+        j.out += "{ " if obj else "["
+        p = _ws_at(j.s, p + 1, e)
+        first = true
+        while p < e and j.s.byte(p) != end:
+            k = p
+            if obj:
+                p = _ws_at(j.s, _strend(j.s, p, e), e)
+                if p < e and j.s.byte(p) == 58:
+                    p = _ws_at(j.s, p + 1, e)
+            if _null(j.s, p, e):
+                p = _next(j.s, p + 4, e)
+                continue
+            if not first:
+                j.out += ", "
+            first = false
+            if obj:
+                _tj_str(j.s, k, e, &j.out, true)
+                j.out += " = "
+            r = _inline(&j, p, depth + 1)
+            p = _next(j.s, r, e)
+        if obj:
+            j.out += "}" if first else " }"
+        else:
+            j.out += "]"
+        return p + 1 if p < e else e
+    s = p
+    p = _skip(j, p)
+    j.out += j.s[s..p]
+    return p
+
+fn _later(j: mut Tj, x: int):
+    if j.ln < len(j.later):
+        j.later[j.ln] = x
+    else:
+        j.later.push(x)
+    j.ln += 1
+
+# the object at obj: its plain keys, then its tables and arrays of tables
+fn _table(j: mut Tj, obj: int, depth: int):
+    e = j.e
+    if depth > 1000:
+        return
+    base = j.ln
+    p = _ws_at(j.s, obj + 1, e)
+    while p < e and j.s.byte(p) != 125:
+        k = p
+        p = _ws_at(j.s, _strend(j.s, p, e), e)
+        if p < e and j.s.byte(p) == 58:
+            p = _ws_at(j.s, p + 1, e)
+        v = p
+        if v >= e:
+            break
+        if _null(j.s, v, e):
+            p = _next(j.s, v + 4, e)
+            continue
+        ch = j.s.byte(v)
+        if ch == 123 or (ch == 91 and _is_aot(&j, v)):
+            _later(&j, k)
+            _later(&j, v)
+            p = _next(j.s, _close(j, v) + 1, e)
+            continue
+        _tj_str(j.s, k, e, &j.out, true)
+        j.out += " = "
+        r = _inline(&j, v, depth + 1)
+        p = _next(j.s, r, e)
+        j.out += "\n"
+    top = j.ln
+    i = base
+    while i < top:
+        k = j.later[i]
+        v = j.later[i + 1]
+        mark = len(j.path)
+        if mark > 0:
+            j.path += "."
+        _tj_str(j.s, k, e, &j.path, true)
+        if j.s.byte(v) == 123:
+            if len(j.out) > 0:
+                j.out += "\n"
+            j.out += "["
+            j.out += j.path
+            j.out += "]\n"
+            _table(&j, v, depth + 1)
+        else:
+            q = _ws_at(j.s, v + 1, e)
+            while q < e and j.s.byte(q) != 93:
+                if j.s.byte(q) == 123:
+                    if len(j.out) > 0:
+                        j.out += "\n"
+                    j.out += "[["
+                    j.out += j.path
+                    j.out += "]]\n"
+                    _table(&j, q, depth + 1)
+                    q = _next(j.s, _close(j, q) + 1, e)
+                else:
+                    q = _next(j.s, _skip(j, q), e)
+        j.path = j.path[..mark]
+        i += 2
+    j.ln = base
+
+fn _toml_of(js: str) Result[str, str]:
+    e = len(js)
+    p = _ws_at(js, 0, e)
+    if p >= e or js.byte(p) != 123:
+        return Err("only a struct or a map can be a TOML document")
+    j = Tj(js, e, [], [], "", "", [], 0)
+    # where each bracket closes
+    stack: [int] = []
+    q = p
+    while q < e:
+        ch = js.byte(q)
+        if ch == 34:
+            q = _strend(js, q, e)
+            continue
+        if ch == 123 or ch == 91:
+            stack.push(len(j.br))
+            j.br.push(q | ((e - 1) << 32))    # (unclosed: the end)
+        elif (ch == 125 or ch == 93) and len(stack) > 0:
+            o = stack.pop()
+            j.br[o] = (j.br[o] & LO) | (q << 32)
+        q += 1
+    j.aot = [byte(0)] * len(j.br)
+    j.out.reserve(e + 4096)               # (about as long as the JSON; past that it grows in place)
+    _table(&j, p, 0)
+    return Ok(j.out)

@@ -691,10 +691,6 @@ fn builtin_modes(name: str) [str]:
         return ["inout", "let", "inout", "let"]
     if name == "binary._has":
         return ["let", "let", "let"]
-    if name == "toml._json":
-        return ["let", "let"]
-    if name == "toml._from_json":
-        return ["let"]
     if name == "flag._ref":
         return ["let", "let", "let", "let"]
     if name == "path._name":
@@ -1461,10 +1457,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "binary._has":
         return true
-    if name == "toml._json":
-        return true
-    if name == "toml._from_json":
-        return true
     if name == "flag._ref":
         return true
     if name == "path._name":
@@ -2098,10 +2090,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "int", "int", "int"], "void")]
     if name == "binary._has":
         return [Spec(["int", "int", "int"], "bool")]
-    if name == "toml._json":
-        return [Spec(["str", "bool"], "str")]
-    if name == "toml._from_json":
-        return [Spec(["str"], "str")]
     if name == "flag._ref":
         return [Spec(["str", "str", "int", "int"], "int")]
     if name == "path._name":
@@ -2325,10 +2313,6 @@ fn std_template(name: str) str:
         return "tern_bin_wroom({0}, {1}, {2}, {3})"
     if name == "binary._has":
         return "tern_bin_fits({0}, {1}, {2})"
-    if name == "toml._json":
-        return "tern_toml_json({0}, {1})"
-    if name == "toml._from_json":
-        return "tern_toml_from_json({0})"
     if name == "flag._ref":
         return "tern_flag_ref({0}, {1}, {2}, {3})"
     if name == "path._name":
