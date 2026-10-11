@@ -224,10 +224,19 @@ both `item.tn` and `stock.tn` may call `_tidy`, because they are the same packag
 
 ## Sharing code between projects
 
-There is no package manager, registry, or version file. To reuse a module in another project,
-copy its file or directory next to that project's main file. For a library of your own, keep
-it in its own repository and copy (or link) it in. This keeps builds simple and reproducible:
-everything a program uses is either in `std/` or in its own directory.
+To use code from another repository, add it as a package:
+
+```sh
+tern add geo https://github.com/someone/tern-geo
+```
+
+That records `geo = https://github.com/someone/tern-geo@v1.2.0` in your project's `tern.mod`,
+fetches it into `deps/geo/`, and pins its exact files in `tern.lock`, so every checkout builds
+the same code. `import geo` then works from any file in the project. `tern search WORD`
+lists what's in the package index. Sharing your own module works the same way the other way
+round: put it in a git repository and tag a version. [Writing and publishing a
+package](../guides/publishing-packages.md) has the details, and [Packages](../cli.md#packages)
+covers `tern.mod` and `tern.lock`.
 
 ## Try it
 
