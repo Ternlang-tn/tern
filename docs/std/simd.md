@@ -13,15 +13,12 @@ fn first_digit(s: str) int:
     zero = simd.splat(48)
     nine = simd.splat(9)
     i = 0
-    while i + 16 <= len(s):
-        k = simd.first_lane(simd.le(simd.load(s, i) - zero, nine))   # '0'..'9' -> 0..9
+    while i < len(s):
+        v = simd.load_upto(s, i)           # (the last few bytes: zeros after them, not digits)
+        k = simd.first_lane(simd.le(v - zero, nine))   # '0'..'9' -> 0..9
         if k < 16:
             return i + k
         i += 16
-    while i < len(s):                      # the last few bytes one at a time
-        if s.byte(i) >= 48 and s.byte(i) <= 57:
-            return i
-        i += 1
     return -1
 
 fn main():
@@ -42,6 +39,8 @@ fn main():
 
 ```text
 simd.load(s: str, i: int) bytes16      s[i..i+16] (a runtime error past the end)
+simd.load_upto(s: str, i: int) bytes16 the same with zeros past the end (i up to len(s)): a
+                                       string's last few bytes, or a short string, in one load
 simd.of(t: str) bytes16                a 16-byte string as a bytes16 (a table for lookup)
 simd.splat(b: int) bytes16             every lane b (0 to 255)
 simd.to_str(v: bytes16) str            the 16 bytes as a string

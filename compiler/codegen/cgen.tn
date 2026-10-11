@@ -1198,16 +1198,28 @@ fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, line
                     emit(&lines, ind, cx, [f"Ab_set({bp.arr}, {bp.idx}, {code}, {src_line(g, line)});"])
                 return
         Name(nl, nt, n, nq):
+            match e:
+                Slice(sl, st, so, lo, hi):
+                    if st == "str" and len(lo) == 0 and len(hi) == 1 and is_name(so) and name_of(so) == n:
+                        # s = s[..j]: shortened in place when nothing else holds s (a parser
+                        # backing up), not copied
+                        hc = expr(&g, hi[0], &cx).code
+                        lv = var_of(&g, n).lv
+                        emit(&lines, ind, cx, [f"str_truncate(&{lv}, {hc}, {src_line(g, line)});"])
+                        return
+                _:
+                    pass
             parts = plus_chain(e)
             rest = parts[1..]
             match parts[0]:
                 Name(al, at, an, aq):
                     if len(rest) > 0 and an == n and (not (n in names_of(rest)) or appends_own_slice(rest, target)):
                         # s = s + x (+ y ...) on a string: append in place when s isn't shared (amortized O(1))
-                        body: [str] = []
-                        for r in rest:
-                            for x in str_appends(&g, r, &cx):
-                                body.push(x)
+                        body = piece_appends(&g, rest, &cx)
+                        if len(body) == 0:
+                            for r in rest:
+                                for x in str_appends(&g, r, &cx):
+                                    body.push(x)
                         lv = var_of(&g, n).lv
                         emit(&lines, ind, cx, body.map(fn(x) x.replace(chr(1), lv)))
                         return
@@ -1220,10 +1232,11 @@ fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, line
         rest = parts[1..]
         if len(rest) > 0 and same_place(parts[0], target) and (not reads_place(rest, target) or appends_own_slice(rest, target)):
             # s.f += x / xs[i] += x on a string: append in place too (the slot owns its string)
-            body: [str] = []
-            for r in rest:
-                for x in str_appends(&g, r, &cx):
-                    body.push(x)
+            body = piece_appends(&g, rest, &cx)
+            if len(body) == 0:
+                for r in rest:
+                    for x in str_appends(&g, r, &cx):
+                        body.push(x)
             lv = place_lv(&g, target, &cx)
             if compressed(&g, target):
                 inner = " ".join(body.map(fn(x) x.replace(chr(1), "_s")))
@@ -1995,6 +2008,14 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
                         f = "str_append_bool"
                     out.push(f"{f}(&{d}, {c});")
             return out
+        Call(l, t, f, args, kw, lc, md):
+            if f == "chr" and len(args) == 1 and is_builtin(f):      # one byte, stored
+                c = expr(&g, args[0], &cx).code
+                return [f"str_append_chr(&{d}, {c}, {src_line(g, l)});"]
+        Index(l, t, obj, idx):
+            if expr_ty(obj) == "str":                # s += t[i]: the byte, not a 1-byte string
+                c = borrow(&g, &cx, expr(&g, obj, &cx), "str")
+                return [f"str_append_at(&{d}, {c}, {expr(&g, idx, &cx).code}, {src_line(g, l)});"]
         Lit(l, t, kind, text):
             if kind == "str" and len(text) > 0:     # its length known to the C compiler: a short
                 return [lit_append(text)]           # one is a store or two, no length branches
@@ -2006,6 +2027,52 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
             pass
     c = borrow(&g, &cx, expr(&g, r, &cx), "str")
     return [f"str_append(&{d}, {c});"]
+
+# s += a + b + ...: when every piece is a slice, a literal, chr(n), t[i] or a string variable
+# or field, one append for all of them (one capacity check, each piece copied in turn); []
+# otherwise. The pieces are worked out in order, each into its own slot.
+fn piece_appends(g: mut Gen, rest: [Expr], cx: mut StmtCtx) [str]:
+    if len(rest) < 2:
+        return []
+    for r in rest:
+        if not piece_kind(r):
+            return []
+    arr = tmp(&g, "_pcs")
+    out = f"{{ tern_piece {arr}[{len(rest)}]; "
+    for i, r in rest:
+        match r:
+            Slice(l, t, obj, lo, hi):
+                out += f"{arr}[{i}] = tern_piece_slice({str_range(&g, obj, lo, hi, &cx)}, {src_line(g, l)}); "
+            Lit(l, t, kind, text):
+                out += f"{arr}[{i}] = (tern_piece){{{c_lit(text)}, {byte_len(text)}}}; "
+            Call(l, t, f, args, kw, lc, md):
+                b = tmp(&g, "_pc")
+                out += f"char {b} = (char)tern_chr_byte({expr(&g, args[0], &cx).code}, {src_line(g, l)}); {arr}[{i}] = (tern_piece){{&{b}, 1}}; "
+            Index(l, t, obj, idx):
+                c = borrow(&g, &cx, expr(&g, obj, &cx), "str")
+                out += f"{arr}[{i}] = tern_piece_at({c}, {expr(&g, idx, &cx).code}, {src_line(g, l)}); "
+            _:
+                c = borrow(&g, &cx, expr(&g, r, &cx), "str")
+                out += f"{arr}[{i}] = tern_piece_str({c}); "
+    out += f"str_append_pieces(&{chr(1)}, {arr}, {len(rest)}); }}"
+    return [out]
+
+fn piece_kind(e: Expr) bool:
+    match e:
+        Slice(l, t, obj, lo, hi):
+            return t == "str"
+        Lit(l, t, kind, text):
+            return kind == "str"
+        Call(l, t, f, args, kw, lc, md):
+            return f == "chr" and len(args) == 1 and is_builtin(f)
+        Index(l, t, obj, idx):
+            return expr_ty(obj) == "str"
+        Name(l, t, n, q):
+            return t == "str" and q == ""
+        Field(l, t, obj, n):
+            return t == "str"
+        _:
+            return false
 
 fn lit_append(text: str) str:
     return f"str_append_raw(&{chr(1)}, {c_lit(text)}, {byte_len(text)});"

@@ -115,7 +115,16 @@ static Str_t *str_reserve(Str_t **p, int64_t extra) {
 }
 // s.reserve(n): room for n more bytes, so appending them doesn't grow (and copy) the string
 static void str_reserve_room(Str_t **p, int64_t n) {
-    if (n > 0 && !(tern_is_unique(&(*p)->rc) && str_cap(*p) - (int64_t)(*p)->len >= n)) str_reserve(p, n);
+    Str_t *s = *p;
+    if (n <= 0 || (tern_is_unique(&s->rc) && str_cap(s) - (int64_t)s->len >= n)) return;
+    if (s->len == 0 && n <= (int64_t)UINT32_MAX) {     // nothing to keep: a block of n, not 1.5n
+        Str_t *t = str_new(n);
+        t->len = 0;
+        rl_s(s);
+        *p = t;
+        return;
+    }
+    str_reserve(p, n);
 }
 __attribute__((noinline)) static void str_append_grow(Str_t **p, const char *d, int64_t n) {
     const char *od = (*p)->data, *oe = od + (*p)->len;   // (before str_reserve, which may free it)
@@ -552,9 +561,60 @@ static inline bool str_slice_eq(const Str_t *s, int64_t lo, int64_t hi, const St
     return hi - lo == (int64_t)b->len && memcmp(s->data + lo, b->data, (size_t)b->len) == 0;
 }
 // s += x[lo..hi], without building the substring
-static inline void str_append_slice(Str_t **p, const Str_t *x, int64_t lo, int64_t hi, int line) {
+static inline __attribute__((always_inline)) void str_append_slice(Str_t **p, const Str_t *x, int64_t lo, int64_t hi, int line) {
     tern_range(&lo, &hi, x->len, line);
     str_append_raw(p, x->data + lo, hi - lo);
+}
+static inline Str_t *tern_chr(int64_t n, int line);         // (panic.h)
+// s += chr(n) and s += t[i]: the byte appended (no 1-byte string, no length branches)
+static inline void str_append_chr(Str_t **p, int64_t n, int line) {
+    if (TERN_UNLIKELY((uint64_t)n > 255)) (void)tern_chr(n, line);       // (its range error)
+    char c = (char)n;
+    str_append_raw(p, &c, 1);
+}
+static inline void str_append_at(Str_t **p, const Str_t *x, int64_t i, int line) {
+    if (TERN_UNLIKELY((uint64_t)i >= (uint64_t)x->len)) tern_oob(i, x->len, line);
+    char c = x->data[i];
+    str_append_raw(p, &c, 1);
+}
+// s += a + b + ...: the pieces (slices, literals, single bytes, strings) appended with one
+// capacity check. No piece is part of s (the compiler only does this when none reads s).
+typedef struct { const char *p; int64_t n; } tern_piece;
+static inline tern_piece tern_piece_slice(const Str_t *x, int64_t lo, int64_t hi, int line) {
+    tern_range(&lo, &hi, x->len, line);
+    return (tern_piece){x->data + lo, hi - lo};
+}
+static inline tern_piece tern_piece_at(const Str_t *x, int64_t i, int line) {
+    if (TERN_UNLIKELY((uint64_t)i >= (uint64_t)x->len)) tern_oob(i, x->len, line);
+    return (tern_piece){x->data + i, 1};
+}
+static inline tern_piece tern_piece_str(const Str_t *x) { return (tern_piece){x->data, x->len}; }
+static inline int64_t tern_chr_byte(int64_t n, int line) {
+    if (TERN_UNLIKELY((uint64_t)n > 255)) (void)tern_chr(n, line);      // (its range error)
+    return n;
+}
+static inline __attribute__((always_inline)) void str_append_pieces(Str_t **p, const tern_piece *ps, int k) {
+    int64_t tot = 0;
+    for (int i = 0; i < k; i++) tot += ps[i].n;
+    Str_t *s = *p;
+    if (TERN_UNLIKELY(!(tern_is_unique(&s->rc) && str_cap(s) - (int64_t)s->len >= tot))) {
+        if (tot == 0) return;
+        s = str_reserve(p, tot);
+    }
+    char *w = s->data + s->len;
+    for (int i = 0; i < k; i++) { tern_cpy(w, ps[i].p, (size_t)ps[i].n); w += ps[i].n; }
+    s->len += (uint32_t)tot;
+}
+// s = s[..hi]: shortened in place when s is ours (the bytes past hi are no one's), else a copy
+static inline void str_truncate(Str_t **p, int64_t hi, int line) {
+    Str_t *s = *p;
+    int64_t lo = 0;
+    tern_range(&lo, &hi, s->len, line);
+    if (hi == (int64_t)s->len) return;
+    if (tern_is_unique(&s->rc)) { s->len = (uint32_t)hi; return; }
+    Str_t *t = str_from(s->data, hi);
+    rl_s(s);
+    *p = t;
 }
 static inline const char *tern_find_byte(const char *p, const char *e, char c);
 // sub in p[0..n): a one-byte sub in a short string with tern_find_byte (8-byte loads from p, no

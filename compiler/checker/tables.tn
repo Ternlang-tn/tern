@@ -445,6 +445,8 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "simd.load":
         return ["let", "let"]
+    if name == "simd.load_upto":
+        return ["let", "let"]
     if name == "simd.of":
         return ["let"]
     if name == "simd.to_str":
@@ -1189,6 +1191,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "simd.load":
         return true
+    if name == "simd.load_upto":
+        return true
     if name == "simd.of":
         return true
     if name == "simd.to_str":
@@ -1797,6 +1801,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
     if name == "simd.first_lane":
         return [Spec(["bytes16"], "int")]
     if name == "simd.load":
+        return [Spec(["str", "int"], "bytes16")]
+    if name == "simd.load_upto":
         return [Spec(["str", "int"], "bytes16")]
     if name == "simd.of":
         return [Spec(["str"], "bytes16")]
@@ -2489,6 +2495,8 @@ fn std_template(name: str) str:
         return "tern_b16_first({0})"
     if name == "simd.load":
         return "tern_b16_load({0}, {1}, {line})"
+    if name == "simd.load_upto":
+        return "tern_b16_load_upto({0}, {1}, {line})"
     if name == "simd.of":
         return "tern_b16_of({0}, {line})"
     if name == "simd.to_str":

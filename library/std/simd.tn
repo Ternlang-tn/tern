@@ -4,6 +4,8 @@
 #
 #   import simd
 #   v = simd.load(s, i)            # bytes16: s[i..i+16] (a runtime error past the end)
+#   simd.load_upto(s, i)           # the same, with zeros past the end (i up to len(s)): a
+#                                  # string's last few bytes, or a short string, in one load
 #   simd.of(t) bytes16             # a 16-byte string as a bytes16 (a table for lookup)
 #   simd.splat(b) bytes16          # every lane b (0 to 255)
 #   simd.to_str(v) str             # the 16 bytes as a string
