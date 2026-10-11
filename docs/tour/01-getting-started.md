@@ -20,28 +20,33 @@ threads writing the same variable) are compile errors instead of surprises. You 
 this works in [chapter 9](09-values-and-mut.md); until then you can write code as you would
 in Python and it will simply do what it looks like.
 
-## Requirements
+## Installing
 
-You need **clang**, which builds the C that Tern produces (and, the first time, the `tern`
-binary itself).
+Tern runs on macOS and Linux (arm64 and x86_64). Install it with:
 
-On macOS, install the command line developer tools, which include clang:
+```sh
+curl -fsSL https://ternlang.dev/install.sh | sh
+```
+
+That downloads the build for your machine, checks its SHA-256 sum, unpacks it into
+`~/.tern`, and links the `tern` command into `~/.local/bin` (it tells you if that directory
+isn't on your `PATH` yet). Running it again updates Tern in place. `tern` finds the standard
+library and runtime next to its own binary, so it works from any directory.
+
+You also need **clang**, which builds the C that Tern produces. On macOS, install the
+command line developer tools, which include clang:
 
 ```sh
 xcode-select --install
 ```
 
-On Linux, install clang with your package manager (for example `sudo apt install clang`).
-Then get the Tern source and install the `tern` command from the repository's top directory:
+On Linux, install clang with your package manager (for example `sudo apt install clang`, or
+`sudo dnf install clang`). Programs that `import sqlite` (and the web template) also need
+SQLite's headers there: `sudo apt install libsqlite3-dev` or `sudo dnf install sqlite-devel`.
 
-```sh
-./install.sh
-```
-
-That builds `bin/tern` (the compiler, written in Tern) and links it into `~/.local/bin`. The
-first time, it starts from `bootstrap/ternc.c`, the compiler as one C file; afterwards `tern`
-rebuilds itself. `tern` finds the standard library (`library/std/`) and runtime next to its
-own binary, so it works from any directory.
+From a checkout of the Tern source, `./install.sh` builds `bin/tern` instead and links it into
+`~/.local/bin`. The first time, it starts from `bootstrap/ternc.c`, the compiler as one C
+file; afterwards `tern` rebuilds itself.
 
 ## Hello, world
 

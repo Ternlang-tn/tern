@@ -54,7 +54,7 @@ tools/openapi_client.tn  `tern openapi-client`: a typed client package from an O
 tools/llms.tn        regenerates llms-full.txt and llms.txt's module lists (`tern x llms`)
 tools/site/          builds the ternlang.dev website into build/site/ (main.tn; --check: broken links):
                      the docs under docs/, plus the hand-written pages in docs/_home/ (home, ternts, 404)
-                     deploy.sh: builds with --no-docs and pushes to Ternlang-tn/ternlang.dev (GitHub Pages)
+                     deploy.sh: builds the site (docs included) and pushes to Ternlang-tn/ternlang.dev (GitHub Pages)
 templates/           what `tern new` starts projects from; each passes `tern test` and `tern fmt --check`
 editor/              editor support: vscode/, and claude/ (a Claude Code plugin whose skill teaches agents Tern)
 examples/, bench/    example programs; benchmarks against Go and Rust

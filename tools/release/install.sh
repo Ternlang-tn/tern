@@ -1,14 +1,14 @@
 #!/bin/sh
-# Installs Tern from the private download area: the tarball for this machine (built by
-# tools/release/package.sh, uploaded by tools/release/publish.sh, which fills in BASE), checked
-# against SHA256SUMS, unpacked into ~/.tern, and `tern` linked into ~/.local/bin.
+# Installs Tern: the tarball for this machine (built by tools/release/package.sh, uploaded by
+# tools/release/publish.sh), checked against SHA256SUMS, unpacked into ~/.tern, and `tern`
+# linked into ~/.local/bin. The site build serves this file as https://ternlang.dev/install.sh.
 #
-#     curl -fsSL BASE/install.sh | sh
-#     curl -fsSL BASE/install.sh | TERN_HOME=/opt/tern TERN_BIN=/usr/local/bin sh
+#     curl -fsSL https://ternlang.dev/install.sh | sh
+#     curl -fsSL https://ternlang.dev/install.sh | TERN_HOME=/opt/tern TERN_BIN=/usr/local/bin sh
 #
 # Running it again updates in place. Tern compiles through C, so it needs clang.
 set -eu
-BASE="__TERN_BASE__"
+BASE="https://dxip8h5rbohq9.cloudfront.net/releases/latest"
 HOME_DIR="${TERN_HOME:-$HOME/.tern}"
 BIN_DIR="${TERN_BIN:-$HOME/.local/bin}"
 
