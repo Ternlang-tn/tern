@@ -30,11 +30,12 @@ fn error() str
 The URL is `redis://[:password@]host[:port][/db]` (port 6379 and database 0 by default), or
 `rediss://...` for TLS, which needs `import tls` and checks the server's certificate (use
 `tls.trust(ca_file)` for a private CA, as managed Redis services often have).
-The first connection opens right away so `c.ok()` reports a wrong address or password;
-the others open when enough tasks need them at once, and a connection that breaks is
-replaced on its next use. Each task keeps to one of the pool's connections, so the
-commands of tasks woken by one batch of replies go out together in one write. A `Client` is
-a handle: copy it into tasks and closures freely.
+The connections open right away, so `c.ok()` reports a wrong address or password. A
+connection that breaks fails the calls waiting on it and is dialed again on its next use.
+The tasks on one thread share one of the pool's connections, so the commands of tasks
+woken by one batch of replies go out together in one write (and a reply never crosses
+threads). A `Client` is a handle: copy it into tasks and closures freely; after `c.close()`
+every call fails.
 
 When a call fails, it returns `""`, `false`, `0` or `-1`, and `redis.error()` says why:
 the server's message (`ERR unknown command 'X'`, `WRONGTYPE ...`) or a connection problem.

@@ -1784,9 +1784,6 @@ static int64_t tern_tl_tasks;                  // tasks with a table (0: nothing
 TERN_TLS(struct tern_tl *tern_tl_thread;)
 static void tern_tl_inherit(tern_task *child);
 static void tern_tl_forget(uint64_t task);
-// the worker the running task is on (0 .. TERN_ASYNC_THREADS-1; -1 outside tasks): library/redis
-// keeps a worker's tasks on one connection
-static int64_t tern_cur_worker(void) { return tern_cur() ? TERN_TW(tern_cur())->id : -1; }
 static uint64_t tern_cur_task_id(void) {        // for error reports
     tern_tcb *t = tern_cur();
     return t ? t->task_ref : 0;

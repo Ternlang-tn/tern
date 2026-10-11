@@ -13149,7 +13149,6 @@ Imported by name like the standard library (`import roost`).
 # certificate is verified: tls.trust(ca_file) for a private CA). Not available on wasm.
 
 import net
-import random
 import task
 
 struct Reply:
@@ -13167,7 +13166,7 @@ struct Client:
     port: int
     password: str
     db: int
-    muxes: [int]                # the pool's connections (shared, pipelined: runtime/net.h)
+    muxes: [_Mux]               # the pool's connections (shared by tasks, pipelined: below)
     first_ok: bool
     tls: bool                   # rediss://
 
@@ -13207,10 +13206,15 @@ fn _parse_url(url: str, c: mut Client) bool:
     return true
 
 fn _encode(args: [str]) str:
-    out = "*" + str(len(args)) + "\r\n"
-    for a in args:
-        out += "$" + str(len(a)) + "\r\n" + a + "\r\n"
+    out = f"*{len(args)}\r\n"
+    _encode_into(&out, args)
     return out
+
+fn _encode_into(out: mut str, args: [str]):        # (after its "*N" line)
+    for a in args:
+        out += f"${len(a)}\r\n"
+        out += a
+        out += "\r\n"
 
 # one reply off the connection; kind "error" with text "connection lost" if it broke
 fn _read_reply(conn: net.Conn) Reply:
@@ -13241,50 +13245,53 @@ fn _read_reply(conn: net.Conn) Reply:
         return Reply("array", "", 0, items)
     return Reply("error", "redis: protocol error", 0, [])
 
-fn _dial(c: Client) int:
+fn _dial(c: Client) Result[int, str]:
     conn = net.connect(c.host, c.port)
     if not conn.ok():
-        _set_error("redis: " + net.error())
-        return -1
-    if c.tls and not _tls(conn.fd, c.host):
+        return Err("redis: " + net.error())
+    if c.tls and not conn.starttls(c.host, true):
         why = net.error()
         conn.close()
-        _set_error("redis: " + why)
-        return -1
+        return Err("redis: " + why)
     if c.password != "":
         conn.write(_encode(["AUTH", c.password]))
         r = _read_reply(conn)
         if r.kind == "error":
             conn.close()
-            _set_error("redis: " + r.text)
-            return -1
+            return Err("redis: " + r.text)
     if c.db != 0:
         conn.write(_encode(["SELECT", str(c.db)]))
         r = _read_reply(conn)
         if r.kind == "error":
             conn.close()
-            _set_error("redis: " + r.text)
-            return -1
-    return conn.fd
+            return Err("redis: " + r.text)
+    return Ok(conn.fd)
 
 # Connections are multiplexed: every task's commands go to one of the pool's connections,
 # queued commands go out together in one write (automatic pipelining), and replies are
-# handed back to the tasks that asked, in order (runtime/net.h). A connection that breaks is
+# handed back to the tasks that asked, in order (_Mux, below). A connection that breaks is
 # redialed for the next call. Blocking commands (BLPOP ...) get a connection of their own.
 fn pool(url: str, size: int) Client:
     c = Client("127.0.0.1", 6379, "", 0, [], false, false)
     if not _parse_url(url, &c):
         _set_error("redis: not a redis:// or rediss:// url")
         return c
-    first = _dial(c)
-    c.first_ok = first >= 0
+    fds: [int] = []
+    why = ""
     for i in 0..max(size, 1):
-        fd = first
-        if i > 0 and first >= 0:
-            fd = _dial(c)
-        c.muxes.push(_mux_new(fd))
-    if c.first_ok:
-        _set_error("")
+        fd = -1
+        if i == 0 or c.first_ok:
+            match _dial(c):
+                Ok(f):
+                    fd = f
+                Err(e):
+                    why = e
+        if i == 0:
+            c.first_ok = fd >= 0
+        fds.push(fd)
+    for fd in fds:
+        c.muxes.push(_new_mux(fd))
+    _set_error("" if c.first_ok else why)
     return c
 
 fn connect(url: str) Client:
@@ -13296,7 +13303,279 @@ fn ok(c: Client) bool:
 # close the pool's connections (calls made afterwards fail)
 fn close(c: Client):
     for m in c.muxes:
-        _mux_close(m)
+        _close_mux(m)
+
+# ---------------------------------------------------------------- the connections
+# A connection shared by many tasks, pipelined automatically, with no helper tasks: a caller
+# appends its commands to the connection's output; if no one is writing it yields once (so
+# the other ready tasks add theirs) and writes the lot. Replies come back in order, and
+# whichever caller holds the reader role reads the socket, hands the calls at the head of
+# the queue their replies, and when its own is in passes the role to the next waiting call.
+# About one task switch per call, all on the callers' own threads.
+
+struct _Res:
+    raw: str                    # the replies, as received
+    err: str                    # why the call failed ("" if it didn't; _TURN: read now)
+
+const _TURN = "\x01"
+
+struct _Pending:
+    id: int
+    n: int                      # replies it waits for
+    done: chan[_Res]
+
+struct _State:
+    fd: int                     # -1: none (dial on the next call)
+    out: str                    # commands not written yet
+    flushing: bool
+    reading: bool
+    queue: [_Pending]           # calls whose replies are due, in order, from qh on
+    qh: int
+    err: str                    # the connection broke ("": it didn't)
+    closed: bool
+    seq: int
+    buf: str                    # replies read, not handed out yet (the reader's)
+
+struct _Mux:
+    st: shared[_State]
+
+fn _new_mux(fd: int) _Mux:
+    return _Mux(task.shared(_State(fd, "", false, false, [], 0, "" if fd >= 0 else "redis: not connected", false, 0, "")))
+
+# every call still waiting fails with why; the connection is broken (the next call redials)
+fn _fail_all(s: mut _State, why: str):
+    if s.err == "":
+        s.err = why
+    for i in s.qh..len(s.queue):
+        s.queue[i].done.send(_Res("", s.err))
+    s.queue = []
+    s.qh = 0
+    s.out = ""
+    s.buf = ""
+    s.flushing = false
+    s.reading = false
+
+fn _close_mux(m: _Mux):
+    fn shut(s: mut _State) int:
+        s.closed = true
+        _fail_all(&s, "redis: the client is closed")
+        fd = s.fd
+        s.fd = -1
+        return fd
+    fd = m.st.update(shut)
+    if fd >= 0:
+        net.Conn(fd).close()
+
+# a new socket for a broken connection, unless calls still wait on the old one
+fn _heal(c: Client, m: _Mux) str:
+    fd = 0
+    match _dial(c):
+        Ok(f):
+            fd = f
+        Err(e):
+            return e
+    fn put(s: mut _State) int:
+        if s.closed or s.err == "" or s.qh < len(s.queue):
+            return fd                       # (someone else healed it: ours isn't needed)
+        old = s.fd
+        s.fd = fd
+        s.err = ""
+        s.buf = ""
+        return old
+    old = m.st.update(put)
+    if old >= 0:
+        net.Conn(old).close()
+    return ""
+
+struct _Role:
+    id: int                     # the call's (0: the connection is broken or closed)
+    flush: bool                 # write the output
+    read: bool                  # read the replies
+
+# send payload (n commands) on m and wait for their replies
+fn _call(c: Client, m: _Mux, payload: str, n: int) _Res:
+    done: chan[_Res] = task.channel(2)      # (its replies or a turn to read; then perhaps an error)
+    fn enqueue(s: mut _State) _Role:
+        if s.closed or s.err != "":
+            return _Role(0, false, false)
+        s.seq += 1
+        s.out += payload
+        s.queue.push(_Pending(s.seq, n, done))
+        r = _Role(s.seq, not s.flushing, not s.reading)
+        s.flushing = true
+        s.reading = true
+        return r
+    r = m.st.update(enqueue)
+    if r.id == 0:
+        st = m.st.get()
+        why = st.err if st.closed else _heal(c, m)
+        if why != "":
+            return _Res("", why)
+        r = m.st.update(enqueue)
+        if r.id == 0:
+            return _Res("", m.st.get().err)
+    if r.flush:
+        _flush(m)
+    if r.read:
+        _read(m, r.id)
+    while true:
+        res = done.recv()
+        if res.err != _TURN:
+            return res
+        _read(m, r.id)
+    return _Res("", "")
+
+# write what the callers have queued, until it stays empty
+fn _flush(m: _Mux):
+    task.yield_now()                        # (the other ready tasks queue theirs)
+    while true:
+        out = m.st.update(_grab)
+        if out == "":
+            return
+        if not net.Conn(m.st.update(_fd)).write(out):
+            m.st.update(_conn_lost)
+            return
+
+fn _grab(s: mut _State) str:                # the output to write ("": none; the writer stops)
+    out = s.out
+    s.out = ""
+    if out == "" or s.err != "":
+        s.flushing = false
+        return ""
+    return out
+
+fn _fd(s: mut _State) int:
+    return s.fd
+
+fn _conn_lost(s: mut _State) int:
+    _fail_all(&s, "redis: connection lost")
+    return 0
+
+fn _begin(s: mut _State) str:              # the reader's buffer, taken out to read into
+    b = s.buf
+    s.buf = ""
+    return b
+
+fn _head_n(s: mut _State) int:             # the replies the head call waits for (-1: none)
+    if s.err != "" or s.qh >= len(s.queue):
+        return -1
+    return s.queue[s.qh].n
+
+# the reader role: read replies and hand them out, until call `mine` has its own
+fn _read(m: _Mux, mine: int):
+    buf = m.st.update(_begin)
+    at = 0
+    fd = m.st.update(_fd)
+    while true:
+        n = m.st.update(_head_n)
+        if n < 0:
+            return                          # (it broke meanwhile: every call got the error)
+        start = at
+        got = 0
+        why = ""
+        while got < n and why == "":
+            k = _resp_len(buf, at, 0)
+            if k > 0:
+                at += k
+                got += 1
+            elif k < 0:
+                why = "redis: protocol error"
+            elif net.Conn(fd).refill(&buf, start, 262144) <= 0:
+                why = "redis: connection lost"
+            else:
+                at -= start                 # (refill dropped buf[..start])
+                start = 0
+        if why != "":
+            fn broke(s: mut _State) int:
+                _fail_all(&s, why)
+                return 0
+            m.st.update(broke)
+            return
+        raw = buf[start..at]
+        rest = buf[at..] if at < len(buf) else ""
+        # the head call gets its replies; if it was mine, the role goes to the next one
+        fn deliver(s: mut _State) bool:
+            if s.err != "":
+                return true                 # (every call got the error)
+            p = s.queue[s.qh]
+            s.qh += 1
+            p.done.send(_Res(raw, ""))      # (never waits: room for 2)
+            if p.id != mine:
+                return false
+            s.buf = rest
+            if s.qh == len(s.queue):
+                s.queue = []
+                s.qh = 0
+            elif s.qh >= 1024:
+                s.queue = s.queue[s.qh..]
+                s.qh = 0
+            if s.qh < len(s.queue):
+                s.queue[s.qh].done.send(_Res("", _TURN))
+            else:
+                s.reading = false
+            return true
+        if m.st.update(deliver):
+            return
+
+# the length of one whole RESP reply at s[p..] (0: not all here yet, -1: not RESP)
+fn _resp_len(s: str, p: int, depth: int) int:
+    n = len(s) - p
+    if n < 3:
+        return 0
+    if depth > 32:
+        return -1
+    e = p
+    while e < len(s) and s.byte(e) != 10:
+        e += 1
+    if e == len(s):
+        return 0
+    line = e + 1 - p
+    k = s.byte(p)
+    if k == 43 or k == 45 or k == 58 or k == 95 or k == 44 or k == 35 or k == 40:     # + - : _ , # (
+        return line
+    v = _num(s, p + 1, e)
+    if k == 36 or k == 33 or k == 61:           # $ ! =: a length, then that many bytes
+        if v < 0:
+            return line
+        return 0 if n < line + v + 2 else line + v + 2
+    if k == 42 or k == 126 or k == 62 or k == 37:   # * ~ > %: that many replies (% pairs)
+        if v < 0:
+            return line
+        if k == 37:
+            v *= 2
+        off = line
+        for i in 0..v:
+            r = _resp_len(s, p + off, depth + 1)
+            if r <= 0:
+                return r
+            off += r
+        return off
+    return -1
+
+fn _crlf(s: str, i: int) int:                   # where "\r\n" is, from i on (-1: nowhere)
+    k = i
+    while k + 1 < len(s):
+        if s.byte(k) == 13 and s.byte(k + 1) == 10:
+            return k
+        k += 1
+    return -1
+
+fn _num(s: str, i: int, e: int) int:            # the integer in s[i..e] ("\r" ends it)
+    neg = i < e and s.byte(i) == 45
+    k = i + 1 if neg else i
+    v = 0
+    while k < e and s.byte(k) >= 48 and s.byte(k) <= 57:
+        v = v * 10 + s.byte(k) - 48
+        k += 1
+    return -v if neg else v
+
+# why the last call failed: the calling task's own (task.local_set)
+fn _set_error(msg: str):
+    if msg != "" or task.local_get("redis.error") != "":
+        task.local_set("redis.error", msg)
+
+fn error() str:
+    return task.local_get("redis.error")
 
 fn _lost(n: int, why: str) [Reply]:
     out: [Reply] = []
@@ -13335,27 +13614,17 @@ fn _parse(s: str, pos: mut int) Reply:
         return Reply("array", "", 0, items)
     return Reply("error", "redis: protocol error", 0, [])
 
-# A task uses the pool's connection for the worker thread it runs on, so a connection's
-# callers, the one of them reading its replies, and the tasks those replies wake all share
-# one thread: no hand-offs between threads, and tasks woken by one batch of replies send
-# their next commands together, in one write. (Connections beyond the number of workers
-# stay idle; with more workers than connections, some workers share one.) Outside tasks,
-# any connection.
-fn _mux_for(c: Client) int:
-    w = _worker()
-    n = len(c.muxes)
-    if w < 0:
-        return c.muxes[random.int(0, n - 1)]
-    return c.muxes[w % n]
-
-# redial a connection that broke (another task may beat us to it)
-fn _heal(c: Client, m: int):
-    if _mux_broken(m):
-        fd = _dial(c)
-        if fd >= 0:
-            _mux_reset(m, fd)
+# A task uses the pool's connection for the thread it runs on, so a connection's callers and
+# its two tasks tend to share one thread, and tasks woken by one batch of replies send their
+# next commands together, in one write. (Connections beyond the number of threads stay idle;
+# with more threads than connections, some threads share one.)
+fn _mux_for(c: Client) _Mux:
+    return c.muxes[task.thread_slot() % len(c.muxes)]
 
 fn _blocking(args: [str]) bool:
+    b = args[0].byte(0) if len(args[0]) > 0 else 0
+    if not (b == 66 or b == 98 or b == 87 or b == 119 or b == 88 or b == 120):      # (B, W or X)
+        return false
     name = args[0].upper()
     if name == "BLPOP" or name == "BRPOP" or name == "BLMOVE" or name == "BRPOPLPUSH" or name == "BLMPOP":
         return true
@@ -13369,9 +13638,12 @@ fn _blocking(args: [str]) bool:
 
 # a blocking command on a connection of its own (it would hold up a shared one)
 fn _alone(c: Client, cmds: [[str]]) [Reply]:
-    fd = _dial(c)
-    if fd < 0:
-        return _lost(len(cmds), error())
+    fd = 0
+    match _dial(c):
+        Ok(f):
+            fd = f
+        Err(e):
+            return _lost(len(cmds), e)
     conn = net.Conn(fd)
     out = ""
     for args in cmds:
@@ -13396,24 +13668,15 @@ fn pipeline(c: Client, cmds: [[str]]) [Reply]:
     else:
         out = ""
         for args in cmds:
-            out += _encode(args)
-        m = _mux_for(c)
-        if _mux_broken(m):
-            _heal(c, m)
-        if len(cmds) == 1:
-            r = _call1(m, out)
-            if r.kind == "raw":
-                pos = 0
-                r = _parse(r.text, &pos)
-            replies.push(r)
+            out += f"*{len(args)}\r\n"
+            _encode_into(&out, args)
+        res = _call(c, _mux_for(c), out, len(cmds))
+        if res.err != "":
+            replies = _lost(len(cmds), res.err)
         else:
-            raw = _call(m, out, len(cmds))
-            if raw == "":
-                replies = _lost(len(cmds), error())
-            else:
-                pos = 0
-                for i in 0..len(cmds):
-                    replies.push(_parse(raw, &pos))
+            pos = 0
+            for i in 0..len(cmds):
+                replies.push(_parse(res.raw, &pos))
     msg = ""
     for r in replies:
         if r.kind == "error":
@@ -13481,7 +13744,12 @@ fn _pump(conn: net.Conn, ch: chan[Message]):
 # its own; sub.messages closes if that connection drops or after sub.close()
 fn subscribe(c: Client, channels: [str]) Subscription:
     ch: chan[Message] = task.channel(1024)
-    fd = _dial(c)
+    fd = -1
+    match _dial(c):
+        Ok(f):
+            fd = f
+        Err(e):
+            _set_error(e)
     conn = net.Conn(fd)
     if fd < 0:
         ch.close()
