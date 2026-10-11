@@ -9,12 +9,12 @@
 #     OUT=dir tools/release/package.sh
 #
 # Tarballs are named tern-<platform>.tar.gz (no version, so the installer's URL stays fixed);
-# the version is in VERSION inside each and in `tern version`.
+# the version (ROOT/VERSION, plus the commit) is in VERSION inside each and in `tern version`.
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="${OUT:-$ROOT/build/release}"
 TERN="$ROOT/bin/tern"
-VERSION="$("$TERN" version | sed -n 's/^tern //p')"
+VERSION="$(cat "$ROOT/VERSION")"        # the one place the version is written
 REV="$(git -C "$ROOT" rev-parse --short HEAD)"
 platforms="${*:-macos-arm64 macos-x86_64 linux-arm64 linux-x86_64}"
 

@@ -27,8 +27,11 @@ extern "diag/cli.h":
     fn cli_exe() str = "tern_cli_exe"
     fn cli_cwd() str = "tern_cli_cwd"
 
-fn version() str:
-    return "0.0.1"
+# The version is ROOT/VERSION, the one place it's written (as Go keeps it): "0.0.1" in a
+# checkout, "0.0.1 (COMMIT)" in an installed Tern (tools/release/package.sh adds the commit).
+fn version(root: str) str:
+    v = fs.read(root + "/VERSION").trim()
+    return v.split("\n")[0] if v != "" else "unknown"
 
 fn unwind() bool:                  # runtime errors that are caught unwind through cleanups
     return true
@@ -1196,9 +1199,11 @@ fn main():
     root = os.env("TERN_ROOT", ".")
     if args[1] == "version" or args[1] == "--version":
         where = root
+        v = version(root)
         if found == 0:
             where = "not found (set TERN_ROOT to a Tern checkout)"
-        print(f"tern {version()}\nroot: {where}")
+            v = "unknown"
+        print(f"tern {v}\nroot: {where}")
         return
     if args[1] == "fmt":               # needs nothing from the root
         os.exit(fmt_command(args[2..]))
