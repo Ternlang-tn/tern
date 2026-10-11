@@ -384,6 +384,7 @@ fn build(root: str, out_dir: str, check: bool, no_docs: bool) int:
         copy_file(root + "/llms.txt", out_dir + "/llms.txt")
         copy_file(root + "/llms-full.txt", out_dir + "/llms-full.txt")
     copy_file(root + "/tools/release/install.sh", out_dir + "/install.sh")   # curl -fsSL https://ternlang.dev/install.sh | sh
+    copy_file(root + "/editor/claude/skills/tern/SKILL.md", out_dir + "/agents/claude-code/SKILL.md")   # the Claude Code skill
     write_file(out_dir + "/sitemap.xml", sitemap(out_dir))
     write_file(out_dir + "/robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {SITE}sitemap.xml\n")
     write_file(out_dir + "/CNAME", "ternlang.dev\n")
