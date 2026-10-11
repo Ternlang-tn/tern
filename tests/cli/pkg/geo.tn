@@ -1,0 +1,4 @@
+# A package spread over two files, tested from inside it (geo_test.tn sees km and Point).
+struct Point:
+    lat: float
+    lon: float

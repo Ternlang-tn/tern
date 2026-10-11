@@ -1,0 +1,2 @@
+fn km(a: Point, b: Point) float:
+    return (a.lat - b.lat) * 111.0

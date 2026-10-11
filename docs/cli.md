@@ -360,6 +360,11 @@ ok    math_test.tn: 2 passed, 0 failed (9 ms)
 - The exit status is 1 if any test failed or a test file didn't compile.
 - A test file can use everything a program can, including its own helper functions and
   imports of the modules next to it. It must not have a `fn main()`.
+- A test file inside a package (a directory of `.tn` files none of which has `fn main()`,
+  such as a package directory or the top of a package's own repository) is part of that
+  package, as in Go: it calls the package's functions and uses its types by their plain
+  names, `_private` ones included, without importing it. A test that imports a neighbouring
+  file by name (`import greet` beside `greet.tn`) treats it as a separate module instead.
 
 The `testing` module has the checks. Each one that fails prints `FAIL: ...` with the values
 and ends the test:

@@ -1070,9 +1070,42 @@ fn resolve_aliases(l: Loader, types: {str: TypeDecl}, fnset: {str: bool}, cvals:
                 fail(a.file, a.line, f"unknown type `{a.target}` in `type {n} = {a.target}`")
     return talias
 
+# A test file in a package's own directory (a directory of .tn files none of which has
+# `fn main`, like the top of a package's repository) is part of that package, as in Go: it
+# sees the package's names without importing it. A test that imports one of its neighbours
+# by name (`import greet` beside greet.tn) keeps treating them as separate modules.
+fn package_siblings(main_path: str) [str]:
+    d = dirname(main_path)
+    parts = main_path.split("/")
+    test = parts[len(parts) - 1]
+    if test.starts_with(".") and test.ends_with(".tern_test.tn"):     # tern test's harness for NAME.tn
+        test = test[1..].split(".")[0] + ".tn"
+    if not test.ends_with("_test.tn"):
+        return []
+    files: [str] = []
+    stems: {str: bool} = {}
+    for x in sort_by(fs.list(d), fn(x) x):
+        if x.ends_with(".tn") and not x.ends_with("_test.tn") and not x.starts_with("."):
+            f = join_path(d, x)
+            if len(fs.list(f)) > 0:                 # a directory named x.tn
+                continue
+            for line in fs.read(f).split("\n"):
+                if line.starts_with("fn main("):
+                    return []
+            files.push(f)
+            stems[x[..len(x) - 3]] = true
+    for line in fs.read(main_path).split("\n"):
+        words = line.trim().split(" ")
+        if len(words) >= 2 and (words[0] == "import" or words[0] == "from") and words[1] in stems:
+            return []
+    return files
+
 fn load_program(root: str, main_path: str) Program:
     l = Loader(root, dirname(main_path), [], {}, [])
-    load(&l, "", [main_path])
+    files = [main_path]
+    for f in package_siblings(main_path):
+        files.push(f)
+    load(&l, "", files)
     prelude = join_path(l.root, "library/std/prelude.tn")
     if fs.exists(prelude) and not ("prelude" in l.modules):
         load(&l, "prelude", [prelude])

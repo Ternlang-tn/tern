@@ -21,6 +21,7 @@
 - [Coming from Python, Go, Rust, or JavaScript](guides/coming-from.md)
 - [Building web apps](guides/web-apps.md)
 - [Clients for other APIs (OpenAPI)](guides/openapi-clients.md)
+- [Writing and publishing a package](guides/publishing-packages.md)
 - [Parallel programming](guides/parallelism.md)
 - [How memory works](guides/memory.md)
 - [Performance tips](guides/performance.md)

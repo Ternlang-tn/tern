@@ -1,0 +1,4 @@
+import testing
+
+fn test_km():
+    testing.near(km(Point(1.0, 0.0), Point(0.0, 0.0)), 111.0, 0.001)

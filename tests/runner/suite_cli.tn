@@ -71,6 +71,8 @@ fn unit_tests(c: Ctx, k: mut Check):
         if n.starts_with(".") and n.ends_with(".tn"):
             left.push(n)
     check(&k, "test cleans up its harness", len(left) == 0, ", ".join(left))
+    r = tern_in(c, here + "/pkg", [], ["test"], "")
+    check(&k, "test inside a package sees its names", r.status == 0 and r.out.contains("geo_test.tn: 1 passed"), r.out + r.err)
 
 fn formatter(c: Ctx, k: mut Check):
     for src in files(c.root + "/tests/cli/fmt", ".tn"):
