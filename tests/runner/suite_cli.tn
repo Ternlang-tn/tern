@@ -232,6 +232,8 @@ fn new_projects(c: Ctx, k: mut Check):
     check(&k, "openapi-client: generated client matches its golden file and round-trips", r.status == 0, r.out + r.err)
     r = run(c, ["guide", "json"])
     check(&k, "guide MODULE prints its API", r.status == 0 and r.out.contains("json.encode") and r.out.contains("the API of `import json`"), r.out + r.err)
+    r = tern_in(c, c.root, [], ["guide", "roost"], "")
+    check(&k, "guide PACKAGE prints an added package's API (deps/)", r.status == 0 and r.out.contains("the API of `import roost`"), r.out + r.err)
 
 # `tern repl` on piped input: values, variables kept, blocks, redefinition, bad input dropped.
 fn repl(c: Ctx, k: mut Check):

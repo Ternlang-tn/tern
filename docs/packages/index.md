@@ -1,11 +1,17 @@
 # Packages
 
 These are Tern's first-party packages: maintained with the language, but not part of the
-[standard library](../std/index.md). A program imports one by name, like a standard module
-(`import roost`), with nothing to install; they ship in the checkout under `library/NAME/`.
-They are written the way any [third-party package](../tour/12-modules.md) is, and roost,
-openapi and sentry are planned to move to repositories of their own, fetched with
-`tern add`.
+[standard library](../std/index.md). Two kinds:
+
+- **Built in**: `sqlite`, `pg`, `redis`, `migrate` and `sqlgen` ship with Tern (they're tied
+  to its runtime), so a program just imports them, like a standard module.
+- **Added**: `roost`, `auth`, `openapi`, `sentry`, `grpc` and `queue` are packages of their
+  own. `tern add roost` puts one in your project's `tern.mod` and fetches it into `deps/`
+  (an installed Tern carries a copy of each, so this works offline). The web template
+  (`tern new NAME --template web`) adds roost and auth for you.
+
+They're written the way any package is: see [Writing and publishing a
+package](../guides/publishing-packages.md) to make your own.
 
 | Package | What it's for |
 |---|---|
@@ -19,6 +25,6 @@ openapi and sentry are planned to move to repositories of their own, fetched wit
 | [openapi](openapi.md) | OpenAPI 3.1 documents, Swagger UI and a typed TypeScript client from roost routes described with Tern types |
 | [sentry](sentry.md) | Error reporting to Sentry: runtime errors with stack traces, request data, breadcrumbs |
 
-Two more have no page yet; their API is the comment at the top of their source:
-`grpc` (gRPC over HTTP/2, `library/grpc/grpc.tn`) and `queue` (a client for the ternq
-broker, `library/queue/queue.tn`). `tern guide NAME` prints any package's API.
+Two more have no page yet; their API is the comment at the top of their source, in
+`deps/grpc/grpc.tn` and `deps/queue/queue.tn` once added: `grpc` (gRPC over HTTP/2) and
+`queue` (a client for the ternq broker). `tern guide NAME` prints any package's API.

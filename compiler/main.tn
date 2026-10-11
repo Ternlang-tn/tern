@@ -243,14 +243,40 @@ fn set_flag(o: mut Options, name: str, v: str):
 
 # A std module's or first-party package's API: the comment at the top of its file ("" if name isn't one).
 fn module_api(root: str, name: str) str:
-    for f in [f"{root}/library/std/{name}.tn", f"{root}/library/std/{name}/{name}.tn", f"{root}/library/{name}/{name}.tn"]:
+    files = [f"{root}/library/std/{name}.tn", f"{root}/library/std/{name}/{name}.tn", f"{root}/library/{name}/{name}.tn"]
+    proj = project_root(os.env("PWD", "."))         # an added package: deps/NAME/NAME.tn
+    if proj != "":
+        files.push(f"{proj}/deps/{name}/{name}.tn")
+    files.push(f"{root}/deps/{name}/{name}.tn")      # (a checkout's own packages)
+    for f in files:
         if name != "prelude" and fs.exists(f):
-            out = ""
-            for line in fs.read(f).split("\n"):
-                if not line.starts_with("#"):
-                    break
-                out += (line[2..] if line.starts_with("# ") else line[1..]) + "\n"
-            return out + f"\n(the API of `import {name}`, from the top of {f})"
+            return header_comment(fs.read(f)) + f"\n(the API of `import {name}`, from the top of {f})"
+    # a first-party package not added yet: the copy an installed Tern bundles
+    git_dir = f"{root}/bundled/{name}.git"
+    if fs.exists(git_dir):
+        tmp = new_tmp()
+        out = tmp + "/api.tn"
+        if c_system(f"git --git-dir={quote(git_dir)} show HEAD:{name}.tn > {quote(out)} 2>/dev/null") == 0:
+            text = header_comment(fs.read(out))
+            sh("rm -rf " + quote(tmp))
+            return text + f"\n(the API of `import {name}`; `tern add {name}` adds it to this project)"
+        sh("rm -rf " + quote(tmp))
+    return ""
+
+fn header_comment(src: str) str:
+    out = ""
+    for line in src.split("\n"):
+        if not line.starts_with("#"):
+            break
+        out += (line[2..] if line.starts_with("# ") else line[1..]) + "\n"
+    return out
+
+fn project_root(dir: str) str:      # the nearest directory at or above dir holding a tern.mod
+    d = dir
+    while d != "" and d != "/" and d != ".":
+        if fs.exists(d + "/tern.mod"):
+            return d
+        d = dirname(d)
     return ""
 
 # A module's API (`guide json`), else docs/reference.md, or just the `## ` sections whose
