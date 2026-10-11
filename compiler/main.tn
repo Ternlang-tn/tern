@@ -28,7 +28,7 @@ extern "diag/cli.h":
     fn cli_cwd() str = "tern_cli_cwd"
 
 fn version() str:
-    return "0.1.0"
+    return "0.1.1"
 
 fn unwind() bool:                  # runtime errors that are caught unwind through cleanups
     return true
