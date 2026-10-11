@@ -1,10 +1,10 @@
 # pg
 
-The `pg` module is a PostgreSQL client for tasks: a pool of connections that any number of
-tasks share, parameters sent separately from the SQL (no injection), rows decoded into
-your structs through JSON, and transactions that belong to the task that started them. It
-speaks the PostgreSQL protocol directly (no libpq), logs in with SCRAM-SHA-256, and can
-use TLS.
+The `pg` package is a PostgreSQL client for tasks: a pool of connections that any number of
+tasks share, parameters sent separately from the SQL (no injection), rows decoded straight
+into your structs, and transactions that belong to the task that started them. It speaks
+the PostgreSQL protocol directly (no libpq), logs in with SCRAM-SHA-256, and can use TLS.
+Add it with `tern add pg`.
 
 ```tern check
 import json
@@ -89,9 +89,9 @@ struct PoolStats:
 A statement that finds a free connection takes no lock: only waiting, opening, closing,
 and transactions touch the pool's shared counters.
 
-The client is written in Tern: `library/pg/wire.tn` speaks the PostgreSQL protocol
+The client is written in Tern: `wire.tn` speaks the PostgreSQL protocol
 (startup, SCRAM-SHA-256, TLS, the extended query protocol with prepared statements) over
-`net`, and the pool is `library/pg/pg.tn`. `fetch` hands the server's rows, as they came,
+`net`, and the pool is `pg.tn`. `fetch` hands the server's rows, as they came,
 to the standard library's [sql](../std/sql.md) module, whose decoder the compiler writes
 for each struct.
 

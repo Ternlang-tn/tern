@@ -1,0 +1,3 @@
+url: git@github.com:Ternlang-tn/pg.git
+description: A PostgreSQL client for tasks, in Tern: a connection pool shared by tasks, bound parameters, rows straight into structs, transactions, TLS and SCRAM logins.
+keywords: database sql postgres postgresql pg client pool

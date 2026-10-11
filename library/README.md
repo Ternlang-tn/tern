@@ -11,11 +11,10 @@ Tern code that programs import by name. The compiler looks for `import NAME` in 
 |---|---|
 | `std/` | the standard library: fs, os, json, math, random, time, fmt, testing, task, net, http, tls, crypto, log, re, html |
 | `sqlite/` | SQLite: bound parameters, rows into structs, per-thread connections (links the system libsqlite3) |
-| `pg/` | a PostgreSQL client: pooled connections, bound parameters, rows into structs, transactions |
 | `redis/` | a Redis / Valkey client: pooled connections, commands, pipelines, pub/sub |
 
 The first-party packages live here rather than in `std/` so the standard library stays
-small. roost, auth, grpc, queue, openapi, sentry, migrate and sqlgen are packages of their own
+small. roost, auth, grpc, queue, openapi, sentry, migrate, sqlgen and pg are packages of their own
 (Ternlang-tn/NAME, `tern add NAME`); this checkout's `tern.mod` lists them for its tests and
 docs. A package is the model for third-party ones: a package is a directory
 of `.tn` files, and each file's header comment documents its functions (that comment is

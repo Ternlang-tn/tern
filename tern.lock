@@ -1,8 +1,9 @@
 auth git@github.com:Ternlang-tn/auth.git v0.1.0 24ac090067fb1a741ddae65e248b1f9ab6453ed8 h1:cadf023e8b59e418784fbe6300d88f0a93ad903858d8a53f85c55a92f87fbb72 caps=net
 grpc git@github.com:Ternlang-tn/grpc.git v0.1.0 d8d06330dccc2b060e20b3736e6dc1a5da4e339d h1:eb99164d7c528aaf0cabdae2aaf1bd2d5206b0675069d6ab9fdbcde51155d060 caps=net
-migrate git@github.com:Ternlang-tn/migrate.git v0.1.0 81d20f509eae026bd85fb5df0b40a720fde55ca8 h1:83b960f71b4639d6180d514fcf43c02984184bebb136fff43452f6770b90da9a caps=db,fs,net,os
+migrate git@github.com:Ternlang-tn/migrate.git v0.2.0 1dbcd3e2415f6e994af159e9cd2ac9f96d5e59a0 h1:328e1cf97fa1825447befd5566a8702103a12ab5cc460463f005e722a45f2133 caps=db,fs,net,os
 openapi git@github.com:Ternlang-tn/openapi.git v0.1.0 590dfb68249711a53c32b7d028a84afdfe71b42b h1:6e0bddbed6e0da00025c7476184e17c5b4183c0ba6d9a89f7cbc74fea235bb7d caps=net
+pg git@github.com:Ternlang-tn/pg.git v0.1.0 b54d3f3eccd23626432b21aefee6a97f130f2a09 h1:5683102c92ad437da88c6dbc4c6273d91551d5aa3becf3e4d20af6bdc2b34908 caps=net
 queue git@github.com:Ternlang-tn/queue.git v0.1.0 5e7e204651770f8a7fd86f73126076be5bd4956c h1:c67a5d37d4fd18e5befeb8884ef9ffbe0afe8ab79a414b665615c55bf9196e49 caps=net
 roost git@github.com:Ternlang-tn/roost.git v0.1.0 ef192ea03b1e1d255e13f8fa0c9a1b377dd59190 h1:3fb3258fb7b2821c6fb61cdb1e831025691394ad142989289af302422d3c2afe caps=net
 sentry git@github.com:Ternlang-tn/sentry.git v0.1.0 aec328befd5718170f6a89194b10ab9609bbbe6c h1:98a7419587ab3b6dcc05ce85b5e12f6ff02d5606dc34749e932c1ff7dbdfcffb caps=fs,net,os
-sqlgen git@github.com:Ternlang-tn/sqlgen.git v0.1.0 d0ee54dc0f5a06254fed556648aed7c9b4e8dc56 h1:cf119577b192525f0bfb30aa49e72c2bed38e214e8ee6d8353241c429ecec185 caps=db,fs,net,os
+sqlgen git@github.com:Ternlang-tn/sqlgen.git v0.2.0 94ac340a62e9ca568d204108e5ab53cced140165 h1:9bd90b641cae0479af1e886e6187c34633bc25c3ce2dde3ef44b651a5736d24f caps=db,dep:migrate,fs,net,os
