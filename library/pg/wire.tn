@@ -371,7 +371,7 @@ fn _binary(oid: int) bool:
 
 # Runs sql with params. mode 0: the rows affected; 1: the rows as JSON (typed); 2: as JSON,
 # every value a string (NULL: ""); 3: like 1, only the first row, an object ("null": none);
-# 4: raw, for the decoders the compiler writes (pg._decode_rows).
+# 4: raw, for the decoders the compiler writes (sql.decode_rows).
 fn _run(c: mut Conn, sql: str, params: [str], mode: int) Reply:
     if c.broken:
         return _fail_reply("pg: the connection is broken")
@@ -512,13 +512,25 @@ fn _json_value(v: str, oid: int, mode: int) str:
             return v
     return json_quote(v)
 
-# the raw rows' header (runtime/pg.h, tern_pgd_*): the columns, their types and formats;
-# after it come the DataRow messages, whole
+# the raw rows' header (library/std/sql.tn): the columns and how their values are written;
+# after it come the DataRow messages, whole (they're the rows sql.decode_rows reads)
 fn _raw_header(st: Stmt, binary: bool) str:
     out = _le32(len(st.cols))
     for k, col in st.cols:
-        out += _le32(st.types[k]) + _le32(1 if binary and _binary(st.types[k]) else 0) + _le32(len(col)) + col
+        out += _le32(_format(st.types[k]) if binary else sql.TEXT) + _le32(len(col)) + col
     return out
+
+# how a binary field of PostgreSQL type oid is written, as std sql names it
+fn _format(oid: int) int:
+    if oid == 16:
+        return sql.BOOL
+    if oid == 20 or oid == 21 or oid == 23:
+        return sql.INT
+    if oid == 26:
+        return sql.UINT
+    if oid == 700 or oid == 701:
+        return sql.FLOAT
+    return sql.TEXT
 
 # Several statements in one string, through the simple protocol: in one implicit transaction
 # unless the script has its own BEGIN / COMMIT; the first error stops the rest. The rows

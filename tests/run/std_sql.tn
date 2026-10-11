@@ -1,0 +1,115 @@
+# std sql: rows a driver builds (sql.rows) read into structs by sql.decode_rows: arrays and
+# single structs, Options and NULL, enum labels, JSON fields, every value format, misfits.
+import binary
+import sql
+
+enum Status:
+    todo
+    in_progress
+    done
+
+struct Tag:
+    name: str
+    weight: int
+
+struct Item:
+    id: int
+    title: str
+    price: float
+    ok: bool
+    note: Option[str]
+    status: Status
+    tags: [str]
+    meta: Option[Tag]
+
+struct Small:
+    id: int
+    title: str
+    extra: str
+
+fn sample() str:
+    b = sql.rows(["id", "title", "price", "ok", "note", "status", "tags", "meta", "unused"])
+    b.row(9)
+    b.put_int(1)
+    b.put_text("first")
+    b.put_float(2.5)
+    b.put_bool(true)
+    b.put_text("hello")
+    b.put_text("in_progress")
+    b.put_text("{a,\"b c\"}")
+    b.put_text("{\"name\": \"x\", \"weight\": 3}")
+    b.put_int(99)
+    b.row(9)
+    b.put_text("2")                    # text where the field is a number: read as one
+    b.put_int(42)                      # a number into a str field: its text
+    b.put_int(7)                       # an int into a float field
+    b.put_int(0)
+    b.put_null()                       # None
+    b.put_text("done")
+    b.put_text("[\"json\"]")           # a JSON array works too
+    b.put_null()
+    b.put_null()
+    return b.bytes()
+
+fn main():
+    raw = sample()
+    items: [Item] = []
+    print(sql.decode_rows(raw, &items))
+    for it in items:
+        print(it)
+
+    # into one struct: the first row's columns, other fields kept
+    s = Small(0, "", "kept")
+    print(sql.decode_rows(raw, &s), s)
+    e = sql.rows(["id"])
+    empty = e.bytes()
+    none: [Small] = [Small(5, "old", "")]
+    print(sql.decode_rows(empty, &none), len(none))                         # no rows: empty
+    t = Small(5, "old", "kept")
+    print(sql.decode_rows(empty, &t), t)                                    # no rows: untouched
+
+    # a value that doesn't fit: -1 and why; the target is untouched
+    b = sql.rows(["id", "status"])
+    b.row(2)
+    b.put_int(1)
+    b.put_text("lost")
+    bad = b.bytes()
+    print(sql.decode_rows(bad, &items), len(items), sql.decode_error())
+    print(sql.decode_error() == "")                                         # read once
+    one = items[1]
+    print(sql.decode_rows(bad, &one), one.id, one.status)                  # untouched
+    print(sql.decode_rows(raw, &one), one.note, one.meta, one.title)
+    b3 = sql.rows(["note", "meta", "title", "tags"])
+    b3.row(4)
+    b3.put_null()                      # None again
+    b3.put_null()
+    b3.put_null()                      # NULL into a str: ""
+    b3.put_text("{x}")
+    print(sql.decode_rows(b3.bytes(), &one), one.note, one.meta, one.title == "", one.tags, one.id)
+    b2 = sql.rows(["id"])
+    b2.row(1)
+    b2.put_text("seven")
+    small: [Small] = []
+    print(sql.decode_rows(b2.bytes(), &small), sql.decode_error())
+    print(sql.decode_rows("junk", &small), sql.decode_error() == "")      # malformed
+
+    # the other formats, as a driver forwarding a server's bytes writes them
+    w = binary.writer()
+    w.put_u32le(4)
+    for k, name in ["id", "title", "price", "ok"]:
+        w.put_u32le([sql.INT, sql.UINT, sql.FLOAT, sql.BOOL][k])
+        w.put_u32le(len(name))
+        w.put_bytes(name)
+    w.put_u8(68)
+    w.put_u32be(4 + 2 + 4 + 4 + 4 + 2 + 4 + 4 + 4 + 1)
+    w.put_u16be(4)
+    w.put_u32be(4)
+    w.put_u32be(-12)
+    w.put_u32be(2)
+    w.put_u16be(65535)
+    w.put_u32be(4)
+    w.put_f32be(0.5)
+    w.put_u32be(1)
+    w.put_u8(1)
+    got: [Item] = []
+    print(sql.decode_rows(w.bytes(), &got), got[0].id, got[0].title, got[0].price, got[0].ok)

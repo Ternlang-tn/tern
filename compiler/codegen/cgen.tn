@@ -1995,10 +1995,45 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
                         f = "str_append_bool"
                     out.push(f"{f}(&{d}, {c});")
             return out
+        Lit(l, t, kind, text):
+            if kind == "str" and len(text) > 0:     # its length known to the C compiler: a short
+                return [lit_append(text)]           # one is a store or two, no length branches
+        IfExpr(l, t, cond, a, b):
+            if lit_choice(a) and lit_choice(b):     # s += "x" if c else "yz"
+                cc = expr(&g, cond, &cx).code
+                return [f"if ({cc}) {{ {lit_choice_c(&g, a, &cx)} }} else {{ {lit_choice_c(&g, b, &cx)} }}"]
         _:
             pass
     c = borrow(&g, &cx, expr(&g, r, &cx), "str")
     return [f"str_append(&{d}, {c});"]
+
+fn lit_append(text: str) str:
+    return f"str_append_raw(&{chr(1)}, {c_lit(text)}, {byte_len(text)});"
+
+# a non-empty string literal, or a choice between such (`"a" if x else "b" if y else "c"`)
+# whose inner conditions are variables (nothing to evaluate early or out of order)
+fn lit_choice(e: Expr) bool:
+    match e:
+        Lit(l, t, kind, text):
+            return kind == "str" and len(text) > 0
+        IfExpr(l, t, cond, a, b):
+            match cond:
+                Name(l2, t2, n, q):
+                    return q == "" and lit_choice(a) and lit_choice(b)
+                _:
+                    return false
+        _:
+            return false
+
+fn lit_choice_c(g: mut Gen, e: Expr, cx: mut StmtCtx) str:
+    match e:
+        Lit(l, t, kind, text):
+            return lit_append(text)
+        IfExpr(l, t, cond, a, b):
+            cc = expr(&g, cond, &cx).code
+            return f"if ({cc}) {{ {lit_choice_c(&g, a, &cx)} }} else {{ {lit_choice_c(&g, b, &cx)} }}"
+        _:
+            return ""
 
 fn borrow(g: mut Gen, cx: mut StmtCtx, ce: CE, ty: str) str:
     if not ce.owned or not is_rc(g, ty):
@@ -2918,25 +2953,26 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         else:
             cx.pre.push(f"int64_t {n} = tern_dbq_{mangle(t)}(({a[0]}).handle, {a[1]}, (StrArr_t*){a[2]}, &{lv});")
         return CE(n, false)
-    if f == "pg._decode_rows":
+    if f == "sql.decode_rows":
+        g.std_mods["sql"] = true
         raw = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
         place = ref_place(args[1])
         t = place_ty(&g, place)
-        g.pg_rows[t] = true
-        row_fields = g.types[g.tix[elem(t)]].fields
+        g.sql_rows[t] = true
+        row_fields = g.types[g.tix[elem(t) if is_arr(t) else t]].fields
         for fl in row_fields:
             inner = option_inner(fl.ty) if is_json_option(g, fl.ty) else fl.ty
-            if not pg_flat(inner):
+            if not sql_flat(inner):
                 need_json(&g, inner, true)     # (a jsonb column into a struct, array or map field)
         lv = place_lv(&g, place, &cx)
-        n = tmp(&g, "_ok")
+        n = tmp(&g, "_n")
         if compressed(&g, place):
             slot = tmp(&g, "_s")
             cr = tmp(&g, "_c")
             cx.pre.push(f"tern_ref* {slot} = &{lv}; {ctype(t)} {cr} = {dec("*" + slot, t)};")
-            cx.pre.push(f"bool {n} = tern_pgd_{mangle(t)}({raw}, &{cr}); *{slot} = tern_enc({cr});")
+            cx.pre.push(f"int64_t {n} = tern_sqld_{mangle(t)}({raw}, &{cr}); *{slot} = tern_enc({cr});")
         else:
-            cx.pre.push(f"bool {n} = tern_pgd_{mangle(t)}({raw}, &{lv});")
+            cx.pre.push(f"int64_t {n} = tern_sqld_{mangle(t)}({raw}, &{lv});")
         return CE(n, false)
     if f == "flag._layout":                   # (the argument only gives the type: not evaluated)
         return CE(lit_name(&g, flag_layout(g, expr_ty(args[0]))), false)
@@ -3812,8 +3848,12 @@ fn program(g: mut Gen) str:
         out.push("")
     for t in sorted_keys(g.db_rows):
         out.push(db_rows_glue(g, t))
-    for t in sorted_keys(g.pg_rows):
-        out.push(pg_rows_glue(g, t))
+    rows_done: {str: bool} = {}            # sql.decode_rows: per row type, into [T] and/or T
+    for t in sorted_keys(g.sql_rows):
+        r = elem(t) if is_arr(t) else t
+        if not (r in rows_done):
+            rows_done[r] = true
+            out.push(sql_rows_glue(g, r, ("[" + r + "]") in g.sql_rows, r in g.sql_rows))
     out.push("// ---- functions")
     for x in fn_code:
         out.push(x)

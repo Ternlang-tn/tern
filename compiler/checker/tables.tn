@@ -427,9 +427,9 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let", "let", "let", "let"]
     if name == "tls.trust":
         return ["let"]
-    if name == "pg._decode_rows":
+    if name == "sql.decode_rows":
         return ["let", "inout"]
-    if name == "pg._decode_error":
+    if name == "sql.decode_error":
         return []
     if name == "redis._set_error":
         return ["let"]
@@ -1197,9 +1197,9 @@ fn is_builtin(name: str) bool:
         return true
     if name == "tls.trust":
         return true
-    if name == "pg._decode_rows":
+    if name == "sql.decode_rows":
         return true
-    if name == "pg._decode_error":
+    if name == "sql.decode_error":
         return true
     if name == "redis._set_error":
         return true
@@ -2006,7 +2006,7 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["shared[int]", "str", "int"], "int")]
     if name == "task._smap_get_int":
         return [Spec(["shared[int]", "str"], "int")]
-    if name == "pg._decode_error":
+    if name == "sql.decode_error":
         return [Spec([], "str")]
     if name == "net._pending":
         return [Spec(["int"], "bool")]
@@ -2727,8 +2727,8 @@ fn std_template(name: str) str:
         return "tern_smap_add({0}, {1}, {2})"
     if name == "task._smap_get_int":
         return "tern_smap_get_int({0}, {1})"
-    if name == "pg._decode_error":
-        return "tern_pgd_take_error()"
+    if name == "sql.decode_error":
+        return "tern_sqld_take_error()"
     if name == "net._pending":
         return "tern_net_pending({0})"
     if name == "net._readable":

@@ -23,7 +23,7 @@ AGENTS.md for coding agents. Workflow: write `prog.tn`, run `tern check --json p
 - [Grammar](docs/grammar.md): the exact syntax in EBNF
 - [Everything in one file](llms-full.txt): the reference, grammar, standard library source, and example programs
 - [Builtin functions](docs/builtins.md): every function available without an import, with signatures and edge cases
-- [Standard library](docs/std/index.md): one page per module (binary, bitset, compress, crypto, csv, deque, flag, fmt, fs, heap, html, http, json, log, math, net, os, path, pqueue, random, re, simd, task, term, testing, time, tls, toml, url)
+- [Standard library](docs/std/index.md): one page per module (binary, bitset, compress, crypto, csv, deque, flag, fmt, fs, heap, html, http, json, log, math, net, os, path, pqueue, random, re, simd, sql, task, term, testing, time, tls, toml, url)
 - [Compiler errors](docs/errors.md): every error message, why it happens, and the fix (search it for the text you got)
 - [Coming from Python, Go, Rust, or JavaScript](docs/guides/coming-from.md): side-by-side translations and first mistakes
 - [Cookbook](docs/guides/cookbook.md): short tested recipes (files, CSV, JSON, sorting, grouping, graphs, formatting)

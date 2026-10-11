@@ -1,0 +1,14 @@
+2
+Item{id: 1, title: "first", price: 2.5, ok: true, note: Some("hello"), status: Status.in_progress, tags: ["a", "b c"], meta: Some(Tag{name: "x", weight: 3})}
+Item{id: 2, title: "42", price: 7.0, ok: false, note: None, status: Status.done, tags: ["json"], meta: None}
+2 Small{id: 1, title: "first", extra: "kept"}
+0 0
+0 Small{id: 5, title: "old", extra: "kept"}
+-1 2 the value "lost" doesn't fit status: Status
+true
+-1 2 Status.done
+2 Some("hello") Some(Tag{name: "x", weight: 3}) first
+1 None None true ["x"] 1
+-1 the value "seven" doesn't fit id: int
+-1 true
+1 -12 65535 0.5 true

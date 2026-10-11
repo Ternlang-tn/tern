@@ -462,29 +462,30 @@ fn db_rows_glue(g: Gen, t: str) str:
     body = "\n    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {\n" + "        if (n++ == 0) { " + ct + " v = *out; " + keep + " " + " ".join(single) + " " + rel + " *out = v; }\n" + "    }\n" + "    if (rc != SQLITE_DONE) tern_db_error(h, st);\n" + "    tern_db_done(st);\n" + "    return n;\n}"
     return head + body
 
-# ---------------------------------------------------------------- PostgreSQL rows
+# ---------------------------------------------------------------- rows into structs (std sql)
 
-# pg.fetch: rows straight from the server's text fields into structs (no JSON in between).
-# The runtime hands over the raw rows (runtime/pg.h, mode 4); columns are matched to fields
-# by name once, then each field is read by its type. NULL is None in an Option field and
-# leaves other fields at zero; a field of another type (a struct from a jsonb column) is
-# read as JSON.
-fn pg_flat(t: str) bool:
+# sql.decode_rows(raw, &out): a database driver's rows (the format in library/std/sql.tn,
+# runtime/sql.h) straight into structs, with no JSON in between. Columns are matched to
+# fields by name once, then each field is read by its type. NULL is None in an Option field
+# and leaves other fields at zero; a field of another type (a struct from a jsonb column) is
+# read as JSON. Into a [T] the rows replace it; into a T the first row fills the fields it has.
+fn sql_flat(t: str) bool:
     return t == "int" or t == "float" or t == "bool" or t == "str"
 
-# C statements: declare x of type t and fill it from the field at p (len bytes), or goto bad
-fn pgd_value(g: Gen, t: str, x: str) str:
+# C statements: declare x of type t and fill it from the field at p (len bytes, written as
+# fmt says), or goto bad
+fn sqld_value(g: Gen, t: str, x: str) str:
     ct = ctype(t)
     if is_enum(g, t) and unit_only(g, t) and not is_json_option(g, t):     # a label: 'in_progress'
         return f"int {x}k = tern_ev_{mangle(t)}(p, len, true); if ({x}k < 0) goto bad; {ct} {x} = ({ct}){{ .tag = {x}k }};"
     if t == "int":
-        return f"int64_t {x}; if (!tern_pgd_int_f(p, len, bin, oid, &{x})) goto bad;"
+        return f"int64_t {x}; if (!tern_sqld_int_f(p, len, fmt, &{x})) goto bad;"
     if t == "float":
-        return f"double {x}; if (!tern_pgd_float_f(p, len, bin, oid, &{x})) goto bad;"
+        return f"double {x}; if (!tern_sqld_float_f(p, len, fmt, &{x})) goto bad;"
     if t == "bool":
-        return f"bool {x}; if (!tern_pgd_bool_f(p, len, bin, oid, &{x})) goto bad;"
+        return f"bool {x}; if (!tern_sqld_bool_f(p, len, fmt, &{x})) goto bad;"
     if t == "str":
-        return f"Str_t* {x} = tern_pgd_text_f(p, len, bin, oid);"
+        return f"Str_t* {x} = tern_sqld_text_f(p, len, fmt);"
     drop = f"rl_{mangle(t)}({x}); " if is_rc(g, t) else ""
     if t in ["[int]", "[float]", "[bool]", "[str]"]:    # a PostgreSQL array {1,2} (or JSON [1,2])
         m = mangle(t)
@@ -492,86 +493,111 @@ fn pgd_value(g: Gen, t: str, x: str) str:
         if t != "[str]":
             et = elem(t)
             cty = {"int": "int64_t", "float": "double", "bool": "bool"}[et]
-            fill = f"for (uint32_t i = 0; i < parts->len; i++) {{ Str_t* s = (Str_t*)tern_dec(parts->data[i]); {cty} el; if (!tern_pgd_{et}(s->data, (int32_t)s->len, &el)) {{ rl_As((As_t*)parts); {drop}goto bad; }} {m}_push(&{x}, el); }} rl_As((As_t*)parts);"
-        pg_arr = f"StrArr_t* parts; if (tern_pg_array_split(p, len, &parts) != 1) {{ {drop}goto bad; }} {fill}"
+            fill = f"for (uint32_t i = 0; i < parts->len; i++) {{ Str_t* s = (Str_t*)tern_dec(parts->data[i]); {cty} el; if (!tern_sqld_{et}(s->data, (int32_t)s->len, &el)) {{ rl_As((As_t*)parts); {drop}goto bad; }} {m}_push(&{x}, el); }} rl_As((As_t*)parts);"
+        sql_arr = f"StrArr_t* parts; if (tern_sql_array_split(p, len, &parts) != 1) {{ {drop}goto bad; }} {fill}"
         json = f"tern_jp j = {{ p, p + len, 0 }}; if (!jd_{m}(&j, &{x})) {{ {drop}goto bad; }}"
-        return f"{ct} {x} = {m}_new(0); if (len > 0 && p[0] == '{{') {{ {pg_arr} }} else {{ {json} }}"
+        return f"{ct} {x} = {m}_new(0); if (len > 0 && p[0] == '{{') {{ {sql_arr} }} else {{ {json} }}"
     return f"{ct} {x} = {zero(g, t)}; {{ tern_jp j = {{ p, p + len, 0 }}; if (!jd_{mangle(t)}(&j, &{x})) {{ {drop}goto bad; }} }}"
 
-fn pg_rows_glue(g: Gen, t: str) str:
-    row = elem(t)
-    am = mangle(t)
+# The decoders for row type `row`: into a [row] (arr), into one row (one), or both.
+fn sql_rows_glue(g: Gen, row: str, arr: bool, one: bool) str:
     rm = mangle(row)
     rct = ctype(row)
     fields = g.types[g.tix[row]].fields
     names: [str] = []
     fresh: [str] = []
-    arms: [str] = []
+    arms: [str] = []             # into a new row (its fields start at zero / None)
+    arms1: [str] = []            # into an existing one (each field read replaces what it held)
     for i, f in fields:
-        names.push(f"if (map[c] < 0 && !seen[{i}] && len == {len(f.name)} && !memcmp(p, {c_lit(f.name)}, {len(f.name)})) {{ map[c] = {i}; seen[{i}] = true; }}")
+        names.push(f"if (!seen[{i}] && len == {len(f.name)} && !memcmp(p, {c_lit(f.name)}, {len(f.name)})) {{ seen[{i}] = true; return {i}; }}")
         fld = "v->" + cf(f.name)
         if is_json_option(g, f.ty):
             inner = option_inner(f.ty)
             si = variant_index(g.types[g.tix[f.ty]], "Some")
             fresh.push(option_none(g, f.ty, "v." + cf(f.name)).replace(f"rl_{mangle(f.ty)}(v.{cf(f.name)}); ", ""))
             some = f"{ctype(f.ty)} o = {{0}}; o.tag = {si}; o.u.{cf("Some")}.{cf("value")} = {enc("x", inner)}; {fld} = o;"
-            arms.push(f"case {i}: if (len >= 0) {{ {pgd_value(g, inner, "x")} {some} }} break;")
+            arms.push(f"case {i}: if (len >= 0) {{ {sqld_value(g, inner, "x")} {some} }} break;")
+            none = option_none(g, f.ty, fld)
+            arms1.push(f"case {i}: if (len >= 0) {{ {sqld_value(g, inner, "x")} {none} {some} }} else {{ {none} }} break;")
         else:
-            arms.push(f"case {i}: if (len >= 0) {{ {pgd_value(g, f.ty, "x")} {fld} = {enc("x", f.ty)}; }} break;")
+            arms.push(f"case {i}: if (len >= 0) {{ {sqld_value(g, f.ty, "x")} {fld} = {enc("x", f.ty)}; }} break;")
+            old = f"rl_{mangle(f.ty)}({dec(fld, f.ty)}); " if is_rc(g, f.ty) else ""
+            arms1.push(f"case {i}: if (len >= 0) {{ {sqld_value(g, f.ty, "x")} {old}{fld} = {enc("x", f.ty)}; }} else {{ {old}{fld} = {enc(zero(g, f.ty), f.ty)}; }} break;")
     nf = max(len(fields), 1)
     drop_v = f"rl_{rm}(v); " if is_rc(g, row) else ""
     shown = fields.map(fn(f) c_lit(f.name + ": " + f.ty.replace("prelude.", "")))
     lines = [
-        f"static const char* const tern_pgd_f_{rm}[] = {{ " + ", ".join(shown) + " };",
-        f"static bool tern_pgd_row_{rm}(const char** pp, const char* e, const int* map, uint32_t nc, {rct}* v) {{",
-        "    const char* p = *pp;",
-        "    if (e - p < 7 || *p != 'D') return false;             // a whole DataRow message: its type and length first",
-        "    p += 5;",
-        "    int nf = tern_pg_be16(p); p += 2;",
-        "    for (int c = 0; c < nf; c++) {",
-        "        if (e - p < 4) return false;",
-        "        int32_t len = (int32_t)tern_pg_be32(p); p += 4;",
-        "        int bin = c < (int)nc ? map[2 * nc + c] : 0; uint32_t oid = c < (int)nc ? (uint32_t)map[nc + c] : 0;",
-        "        if (len > e - p) return false;",
-        "        if (c < (int)nc) switch (map[c]) { " + " ".join(arms) + " default: break; }",
-        "        if (len > 0) p += len;",
-        "        continue;",
-        "      bad:",
-        f"        tern_pgd_misfit_f(tern_pgd_f_{rm}[map[c]], p, len, bin, oid);",
-        "        return false;",
-        "    }",
-        "    *pp = p;",
-        "    return true;",
-        "}",
-        f"static bool tern_pgd_{am}(const Str_t* raw, {ctype(t)}* out) {{",
+        f"static const char* const tern_sqld_f_{rm}[] = {{ " + ", ".join(shown) + " };",
+        f"static int tern_sqld_m_{rm}(const char* p, uint32_t len, bool* seen) {{",
+        "    " + " ".join(names),
+        "    (void)p; (void)len; (void)seen;",
+        "    return -1;",
+        "}"]
+    variants: [str] = []
+    if arr:
+        variants.push("")
+    if one:
+        variants.push("1")
+    for k in variants:
+        lines.push(f"static bool tern_sqld_row{k}_{rm}(const char** pp, const char* e, const int* map, uint32_t nc, {rct}* v) {{")
+        lines.push("    const char* p = *pp;")
+        lines.push("    if (e - p < 7 || *p != 'D') return false;             // a whole row: 'D', its length, the field count")
+        lines.push("    p += 5;")
+        lines.push("    int nf = tern_sql_be16(p); p += 2;")
+        lines.push("    for (int c = 0; c < nf; c++) {")
+        lines.push("        if (e - p < 4) return false;")
+        lines.push("        int32_t len = (int32_t)tern_sql_be32(p); p += 4;")
+        lines.push("        int fmt = c < (int)nc ? map[nc + c] : 0;")
+        lines.push("        if (len > e - p) return false;")
+        lines.push("        if (fmt == TERN_SQL_TAGGED) { if (len > 0) { fmt = (uint8_t)*p++; len--; if (fmt >= TERN_SQL_TAGGED) return false; } else fmt = TERN_SQL_TEXT; }")
+        lines.push("        if (c < (int)nc) switch (map[c]) { " + " ".join(arms if k == "" else arms1) + " default: break; }")
+        lines.push("        if (len > 0) p += len;")
+        lines.push("        continue;")
+        lines.push("      bad:")
+        lines.push(f"        tern_sqld_misfit_f(tern_sqld_f_{rm}[map[c]], p, len, fmt);")
+        lines.push("        return false;")
+        lines.push("    }")
+        lines.push("    *pp = p;")
+        lines.push("    return true;")
+        lines.push("}")
+    head = [
         "    const char* p = raw->data; const char* e = p + raw->len;",
-        "    uint32_t nc;",
-        "    if (raw->len < 4) return false;",
-        "    memcpy(&nc, p, 4); p += 4;",
-        "    int map_s[192]; int* map = nc <= 64 ? map_s : (int*)malloc(sizeof(int) * 3 * nc);     // field per column, then type, then binary?",
-        f"    bool seen[{nf}] = {{0}}; bool ok = true;",
-        "    for (uint32_t c = 0; c < nc && ok; c++) {",
-        "        uint32_t len;",
-        "        if (e - p < 12) { ok = false; break; }",
-        "        uint32_t oid, fmt; memcpy(&oid, p, 4); memcpy(&fmt, p + 4, 4); memcpy(&len, p + 8, 4); p += 12;",
-        "        map[nc + c] = (int)oid; map[2 * nc + c] = (int)fmt;",
-        "        if ((uint32_t)(e - p) < len) { ok = false; break; }",
-        "        map[c] = -1;",
-        "        " + " ".join(names),
-        "        p += len;",
-        "    }",
-        f"    {ctype(t)} a = {am}_new(0);",
-        "    while (ok && p < e) {",
-        f"        {rct} v = {{0}}; " + " ".join(fresh),
-        f"        if (!tern_pgd_row_{rm}(&p, e, map, nc, &v)) {{ {drop_v}ok = false; break; }}",
-        f"        {am}_push(&a, v);",
-        "    }",
-        "    if (map != map_s) free(map);",
-        f"    if (!ok) {{ rl_{am}(a); return false; }}",
-        f"    rl_{am}(*out); *out = {am}_fit(a);",
-        "    return true;",
-        "}",
-    ]
+        "    uint32_t nc; int map_s[128];",
+        f"    bool seen[{nf}] = {{0}}; bool ok = true; int64_t n = 0;",
+        f"    int* map = tern_sqld_header(&p, e, &nc, map_s, tern_sqld_m_{rm}, seen);",
+        "    if (!map) return -1;"]
+    if arr:
+        t = "[" + row + "]"
+        am = mangle(t)
+        lines.push(f"static int64_t tern_sqld_{am}(const Str_t* raw, {ctype(t)}* out) {{")
+        for h in head:
+            lines.push(h)
+        lines.push(f"    {ctype(t)} a = {am}_new(0);")
+        lines.push("    while (p < e) {")
+        lines.push(f"        {rct} v = {{0}}; " + " ".join(fresh))
+        lines.push(f"        if (!tern_sqld_row_{rm}(&p, e, map, nc, &v)) {{ {drop_v}ok = false; break; }}")
+        lines.push(f"        {am}_push(&a, v); n++;")
+        lines.push("    }")
+        lines.push("    if (map != map_s) free(map);")
+        lines.push(f"    if (!ok) {{ rl_{am}(a); return -1; }}")
+        lines.push(f"    rl_{am}(*out); *out = {am}_fit(a);")
+        lines.push("    return n;")
+        lines.push("}")
+    if one:
+        keep = f"rt_{rm}(v); " if is_rc(g, row) else ""
+        rel = f"rl_{rm}(*out); " if is_rc(g, row) else ""
+        lines.push(f"static int64_t tern_sqld_{rm}(const Str_t* raw, {rct}* out) {{")
+        for h in head:
+            lines.push(h)
+        lines.push("    while (p < e) {")
+        lines.push("        if (n > 0) { if (!tern_sqld_skip(&p, e)) { ok = false; break; } n++; continue; }")
+        lines.push(f"        {rct} v = *out; {keep}")
+        lines.push(f"        if (!tern_sqld_row1_{rm}(&p, e, map, nc, &v)) {{ {drop_v}ok = false; break; }}")
+        lines.push(f"        {rel}*out = v; n++;")
+        lines.push("    }")
+        lines.push("    if (map != map_s) free(map);")
+        lines.push("    return ok ? n : -1;")
+        lines.push("}")
     return "\n".join(lines)
 
 # ---------------------------------------------------------------- calling C: `extern` functions

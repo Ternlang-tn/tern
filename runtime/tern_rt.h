@@ -50,8 +50,8 @@ static inline uint64_t tern_cur_task_id(void) { return 0; }   // task.id() outsi
 #ifdef TERN_STD_COMPRESS
 #include "compress.h"                    // import compress (zstd: runtime/vendor/zstd)
 #endif
-#if defined(TERN_STD_PG) && defined(TERN_WITH_ASYNC)
-#include "pg.h"                          // import pg
+#ifdef TERN_STD_SQL
+#include "sql.h"                         // sql.decode_rows: rows into structs
 #endif
 #if defined(TERN_STD_TIME) || defined(TERN_STD_LOG)
 #include "clock.h"                       // time formatting / parsing, log

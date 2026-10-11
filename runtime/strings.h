@@ -535,7 +535,7 @@ static int64_t str_byte(const Str_t *s, int64_t i, int line) {
     if (TERN_UNLIKELY((uint64_t)i >= (uint64_t)s->len)) tern_oob(i, s->len, line);
     return (unsigned char)s->data[i];
 }
-static void tern_range(int64_t *lo, int64_t *hi, int64_t n, int line) {
+static inline void tern_range(int64_t *lo, int64_t *hi, int64_t n, int line) {
     if (*lo < 0) *lo = 0;
     if (*hi > n) *hi = n;
     if (TERN_UNLIKELY(*lo > *hi && *lo > n)) tern_oob(*lo, n, line);
@@ -552,7 +552,7 @@ static inline bool str_slice_eq(const Str_t *s, int64_t lo, int64_t hi, const St
     return hi - lo == (int64_t)b->len && memcmp(s->data + lo, b->data, (size_t)b->len) == 0;
 }
 // s += x[lo..hi], without building the substring
-static void str_append_slice(Str_t **p, const Str_t *x, int64_t lo, int64_t hi, int line) {
+static inline void str_append_slice(Str_t **p, const Str_t *x, int64_t lo, int64_t hi, int line) {
     tern_range(&lo, &hi, x->len, line);
     str_append_raw(p, x->data + lo, hi - lo);
 }
