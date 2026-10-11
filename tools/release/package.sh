@@ -1,5 +1,5 @@
 #!/bin/sh
-# Packages Tern for the private hosted installer (tools/release/install.sh): one tarball per platform,
+# Packages Tern for the hosted installer (tools/release/install.sh): one tarball per platform,
 # each a ready Tern root (bin/tern + runtime/, library/, tools/, templates/, docs/, index/),
 # plus SHA256SUMS. The compiler is cross-built by bin/tern: Linux builds are static (musl, via
 # Docker), so one binary runs on any distribution.

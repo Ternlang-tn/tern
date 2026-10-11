@@ -10,8 +10,8 @@
 # code. Search runs in the browser from search.js (a script rather than JSON, so the site also
 # works from file://). The pages outside the docs (the home page, ternts, 404) are hand-written
 # HTML in docs/_home/, copied to the root with each <pre data-hl="tern|shell"> highlighted;
-# llms.txt, llms-full.txt, sitemap.xml, robots.txt, and GitHub Pages' CNAME and .nojekyll go
-# there too.
+# llms.txt, llms-full.txt, install.sh (tools/release/), sitemap.xml, robots.txt, and GitHub Pages'
+# CNAME and .nojekyll go there too.
 import fs
 import os
 import markdown
@@ -357,7 +357,7 @@ fn build(root: str, out_dir: str, check: bool, no_docs: bool) int:
     if fs.exists(out_dir):
         fs.remove_all(out_dir)
     doc_out = out_dir + "/docs"
-    # --no-docs (the pre-launch site): only the hand-written pages, which still use the docs' CSS
+    # --no-docs: only the hand-written pages, which still use the docs' CSS
     if not no_docs:
         for page, p in rendered:
             write_file(doc_out + "/" + out_path(page), page_html(page, p, live))
@@ -383,6 +383,7 @@ fn build(root: str, out_dir: str, check: bool, no_docs: bool) int:
     if not no_docs:
         copy_file(root + "/llms.txt", out_dir + "/llms.txt")
         copy_file(root + "/llms-full.txt", out_dir + "/llms-full.txt")
+    copy_file(root + "/tools/release/install.sh", out_dir + "/install.sh")   # curl -fsSL https://ternlang.dev/install.sh | sh
     write_file(out_dir + "/sitemap.xml", sitemap(out_dir))
     write_file(out_dir + "/robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {SITE}sitemap.xml\n")
     write_file(out_dir + "/CNAME", "ternlang.dev\n")
