@@ -78,4 +78,4 @@ fi
 if [ "$os" = linux ] && [ ! -f /usr/include/sqlite3.h ]; then
     say "for \`import sqlite\` (and the web template): \`sudo apt install libsqlite3-dev\` or \`sudo dnf install sqlite-devel\`"
 fi
-say "try: tern new hello && cd hello && tern run main.tn"
+say "try: tern new hello && cd hello && echo 'to be or not to be' | tern run main.tn"
