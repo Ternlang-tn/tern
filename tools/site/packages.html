@@ -34,25 +34,17 @@
 <section class="wrap">
   <p class="eyebrow">Packages</p>
   <h1>Tern packages.</h1>
-  <p class="lead">Beyond the <a href="../docs/std/index.html">standard library</a>: a web framework, database clients and the rest of a server, maintained with the language. Any git repository can be a package too.</p>
+  <p class="lead">Beyond the <a href="../docs/std/index.html">standard library</a>: a web framework, database clients and the rest of a server. Any git repository can be a package too.</p>
   <div class="block code"><pre data-hl="shell">tern search WORD          # find one
 tern add roost            # add it to tern.mod and fetch it
 tern add geo GIT-URL      # or any git repository</pre></div>
 </section>
 
 <section class="wrap">
-  <h2>Built in</h2>
-  <p class="sub">Shipped with Tern. Just import them.</p>
+  <h2>First-party packages</h2>
+  <p class="sub">Maintained with the language, written the way any package is. <code>tern add NAME</code> writes one to <code>tern.mod</code> and pins its exact files in <code>tern.lock</code>; an installed Tern carries a copy, so it works offline. The database ones come with Tern for now, because the runtime works closely with them: just import them.</p>
   <div class="grid pkgs">
-<!--BUILTIN-->
-  </div>
-</section>
-
-<section class="wrap">
-  <h2>Add to your project</h2>
-  <p class="sub"><code>tern add NAME</code> writes it to <code>tern.mod</code> and pins its exact files in <code>tern.lock</code>. An installed Tern carries the first-party ones, so this works offline.</p>
-  <div class="grid pkgs">
-<!--ADDED-->
+<!--PACKAGES-->
   </div>
 </section>
 

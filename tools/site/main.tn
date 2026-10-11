@@ -289,22 +289,21 @@ fn missing_links(out_dir: str, page: str) [str]:
 
 const SITE = "https://ternlang.dev/"
 
-# packages/index.html: the built-in packages (library/, described in docs/packages/index.md's
-# table) and every package in the index (index/packages/NAME.txt), each with how to use it and
-# a link to its docs page or repository
+# packages/index.html: every first-party package, those that ship inside an install (library/,
+# tied to the runtime for now: just import them) and those in the index (index/packages/NAME.txt:
+# tern add), each with how to use it and a link to its docs page or repository. Descriptions come
+# from docs/packages/index.md's table, else the index entry.
 fn packages_page(root: str) str:
     descs: {str: str} = {}
     for line in read_text(root + "/docs/packages/index.md").split("\n"):
         if line.starts_with("| [") and line.contains("](") and len(line.split("|")) >= 4:
             name = line[3..line.find("]")]
             descs[name] = strip(line.split("|")[2]).replace("`", "")
-    cards = ""
-    built = ""
-    for n in fs.list(root + "/library").sort_by(fn(x) x):
+    cards: {str: str} = {}
+    for n in fs.list(root + "/library"):
         if n != "std" and fs.stat(root + "/library/" + n).is_dir:
-            built += package_card(root, n, descs.get(n, ""), "", f"import {n}")
-    added = ""
-    for f in fs.list(root + "/index/packages").sort_by(fn(x) x):
+            cards[n] = package_card(root, n, descs.get(n, ""), "", f"import {n}", "comes with Tern")
+    for f in fs.list(root + "/index/packages"):
         if not f.ends_with(".txt"):
             continue
         name = f[..len(f) - 4]
@@ -315,18 +314,22 @@ fn packages_page(root: str) str:
                 url = strip(line[4..])
             elif line.starts_with("description:"):
                 desc = strip(line[12..])
-        added += package_card(root, name, descs.get(name, desc), url, f"tern add {name}")
+        cards[name] = package_card(root, name, descs.get(name, desc), url, f"tern add {name}", "")
+    all = ""
+    for n in cards.keys().sort_by(fn(x) x):
+        all += cards[n]
     head = read_text(root + "/tools/site/packages.html")     # the page around the cards
-    return head.replace("<!--BUILTIN-->", built).replace("<!--ADDED-->", added)
+    return head.replace("<!--PACKAGES-->", all)
 
-fn package_card(root: str, name: str, desc: str, url: str, use: str) str:
+fn package_card(root: str, name: str, desc: str, url: str, use: str, note: str) str:
     link = ""
     if fs.exists(root + "/docs/packages/" + name + ".md"):
         link = f"../docs/packages/{name}.html"
     elif url.starts_with("https://"):
         link = url
     title = f"<a href=\"{escape(link, true)}\">{escape(name, true)}</a>" if link != "" else escape(name, true)
-    return f"<div class=\"card pkg\" id=\"{escape(name, true)}\"><h3>{title}</h3><p>{escape(desc, false)}</p><code>{escape(use, false)}</code></div>\n"
+    tag = f" <small>{escape(note, false)}</small>" if note != "" else ""
+    return f"<div class=\"card pkg\" id=\"{escape(name, true)}\"><h3>{title}</h3><p>{escape(desc, false)}</p><div><code>{escape(use, false)}</code>{tag}</div></div>\n"
 
 # sitemap.xml: every page in the built site (not 404.html or the docs' copied sources), as the
 # URL it's served at (a directory's index.html as the directory)
