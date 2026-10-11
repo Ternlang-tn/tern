@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tern packages: web framework, databases, auth, and more</title>
+<meta name="description" content="Packages for Tern: the roost web framework, PostgreSQL, SQLite, Redis, migrations, typed SQL, JWT auth, OpenAPI, Sentry and gRPC. Publish your own from any git repository.">
+<meta property="og:title" content="Tern packages">
+<meta property="og:description" content="The roost web framework, PostgreSQL, SQLite, Redis, typed SQL, auth, OpenAPI and more, and how to publish your own.">
+<meta property="og:image" content="https://ternlang.dev/og.png">
+<meta property="og:url" content="https://ternlang.dev/packages/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tern">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://ternlang.dev/packages/">
+<link rel="stylesheet" href="../docs/style.css">
+<link rel="stylesheet" href="../home.css">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<script>try{var t=localStorage.getItem('tern-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body class="site">
+<header class="bar">
+  <a class="logo" href="../"><img src="../tern.svg" alt="" width="44" height="32">Tern</a>
+  <nav>
+    <a class="opt" href="../agents/">For agents</a>
+    <a href="../docs/">Docs</a>
+    <a class="cur" href="./">Packages</a>
+    <a href="../ts/">ternTS</a>
+  </nav>
+  <button class="theme" aria-label="Toggle dark mode">&#9680;</button>
+</header>
+
+<main class="home-main guide">
+<section class="wrap">
+  <p class="eyebrow">Packages</p>
+  <h1>Tern packages.</h1>
+  <p class="lead">Beyond the <a href="../docs/std/index.html">standard library</a>: a web framework, database clients and the rest of a server, maintained with the language. Any git repository can be a package too.</p>
+  <div class="block code"><pre data-hl="shell">tern search WORD          # find one
+tern add roost            # add it to tern.mod and fetch it
+tern add geo GIT-URL      # or any git repository</pre></div>
+</section>
+
+<section class="wrap">
+  <h2>Built in</h2>
+  <p class="sub">Shipped with Tern. Just import them.</p>
+  <div class="grid pkgs">
+<!--BUILTIN-->
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Add to your project</h2>
+  <p class="sub"><code>tern add NAME</code> writes it to <code>tern.mod</code> and pins its exact files in <code>tern.lock</code>. An installed Tern carries the first-party ones, so this works offline.</p>
+  <div class="grid pkgs">
+<!--ADDED-->
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Publish your own</h2>
+  <p>A package is a git repository with <code>.tn</code> files at the top. Push it, tag <code>v0.1.0</code>, and anyone can <code>tern add</code> it. There&rsquo;s no account to create and nothing to upload. Fetching and building never run a package&rsquo;s code, and every user sees what yours can reach (network, files, processes) before they accept an update that adds to it.</p>
+  <div class="cta"><a class="btn primary" href="../docs/guides/publishing-packages.html">Writing and publishing a package</a></div>
+</section>
+</main>
+
+<footer class="foot wrap">
+  <div><img src="../tern.svg" alt="" width="33" height="24"> Tern is an early release.</div>
+  <div class="links"><a href="../docs/">Docs</a><a href="../agents/">For agents</a><a href="../#benchmarks">Benchmarks</a><a href="../ts/">ternTS</a></div>
+</footer>
+<script src="../home.js"></script>
+</body>
+</html>

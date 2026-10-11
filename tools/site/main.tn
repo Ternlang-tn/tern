@@ -289,6 +289,45 @@ fn missing_links(out_dir: str, page: str) [str]:
 
 const SITE = "https://ternlang.dev/"
 
+# packages/index.html: the built-in packages (library/, described in docs/packages/index.md's
+# table) and every package in the index (index/packages/NAME.txt), each with how to use it and
+# a link to its docs page or repository
+fn packages_page(root: str) str:
+    descs: {str: str} = {}
+    for line in read_text(root + "/docs/packages/index.md").split("\n"):
+        if line.starts_with("| [") and line.contains("](") and len(line.split("|")) >= 4:
+            name = line[3..line.find("]")]
+            descs[name] = strip(line.split("|")[2]).replace("`", "")
+    cards = ""
+    built = ""
+    for n in fs.list(root + "/library").sort_by(fn(x) x):
+        if n != "std" and fs.stat(root + "/library/" + n).is_dir:
+            built += package_card(root, n, descs.get(n, ""), "", f"import {n}")
+    added = ""
+    for f in fs.list(root + "/index/packages").sort_by(fn(x) x):
+        if not f.ends_with(".txt"):
+            continue
+        name = f[..len(f) - 4]
+        url = ""
+        desc = ""
+        for line in read_text(root + "/index/packages/" + f).split("\n"):
+            if line.starts_with("url:"):
+                url = strip(line[4..])
+            elif line.starts_with("description:"):
+                desc = strip(line[12..])
+        added += package_card(root, name, descs.get(name, desc), url, f"tern add {name}")
+    head = read_text(root + "/tools/site/packages.html")     # the page around the cards
+    return head.replace("<!--BUILTIN-->", built).replace("<!--ADDED-->", added)
+
+fn package_card(root: str, name: str, desc: str, url: str, use: str) str:
+    link = ""
+    if fs.exists(root + "/docs/packages/" + name + ".md"):
+        link = f"../docs/packages/{name}.html"
+    elif url.starts_with("https://"):
+        link = url
+    title = f"<a href=\"{escape(link, true)}\">{escape(name, true)}</a>" if link != "" else escape(name, true)
+    return f"<div class=\"card pkg\" id=\"{escape(name, true)}\"><h3>{title}</h3><p>{escape(desc, false)}</p><code>{escape(use, false)}</code></div>\n"
+
 # sitemap.xml: every page in the built site (not 404.html or the docs' copied sources), as the
 # URL it's served at (a directory's index.html as the directory)
 fn sitemap(out_dir: str) str:
@@ -383,6 +422,7 @@ fn build(root: str, out_dir: str, check: bool, no_docs: bool) int:
     if not no_docs:
         copy_file(root + "/llms.txt", out_dir + "/llms.txt")
         copy_file(root + "/llms-full.txt", out_dir + "/llms-full.txt")
+    write_file(out_dir + "/packages/index.html", highlight_pres(packages_page(root)))
     copy_file(root + "/tools/release/install.sh", out_dir + "/install.sh")   # curl -fsSL https://ternlang.dev/install.sh | sh
     copy_file(root + "/editor/claude/skills/tern/SKILL.md", out_dir + "/agents/claude-code/SKILL.md")   # the Claude Code skill
     write_file(out_dir + "/sitemap.xml", sitemap(out_dir))
