@@ -33,6 +33,7 @@ struct FnCtx:               # variables visible in one C function (a Tern fn, a 
     hoisted: {str: str}     # "h.items" -> a C variable holding that array, made unique before the loop
     by_name: {str: [int]}   # each name's declared variables, oldest first (some out of scope by now)
     spot: {int: int}        # a declared variable's scope (<< 32) and index in it: in scope while it's still there
+    builders: {str: str}    # string variables a loop only appends to -> their tern_sb (string_builders)
 
 struct VRef:                # a variable: which context on the stack, which variable in it
     lvl: int

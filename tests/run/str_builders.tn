@@ -1,0 +1,55 @@
+# A loop that only appends to a string keeps its write position in locals (codegen string
+# builders): the same strings as before when the loop breaks, returns, nests, grows a string
+# from a literal or one that is shared, and when nothing is appended.
+fn upto(n: int, stop: int) str:
+    out = ""
+    for i in 0..n:
+        if i == stop:
+            break
+        out += str(i)[..1] + ","
+    return out
+
+fn early(words: [str]) str:
+    out = "["
+    for w in words:
+        if w == "stop":
+            return "stopped"
+        out += w + ";"
+    out += "]"
+    return out
+
+fn grid(n: int) str:
+    out = ""
+    for i in 0..n:
+        for j in 0..n:
+            out += chr(97 + (i * n + j) % 26)
+        out += "\n"
+    return out
+
+fn grow(n: int) str:
+    out = "x"
+    i = 0
+    while i < n:
+        out += "0123456789"[i % 10] + "abcdefghijklmnopqrstuvwxyz"
+        i += 1
+    return out
+
+fn main():
+    print(upto(10, 4), upto(3, 9), upto(0, 0) == "")
+    print(early(["a", "b"]), early(["a", "stop", "c"]))
+    print(grid(3))
+    g = grow(1000)
+    print(len(g), g[..30], g[len(g) - 5..])
+    shared = "base:"
+    keep = shared
+    for c in ["p", "q"]:
+        shared += c + c
+    print(shared, keep)
+    lit = "lit"
+    for k in 0..0:
+        lit += "never"
+    print(lit)
+    acc = ""
+    for i in 0..3:
+        acc += "<" + str(i)[..1]
+    print(acc, len(acc))
