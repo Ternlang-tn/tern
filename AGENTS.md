@@ -22,6 +22,24 @@ tern run prog.tn                        # compile and run; runtime errors exit w
 - Don't guess functions that aren't in the reference: there is no `xs.sort()` (use `xs.sorted()`), `range()`,
   `append()`, `int("3")`, `str(array)`, or format specs.
 
+## Philosophy: Tern all the way down
+
+Like Rust (rustc and std are Rust), Tern is written in Tern. C has two jobs and only two:
+
+- **The compiler's output.** codegen emits C so clang/LLVM can optimize it for every target,
+  the way rustc emits LLVM IR. That stays.
+- **A thin runtime core** for what a language can't do for itself: the allocator, stack
+  switching, the scheduler, system calls, SIMD intrinsics, the panic path, and vendored
+  libraries (zstd, libdeflate, aws-lc). Rust links the same kind of C.
+
+Everything else is Tern: parsers, formats, protocols, std modules. New library code is
+written in Tern, never as a new `runtime/*.h` + builtin. Code that is C today (toml, json,
+html, url, http/web parsing, term, strings...) moves to Tern as it is touched, as `re` did
+(175f832). A port lands only when it gives the same output as the C one (fuzz them against
+each other) and matches or beats it on speed and peak RSS in `bench/`. If the Tern version
+is slower, fix the compiler or add a primitive (as bytes16 / `std simd` was added for `re`),
+not a C escape hatch.
+
 ## Repository layout
 
 Everything is Tern (plus the C runtime); there is no Python compiler. Like rustc, the compiler
