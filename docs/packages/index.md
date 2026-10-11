@@ -3,12 +3,13 @@
 These are Tern's first-party packages: maintained with the language, but not part of the
 [standard library](../std/index.md). Two kinds:
 
-- `roost`, `auth`, `openapi`, `sentry`, `grpc` and `queue` live in repositories of their
-  own. `tern add roost` puts one in your project's `tern.mod` and fetches it into `deps/`
-  (an installed Tern carries a copy of each, so this works offline). The web template
-  (`tern new NAME --template web`) adds roost and auth for you.
-- `sqlite`, `pg`, `redis`, `migrate` and `sqlgen` are packages too, but for now they come
-  with Tern, because the runtime works closely with them: a program just imports them.
+- `roost`, `auth`, `openapi`, `sentry`, `grpc`, `queue`, `migrate` and `sqlgen` live in
+  repositories of their own. `tern add roost` puts one in your project's `tern.mod` and
+  fetches it into `deps/` (an installed Tern carries a copy of each, so this works
+  offline). The web template (`tern new NAME --template web`) adds roost, auth and migrate
+  for you, and the `tern migrate` and `tern sqlgen` commands run Tern's own copies.
+- `sqlite`, `pg` and `redis` are packages too, but for now they come with Tern, because
+  the runtime works closely with them: a program just imports them.
 
 They're written the way any package is: see [Writing and publishing a
 package](../guides/publishing-packages.md) to make your own.

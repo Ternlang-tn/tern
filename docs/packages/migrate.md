@@ -3,8 +3,8 @@
 The `migrate` package keeps a PostgreSQL or SQLite database's schema in step with your
 code. You write the changes as numbered `.sql` files, and `migrate` applies the ones the
 database doesn't have yet, in order, each in a transaction. It records what it applied in
-a `tern_migrations` table. It is a first-party package: `import migrate`, nothing to
-install.
+a `tern_migrations` table. It is a package: `tern add migrate`, then `import migrate`. The
+`tern migrate` command runs it without adding it.
 
 ```tern
 import sqlite

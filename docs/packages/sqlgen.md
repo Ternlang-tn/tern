@@ -7,9 +7,9 @@ function per query. A misspelled column, a missing parameter, or a nullable colu
 if it couldn't be `NULL` then fails when you generate or compile, not when the query runs
 in production.
 
-It is a first-party package: `import sqlgen`, nothing to install. It pairs with
-[migrate](migrate.md): point it at your migrations and it checks the queries against a
-scratch database built from them.
+It is a package: the `tern sqlgen` command runs it (or `tern add sqlgen` to use it from
+code). It pairs with [migrate](migrate.md): point it at your migrations and it checks the
+queries against a scratch database built from them.
 
 ## Queries
 
