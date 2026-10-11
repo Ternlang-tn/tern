@@ -578,7 +578,7 @@ fn header_files(d: str) [str]:
 # Everything that goes into a build: the generated C, the flags, the C sources and headers
 # from `extern` blocks, and the libraries in -L directories (by size and time).
 fn cache_key(csrc: str, flags: [str], sources: [str], inc_dirs: [str], lib_dirs: [str]) str:
-    parts = ["tern-cache-1"]
+    parts = ["tern-cache-2"]          # (2: entries made before unit keys held their headers)
     for f in flags:
         parts.push(f)
     for s in sources:
@@ -592,6 +592,13 @@ fn cache_key(csrc: str, flags: [str], sources: [str], inc_dirs: [str], lib_dirs:
                 parts.push(n + ":" + cli_stamp(join_path(d, n)))
     parts.push(csrc)
     return "tn-" + cli_hash("\n\u0001".join(parts))
+
+# the directories a build's headers come from (extern headers' and -I's)
+fn incs_of(incs: [str], extra: [str]) [str]:
+    out = incs
+    for d in extra:
+        out.push(d)
+    return out
 
 fn cache_fetch(dir: str, key: str, out: str, link: bool) bool:
     src = dir + "/" + key
@@ -723,10 +730,7 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
             flags.push(f)
         for f in ldflags:
             flags.push(f)
-        incs = bi.incs
-        for d in o.inc_dirs:
-            incs.push(d)
-        key = cache_key(csrc, flags, bi.sources, incs, o.lib_dirs)
+        key = cache_key(csrc, flags, bi.sources, incs_of(bi.incs, o.inc_dirs), o.lib_dirs)
     if key == "" or not cache_fetch(dir, key, out, (o.cmd == "run" or o.cmd == "test") and not is_wasm(t)):
         if o.debug:
             fs.write(cfile, debug_lines(csrc, cfile))
@@ -736,7 +740,9 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         if use_split(o, t, dir) or huge(o, t, dir, csrc):
             sp = split_c(csrc)
         if sp.ok:
-            if not compile_split(sp, bi.sources, dir, ccw, cc, cflags, ldflags, tmp, out, o.cmd == "run" or o.cmd == "test", lto_cache_dir(t, dir), t.kind == "native"):
+            # (the units' cache keys hold their C, which only names the headers it includes)
+            hdr = cache_key("", [], [], incs_of(bi.incs, o.inc_dirs), []) if dir != "" else ""
+            if not compile_split(sp, bi.sources, hdr, dir, ccw, cc, cflags, ldflags, tmp, out, o.cmd == "run" or o.cmd == "test", lto_cache_dir(t, dir), t.kind == "native"):
                 return false
         elif not compile_c(bi.sources, o, t, words(target_ar(t, root)), cc, cflags, ldflags, cfile, tmp, out):
             return false
@@ -815,14 +821,14 @@ fn lto_cache_flags(d: str) [str]:
 
 # dev: a `tern run` / `tern test` build, which links its units without ThinLTO (the link would
 # otherwise redo most units' code generation after any edit, cache or not)
-fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str, dev: bool, lto_cache: str, native: bool) bool:
+fn compile_split(sp: CSplit, sources: [str], hdr: str, dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str, dev: bool, lto_cache: str, native: bool) bool:
     units: [str] = []
     ub = unit_bytes()
     if len(sp.prog) > split_bytes():
         k = min((len(sp.prog) + ub - 1) / ub, MAX_UNITS if native else os.cpu_count())
         units = split_units(sp.prog, k)
     if len(units) == 0:
-        return compile_units(sp, [sp.prog], "", false, native and cc.contains("clang"), lto_cache, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+        return compile_units(sp, [sp.prog], "", false, native and cc.contains("clang"), lto_cache, "", sources, hdr, dir, ccw, cc, cflags, ldflags, tmp, out)
     head = units[0]                        # (what every unit starts with: see split_units)
     units = units[1..]
     pch = native and cc.contains("clang") and os.env("TERN_PCH", "1") != "0"
@@ -835,16 +841,16 @@ fn compile_split(sp: CSplit, sources: [str], dir: str, ccw: [str], cc: str, cfla
         if lto_cache != "":
             for f in lto_cache_flags(lto_cache):
                 lf.push(f)
-        if compile_units(sp, units, head, pch, pch, lto_cache, " -flto=thin", sources, dir, ccw, cc, cflags, lf, tmp, out):
+        if compile_units(sp, units, head, pch, pch, lto_cache, " -flto=thin", sources, hdr, dir, ccw, cc, cflags, lf, tmp, out):
             return true
-    return compile_units(sp, units, head, pch, pch, lto_cache, "", sources, dir, ccw, cc, cflags, ldflags, tmp, out)
+    return compile_units(sp, units, head, pch, pch, lto_cache, "", sources, hdr, dir, ccw, cc, cflags, ldflags, tmp, out)
 
 # The runtime object (from the build cache when it can) and the program's units, compiled at
 # once, then linked. With lto != "", a failed link is quiet (the caller tries without it).
 # rt_split: the runtime may be compiled in parts (split_runtime). They are always ThinLTO
 # bitcode, so calls between parts still inline: in a build that isn't LTO itself, only when
 # the linker can cache their code (rt_lto_cache, ld64), or every link would redo it.
-fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool, rt_lto_cache: str, lto: str, sources: [str], dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
+fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool, rt_lto_cache: str, lto: str, sources: [str], hdr: str, dir: str, ccw: [str], cc: str, cflags: [str], ldflags: [str], tmp: str, out: str) bool:
     rt_c = tmp + "/rt.c"
     rt_o = tmp + "/rt.o"
     flags = ["runtime object", lto]
@@ -860,11 +866,13 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
     reused: [str] = []                     # cached unit objects linked as they are
     uflags = flags
     uflags[0] = "program unit"
+    uflags.push(hdr)                       # (the headers the units include: incs_of)
     hflag = ""                             # how a unit reads the shared head (a precompiled one)
     hkey = ""
     if head != "":
         hflags = flags
         hflags[0] = "shared head"
+        hflags.push(hdr)
         hkey = cache_key(head, hflags, [], [], [])
         uflags.push(hkey)
         if pch:
