@@ -4,6 +4,9 @@
 # install.sh (https://ternlang.dev/install.sh, deployed with the site) downloads latest/.
 #
 #     tools/release/package.sh && tools/release/publish.sh
+#
+# A release: put the new number in VERSION (the only place it's written), commit, tag it
+# (git tag -a vX.Y.Z), push main and the tag, then package and publish.
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="${OUT:-$ROOT/build/release}"
