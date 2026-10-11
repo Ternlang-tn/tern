@@ -11484,604 +11484,6 @@ fn set_fragment(u: mut Url, s: str):
 
 Imported by name like the standard library (`import roost`).
 
-## library/migrate/files.tn
-
-```tern
-# migrate: reading migration files (see migrate.tn)
-
-struct Migration:
-    version: int
-    name: str
-    up: str
-    down: str                   # "" if the migration can't be rolled back
-    transaction: bool           # false: `-- migrate:no-transaction`
-    checksum: str               # sha256 of up, hex: an applied migration must not change
-
-# One migration from its text. The text is the up SQL, optionally split by marker lines:
-#   -- migrate:up                   (optional) the SQL that applies it
-#   -- migrate:down                 the SQL that undoes it
-#   -- migrate:no-transaction       run it outside a transaction (CREATE INDEX CONCURRENTLY)
-fn parse(version: int, name: str, text: str) Result[Migration, str]:
-    up = ""
-    down = ""
-    in_down = false
-    seen_up = false
-    tx = true
-    lines = text.replace("\r\n", "\n").split("\n")
-    for line in lines:
-        t = line.trim()
-        if t.starts_with("-- migrate:"):
-            what = t[11..].trim()
-            if what == "up":
-                if seen_up or in_down:
-                    return Err(f"migrate: {_label(version, name)}: `-- migrate:up` must come once, before `-- migrate:down`")
-                seen_up = true
-            elif what == "down":
-                if in_down:
-                    return Err(f"migrate: {_label(version, name)}: `-- migrate:down` appears twice")
-                in_down = true
-            elif what == "no-transaction":
-                tx = false
-            else:
-                return Err(f"migrate: {_label(version, name)}: unknown marker `{t}` (use -- migrate:up, -- migrate:down, or -- migrate:no-transaction)")
-            continue
-        if in_down:
-            down += line + "\n"
-        else:
-            up += line + "\n"
-    if not _has_sql(up):
-        return Err(f"migrate: {_label(version, name)}: no SQL to apply (the up part is empty or only comments)")
-    if not _has_sql(down):
-        down = ""
-    return Ok(Migration(version, name, up, down, tx, crypto.hex(crypto.sha256(up))))
-
-# The migrations in a directory, oldest first. Files are named VERSION_NAME.sql
-# (0001_create_users.sql, 20260928120000_add_email.sql), or VERSION_NAME.up.sql with an
-# optional VERSION_NAME.down.sql beside it. Other files are ignored.
-fn load(dir: str) Result[[Migration], str]:
-    ups: {int: str} = {}
-    downs: {int: str} = {}
-    files = _files(dir)?
-    for v in files.keys():
-        for f in files[v]:
-            text = fs.try_read(dir + "/" + f).context("migrate")?
-            if f.ends_with(".down.sql"):
-                downs[v] = text
-            else:
-                ups[v] = text
-    out: [Migration] = []
-    versions = files.keys().sort_by(fn(k) k)
-    for v in versions:
-        first = files[v][0]
-        if not (v in ups):
-            return Err(f"migrate: {first} has no {first[..len(first) - 9]}.up.sql")
-        text = ups[v]
-        if v in downs:
-            if text.contains("-- migrate:down"):
-                return Err(f"migrate: version {v} has a `-- migrate:down` section and a .down.sql file; keep one")
-            text += "\n-- migrate:down\n" + downs[v]
-        out.push(parse(v, _title(first), text)?)
-    return Ok(out)
-
-# the migration files in dir by version: [the .sql file] or [.down.sql, .up.sql]
-fn _files(dir: str) Result[{int: [str]}, str]:
-    names = fs.try_list(dir).context("migrate")?
-    out: {int: [str]} = {}
-    sorted = names.sort_by(fn(n) n)
-    for f in sorted:
-        if not f.ends_with(".sql"):
-            continue
-        base = f[..len(f) - 4]
-        v = _version_of(base)
-        if v < 0:
-            return Err(f"migrate: {f}: name migration files VERSION_NAME.sql, like 0001_create_users.sql")
-        if v in out:
-            prev = out[v][0]
-            # (sorted, so a .down.sql comes before its .up.sql)
-            pair = len(out[v]) == 1 and prev.ends_with(".down.sql") and f.ends_with(".up.sql") and _title(prev) == _title(f)
-            if not pair:
-                return Err(f"migrate: {prev} and {f} have the same version, {v}; renumber one of them")
-            out[v].push(f)
-        else:
-            out[v] = [f]
-    return Ok(out)
-
-# "0002_add_email.up.sql" -> "add_email"
-fn _title(file: str) str:
-    base = file[..len(file) - 4]
-    if base.ends_with(".down"):
-        base = base[..len(base) - 5]
-    elif base.ends_with(".up"):
-        base = base[..len(base) - 3]
-    return base[_digits(base) + 1..]
-
-# the next file name for `migrate new`: one more than the newest version, as wide as the
-# existing names (0001_...), or a UTC timestamp if the versions are timestamps
-fn next_file(versions: [int], name: str) str:
-    last = 0
-    for v in versions:
-        last = max(last, v)
-    if last >= 10000000000000:
-        d = time.utc(time.now())
-        return f"{d.year}{fmt.zero_pad(d.month, 2)}{fmt.zero_pad(d.day, 2)}{fmt.zero_pad(d.hour, 2)}{fmt.zero_pad(d.minute, 2)}{fmt.zero_pad(d.second, 2)}_{name}.sql"
-    return f"{fmt.zero_pad(last + 1, 4)}_{name}.sql"
-
-fn _digits(s: str) int:
-    i = 0
-    while i < len(s) and s.byte(i) >= 48 and s.byte(i) <= 57:
-        i += 1
-    return i
-
-# "0001_create_users" -> 1; -1 if it doesn't start with digits, a _ or -, and a name
-fn _version_of(base: str) int:
-    n = _digits(base)
-    if n == 0 or n > 18 or n + 1 >= len(base) or not (base[n] == "_" or base[n] == "-"):
-        return -1
-    return base[..n].to_int(-1)
-
-# anything but whitespace and -- comments
-fn _has_sql(s: str) bool:
-    lines = s.split("\n")
-    for line in lines:
-        t = line.trim()
-        if t != "" and not t.starts_with("--"):
-            return true
-    return false
-
-# The statements in a script, split at the semicolons that end them (not ones in quotes,
-# $$ bodies, or comments): PostgreSQL runs a multi-statement string in one transaction, so a
-# no-transaction migration sends its statements one at a time.
-fn split_statements(sql: str) [str]:
-    out: [str] = []
-    start = 0
-    i = 0
-    n = len(sql)
-    while i < n:
-        c = sql.byte(i)
-        if c == 39 or c == 34:                              # '...' or "..." ('' and "" double up)
-            i += 1
-            while i < n and sql.byte(i) != c:
-                i += 1
-            i += 1
-        elif c == 45 and i + 1 < n and sql.byte(i + 1) == 45:      # -- to the end of the line
-            while i < n and sql.byte(i) != 10:
-                i += 1
-        elif c == 47 and i + 1 < n and sql.byte(i + 1) == 42:      # /* ... */, nested
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if sql.byte(i) == 47 and i + 1 < n and sql.byte(i + 1) == 42:
-                    depth += 1
-                    i += 1
-                elif sql.byte(i) == 42 and i + 1 < n and sql.byte(i + 1) == 47:
-                    depth -= 1
-                    i += 1
-                i += 1
-        elif c == 36 and (i == 0 or not _ident_byte(sql.byte(i - 1))):     # $tag$ ... $tag$
-            j = i + 1
-            while j < n and _ident_byte(sql.byte(j)) and sql.byte(j) != 36:
-                j += 1
-            if j < n and sql.byte(j) == 36 and (j == i + 1 or not _is_digit(sql.byte(i + 1))):
-                tag = sql[i..j + 1]
-                end = sql[j + 1..].find(tag)
-                i = n if end < 0 else j + 1 + end + len(tag)
-            else:
-                i += 1
-        elif c == 59:                                       # ;
-            _push_statement(&out, sql[start..i])
-            i += 1
-            start = i
-        else:
-            i += 1
-    _push_statement(&out, sql[start..])
-    return out
-
-fn _push_statement(out: mut [str], s: str):
-    if _has_sql(s):
-        out.push(s.trim())
-
-fn _is_digit(c: int) bool:
-    return c >= 48 and c <= 57
-
-fn _ident_byte(c: int) bool:
-    return _is_digit(c) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 36 or c >= 128
-```
-
-## library/migrate/migrate.tn
-
-```tern
-# migrate: database migrations for PostgreSQL and SQLite, from a directory of .sql files.
-#
-#   migrations/0001_create_users.sql:
-#       -- migrate:up
-#       CREATE TABLE users (id bigserial PRIMARY KEY, name text NOT NULL);
-#       -- migrate:down
-#       DROP TABLE users;
-#
-#   import migrate
-#   import pg
-#
-#   fn main() Result[int, str]:
-#       p = pg.pool(os.env("DATABASE_URL", ""), 8)
-#       done = migrate.postgres(p).up("migrations")?        # or migrate.sqlite(sqlite.open("app.db"))
-#       print(f"applied {len(done)} migrations")
-#       ...
-#
-# Or a migration command of its own (`tern run migrate.tn -- up | down [N] | status | new NAME`):
-#
-#   fn main() Result[int, str]:
-#       return migrate.cli("migrations", os.env("DATABASE_URL", "sqlite:app.db"))
-#
-# Databases:
-#   migrate.postgres(p pg.Pool) Target     migrate.sqlite(d sqlite.Db) Target
-#   migrate.open(url str) Result[Target, str]      postgres://... or sqlite:PATH
-# Running (dir: the migrations directory; each returns the migrations it ran, in order):
-#   t.up(dir) Result[[Migration], str]              every pending migration, oldest first
-#   t.down(dir, n int) Result[[Migration], str]     undo the newest n applied migrations
-#   t.status(dir) Result[[Status], str]             Status fields: version, name, state
-#                                                   ("applied" "pending" "changed" "missing"), applied_at
-#   t.apply(ms [Migration])  t.rollback(ms, n)  t.report(ms)     the same, for migrations you
-#                                                   built in code (migrate.parse) instead of files
-# Files:
-#   migrate.load(dir) Result[[Migration], str]      Migration fields: version, name, up, down,
-#                                                   transaction, checksum
-#   migrate.parse(version int, name str, text str) Result[Migration, str]
-#   migrate.create(dir, name) Result[str, str]      a new, empty migration file; its path
-#   migrate.label(m) str                            "0001_create_users"
-#   migrate.label_of(s Status) str                  the same, for a Status
-#   migrate.cli(dir, url) Result[int, str]          up, down [N], status, new NAME (os.args())
-#   migrate.command(dir, url, args) Result[int, str]    ... with the arguments given
-#   migrate.split_statements(sql) [str]             a script's statements (quotes, $$ bodies and
-#                                                   comments understood)
-#
-# Files are named VERSION_NAME.sql: 0001_create_users.sql, or a timestamp,
-# 20260928120000_add_email.sql. The version is the number; they run in version order. A file
-# holds the up SQL, and optionally `-- migrate:down` followed by the SQL that undoes it (or
-# put that in VERSION_NAME.down.sql next to VERSION_NAME.up.sql). `-- migrate:no-transaction`
-# runs it outside a transaction, for statements that refuse one (CREATE INDEX CONCURRENTLY,
-# ALTER TYPE ... ADD VALUE on old servers, VACUUM); keep those to one statement per file.
-#
-# How it runs:
-# - Each migration runs in a transaction together with its row in the tern_migrations table,
-#   so it is applied completely or not at all. (PostgreSQL rolls back DDL too; SQLite does,
-#   except that some PRAGMAs do nothing inside a transaction.)
-# - Only one run at a time: on PostgreSQL a run holds an advisory lock on a connection of its
-#   own (so several instances of an app can all call up() as they start: one applies, the
-#   others wait and then find nothing to do); on SQLite each migration takes the write lock.
-# - An applied migration must not change: up() refuses to run if a file's up SQL differs
-#   from what was applied (state "changed"). Put the change in a new migration.
-# - A migration in the database but not in the directory ("missing": the code was rolled
-#   back to an older version) is allowed, and reported by status.
-# - A pending migration older than the newest applied one (merged from another branch) is
-#   applied like any other.
-# - Not available on wasm.
-
-import crypto
-import sqlite
-import fmt
-import fs
-import os
-import pg
-import task
-import time
-
-struct Status:
-    version: int
-    name: str
-    state: str                  # "applied", "pending", "changed", or "missing"
-    applied_at: str             # "2026-09-28T12:00:00Z" ("" if pending)
-
-fn up(t: Target, dir: str) Result[[Migration], str]:
-    ms = load(dir)?
-    return apply(t, ms)
-
-fn down(t: Target, dir: str, n: int) Result[[Migration], str]:
-    ms = load(dir)?
-    return rollback(t, ms, n)
-
-fn status(t: Target, dir: str) Result[[Status], str]:
-    ms = load(dir)?
-    return report(t, ms)
-
-fn apply(t: Target, ms: [Migration]) Result[[Migration], str]:
-    s = _begin(t)?
-    r = _apply_all(s, ms)
-    _end(s)
-    return r
-
-fn rollback(t: Target, ms: [Migration], n: int) Result[[Migration], str]:
-    s = _begin(t)?
-    r = _rollback_newest(s, ms, n)
-    _end(s)
-    return r
-
-fn report(t: Target, ms: [Migration]) Result[[Status], str]:
-    s = _begin(t)?
-    r = _applied(s)
-    _end(s)
-    return Ok(_states(ms, r?))
-
-fn label(m: Migration) str:
-    return _label(m.version, m.name)
-
-fn label_of(s: Status) str:
-    return _label(s.version, s.name)
-
-fn _label(version: int, name: str) str:
-    return f"{fmt.zero_pad(version, 4)}_{name}"
-
-# a new migration file in dir (created if needed), numbered after the newest one
-fn create(dir: str, name: str) Result[str, str]:
-    for ch in name:
-        if not (_ident_byte(ch.byte(0)) and ch != "$"):
-            return Err(f"migrate: name a migration with letters, digits and _ (like add_email), not `{name}`")
-    if not fs.exists(dir) and not fs.mkdir(dir):
-        return Err("migrate: " + fs.error())
-    files = _files(dir)?
-    path = dir + "/" + next_file(files.keys(), name)
-    fs.try_write(path, "-- migrate:up\n\n\n-- migrate:down\n\n").context("migrate")?
-    return Ok(path)
-
-fn _apply_all(s: Target, ms: [Migration]) Result[[Migration], str]:
-    done: {int: str} = {}
-    applied = _applied(s)?
-    for a in applied:
-        done[a.version] = a.checksum
-    todo: [Migration] = []
-    sorted = ms.sort_by(fn(m) m.version)
-    for m in sorted:
-        if not (m.version in done):
-            todo.push(m)
-        elif done[m.version] != m.checksum:
-            return Err(f"migrate: {label(m)} was changed after it was applied; undo the edit and put the change in a new migration")
-    ran: [Migration] = []
-    for m in todo:
-        if _apply(s, m)?:
-            ran.push(m)
-    return Ok(ran)
-
-fn _rollback_newest(s: Target, ms: [Migration], n: int) Result[[Migration], str]:
-    by_version: {int: Migration} = {}
-    for m in ms:
-        by_version[m.version] = m
-    applied = _applied(s)?
-    undo: [Migration] = []
-    i = len(applied) - 1
-    while i >= 0 and len(undo) < n:
-        a = applied[i]
-        if not (a.version in by_version):
-            return Err(f"migrate: can't roll back {_label(a.version, a.name)}: its file is gone")
-        m = by_version[a.version]
-        if m.down == "":
-            return Err(f"migrate: can't roll back {label(m)}: it has no `-- migrate:down` section")
-        undo.push(m)
-        i -= 1
-    for m in undo:
-        _revert(s, m)?
-    return Ok(undo)
-
-fn _states(ms: [Migration], applied: [Applied]) [Status]:
-    got: {int: Applied} = {}
-    for a in applied:
-        got[a.version] = a
-    known: {int: bool} = {}
-    out: [Status] = []
-    for m in ms:
-        known[m.version] = true
-        if m.version in got:
-            a = got[m.version]
-            out.push(Status(m.version, m.name, "applied" if a.checksum == m.checksum else "changed", a.applied_at))
-        else:
-            out.push(Status(m.version, m.name, "pending", ""))
-    for a in applied:
-        if not (a.version in known):
-            out.push(Status(a.version, a.name, "missing", a.applied_at))
-    return out.sort_by(fn(s) s.version)
-
-# A migration command: up, down [N], status, new NAME (from os.args()). url: see open().
-fn cli(dir: str, url: str) Result[int, str]:
-    return command(dir, url, os.args()[1..])
-
-# the same, with the arguments given
-fn command(dir: str, url: str, args: [str]) Result[int, str]:
-    cmd = args[0] if len(args) > 0 else ""
-    if cmd == "new":
-        if len(args) != 2:
-            return Err("usage: new NAME (like: new add_email)")
-        print("created", create(dir, args[1])?)
-        return Ok(0)
-    if not (cmd in ["up", "down", "status"]) or len(args) > 2 or (len(args) == 2 and cmd != "down"):
-        return Err("usage: up | down [N] | status | new NAME")
-    t = open(url)?
-    if cmd == "up":
-        ran = up(t, dir)?
-        for m in ran:
-            print("applied", label(m))
-        if len(ran) == 0:
-            print("nothing to apply")
-    elif cmd == "down":
-        n = args[1].to_int(0) if len(args) == 2 else 1
-        if n < 1:
-            return Err(f"down: N is how many migrations to undo, not `{args[1]}`")
-        for m in down(t, dir, n)?:
-            print("rolled back", label(m))
-    else:
-        for st in status(t, dir)?:
-            print(f"{fmt.pad_right(st.state, 8, " ")} {label_of(st)}  {st.applied_at}".trim())
-    return Ok(0)
-```
-
-## library/migrate/store.tn
-
-```tern
-# migrate: the migrations table, locking, and running migrations, for PostgreSQL and SQLite
-
-enum Target:
-    Postgres(p: pg.Pool)
-    Sqlite(d: sqlite.Db)
-
-struct Applied:
-    version: int
-    name: str
-    checksum: str
-    applied_at: str
-
-const TABLE = "tern_migrations"
-const LOCK_KEY = 7271047361946082313            # pg advisory lock: one migration run at a time
-
-fn postgres(p: pg.Pool) Target:
-    return Target.Postgres(p)
-
-fn sqlite(d: sqlite.Db) Target:
-    return Target.Sqlite(d)
-
-# postgres://... or postgresql://... (PostgreSQL), sqlite:PATH or a file path (SQLite)
-fn open(url: str) Result[Target, str]:
-    if url.starts_with("postgres://") or url.starts_with("postgresql://"):
-        p = pg.connect(url)
-        if not p.ok():
-            return Err("migrate: can't connect: " + pg.error())
-        return Ok(Target.Postgres(p))
-    path = url
-    if url.starts_with("sqlite://"):
-        path = url[9..]
-    elif url.starts_with("sqlite:"):
-        path = url[7..]
-    if path == "":
-        return Err("migrate: no database given (postgres://user:pass@host/db, or sqlite:app.db)")
-    return Ok(Target.Sqlite(sqlite.open(path)))
-
-# A run starts here. PostgreSQL: a connection of its own that holds the advisory lock until
-# _end (other runs wait for it); SQLite: each migration takes the write lock instead.
-fn _begin(t: Target) Result[Target, str]:
-    match t:
-        Postgres(p):
-            own = pg.connect(p.url)
-            if not own.ok():
-                return Err("migrate: can't connect: " + pg.error())
-            r = _pg_setup(own)
-            if r is Err(e):
-                own.close()
-                return Err(e)
-            return Ok(Target.Postgres(own))
-        Sqlite(d):
-            d.run_script(f"CREATE TABLE IF NOT EXISTS {TABLE} (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))").context("migrate")?
-            return Ok(t)
-
-fn _pg_setup(p: pg.Pool) Result[int, str]:
-    # Waiting runs poll instead of blocking in pg_advisory_lock(): a session blocked there is
-    # in the middle of a statement, holding a snapshot, and CREATE INDEX CONCURRENTLY in the
-    # running migration waits for every snapshot: a deadlock that PostgreSQL breaks by
-    # failing the index build.
-    wait = 5
-    while true:
-        rows = p.query("SELECT pg_try_advisory_lock($1)::int AS ok", [str(LOCK_KEY)])
-        if len(rows) == 0:
-            return Err("migrate: taking the lock: " + pg.error())
-        if rows[0]["ok"] == "1":
-            break
-        task.sleep(wait)
-        wait = min(wait * 2, 250)
-    p.run_script(f"CREATE TABLE IF NOT EXISTS {TABLE} (version bigint PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())").context("migrate")?
-    return Ok(0)
-
-fn _end(s: Target):
-    if s is Postgres(p):
-        p.close()                       # ending the session releases the lock
-
-fn _applied(s: Target) Result[[Applied], str]:
-    match s:
-        Postgres(p):
-            rows = p.fetch[Applied](f"SELECT version, name, checksum, to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS applied_at FROM {TABLE} ORDER BY version", []).context("migrate")?
-            return Ok(rows)
-        Sqlite(d):
-            rows: [Applied] = []
-            d.query_into(f"SELECT version, name, checksum, applied_at FROM {TABLE} ORDER BY version", [], &rows)
-            return Ok(rows)
-
-# Applies m and records it, together. Ok(false): another process applied it first (SQLite).
-fn _apply(s: Target, m: Migration) Result[bool, str]:
-    record = f"INSERT INTO {TABLE} (version, name, checksum) VALUES ({m.version}, {_quote(m.name)}, {_quote(m.checksum)})"
-    match s:
-        Postgres(p):
-            _pg_still_locked(p)?
-            if m.transaction:
-                _pg_tx(p, m, m.up, record)?
-            else:
-                statements = split_statements(m.up)
-                for st in statements:
-                    p.run_script(st).map_err(fn(e) _failed(m, e))?
-                p.run_script(record).context("migrate")?
-            return Ok(true)
-        Sqlite(d):
-            if not m.transaction:
-                d.run_script(m.up).map_err(fn(e) _failed(m, e))?
-                d.run_script(record).context("migrate")?
-                return Ok(true)
-            d.run_script("BEGIN IMMEDIATE").context("migrate")?
-            if len(d.query(f"SELECT 1 AS x FROM {TABLE} WHERE version = ?", [str(m.version)])) > 0:
-                d.run_script("COMMIT").context("migrate")?
-                return Ok(false)
-            _sqlite_tx(d, m, m.up, record)?
-            return Ok(true)
-
-# Undoes m (its down SQL) and forgets it, together.
-fn _revert(s: Target, m: Migration) Result[bool, str]:
-    forget = f"DELETE FROM {TABLE} WHERE version = {m.version}"
-    match s:
-        Postgres(p):
-            _pg_still_locked(p)?
-            if m.transaction:
-                _pg_tx(p, m, m.down, forget)?
-            else:
-                statements = split_statements(m.down)
-                for st in statements:
-                    p.run_script(st).map_err(fn(e) _failed(m, e))?
-                p.run_script(forget).context("migrate")?
-            return Ok(true)
-        Sqlite(d):
-            if not m.transaction:
-                d.run_script(m.down).map_err(fn(e) _failed(m, e))?
-                d.run_script(forget).context("migrate")?
-                return Ok(true)
-            d.run_script("BEGIN IMMEDIATE").context("migrate")?
-            _sqlite_tx(d, m, m.down, forget)?
-            return Ok(true)
-
-# one round trip: the migration's SQL and the bookkeeping commit or roll back together
-fn _pg_tx(p: pg.Pool, m: Migration, sql: str, then: str) Result[int, str]:
-    r = p.run_script("BEGIN;\n" + sql + "\n;\n" + then + ";\nCOMMIT;")
-    if r is Err(e):
-        p.run_script("ROLLBACK")                # the script stopped inside its transaction
-        return Err(_failed(m, e))
-    return Ok(0)
-
-fn _sqlite_tx(d: sqlite.Db, m: Migration, sql: str, then: str) Result[int, str]:
-    r = d.run_script(sql + "\n;\n" + then + ";\nCOMMIT;")
-    if r is Err(e):
-        d.run_script("ROLLBACK")
-        return Err(_failed(m, e))
-    return Ok(0)
-
-# The run's connection holds the lock; if it was lost and replaced, a new one must get it
-# back before anything else happens (pg_try_advisory_lock is re-entrant for its holder).
-fn _pg_still_locked(p: pg.Pool) Result[int, str]:
-    rows = p.query("SELECT pg_try_advisory_lock($1)::int AS ok", [str(LOCK_KEY)])
-    if len(rows) == 0 or rows[0]["ok"] != "1":
-        return Err("migrate: lost the migration lock (the connection dropped and another run holds it now); run again")
-    return Ok(0)
-
-fn _failed(m: Migration, e: str) str:
-    why = e
-    for prefix in ["pg: script failed: ", "sqlite: script failed: "]:
-        if why.starts_with(prefix):
-            why = why[len(prefix)..]
-    return f"migrate: {label(m)} failed: {why}"
-
-fn _quote(s: str) str:
-    return "'" + s.replace("'", "''") + "'"
-```
-
 ## library/pg/pg.tn
 
 ```tern
@@ -13649,1012 +13051,6 @@ fn try_get(c: Client, key: str) Result[Option[str], str]:
     if r.kind == "nil":
         return Ok(none)
     return Ok(Some(r.text))
-```
-
-## library/sqlgen/emit.tn
-
-```tern
-# sqlgen: from described queries to Tern code (see sqlgen.tn)
-
-enum Database:
-    Postgres(p: pg.Pool)
-    Sqlite(d: sqlite.Db)
-
-struct Col:
-    name: str
-    ty: str                     # the Tern type: int, float, bool, str, or Option of one
-    db_type: str                # as the database calls it
-    table: str                  # the table a column comes from ("" for an expression, a parameter)
-    enum_oid: int               # a PostgreSQL enum type (0: not one): ty is the Tern enum made for it
-
-struct Described:
-    q: Query
-    sql: str
-    params: [Col]
-    cols: [Col]
-    model: str                  # the table whose struct the rows use ("": a struct of its own)
-
-fn reserved() [str]:           # builtins a function can't be named
-    return ["print", "len", "push", "pop", "chr", "copy", "float", "int", "sqrt", "abs", "min", "max", "str", "join", "split", "find", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower", "to_int", "to_float", "byte", "repeat", "get", "remove", "keys", "values", "is_null", "string_at", "map", "filter", "sort_by", "url_decode", "json_quote", "panic", "assert", "main"]
-
-fn keywords() [str]:
-    return ["struct", "fn", "if", "elif", "else", "while", "for", "in", "return", "parallel", "do", "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from", "extern", "export", "null", "enum", "const", "match", "is"]
-
-# a PostgreSQL type name -> the Tern type its values are read as (text for the rest:
-# timestamps, uuid, json, arrays, enums, ...)
-fn pg_tern_type(pg_type: str) str:
-    if pg_type.starts_with("_") and not is_time(pg_type[1..]) and pg_tern_type(pg_type[1..]) != "str":
-        return "[" + pg_tern_type(pg_type[1..]) + "]"      # int8[] -> [int]
-    if pg_type in ["_text", "_varchar", "_bpchar", "_name", "_uuid", "_citext"]:
-        return "[str]"
-    if is_time(pg_type):
-        return "float"                                      # seconds since 1970, like time.now()
-    if pg_type in ["int2", "int4", "int8", "oid"]:
-        return "int"
-    if pg_type in ["float4", "float8", "numeric"]:
-        return "float"
-    if pg_type == "bool":
-        return "bool"
-    return "str"
-
-fn describe_query(dbase: Database, q: Query, cols_of: {str: str}) Result[Described, str]:
-    where = f"{q.file}:{q.line}: {q.name}"
-    match dbase:
-        Postgres(p):
-            pr = prepare(q, "$")?
-            if len(pr.col_types) > 0:
-                return Err(f"{where}: PostgreSQL gives the column types; to read one differently, cast it in the SQL (price::text AS price)")
-            s = p.describe(pr.sql).map_err(fn(e) where + ": " + e.replace("pg: describe failed: ", ""))?
-            params: [Col] = []
-            for i, t in s.params:
-                name = pr.params[i] if i < len(pr.params) else f"arg{i + 1}"
-                eo = s.param_oids[i] if s.param_kinds[i] == "e" else 0
-                ty = enum_name(t) if eo != 0 else pg_tern_type(t)
-                if name in pr.param_types:
-                    ty = pr.param_types[name]
-                    eo = 0
-                if name in pr.nullable:
-                    ty = f"Option[{ty}]"
-                params.push(Col(name, ty, t, "", eo))
-            raw: [Col] = []
-            nn: [bool] = []
-            for c in s.columns:
-                t = c.base_type if c.kind == "d" else c.type_name
-                raw.push(Col(c.name, enum_name(t) if c.kind == "e" else pg_tern_type(t), t, c.table, c.type_oid if c.kind == "e" else 0))
-                nn.push(c.not_null)
-            return _finish(q, pr, params, raw, nn)
-        Sqlite(d):
-            pr = prepare(q, "?")?
-            s = d.describe(pr.sql).map_err(fn(e) where + ": " + e.replace("sqlite: describe failed: ", ""))?
-            guessed = infer_params(pr.sql, len(s.params), cols_of)
-            params: [Col] = []
-            for i, pn in s.params:
-                name = f"arg{i + 1}"
-                if i < len(pr.params):
-                    name = pr.params[i]
-                elif pn != "" and not pn.starts_with("?"):
-                    name = pn[1..]
-                ty = guessed[i] if guessed[i] != "" else "str"
-                if name in pr.param_types:
-                    ty = pr.param_types[name]
-                if name in pr.nullable:
-                    ty = f"Option[{ty}]"
-                params.push(Col(name, ty, "", "", 0))
-            raw: [Col] = []
-            nn: [bool] = []
-            for c in s.columns:
-                ty = sqlite_type(c.decl_type)
-                if c.name in pr.col_types:
-                    ty = pr.col_types[c.name]
-                raw.push(Col(c.name, ty, c.decl_type, c.table, 0))
-                nn.push(c.not_null)
-            return _finish(q, pr, params, raw, nn)
-
-# names checked, nullability decided: a column is an Option unless it's a NOT NULL table
-# column in a query without outer joins, or the query says otherwise ("col!" / "col?")
-fn _finish(q: Query, pr: Prepared, params: [Col], raw: [Col], not_null: [bool]) Result[Described, str]:
-    where = f"{q.file}:{q.line}: {q.name}"
-    for p in params:
-        if not is_ident(p.name) or p.name in keywords() or p.name in ["pool", "conn"]:
-            return Err(f"{where}: `{p.name}` can't be a parameter name; use @name parameters")
-    outer = has_outer_join(pr.sql)
-    cols: [Col] = []
-    names: {str: bool} = {}
-    for i, c in raw:
-        if not is_ident(c.name) or c.name in keywords():
-            return Err(f"{where}: column `{c.name}` can't be a field name; name it with AS, like `count(*) AS n`")
-        if c.name in names:
-            return Err(f"{where}: two columns are named {c.name}; rename one with AS")
-        names[c.name] = true
-        nullable = not not_null[i] or outer
-        if c.name in pr.forced:
-            nullable = pr.forced[c.name]
-        cols.push(Col(c.name, f"Option[{c.ty}]" if nullable else c.ty, c.db_type, "" if outer or c.name in pr.forced or c.name in pr.col_types else c.table, c.enum_oid))
-    for f in pr.forced.keys():
-        if not (f in names):
-            return Err(f"{where}: \"{f}!\" / \"{f}?\" doesn't name a column it returns")
-    if q.cmd != "exec" and len(cols) == 0:
-        return Err(f"{where}: returns no rows; use :exec")
-    return Ok(Described(q, pr.sql, params, cols, ""))
-
-# LEFT / RIGHT / FULL joins can make any table's columns null
-fn has_outer_join(sql: str) bool:
-    words = sql.upper().replace("\n", " ").replace("\t", " ").split(" ").filter(fn(w) w != "")
-    for i in 0..len(words) - 1:
-        if words[i] in ["LEFT", "RIGHT", "FULL"] and words[i + 1] in ["JOIN", "OUTER"]:
-            return true
-    return false
-
-fn emit(dbase: Database, ds: [Described], enums: [EnumType], sources: str) str:
-    lite = dbase is Sqlite(_)
-    module = "sqlite" if lite else "pg"
-    out = f"# Code generated by sqlgen from {sources}. DO NOT EDIT.\n\nimport {module}\n"
-    for e in enums:
-        out += emit_enum(e)
-    done: {str: bool} = {}
-    for d in ds:                           # the tables' structs first
-        if d.model != "" and not (d.model in done):
-            done[d.model] = true
-            out += f"\n# a row of {d.cols[0].table}\nstruct {d.model}:\n"
-            for c in d.cols:
-                out += f"    {c.name}: {c.ty}\n"
-    helpers: {str: Col} = {}               # _text_or_null_ helpers, by name
-    for d in ds:
-        out += "\n" + emit_query(dbase, d)
-        for c in d.params:
-            if c.ty.starts_with("Option["):
-                helpers[helper_suffix(c)] = Col("v", c.ty[7..len(c.ty) - 1], c.db_type, "", c.enum_oid)
-    for k in helpers.keys().sort_by(fn(k) k):
-        v = helpers[k]
-        out += f"\nfn _text_or_null_{k}(x: Option[{v.ty}]) str:\n    if x is Some(v):\n        return {to_text(v, lite)}\n    return {module}.NULL\n"
-    if out.contains("time.format("):
-        out = out.replace(f"\nimport {module}\n", f"\nimport {module}\nimport time\n")
-    return out
-
-fn emit_query(dbase: Database, d: Described) str:
-    q = d.q
-    lite = dbase is Sqlite(_)
-    single = q.cmd != "exec" and len(d.cols) == 1
-    row = camel(q.name) + "Row"
-    if single:
-        row = "_" + row
-    if d.model != "":
-        row = d.model
-    out = ""
-    if q.cmd != "exec" and d.model == "":
-        out += f"struct {row}:\n"
-        for c in d.cols:
-            out += f"    {c.name}: {c.ty}\n"
-        out += "\n"
-    args = ["conn: sqlite.Db" if lite else "pool: pg.Pool"]
-    vals: [str] = []
-    for c in d.params:
-        args.push(f"{c.name}: {c.ty}")
-        vals.push(to_text(c, lite))
-    sql = quote(d.sql)
-    ps = "[" + ", ".join(vals) + "]"
-    item = d.cols[0].ty if single else row
-    pick = f".{d.cols[0].name}" if single else ""
-    for line in q.docs:
-        out += ("# " + line).trim() + "\n"
-    head = f"fn {q.name}(" + ", ".join(args) + ")"
-    if lite:
-        if q.cmd == "exec":
-            return out + f"{head} int:\n    conn.exec({sql}, {ps})\n    return conn.query(\"SELECT changes() AS n\", [])[0][\"n\"].to_int(0)\n"
-        body = f"    _rows: [{row}] = []\n    conn.query_into({sql}, {ps}, &_rows)\n"
-        if q.cmd == "one":
-            return out + f"{head} Option[{item}]:\n{body}    if len(_rows) == 0:\n        return None\n    return Some(_rows[0]{pick})\n"
-        if single:
-            return out + f"{head} [{item}]:\n{body}    return _rows.map(fn(_x) _x{pick})\n"
-        return out + f"{head} [{item}]:\n{body}    return _rows\n"
-    if q.cmd == "exec":
-        return out + f"{head} Result[int, str]:\n    return pool.run({sql}, {ps})\n"
-    if q.cmd == "one" and single:
-        return out + f"{head} Result[Option[{item}], str]:\n    _r = pool.fetch_one[{row}]({sql}, {ps})?\n    if _r is Some(_row):\n        return Ok(Some(_row{pick}))\n    return Ok(Option[{item}].None)\n"
-    if q.cmd == "one":
-        return out + f"{head} Result[Option[{item}], str]:\n    return pool.fetch_one[{row}]({sql}, {ps})\n"
-    if single:
-        return out + f"{head} Result[[{item}], str]:\n    _rows = pool.fetch[{row}]({sql}, {ps})?\n    return Ok(_rows.map(fn(_x) _x{pick}))\n"
-    return out + f"{head} Result[[{item}], str]:\n    return pool.fetch[{row}]({sql}, {ps})\n"
-
-# a parameter as the text the database reads (SQLite keeps booleans as 1 / 0)
-fn to_text(c: Col, lite: bool) str:
-    if c.ty.starts_with("Option["):
-        return f"_text_or_null_{helper_suffix(c)}({c.name})"
-    if c.enum_oid != 0:                                  # its label
-        return f"{label_fn(c.db_type)}({c.name})"
-    if c.ty == "float" and is_time(c.db_type):          # microseconds, UTC
-        return f"time.format({c.name}, \"%Y-%m-%d %H:%M:%S.%f+00\")"
-    if c.ty.starts_with("["):
-        return f"pg.array_{c.ty[1..len(c.ty) - 1]}({c.name})"
-    if c.ty == "str":
-        return c.name
-    if c.ty == "bool":
-        return f"\"1\" if {c.name} else \"0\"" if lite else f"\"true\" if {c.name} else \"false\""
-    return f"str({c.name})"
-
-fn camel(name: str) str:
-    out = ""
-    up = true
-    for ch in name:
-        if ch == "_":
-            up = true
-        elif up:
-            out += ch.upper()
-            up = false
-        else:
-            out += ch
-    return out
-
-# a Tern string literal
-fn quote(s: str) str:
-    return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t").replace("\n", "\\n") + "\""
-
-# A query that returns a whole table's columns, in order (SELECT * FROM users), gets the
-# table's struct (User), shared by every such query, instead of one of its own.
-fn use_models(dbase: Database, ds: mut [Described]):
-    table_cols: {str: [str]} = {}
-    names: {str: str} = {}                 # struct name -> table
-    for i in 0..len(ds):
-        d = ds[i]
-        if d.q.cmd == "exec" or len(d.cols) < 2:
-            continue
-        t = d.cols[0].table
-        if t == "" or len(d.cols.filter(fn(c) c.table != t)) > 0:
-            continue
-        if not (t in table_cols):
-            table_cols[t] = table_columns(dbase, t)
-        if d.cols.map(fn(c) c.name) != table_cols[t]:
-            continue
-        name = model_name(t)
-        if name in names and names[name] != t:
-            name = camel(t) + "Table"
-        names[name] = t
-        ds[i].model = name
-
-fn table_columns(dbase: Database, table: str) [str]:
-    match dbase:
-        Postgres(p):
-            rows = p.query("SELECT attname::text AS n FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum", [table])
-            return rows.map(fn(r) r["n"])
-        Sqlite(d):
-            rows = d.query("SELECT name AS n FROM pragma_table_info(?) ORDER BY cid", [table])
-            return rows.map(fn(r) r["n"])
-
-# users -> User, people -> Person, categories -> Category, addresses -> Address, user_roles -> UserRole
-fn model_name(table: str) str:
-    t = table
-    if t == "people":
-        t = "person"
-    elif t.ends_with("ies") and len(t) > 3:
-        t = t[..len(t) - 3] + "y"
-    elif t.ends_with("sses") or t.ends_with("xes") or t.ends_with("ches") or t.ends_with("shes"):
-        t = t[..len(t) - 2]
-    elif t.ends_with("s") and not t.ends_with("ss") and not t.ends_with("us"):
-        t = t[..len(t) - 1]
-    return camel(t)
-
-fn helper_suffix(c: Col) str:         # Option[[int]] -> list_int; a timestamp: float_time
-    ty = c.ty[7..len(c.ty) - 1] if c.ty.starts_with("Option[") else c.ty
-    return ty.replace("[", "list_").replace("]", "") + ("_time" if is_time(c.db_type) else "")
-
-fn is_time(pg_type: str) bool:
-    return pg_type == "timestamptz" or pg_type == "timestamp"
-```
-
-## library/sqlgen/enums.tn
-
-```tern
-# sqlgen: PostgreSQL enum types as Tern enums (see sqlgen.tn)
-#
-#   CREATE TYPE order_status AS ENUM ('pending', 'in_progress', 'shipped');
-#
-# becomes
-#
-#   enum OrderStatus:
-#       Pending
-#       InProgress
-#       Shipped
-#
-#   fn order_status_label(v: OrderStatus) str       "in_progress" for InProgress
-#
-# Rows read the labels into the enum (pg.fetch matches a label to its variant); parameters
-# of the type are sent as their label.
-
-struct EnumType:
-    oid: int
-    pg_name: str                # order_status
-    name: str                   # OrderStatus
-    labels: [str]               # as PostgreSQL has them, in order
-    variants: [str]             # the variant for each label
-
-fn enum_name(pg_type: str) str:
-    return camel(ident_of(pg_type))
-
-fn label_fn(pg_type: str) str:
-    return ident_of(pg_type) + "_label"
-
-# anything but letters and digits -> _, lower case
-fn ident_of(s: str) str:
-    out = ""
-    for ch in s.lower():
-        c = ch.byte(0)
-        out += ch if ident_byte(c) else "_"
-    if out == "" or is_digit(out.byte(0)):
-        out = "t_" + out
-    return out
-
-# "in_progress", "in progress", "In-Progress" -> InProgress (and it must read back: the
-# decoder matches labels to variants ignoring case, _, - and spaces)
-fn variant_name(label: str) Result[str, str]:
-    out = ""
-    up = true
-    for ch in label:
-        c = ch.byte(0)
-        if ident_byte(c) and c != 95:
-            out += ch.upper() if up else ch
-            up = false
-        else:
-            up = true
-    loose = label.lower().replace("_", "").replace("-", "").replace(" ", "")
-    if out == "" or loose != out.lower():
-        return Err(f"the label '{label}' can't be a variant name (use letters, digits, _, - and spaces)")
-    if is_digit(out.byte(0)):
-        return Err(f"the label '{label}' can't be a variant name (it starts with a digit)")
-    return Ok(out)
-
-# the enum types the queries use, with their labels
-fn find_enums(dbase: Database, ds: [Described]) Result[[EnumType], str]:
-    match dbase:
-        Postgres(p):
-            return _pg_enums(p, ds)
-        Sqlite(d):
-            none: [EnumType] = []
-            return Ok(none)
-
-fn _pg_enums(p: pg.Pool, ds: [Described]) Result[[EnumType], str]:
-    out: [EnumType] = []
-    seen: {int: bool} = {}
-    for d in ds:
-        cols = d.cols
-        for c in d.params:
-            cols.push(c)
-        for c in cols:
-            if c.enum_oid == 0 or c.enum_oid in seen:
-                continue
-            seen[c.enum_oid] = true
-            rows = p.query("SELECT enumlabel::text AS l FROM pg_enum WHERE enumtypid = $1::oid ORDER BY enumsortorder", [str(c.enum_oid)])
-            labels = rows.map(fn(r) r["l"])
-            e = EnumType(c.enum_oid, c.db_type, enum_name(c.db_type), labels, [])
-            taken: {str: str} = {}
-            for l in labels:
-                v = variant_name(l).map_err(fn(x) f"sqlgen: enum {c.db_type}: {x}")?
-                if v in taken:
-                    return Err(f"sqlgen: enum {c.db_type}: the labels '{taken[v]}' and '{l}' both become {v}")
-                taken[v] = l
-                e.variants.push(v)
-            out.push(e)
-    return Ok(out)
-
-fn emit_enum(e: EnumType) str:
-    out = f"\n# the PostgreSQL enum {e.pg_name}\nenum {e.name}:\n"
-    for v in e.variants:
-        out += f"    {v}\n"
-    out += f"\n# the label PostgreSQL knows a {e.name} by\nfn {label_fn(e.pg_name)}(v: {e.name}) str:\n    match v:\n"
-    for i, v in e.variants:
-        out += f"        {v}:\n            return {quote(e.labels[i])}\n"
-    return out
-```
-
-## library/sqlgen/infer.tn
-
-```tern
-# sqlgen: SQLite doesn't know its parameters' types, so they're read from where each one is
-# used: `col = ?1` (and <, >, <=, >=, <>, !=, LIKE) takes col's type, INSERT INTO t (a, b)
-# VALUES (?1, ?2) takes a's and b's, LIMIT / OFFSET take int. Anything else is str unless
-# written @name:type.
-
-# the table columns' declared types: "users.id" and (when no two tables disagree) "id"
-fn column_types(d: sqlite.Db) {str: str}:
-    out: {str: str} = {}
-    clash: {str: bool} = {}
-    rows = d.query("SELECT m.name AS tbl, p.name AS col, p.type AS type FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type IN ('table', 'view')", [])
-    for r in rows:
-        ty = sqlite_type(r["type"])
-        out[r["tbl"] + "." + r["col"]] = ty
-        c = r["col"]
-        if c in out and out[c] != ty:
-            clash[c] = true
-        out[c] = ty
-    for c in clash.keys():
-        out.remove(c)
-    return out
-
-# a declared type -> a Tern type, by SQLite's affinity rules (plus BOOL)
-fn sqlite_type(decl: str) str:
-    d = decl.upper()
-    if d.contains("INT"):
-        return "int"
-    if d.contains("BOOL"):
-        return "bool"
-    if d.contains("REAL") or d.contains("FLOA") or d.contains("DOUB") or d.contains("NUMERIC") or d.contains("DECIMAL"):
-        return "float"
-    return "str"
-
-# the types of ?1 .. ?n ("" where nothing says)
-fn infer_params(sql: str, n: int, cols: {str: str}) [str]:
-    out = [""] * n
-    ts = _tokens(sql)
-    for i, t in ts:
-        p = _param_index(t)
-        if p < 0 or p >= n or out[p] != "":
-            continue
-        prev = ts[i - 1].upper() if i > 0 else ""
-        if prev == "LIMIT" or prev == "OFFSET":
-            out[p] = "int"
-        elif i >= 2 and _is_compare(prev):
-            out[p] = _type_of(cols, ts[i - 2])
-        elif i + 2 < len(ts) and _is_compare(ts[i + 1].upper()):
-            out[p] = _type_of(cols, ts[i + 2])
-    _infer_insert(ts, cols, &out)
-    return out
-
-# INSERT INTO t (a, b, ...) VALUES (?1, ?2, ...), row by row
-fn _infer_insert(ts: [str], cols: {str: str}, out: mut [str]):
-    i = 0
-    while i + 2 < len(ts):
-        if ts[i].upper() == "INSERT":
-            k = i + 1
-            while k < len(ts) and ts[k].upper() != "INTO":
-                k += 1
-            table = ts[k + 1] if k + 1 < len(ts) else ""
-            k += 2
-            names: [str] = []
-            if k < len(ts) and ts[k] == "(":
-                k += 1
-                while k < len(ts) and ts[k] != ")":
-                    if ts[k] != ",":
-                        names.push(copy(ts[k]))
-                    k += 1
-                k += 1
-            if k < len(ts) and ts[k].upper() == "VALUES":
-                k += 1
-                while k < len(ts) and ts[k] == "(":
-                    pos = 0
-                    k += 1
-                    depth = 0
-                    while k < len(ts) and not (ts[k] == ")" and depth == 0):
-                        if ts[k] == "(":
-                            depth += 1
-                        elif ts[k] == ")":
-                            depth -= 1
-                        elif ts[k] == "," and depth == 0:
-                            pos += 1
-                        elif depth == 0 and pos < len(names):
-                            p = _param_index(ts[k])
-                            if p >= 0 and p < len(out) and out[p] == "":
-                                out[p] = _type_of(cols, table + "." + names[pos])
-                        k += 1
-                    k += 1
-                    if k < len(ts) and ts[k] == ",":
-                        k += 1
-            i = k
-        else:
-            i += 1
-
-fn _type_of(cols: {str: str}, ident: str) str:
-    if ident in cols:
-        return cols[ident]
-    dot = ident.find(".")
-    if dot >= 0 and ident[dot + 1..] in cols:
-        return cols[ident[dot + 1..]]
-    return ""
-
-fn _is_compare(t: str) bool:
-    return t in ["=", "==", "<>", "!=", "<", ">", "<=", ">=", "LIKE", "GLOB", "IS"]
-
-# "?3" -> 2; anything else -> -1
-fn _param_index(t: str) int:
-    if len(t) < 2 or t[0] != "?":
-        return -1
-    return t[1..].to_int(0) - 1
-
-# identifiers (a.b kept together), ?N parameters, operators and punctuation; strings,
-# numbers and comments become "0"
-fn _tokens(sql: str) [str]:
-    out: [str] = []
-    top = 0
-    i = 0
-    n = len(sql)
-    while i < n:
-        c = sql.byte(i)
-        j = i + 1
-        if c == 32 or c == 9 or c == 10 or c == 13:
-            i = j
-            continue
-        if c == 39:
-            while j < n and sql.byte(j) != 39:
-                j += 1
-            out.push("0")
-            i = j + 1
-            continue
-        if c == 45 and j < n and sql.byte(j) == 45:
-            while j < n and sql.byte(j) != 10:
-                j += 1
-            i = j
-            continue
-        if ident_start(c) or c == 34 or c == 96 or c == 91:            # names: a, "a", `a`, [a], a.b
-            name = ""
-            k = i
-            while k < n:
-                ch = sql.byte(k)
-                if ch == 34 or ch == 96 or ch == 91:
-                    close = 93 if ch == 91 else ch
-                    e = k + 1
-                    while e < n and sql.byte(e) != close:
-                        e += 1
-                    name += sql[k + 1..e]
-                    k = e + 1
-                elif ident_byte(ch):
-                    s = k
-                    while k < n and ident_byte(sql.byte(k)):
-                        k += 1
-                    name += sql[s..k]
-                else:
-                    break
-                if k < n and sql.byte(k) == 46:
-                    name += "."
-                    k += 1
-                else:
-                    break
-            out.push(name)
-            i = k
-            continue
-        if c == 63:                                         # ?N, or ?: one more than the highest so far
-            while j < n and is_digit(sql.byte(j)):
-                j += 1
-            num = sql[i + 1..j].to_int(0) if j > i + 1 else top + 1
-            top = max(top, num)
-            out.push("?" + str(num))
-            i = j
-            continue
-        if is_digit(c):
-            while j < n and (is_digit(sql.byte(j)) or sql.byte(j) == 46):
-                j += 1
-            out.push("0")
-            i = j
-            continue
-        two = sql[i..i + 2]
-        if two in ["<=", ">=", "<>", "!=", "=="]:
-            out.push(two)
-            i += 2
-            continue
-        out.push(sql[i])
-        i = j
-    return out
-```
-
-## library/sqlgen/queries.tn
-
-```tern
-# sqlgen: reading a queries file (see sqlgen.tn)
-
-struct Query:
-    name: str                   # the function to generate
-    cmd: str                    # "one", "many", or "exec"
-    raw: str                    # the SQL as written
-    docs: [str]                 # the comment lines under `-- name:`
-    file: str
-    line: int
-
-# a query made ready for one database
-struct Prepared:
-    sql: str                    # @name parameters turned into $1, $2 (PostgreSQL) or ?1, ?2 (SQLite)
-    params: [str]               # the @names, in order ([] when the SQL numbers its own)
-    param_types: {str: str}     # from @name:type
-    nullable: {str: bool}       # from @name? (an Option, NULL when None)
-    forced: {str: bool}         # column -> nullable, from "col!" (false) and "col?" (true)
-    col_types: {str: str}       # column -> type, from "col: type"
-
-# the queries in a file: each starts with `-- name: NAME :one|:many|:exec`
-fn parse_queries(file: str, text: str) Result[[Query], str]:
-    out: [Query] = []
-    cur: [str] = []
-    head = ""
-    start = 0
-    lines = text.replace("\r\n", "\n").split("\n")
-    for i, line in lines:
-        t = line.trim()
-        if t.starts_with("-- name:"):
-            if head != "":
-                out.push(_query(file, start, head, cur)?)
-            elif _has_sql(cur):
-                return Err(f"{file}:{start + 1}: SQL before the first `-- name: NAME :one|:many|:exec` line")
-            head = t
-            start = i + 1
-            cur = []
-        else:
-            cur.push(line)
-    if head != "":
-        out.push(_query(file, start, head, cur)?)
-    seen: {str: int} = {}
-    for q in out:
-        if q.name in seen:
-            return Err(f"{file}:{q.line}: a query named {q.name} is already on line {seen[q.name]}")
-        seen[q.name] = q.line
-    return Ok(out)
-
-fn _query(file: str, line: int, head: str, body: [str]) Result[Query, str]:
-    where = f"{file}:{line}"
-    words = head[8..].trim().split(" ").filter(fn(w) w != "")
-    if len(words) != 2 or not words[1].starts_with(":"):
-        return Err(f"{where}: write `-- name: NAME :one` (or :many, :exec), not `{head}`")
-    name = words[0]
-    cmd = words[1][1..]
-    if not (cmd in ["one", "many", "exec"]):
-        return Err(f"{where}: {name}: `:{cmd}` should be :one (at most one row), :many (every row), or :exec (no rows)")
-    if not is_ident(name) or name in reserved() or name in keywords():
-        return Err(f"{where}: `{name}` can't name a function; use a name like get_user")
-    docs: [str] = []
-    k = 0
-    while k < len(body) and body[k].trim().starts_with("--"):
-        docs.push(body[k].trim()[2..].trim())
-        k += 1
-    sql = _code(body[k..]).trim()
-    while sql.ends_with(";"):
-        sql = sql[..len(sql) - 1].trim()
-    if sql == "":
-        return Err(f"{where}: {name} has no SQL")
-    if len(migrate.split_statements(sql)) > 1:
-        return Err(f"{where}: {name} has more than one statement; give each its own `-- name:`")
-    return Ok(Query(name, cmd, sql, docs, file, line))
-
-fn _code(lines: [str]) str:
-    return "\n".join(lines)
-
-fn _has_sql(lines: [str]) bool:          # anything but blank lines and -- comments
-    for l in lines:
-        t = l.trim()
-        if t != "" and not t.starts_with("--"):
-            return true
-    return false
-
-fn tern_types() [str]:
-    return ["int", "float", "bool", "str"]
-
-# @name[?][:type] parameters -> $N (mark "$") or ?N (mark "?"), the same name the same number;
-# "col!" / "col?" / "col: type" column names -> "col", remembering what they said. Quotes,
-# $$ bodies and comments are left alone.
-fn prepare(q: Query, mark: str) Result[Prepared, str]:
-    where = f"{q.file}:{q.line}: {q.name}"
-    sql = q.raw
-    pr = Prepared("", [], {}, {}, {}, {})
-    out = ""
-    i = 0
-    n = len(sql)
-    numbered = false
-    while i < n:
-        c = sql.byte(i)
-        j = i + 1
-        if c == 39:                                          # '...'
-            while j < n and sql.byte(j) != 39:
-                j += 1
-            j += 1
-        elif c == 34:                                        # "identifier", maybe with a note
-            while j < n and sql.byte(j) != 34:
-                j += 1
-            col = _column_note(&pr, sql[i + 1..j], where)?
-            out += "\"" + col + "\""
-            i = j + 1
-            continue
-        elif c == 45 and j < n and sql.byte(j) == 45:        # -- comment
-            while j < n and sql.byte(j) != 10:
-                j += 1
-        elif c == 47 and j < n and sql.byte(j) == 42:        # /* comment */
-            end = sql[j..].find("*/")
-            j = n if end < 0 else j + end + 2
-        elif c == 36 and j < n and is_digit(sql.byte(j)):    # $1
-            numbered = true
-            while j < n and is_digit(sql.byte(j)):
-                j += 1
-        elif c == 63 and mark == "?":                        # ? or ?1 (SQLite; jsonb operators in PostgreSQL)
-            numbered = true
-        elif c == 36 and mark == "$":                        # $tag$ ... $tag$
-            k = j
-            while k < n and ident_byte(sql.byte(k)):
-                k += 1
-            if k < n and sql.byte(k) == 36:
-                tag = sql[i..k + 1]
-                end = sql[k + 1..].find(tag)
-                j = n if end < 0 else k + 1 + end + len(tag)
-        elif c == 64 and j < n and ident_start(sql.byte(j)) and not _operator_before(sql, i):     # @name
-            while j < n and ident_byte(sql.byte(j)):
-                j += 1
-            pname = sql[i + 1..j]
-            if pname in keywords() or pname in ["pool", "conn"]:
-                return Err(f"{where}: rename the parameter @{pname}")
-            if j < n and sql[j] == "?":                                        # @name?
-                pr.nullable[pname] = true
-                j += 1
-            if j + 1 < n and sql[j] == ":" and sql[j + 1] != ":":               # @name:type
-                k = j + 1
-                while k < n and ident_byte(sql.byte(k)):
-                    k += 1
-                ty = sql[j + 1..k]
-                if not (ty in tern_types()):
-                    return Err(f"{where}: @{pname}:{ty}: the type is int, float, bool, or str")
-                pr.param_types[pname] = ty
-                j = k
-            k = index_of(pr.params, pname)
-            if k < 0:
-                pr.params.push(copy(pname))
-                k = len(pr.params) - 1
-            out += mark + str(k + 1)
-            i = j
-            continue
-        out += sql[i..j]
-        i = j
-    if numbered and len(pr.params) > 0:
-        return Err(f"{where}: use @name parameters or numbered ones, not both")
-    pr.sql = out
-    return Ok(pr)
-
-# "total!", "email?", "n: int", "n!: int" -> the column name, remembering the rest
-fn _column_note(pr: mut Prepared, inner: str, where: str) Result[str, str]:
-    col = inner
-    ty = ""
-    colon = inner.find(":")
-    if colon > 0:
-        ty = inner[colon + 1..].trim()
-        if not (ty in tern_types()):
-            return Err(f"{where}: \"{inner}\": the type after : is int, float, bool, or str")
-        col = inner[..colon].trim()
-    if len(col) > 1 and (col.ends_with("!") or col.ends_with("?")):
-        pr.forced[col[..len(col) - 1]] = col.ends_with("?")
-        col = col[..len(col) - 1]
-    if ty != "":
-        pr.col_types[col] = ty
-    return Ok(col)
-
-# `a <@ b`, `@@`, `x@y`: operators and other text, not parameters
-fn _operator_before(sql: str, i: int) bool:
-    return i > 0 and (ident_byte(sql.byte(i - 1)) or "<>@#~!=-+*/%^&|`?".contains(sql[i - 1]))
-
-fn index_of(xs: [str], x: str) int:
-    for i, y in xs:
-        if y == x:
-            return i
-    return -1
-
-fn is_digit(c: int) bool:
-    return c >= 48 and c <= 57
-
-fn ident_start(c: int) bool:
-    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
-
-fn ident_byte(c: int) bool:
-    return ident_start(c) or is_digit(c)
-
-fn is_ident(s: str) bool:
-    if s == "" or not ident_start(s.byte(0)):
-        return false
-    for i in 1..len(s):
-        if not ident_byte(s.byte(i)):
-            return false
-    return true
-```
-
-## library/sqlgen/sqlgen.tn
-
-```tern
-# sqlgen: typed Tern functions from SQL queries, checked against a PostgreSQL or SQLite
-# database (like Go's sqlc).
-#
-# You write the queries, in SQL, each under a `-- name:` line (queries.sql):
-#
-#   -- name: get_user :one
-#   SELECT id, name, email FROM users WHERE id = @id;
-#
-#   -- name: list_users :many
-#   -- Every user, newest first.
-#   SELECT id, name FROM users ORDER BY id DESC LIMIT @max;
-#
-#   -- name: rename_user :exec
-#   UPDATE users SET name = @name WHERE id = @id;
-#
-# sqlgen asks the database for each query's parameter and column types, and writes a
-# module (users_db.tn) with a struct per result and a function per query:
-#
-#   struct GetUserRow:
-#       id: int
-#       name: str
-#       email: Option[str]          # the column can be NULL
-#
-#   PostgreSQL (import pg):
-#   fn get_user(pool: pg.Pool, id: int) Result[Option[GetUserRow], str]
-#   fn list_users(pool: pg.Pool, max: int) Result[[ListUsersRow], str]
-#   fn rename_user(pool: pg.Pool, name: str, id: int) Result[int, str]       (rows changed)
-#   SQLite (import sqlite; its errors are runtime errors, so no Result):
-#   fn get_user(conn: sqlite.Db, id: int) Option[GetUserRow]
-#   fn list_users(conn: sqlite.Db, max: int) [ListUsersRow]
-#   fn rename_user(conn: sqlite.Db, name: str, id: int) int                     (rows changed)
-#
-# so a typo in a column, a missing parameter, or a nullable column read as if it weren't is
-# an error when you generate (or `tern check`), not when the query runs.
-#
-# Running it: a program of your own (gen.tn),
-#
-#   import os
-#   import sqlgen
-#
-#   fn main() Result[int, str]:
-#       return sqlgen.cli(os.env("DATABASE_URL", "postgres://postgres@localhost/app"))   # or sqlite:app.db
-#
-#   tern run gen.tn -- queries.sql -o users_db.tn                   against the database as it is
-#   tern run gen.tn -- queries.sql -o users_db.tn --migrations migrations
-#                          in a scratch database made from your migrations (see migrate) and
-#                          dropped afterwards: no schema needed anywhere, good for CI
-#   tern run gen.tn -- ... --check    fail if users_db.tn isn't what sqlgen would write
-#
-# Functions:
-#   sqlgen.cli(url str) Result[int, str]           the command above (arguments from os.args())
-#   sqlgen.command(url str, args [str]) Result[int, str]   ... with the arguments given
-#   sqlgen.postgres(p pg.Pool) Database            sqlgen.sqlite(d sqlite.Db) Database
-#   sqlgen.generate(dbase Database, files [str]) Result[str, str]     the module's text
-#   sqlgen.parse_queries(file str, text str) Result[[Query], str]
-#
-# Queries:
-#   -- name: NAME :one      the first row, or None
-#   -- name: NAME :many     every row
-#   -- name: NAME :exec     the number of rows changed
-#   Comment lines right under the name line become the function's comment. Parameters are
-#   @name (the same name twice is one parameter), or numbered ($1 in PostgreSQL, ?1 or ?
-#   in SQLite: named arg1, arg2, ...). A query returning one column gives that column's
-#   values, not a Row.
-#   A query returning every column of one table, in order (SELECT * FROM users), uses the
-#   table's struct (User), shared by all such queries.
-#
-# Types: PostgreSQL's int2/int4/int8/oid -> int, float4/float8/numeric -> float, bool -> bool,
-# timestamptz/timestamp -> float (seconds since 1970, UTC, like time.now()), arrays of those
-# (and of text, varchar, uuid) -> [int], [float], [bool], [str], the rest (text, date, uuid,
-# json, enums) -> str, as PostgreSQL writes them.
-# SQLite goes by the declared type (INT... -> int, REAL/FLOAT/DOUBLE/NUMERIC -> float,
-# BOOL... -> bool, else str); an expression is str unless its name says `"n: int"`. SQLite
-# parameters take the type of the column they're compared with or inserted into (LIMIT and
-# OFFSET: int), else str; `@id:int` says it outright.
-# Enums: a PostgreSQL enum type becomes a Tern enum (order_status -> OrderStatus, labels
-# in_progress -> InProgress) and a function order_status_label(v) str; columns and parameters
-# of the type use it.
-# Nulls: a column is an Option unless it is a table column declared NOT NULL (with a LEFT /
-# RIGHT / FULL join, every column is). Say otherwise in its name: `count(*) AS "total!"`
-# (never null), `u.name AS "name?"` (maybe null), `count(*) AS "n!: int"` (SQLite).
-# A parameter that may be NULL is written @x? (Option[T] in the function; None is NULL).
-
-import crypto
-import sqlite
-import fs
-import migrate
-import os
-import pg
-
-fn postgres(p: pg.Pool) Database:
-    return Database.Postgres(p)
-
-fn sqlite(d: sqlite.Db) Database:
-    return Database.Sqlite(d)
-
-fn generate(dbase: Database, files: [str]) Result[str, str]:
-    cols_of: {str: str} = {}
-    if dbase is Sqlite(d):
-        cols_of = column_types(d)
-    ds: [Described] = []
-    names: {str: str} = {}
-    for f in files:
-        text = fs.try_read(f).context("sqlgen")?
-        qs = parse_queries(f, text)?
-        for q in qs:
-            if q.name in names:
-                return Err(f"{q.file}:{q.line}: {q.name} is also in {names[q.name]}")
-            names[q.name] = q.file
-            ds.push(describe_query(dbase, q, cols_of)?)
-    use_models(dbase, &ds)
-    enums = find_enums(dbase, ds)?
-    return Ok(emit(dbase, ds, enums, ", ".join(files.map(fn(f) _base(f)))))
-
-fn _base(path: str) str:
-    parts = path.split("/")
-    return parts[len(parts) - 1]
-
-# QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]
-fn cli(url: str) Result[int, str]:
-    return command(url, os.args()[1..])
-
-# the same, with the arguments given (`tern sqlgen` calls it)
-fn command(url: str, args: [str]) Result[int, str]:
-    usage = "usage: QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]"
-    files: [str] = []
-    out = ""
-    migrations = ""
-    check = false
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "-o" and i + 1 < len(args):
-            out = args[i + 1]
-            i += 1
-        elif a == "--migrations" and i + 1 < len(args):
-            migrations = args[i + 1]
-            i += 1
-        elif a == "--check":
-            check = true
-        elif a.ends_with(".sql"):
-            files.push(a)
-        else:
-            return Err(f"sqlgen: unexpected `{a}`; {usage}")
-        i += 1
-    if len(files) == 0 or out == "":
-        return Err("sqlgen: " + usage)
-    code = generate_at(url, files, migrations)?
-    if check:
-        if fs.read(out) != code:
-            return Err(f"sqlgen: {out} is out of date: run sqlgen again")
-        print(f"{out} is up to date")
-        return Ok(0)
-    fs.try_write(out, code).context("sqlgen")?
-    print(f"wrote {out}")
-    return Ok(0)
-
-# generate() against the database at url (postgres://..., sqlite:PATH), or with migrations
-# given, against a scratch database made from them
-fn generate_at(url: str, files: [str], migrations: str) Result[str, str]:
-    if not (url.starts_with("postgres://") or url.starts_with("postgresql://")):
-        path = url[7..] if url.starts_with("sqlite:") else url
-        if migrations == "":
-            if not fs.exists(path):
-                return Err(f"sqlgen: no database at {path}")
-            return generate(Database.Sqlite(sqlite.open(path)), files)
-        dir = fs.temp_dir("sqlgen")
-        d = sqlite.open(dir + "/scratch.db")
-        r = _generate_migrated(Database.Sqlite(d), migrate.sqlite(d), files, migrations)
-        fs.remove_all(dir)
-        return r
-    p = pg.pool(url, 2)
-    if not p.ok():
-        return Err("sqlgen: can't connect: " + pg.error())
-    if migrations == "":
-        r = generate(Database.Postgres(p), files)
-        p.close()
-        return r
-    name = "sqlgen_" + crypto.hex(crypto.random_bytes(6))
-    made = p.run_script(f"CREATE DATABASE {name}").context("sqlgen: making a scratch database")
-    if made is Err(e):
-        p.close()
-        return Err(e)
-    scratch = pg.pool(with_database(url, name), 2)
-    r: Result[str, str] = Err("sqlgen: can't connect to the scratch database: " + pg.error())
-    if scratch.ok():
-        r = _generate_migrated(Database.Postgres(scratch), migrate.postgres(scratch), files, migrations)
-    scratch.close()
-    p.run_script(f"DROP DATABASE {name} WITH (FORCE)")
-    p.close()
-    return r
-
-fn _generate_migrated(dbase: Database, t: migrate.Target, files: [str], migrations: str) Result[str, str]:
-    t.up(migrations)?
-    return generate(dbase, files)
-
-# the same server, another database: postgres://user:pass@host:port/NAME?options
-fn with_database(url: str, name: str) str:
-    at = url.find("//") + 2
-    slash = url[at..].find("/")
-    q = url[at..].find("?")
-    if slash < 0:
-        if q < 0:
-            return url + "/" + name
-        return url[..at + q] + "/" + name + url[at + q..]
-    rest = url[at + slash + 1..]
-    k = rest.find("?")
-    return url[..at + slash + 1] + name + ("" if k < 0 else rest[k..])
 ```
 
 ## library/sqlite/sqlite.tn
@@ -16265,6 +14661,604 @@ fn _serve_conn(srv: Server, c: net.Conn, handler: fn(Call) Reply, o: Options, t:
     s.streams = {}
     out.send(Out.Close(s.started))
     srv.conns.update(drop)
+```
+
+## deps/migrate/files.tn
+
+```tern
+# migrate: reading migration files (see migrate.tn)
+
+struct Migration:
+    version: int
+    name: str
+    up: str
+    down: str                   # "" if the migration can't be rolled back
+    transaction: bool           # false: `-- migrate:no-transaction`
+    checksum: str               # sha256 of up, hex: an applied migration must not change
+
+# One migration from its text. The text is the up SQL, optionally split by marker lines:
+#   -- migrate:up                   (optional) the SQL that applies it
+#   -- migrate:down                 the SQL that undoes it
+#   -- migrate:no-transaction       run it outside a transaction (CREATE INDEX CONCURRENTLY)
+fn parse(version: int, name: str, text: str) Result[Migration, str]:
+    up = ""
+    down = ""
+    in_down = false
+    seen_up = false
+    tx = true
+    lines = text.replace("\r\n", "\n").split("\n")
+    for line in lines:
+        t = line.trim()
+        if t.starts_with("-- migrate:"):
+            what = t[11..].trim()
+            if what == "up":
+                if seen_up or in_down:
+                    return Err(f"migrate: {_label(version, name)}: `-- migrate:up` must come once, before `-- migrate:down`")
+                seen_up = true
+            elif what == "down":
+                if in_down:
+                    return Err(f"migrate: {_label(version, name)}: `-- migrate:down` appears twice")
+                in_down = true
+            elif what == "no-transaction":
+                tx = false
+            else:
+                return Err(f"migrate: {_label(version, name)}: unknown marker `{t}` (use -- migrate:up, -- migrate:down, or -- migrate:no-transaction)")
+            continue
+        if in_down:
+            down += line + "\n"
+        else:
+            up += line + "\n"
+    if not _has_sql(up):
+        return Err(f"migrate: {_label(version, name)}: no SQL to apply (the up part is empty or only comments)")
+    if not _has_sql(down):
+        down = ""
+    return Ok(Migration(version, name, up, down, tx, crypto.hex(crypto.sha256(up))))
+
+# The migrations in a directory, oldest first. Files are named VERSION_NAME.sql
+# (0001_create_users.sql, 20260928120000_add_email.sql), or VERSION_NAME.up.sql with an
+# optional VERSION_NAME.down.sql beside it. Other files are ignored.
+fn load(dir: str) Result[[Migration], str]:
+    ups: {int: str} = {}
+    downs: {int: str} = {}
+    files = _files(dir)?
+    for v in files.keys():
+        for f in files[v]:
+            text = fs.try_read(dir + "/" + f).context("migrate")?
+            if f.ends_with(".down.sql"):
+                downs[v] = text
+            else:
+                ups[v] = text
+    out: [Migration] = []
+    versions = files.keys().sort_by(fn(k) k)
+    for v in versions:
+        first = files[v][0]
+        if not (v in ups):
+            return Err(f"migrate: {first} has no {first[..len(first) - 9]}.up.sql")
+        text = ups[v]
+        if v in downs:
+            if text.contains("-- migrate:down"):
+                return Err(f"migrate: version {v} has a `-- migrate:down` section and a .down.sql file; keep one")
+            text += "\n-- migrate:down\n" + downs[v]
+        out.push(parse(v, _title(first), text)?)
+    return Ok(out)
+
+# the migration files in dir by version: [the .sql file] or [.down.sql, .up.sql]
+fn _files(dir: str) Result[{int: [str]}, str]:
+    names = fs.try_list(dir).context("migrate")?
+    out: {int: [str]} = {}
+    sorted = names.sort_by(fn(n) n)
+    for f in sorted:
+        if not f.ends_with(".sql"):
+            continue
+        base = f[..len(f) - 4]
+        v = _version_of(base)
+        if v < 0:
+            return Err(f"migrate: {f}: name migration files VERSION_NAME.sql, like 0001_create_users.sql")
+        if v in out:
+            prev = out[v][0]
+            # (sorted, so a .down.sql comes before its .up.sql)
+            pair = len(out[v]) == 1 and prev.ends_with(".down.sql") and f.ends_with(".up.sql") and _title(prev) == _title(f)
+            if not pair:
+                return Err(f"migrate: {prev} and {f} have the same version, {v}; renumber one of them")
+            out[v].push(f)
+        else:
+            out[v] = [f]
+    return Ok(out)
+
+# "0002_add_email.up.sql" -> "add_email"
+fn _title(file: str) str:
+    base = file[..len(file) - 4]
+    if base.ends_with(".down"):
+        base = base[..len(base) - 5]
+    elif base.ends_with(".up"):
+        base = base[..len(base) - 3]
+    return base[_digits(base) + 1..]
+
+# the next file name for `migrate new`: one more than the newest version, as wide as the
+# existing names (0001_...), or a UTC timestamp if the versions are timestamps
+fn next_file(versions: [int], name: str) str:
+    last = 0
+    for v in versions:
+        last = max(last, v)
+    if last >= 10000000000000:
+        d = time.utc(time.now())
+        return f"{d.year}{fmt.zero_pad(d.month, 2)}{fmt.zero_pad(d.day, 2)}{fmt.zero_pad(d.hour, 2)}{fmt.zero_pad(d.minute, 2)}{fmt.zero_pad(d.second, 2)}_{name}.sql"
+    return f"{fmt.zero_pad(last + 1, 4)}_{name}.sql"
+
+fn _digits(s: str) int:
+    i = 0
+    while i < len(s) and s.byte(i) >= 48 and s.byte(i) <= 57:
+        i += 1
+    return i
+
+# "0001_create_users" -> 1; -1 if it doesn't start with digits, a _ or -, and a name
+fn _version_of(base: str) int:
+    n = _digits(base)
+    if n == 0 or n > 18 or n + 1 >= len(base) or not (base[n] == "_" or base[n] == "-"):
+        return -1
+    return base[..n].to_int(-1)
+
+# anything but whitespace and -- comments
+fn _has_sql(s: str) bool:
+    lines = s.split("\n")
+    for line in lines:
+        t = line.trim()
+        if t != "" and not t.starts_with("--"):
+            return true
+    return false
+
+# The statements in a script, split at the semicolons that end them (not ones in quotes,
+# $$ bodies, or comments): PostgreSQL runs a multi-statement string in one transaction, so a
+# no-transaction migration sends its statements one at a time.
+fn split_statements(sql: str) [str]:
+    out: [str] = []
+    start = 0
+    i = 0
+    n = len(sql)
+    while i < n:
+        c = sql.byte(i)
+        if c == 39 or c == 34:                              # '...' or "..." ('' and "" double up)
+            i += 1
+            while i < n and sql.byte(i) != c:
+                i += 1
+            i += 1
+        elif c == 45 and i + 1 < n and sql.byte(i + 1) == 45:      # -- to the end of the line
+            while i < n and sql.byte(i) != 10:
+                i += 1
+        elif c == 47 and i + 1 < n and sql.byte(i + 1) == 42:      # /* ... */, nested
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if sql.byte(i) == 47 and i + 1 < n and sql.byte(i + 1) == 42:
+                    depth += 1
+                    i += 1
+                elif sql.byte(i) == 42 and i + 1 < n and sql.byte(i + 1) == 47:
+                    depth -= 1
+                    i += 1
+                i += 1
+        elif c == 36 and (i == 0 or not _ident_byte(sql.byte(i - 1))):     # $tag$ ... $tag$
+            j = i + 1
+            while j < n and _ident_byte(sql.byte(j)) and sql.byte(j) != 36:
+                j += 1
+            if j < n and sql.byte(j) == 36 and (j == i + 1 or not _is_digit(sql.byte(i + 1))):
+                tag = sql[i..j + 1]
+                end = sql[j + 1..].find(tag)
+                i = n if end < 0 else j + 1 + end + len(tag)
+            else:
+                i += 1
+        elif c == 59:                                       # ;
+            _push_statement(&out, sql[start..i])
+            i += 1
+            start = i
+        else:
+            i += 1
+    _push_statement(&out, sql[start..])
+    return out
+
+fn _push_statement(out: mut [str], s: str):
+    if _has_sql(s):
+        out.push(s.trim())
+
+fn _is_digit(c: int) bool:
+    return c >= 48 and c <= 57
+
+fn _ident_byte(c: int) bool:
+    return _is_digit(c) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 36 or c >= 128
+```
+
+## deps/migrate/migrate.tn
+
+```tern
+# migrate: database migrations for PostgreSQL and SQLite, from a directory of .sql files.
+#
+#   migrations/0001_create_users.sql:
+#       -- migrate:up
+#       CREATE TABLE users (id bigserial PRIMARY KEY, name text NOT NULL);
+#       -- migrate:down
+#       DROP TABLE users;
+#
+#   import migrate
+#   import pg
+#
+#   fn main() Result[int, str]:
+#       p = pg.pool(os.env("DATABASE_URL", ""), 8)
+#       done = migrate.postgres(p).up("migrations")?        # or migrate.sqlite(sqlite.open("app.db"))
+#       print(f"applied {len(done)} migrations")
+#       ...
+#
+# Or a migration command of its own (`tern run migrate.tn -- up | down [N] | status | new NAME`):
+#
+#   fn main() Result[int, str]:
+#       return migrate.cli("migrations", os.env("DATABASE_URL", "sqlite:app.db"))
+#
+# Databases:
+#   migrate.postgres(p pg.Pool) Target     migrate.sqlite(d sqlite.Db) Target
+#   migrate.open(url str) Result[Target, str]      postgres://... or sqlite:PATH
+# Running (dir: the migrations directory; each returns the migrations it ran, in order):
+#   t.up(dir) Result[[Migration], str]              every pending migration, oldest first
+#   t.down(dir, n int) Result[[Migration], str]     undo the newest n applied migrations
+#   t.status(dir) Result[[Status], str]             Status fields: version, name, state
+#                                                   ("applied" "pending" "changed" "missing"), applied_at
+#   t.apply(ms [Migration])  t.rollback(ms, n)  t.report(ms)     the same, for migrations you
+#                                                   built in code (migrate.parse) instead of files
+# Files:
+#   migrate.load(dir) Result[[Migration], str]      Migration fields: version, name, up, down,
+#                                                   transaction, checksum
+#   migrate.parse(version int, name str, text str) Result[Migration, str]
+#   migrate.create(dir, name) Result[str, str]      a new, empty migration file; its path
+#   migrate.label(m) str                            "0001_create_users"
+#   migrate.label_of(s Status) str                  the same, for a Status
+#   migrate.cli(dir, url) Result[int, str]          up, down [N], status, new NAME (os.args())
+#   migrate.command(dir, url, args) Result[int, str]    ... with the arguments given
+#   migrate.split_statements(sql) [str]             a script's statements (quotes, $$ bodies and
+#                                                   comments understood)
+#
+# Files are named VERSION_NAME.sql: 0001_create_users.sql, or a timestamp,
+# 20260928120000_add_email.sql. The version is the number; they run in version order. A file
+# holds the up SQL, and optionally `-- migrate:down` followed by the SQL that undoes it (or
+# put that in VERSION_NAME.down.sql next to VERSION_NAME.up.sql). `-- migrate:no-transaction`
+# runs it outside a transaction, for statements that refuse one (CREATE INDEX CONCURRENTLY,
+# ALTER TYPE ... ADD VALUE on old servers, VACUUM); keep those to one statement per file.
+#
+# How it runs:
+# - Each migration runs in a transaction together with its row in the tern_migrations table,
+#   so it is applied completely or not at all. (PostgreSQL rolls back DDL too; SQLite does,
+#   except that some PRAGMAs do nothing inside a transaction.)
+# - Only one run at a time: on PostgreSQL a run holds an advisory lock on a connection of its
+#   own (so several instances of an app can all call up() as they start: one applies, the
+#   others wait and then find nothing to do); on SQLite each migration takes the write lock.
+# - An applied migration must not change: up() refuses to run if a file's up SQL differs
+#   from what was applied (state "changed"). Put the change in a new migration.
+# - A migration in the database but not in the directory ("missing": the code was rolled
+#   back to an older version) is allowed, and reported by status.
+# - A pending migration older than the newest applied one (merged from another branch) is
+#   applied like any other.
+# - Not available on wasm.
+
+import crypto
+import sqlite
+import fmt
+import fs
+import os
+import pg
+import task
+import time
+
+struct Status:
+    version: int
+    name: str
+    state: str                  # "applied", "pending", "changed", or "missing"
+    applied_at: str             # "2026-09-28T12:00:00Z" ("" if pending)
+
+fn up(t: Target, dir: str) Result[[Migration], str]:
+    ms = load(dir)?
+    return apply(t, ms)
+
+fn down(t: Target, dir: str, n: int) Result[[Migration], str]:
+    ms = load(dir)?
+    return rollback(t, ms, n)
+
+fn status(t: Target, dir: str) Result[[Status], str]:
+    ms = load(dir)?
+    return report(t, ms)
+
+fn apply(t: Target, ms: [Migration]) Result[[Migration], str]:
+    s = _begin(t)?
+    r = _apply_all(s, ms)
+    _end(s)
+    return r
+
+fn rollback(t: Target, ms: [Migration], n: int) Result[[Migration], str]:
+    s = _begin(t)?
+    r = _rollback_newest(s, ms, n)
+    _end(s)
+    return r
+
+fn report(t: Target, ms: [Migration]) Result[[Status], str]:
+    s = _begin(t)?
+    r = _applied(s)
+    _end(s)
+    return Ok(_states(ms, r?))
+
+fn label(m: Migration) str:
+    return _label(m.version, m.name)
+
+fn label_of(s: Status) str:
+    return _label(s.version, s.name)
+
+fn _label(version: int, name: str) str:
+    return f"{fmt.zero_pad(version, 4)}_{name}"
+
+# a new migration file in dir (created if needed), numbered after the newest one
+fn create(dir: str, name: str) Result[str, str]:
+    for ch in name:
+        if not (_ident_byte(ch.byte(0)) and ch != "$"):
+            return Err(f"migrate: name a migration with letters, digits and _ (like add_email), not `{name}`")
+    if not fs.exists(dir) and not fs.mkdir(dir):
+        return Err("migrate: " + fs.error())
+    files = _files(dir)?
+    path = dir + "/" + next_file(files.keys(), name)
+    fs.try_write(path, "-- migrate:up\n\n\n-- migrate:down\n\n").context("migrate")?
+    return Ok(path)
+
+fn _apply_all(s: Target, ms: [Migration]) Result[[Migration], str]:
+    done: {int: str} = {}
+    applied = _applied(s)?
+    for a in applied:
+        done[a.version] = a.checksum
+    todo: [Migration] = []
+    sorted = ms.sort_by(fn(m) m.version)
+    for m in sorted:
+        if not (m.version in done):
+            todo.push(m)
+        elif done[m.version] != m.checksum:
+            return Err(f"migrate: {label(m)} was changed after it was applied; undo the edit and put the change in a new migration")
+    ran: [Migration] = []
+    for m in todo:
+        if _apply(s, m)?:
+            ran.push(m)
+    return Ok(ran)
+
+fn _rollback_newest(s: Target, ms: [Migration], n: int) Result[[Migration], str]:
+    by_version: {int: Migration} = {}
+    for m in ms:
+        by_version[m.version] = m
+    applied = _applied(s)?
+    undo: [Migration] = []
+    i = len(applied) - 1
+    while i >= 0 and len(undo) < n:
+        a = applied[i]
+        if not (a.version in by_version):
+            return Err(f"migrate: can't roll back {_label(a.version, a.name)}: its file is gone")
+        m = by_version[a.version]
+        if m.down == "":
+            return Err(f"migrate: can't roll back {label(m)}: it has no `-- migrate:down` section")
+        undo.push(m)
+        i -= 1
+    for m in undo:
+        _revert(s, m)?
+    return Ok(undo)
+
+fn _states(ms: [Migration], applied: [Applied]) [Status]:
+    got: {int: Applied} = {}
+    for a in applied:
+        got[a.version] = a
+    known: {int: bool} = {}
+    out: [Status] = []
+    for m in ms:
+        known[m.version] = true
+        if m.version in got:
+            a = got[m.version]
+            out.push(Status(m.version, m.name, "applied" if a.checksum == m.checksum else "changed", a.applied_at))
+        else:
+            out.push(Status(m.version, m.name, "pending", ""))
+    for a in applied:
+        if not (a.version in known):
+            out.push(Status(a.version, a.name, "missing", a.applied_at))
+    return out.sort_by(fn(s) s.version)
+
+# A migration command: up, down [N], status, new NAME (from os.args()). url: see open().
+fn cli(dir: str, url: str) Result[int, str]:
+    return command(dir, url, os.args()[1..])
+
+# the same, with the arguments given
+fn command(dir: str, url: str, args: [str]) Result[int, str]:
+    cmd = args[0] if len(args) > 0 else ""
+    if cmd == "new":
+        if len(args) != 2:
+            return Err("usage: new NAME (like: new add_email)")
+        print("created", create(dir, args[1])?)
+        return Ok(0)
+    if not (cmd in ["up", "down", "status"]) or len(args) > 2 or (len(args) == 2 and cmd != "down"):
+        return Err("usage: up | down [N] | status | new NAME")
+    t = open(url)?
+    if cmd == "up":
+        ran = up(t, dir)?
+        for m in ran:
+            print("applied", label(m))
+        if len(ran) == 0:
+            print("nothing to apply")
+    elif cmd == "down":
+        n = args[1].to_int(0) if len(args) == 2 else 1
+        if n < 1:
+            return Err(f"down: N is how many migrations to undo, not `{args[1]}`")
+        for m in down(t, dir, n)?:
+            print("rolled back", label(m))
+    else:
+        for st in status(t, dir)?:
+            print(f"{fmt.pad_right(st.state, 8, " ")} {label_of(st)}  {st.applied_at}".trim())
+    return Ok(0)
+```
+
+## deps/migrate/store.tn
+
+```tern
+# migrate: the migrations table, locking, and running migrations, for PostgreSQL and SQLite
+
+enum Target:
+    Postgres(p: pg.Pool)
+    Sqlite(d: sqlite.Db)
+
+struct Applied:
+    version: int
+    name: str
+    checksum: str
+    applied_at: str
+
+const TABLE = "tern_migrations"
+const LOCK_KEY = 7271047361946082313            # pg advisory lock: one migration run at a time
+
+fn postgres(p: pg.Pool) Target:
+    return Target.Postgres(p)
+
+fn sqlite(d: sqlite.Db) Target:
+    return Target.Sqlite(d)
+
+# postgres://... or postgresql://... (PostgreSQL), sqlite:PATH or a file path (SQLite)
+fn open(url: str) Result[Target, str]:
+    if url.starts_with("postgres://") or url.starts_with("postgresql://"):
+        p = pg.connect(url)
+        if not p.ok():
+            return Err("migrate: can't connect: " + pg.error())
+        return Ok(Target.Postgres(p))
+    path = url
+    if url.starts_with("sqlite://"):
+        path = url[9..]
+    elif url.starts_with("sqlite:"):
+        path = url[7..]
+    if path == "":
+        return Err("migrate: no database given (postgres://user:pass@host/db, or sqlite:app.db)")
+    return Ok(Target.Sqlite(sqlite.open(path)))
+
+# A run starts here. PostgreSQL: a connection of its own that holds the advisory lock until
+# _end (other runs wait for it); SQLite: each migration takes the write lock instead.
+fn _begin(t: Target) Result[Target, str]:
+    match t:
+        Postgres(p):
+            own = pg.connect(p.url)
+            if not own.ok():
+                return Err("migrate: can't connect: " + pg.error())
+            r = _pg_setup(own)
+            if r is Err(e):
+                own.close()
+                return Err(e)
+            return Ok(Target.Postgres(own))
+        Sqlite(d):
+            d.run_script(f"CREATE TABLE IF NOT EXISTS {TABLE} (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))").context("migrate")?
+            return Ok(t)
+
+fn _pg_setup(p: pg.Pool) Result[int, str]:
+    # Waiting runs poll instead of blocking in pg_advisory_lock(): a session blocked there is
+    # in the middle of a statement, holding a snapshot, and CREATE INDEX CONCURRENTLY in the
+    # running migration waits for every snapshot: a deadlock that PostgreSQL breaks by
+    # failing the index build.
+    wait = 5
+    while true:
+        rows = p.query("SELECT pg_try_advisory_lock($1)::int AS ok", [str(LOCK_KEY)])
+        if len(rows) == 0:
+            return Err("migrate: taking the lock: " + pg.error())
+        if rows[0]["ok"] == "1":
+            break
+        task.sleep(wait)
+        wait = min(wait * 2, 250)
+    p.run_script(f"CREATE TABLE IF NOT EXISTS {TABLE} (version bigint PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())").context("migrate")?
+    return Ok(0)
+
+fn _end(s: Target):
+    if s is Postgres(p):
+        p.close()                       # ending the session releases the lock
+
+fn _applied(s: Target) Result[[Applied], str]:
+    match s:
+        Postgres(p):
+            rows = p.fetch[Applied](f"SELECT version, name, checksum, to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS applied_at FROM {TABLE} ORDER BY version", []).context("migrate")?
+            return Ok(rows)
+        Sqlite(d):
+            rows: [Applied] = []
+            d.query_into(f"SELECT version, name, checksum, applied_at FROM {TABLE} ORDER BY version", [], &rows)
+            return Ok(rows)
+
+# Applies m and records it, together. Ok(false): another process applied it first (SQLite).
+fn _apply(s: Target, m: Migration) Result[bool, str]:
+    record = f"INSERT INTO {TABLE} (version, name, checksum) VALUES ({m.version}, {_quote(m.name)}, {_quote(m.checksum)})"
+    match s:
+        Postgres(p):
+            _pg_still_locked(p)?
+            if m.transaction:
+                _pg_tx(p, m, m.up, record)?
+            else:
+                statements = split_statements(m.up)
+                for st in statements:
+                    p.run_script(st).map_err(fn(e) _failed(m, e))?
+                p.run_script(record).context("migrate")?
+            return Ok(true)
+        Sqlite(d):
+            if not m.transaction:
+                d.run_script(m.up).map_err(fn(e) _failed(m, e))?
+                d.run_script(record).context("migrate")?
+                return Ok(true)
+            d.run_script("BEGIN IMMEDIATE").context("migrate")?
+            if len(d.query(f"SELECT 1 AS x FROM {TABLE} WHERE version = ?", [str(m.version)])) > 0:
+                d.run_script("COMMIT").context("migrate")?
+                return Ok(false)
+            _sqlite_tx(d, m, m.up, record)?
+            return Ok(true)
+
+# Undoes m (its down SQL) and forgets it, together.
+fn _revert(s: Target, m: Migration) Result[bool, str]:
+    forget = f"DELETE FROM {TABLE} WHERE version = {m.version}"
+    match s:
+        Postgres(p):
+            _pg_still_locked(p)?
+            if m.transaction:
+                _pg_tx(p, m, m.down, forget)?
+            else:
+                statements = split_statements(m.down)
+                for st in statements:
+                    p.run_script(st).map_err(fn(e) _failed(m, e))?
+                p.run_script(forget).context("migrate")?
+            return Ok(true)
+        Sqlite(d):
+            if not m.transaction:
+                d.run_script(m.down).map_err(fn(e) _failed(m, e))?
+                d.run_script(forget).context("migrate")?
+                return Ok(true)
+            d.run_script("BEGIN IMMEDIATE").context("migrate")?
+            _sqlite_tx(d, m, m.down, forget)?
+            return Ok(true)
+
+# one round trip: the migration's SQL and the bookkeeping commit or roll back together
+fn _pg_tx(p: pg.Pool, m: Migration, sql: str, then: str) Result[int, str]:
+    r = p.run_script("BEGIN;\n" + sql + "\n;\n" + then + ";\nCOMMIT;")
+    if r is Err(e):
+        p.run_script("ROLLBACK")                # the script stopped inside its transaction
+        return Err(_failed(m, e))
+    return Ok(0)
+
+fn _sqlite_tx(d: sqlite.Db, m: Migration, sql: str, then: str) Result[int, str]:
+    r = d.run_script(sql + "\n;\n" + then + ";\nCOMMIT;")
+    if r is Err(e):
+        d.run_script("ROLLBACK")
+        return Err(_failed(m, e))
+    return Ok(0)
+
+# The run's connection holds the lock; if it was lost and replaced, a new one must get it
+# back before anything else happens (pg_try_advisory_lock is re-entrant for its holder).
+fn _pg_still_locked(p: pg.Pool) Result[int, str]:
+    rows = p.query("SELECT pg_try_advisory_lock($1)::int AS ok", [str(LOCK_KEY)])
+    if len(rows) == 0 or rows[0]["ok"] != "1":
+        return Err("migrate: lost the migration lock (the connection dropped and another run holds it now); run again")
+    return Ok(0)
+
+fn _failed(m: Migration, e: str) str:
+    why = e
+    for prefix in ["pg: script failed: ", "sqlite: script failed: "]:
+        if why.starts_with(prefix):
+            why = why[len(prefix)..]
+    return f"migrate: {label(m)} failed: {why}"
+
+fn _quote(s: str) str:
+    return "'" + s.replace("'", "''") + "'"
 ```
 
 ## deps/openapi/openapi.tn
@@ -18358,6 +17352,1012 @@ fn _around(req: http.Request, next: fn(http.Request) http.Response, scrub: [str]
     res = next(req)
     clear_scope()
     return res
+```
+
+## deps/sqlgen/emit.tn
+
+```tern
+# sqlgen: from described queries to Tern code (see sqlgen.tn)
+
+enum Database:
+    Postgres(p: pg.Pool)
+    Sqlite(d: sqlite.Db)
+
+struct Col:
+    name: str
+    ty: str                     # the Tern type: int, float, bool, str, or Option of one
+    db_type: str                # as the database calls it
+    table: str                  # the table a column comes from ("" for an expression, a parameter)
+    enum_oid: int               # a PostgreSQL enum type (0: not one): ty is the Tern enum made for it
+
+struct Described:
+    q: Query
+    sql: str
+    params: [Col]
+    cols: [Col]
+    model: str                  # the table whose struct the rows use ("": a struct of its own)
+
+fn reserved() [str]:           # builtins a function can't be named
+    return ["print", "len", "push", "pop", "chr", "copy", "float", "int", "sqrt", "abs", "min", "max", "str", "join", "split", "find", "contains", "starts_with", "ends_with", "replace", "trim", "upper", "lower", "to_int", "to_float", "byte", "repeat", "get", "remove", "keys", "values", "is_null", "string_at", "map", "filter", "sort_by", "url_decode", "json_quote", "panic", "assert", "main"]
+
+fn keywords() [str]:
+    return ["struct", "fn", "if", "elif", "else", "while", "for", "in", "return", "parallel", "do", "mut", "take", "true", "false", "and", "or", "not", "break", "continue", "pass", "import", "from", "extern", "export", "null", "enum", "const", "match", "is"]
+
+# a PostgreSQL type name -> the Tern type its values are read as (text for the rest:
+# timestamps, uuid, json, arrays, enums, ...)
+fn pg_tern_type(pg_type: str) str:
+    if pg_type.starts_with("_") and not is_time(pg_type[1..]) and pg_tern_type(pg_type[1..]) != "str":
+        return "[" + pg_tern_type(pg_type[1..]) + "]"      # int8[] -> [int]
+    if pg_type in ["_text", "_varchar", "_bpchar", "_name", "_uuid", "_citext"]:
+        return "[str]"
+    if is_time(pg_type):
+        return "float"                                      # seconds since 1970, like time.now()
+    if pg_type in ["int2", "int4", "int8", "oid"]:
+        return "int"
+    if pg_type in ["float4", "float8", "numeric"]:
+        return "float"
+    if pg_type == "bool":
+        return "bool"
+    return "str"
+
+fn describe_query(dbase: Database, q: Query, cols_of: {str: str}) Result[Described, str]:
+    where = f"{q.file}:{q.line}: {q.name}"
+    match dbase:
+        Postgres(p):
+            pr = prepare(q, "$")?
+            if len(pr.col_types) > 0:
+                return Err(f"{where}: PostgreSQL gives the column types; to read one differently, cast it in the SQL (price::text AS price)")
+            s = p.describe(pr.sql).map_err(fn(e) where + ": " + e.replace("pg: describe failed: ", ""))?
+            params: [Col] = []
+            for i, t in s.params:
+                name = pr.params[i] if i < len(pr.params) else f"arg{i + 1}"
+                eo = s.param_oids[i] if s.param_kinds[i] == "e" else 0
+                ty = enum_name(t) if eo != 0 else pg_tern_type(t)
+                if name in pr.param_types:
+                    ty = pr.param_types[name]
+                    eo = 0
+                if name in pr.nullable:
+                    ty = f"Option[{ty}]"
+                params.push(Col(name, ty, t, "", eo))
+            raw: [Col] = []
+            nn: [bool] = []
+            for c in s.columns:
+                t = c.base_type if c.kind == "d" else c.type_name
+                raw.push(Col(c.name, enum_name(t) if c.kind == "e" else pg_tern_type(t), t, c.table, c.type_oid if c.kind == "e" else 0))
+                nn.push(c.not_null)
+            return _finish(q, pr, params, raw, nn)
+        Sqlite(d):
+            pr = prepare(q, "?")?
+            s = d.describe(pr.sql).map_err(fn(e) where + ": " + e.replace("sqlite: describe failed: ", ""))?
+            guessed = infer_params(pr.sql, len(s.params), cols_of)
+            params: [Col] = []
+            for i, pn in s.params:
+                name = f"arg{i + 1}"
+                if i < len(pr.params):
+                    name = pr.params[i]
+                elif pn != "" and not pn.starts_with("?"):
+                    name = pn[1..]
+                ty = guessed[i] if guessed[i] != "" else "str"
+                if name in pr.param_types:
+                    ty = pr.param_types[name]
+                if name in pr.nullable:
+                    ty = f"Option[{ty}]"
+                params.push(Col(name, ty, "", "", 0))
+            raw: [Col] = []
+            nn: [bool] = []
+            for c in s.columns:
+                ty = sqlite_type(c.decl_type)
+                if c.name in pr.col_types:
+                    ty = pr.col_types[c.name]
+                raw.push(Col(c.name, ty, c.decl_type, c.table, 0))
+                nn.push(c.not_null)
+            return _finish(q, pr, params, raw, nn)
+
+# names checked, nullability decided: a column is an Option unless it's a NOT NULL table
+# column in a query without outer joins, or the query says otherwise ("col!" / "col?")
+fn _finish(q: Query, pr: Prepared, params: [Col], raw: [Col], not_null: [bool]) Result[Described, str]:
+    where = f"{q.file}:{q.line}: {q.name}"
+    for p in params:
+        if not is_ident(p.name) or p.name in keywords() or p.name in ["pool", "conn"]:
+            return Err(f"{where}: `{p.name}` can't be a parameter name; use @name parameters")
+    outer = has_outer_join(pr.sql)
+    cols: [Col] = []
+    names: {str: bool} = {}
+    for i, c in raw:
+        if not is_ident(c.name) or c.name in keywords():
+            return Err(f"{where}: column `{c.name}` can't be a field name; name it with AS, like `count(*) AS n`")
+        if c.name in names:
+            return Err(f"{where}: two columns are named {c.name}; rename one with AS")
+        names[c.name] = true
+        nullable = not not_null[i] or outer
+        if c.name in pr.forced:
+            nullable = pr.forced[c.name]
+        cols.push(Col(c.name, f"Option[{c.ty}]" if nullable else c.ty, c.db_type, "" if outer or c.name in pr.forced or c.name in pr.col_types else c.table, c.enum_oid))
+    for f in pr.forced.keys():
+        if not (f in names):
+            return Err(f"{where}: \"{f}!\" / \"{f}?\" doesn't name a column it returns")
+    if q.cmd != "exec" and len(cols) == 0:
+        return Err(f"{where}: returns no rows; use :exec")
+    return Ok(Described(q, pr.sql, params, cols, ""))
+
+# LEFT / RIGHT / FULL joins can make any table's columns null
+fn has_outer_join(sql: str) bool:
+    words = sql.upper().replace("\n", " ").replace("\t", " ").split(" ").filter(fn(w) w != "")
+    for i in 0..len(words) - 1:
+        if words[i] in ["LEFT", "RIGHT", "FULL"] and words[i + 1] in ["JOIN", "OUTER"]:
+            return true
+    return false
+
+fn emit(dbase: Database, ds: [Described], enums: [EnumType], sources: str) str:
+    lite = dbase is Sqlite(_)
+    module = "sqlite" if lite else "pg"
+    out = f"# Code generated by sqlgen from {sources}. DO NOT EDIT.\n\nimport {module}\n"
+    for e in enums:
+        out += emit_enum(e)
+    done: {str: bool} = {}
+    for d in ds:                           # the tables' structs first
+        if d.model != "" and not (d.model in done):
+            done[d.model] = true
+            out += f"\n# a row of {d.cols[0].table}\nstruct {d.model}:\n"
+            for c in d.cols:
+                out += f"    {c.name}: {c.ty}\n"
+    helpers: {str: Col} = {}               # _text_or_null_ helpers, by name
+    for d in ds:
+        out += "\n" + emit_query(dbase, d)
+        for c in d.params:
+            if c.ty.starts_with("Option["):
+                helpers[helper_suffix(c)] = Col("v", c.ty[7..len(c.ty) - 1], c.db_type, "", c.enum_oid)
+    for k in helpers.keys().sort_by(fn(k) k):
+        v = helpers[k]
+        out += f"\nfn _text_or_null_{k}(x: Option[{v.ty}]) str:\n    if x is Some(v):\n        return {to_text(v, lite)}\n    return {module}.NULL\n"
+    if out.contains("time.format("):
+        out = out.replace(f"\nimport {module}\n", f"\nimport {module}\nimport time\n")
+    return out
+
+fn emit_query(dbase: Database, d: Described) str:
+    q = d.q
+    lite = dbase is Sqlite(_)
+    single = q.cmd != "exec" and len(d.cols) == 1
+    row = camel(q.name) + "Row"
+    if single:
+        row = "_" + row
+    if d.model != "":
+        row = d.model
+    out = ""
+    if q.cmd != "exec" and d.model == "":
+        out += f"struct {row}:\n"
+        for c in d.cols:
+            out += f"    {c.name}: {c.ty}\n"
+        out += "\n"
+    args = ["conn: sqlite.Db" if lite else "pool: pg.Pool"]
+    vals: [str] = []
+    for c in d.params:
+        args.push(f"{c.name}: {c.ty}")
+        vals.push(to_text(c, lite))
+    sql = quote(d.sql)
+    ps = "[" + ", ".join(vals) + "]"
+    item = d.cols[0].ty if single else row
+    pick = f".{d.cols[0].name}" if single else ""
+    for line in q.docs:
+        out += ("# " + line).trim() + "\n"
+    head = f"fn {q.name}(" + ", ".join(args) + ")"
+    if lite:
+        if q.cmd == "exec":
+            return out + f"{head} int:\n    conn.exec({sql}, {ps})\n    return conn.query(\"SELECT changes() AS n\", [])[0][\"n\"].to_int(0)\n"
+        body = f"    _rows: [{row}] = []\n    conn.query_into({sql}, {ps}, &_rows)\n"
+        if q.cmd == "one":
+            return out + f"{head} Option[{item}]:\n{body}    if len(_rows) == 0:\n        return None\n    return Some(_rows[0]{pick})\n"
+        if single:
+            return out + f"{head} [{item}]:\n{body}    return _rows.map(fn(_x) _x{pick})\n"
+        return out + f"{head} [{item}]:\n{body}    return _rows\n"
+    if q.cmd == "exec":
+        return out + f"{head} Result[int, str]:\n    return pool.run({sql}, {ps})\n"
+    if q.cmd == "one" and single:
+        return out + f"{head} Result[Option[{item}], str]:\n    _r = pool.fetch_one[{row}]({sql}, {ps})?\n    if _r is Some(_row):\n        return Ok(Some(_row{pick}))\n    return Ok(Option[{item}].None)\n"
+    if q.cmd == "one":
+        return out + f"{head} Result[Option[{item}], str]:\n    return pool.fetch_one[{row}]({sql}, {ps})\n"
+    if single:
+        return out + f"{head} Result[[{item}], str]:\n    _rows = pool.fetch[{row}]({sql}, {ps})?\n    return Ok(_rows.map(fn(_x) _x{pick}))\n"
+    return out + f"{head} Result[[{item}], str]:\n    return pool.fetch[{row}]({sql}, {ps})\n"
+
+# a parameter as the text the database reads (SQLite keeps booleans as 1 / 0)
+fn to_text(c: Col, lite: bool) str:
+    if c.ty.starts_with("Option["):
+        return f"_text_or_null_{helper_suffix(c)}({c.name})"
+    if c.enum_oid != 0:                                  # its label
+        return f"{label_fn(c.db_type)}({c.name})"
+    if c.ty == "float" and is_time(c.db_type):          # microseconds, UTC
+        return f"time.format({c.name}, \"%Y-%m-%d %H:%M:%S.%f+00\")"
+    if c.ty.starts_with("["):
+        return f"pg.array_{c.ty[1..len(c.ty) - 1]}({c.name})"
+    if c.ty == "str":
+        return c.name
+    if c.ty == "bool":
+        return f"\"1\" if {c.name} else \"0\"" if lite else f"\"true\" if {c.name} else \"false\""
+    return f"str({c.name})"
+
+fn camel(name: str) str:
+    out = ""
+    up = true
+    for ch in name:
+        if ch == "_":
+            up = true
+        elif up:
+            out += ch.upper()
+            up = false
+        else:
+            out += ch
+    return out
+
+# a Tern string literal
+fn quote(s: str) str:
+    return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t").replace("\n", "\\n") + "\""
+
+# A query that returns a whole table's columns, in order (SELECT * FROM users), gets the
+# table's struct (User), shared by every such query, instead of one of its own.
+fn use_models(dbase: Database, ds: mut [Described]):
+    table_cols: {str: [str]} = {}
+    names: {str: str} = {}                 # struct name -> table
+    for i in 0..len(ds):
+        d = ds[i]
+        if d.q.cmd == "exec" or len(d.cols) < 2:
+            continue
+        t = d.cols[0].table
+        if t == "" or len(d.cols.filter(fn(c) c.table != t)) > 0:
+            continue
+        if not (t in table_cols):
+            table_cols[t] = table_columns(dbase, t)
+        if d.cols.map(fn(c) c.name) != table_cols[t]:
+            continue
+        name = model_name(t)
+        if name in names and names[name] != t:
+            name = camel(t) + "Table"
+        names[name] = t
+        ds[i].model = name
+
+fn table_columns(dbase: Database, table: str) [str]:
+    match dbase:
+        Postgres(p):
+            rows = p.query("SELECT attname::text AS n FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum", [table])
+            return rows.map(fn(r) r["n"])
+        Sqlite(d):
+            rows = d.query("SELECT name AS n FROM pragma_table_info(?) ORDER BY cid", [table])
+            return rows.map(fn(r) r["n"])
+
+# users -> User, people -> Person, categories -> Category, addresses -> Address, user_roles -> UserRole
+fn model_name(table: str) str:
+    t = table
+    if t == "people":
+        t = "person"
+    elif t.ends_with("ies") and len(t) > 3:
+        t = t[..len(t) - 3] + "y"
+    elif t.ends_with("sses") or t.ends_with("xes") or t.ends_with("ches") or t.ends_with("shes"):
+        t = t[..len(t) - 2]
+    elif t.ends_with("s") and not t.ends_with("ss") and not t.ends_with("us"):
+        t = t[..len(t) - 1]
+    return camel(t)
+
+fn helper_suffix(c: Col) str:         # Option[[int]] -> list_int; a timestamp: float_time
+    ty = c.ty[7..len(c.ty) - 1] if c.ty.starts_with("Option[") else c.ty
+    return ty.replace("[", "list_").replace("]", "") + ("_time" if is_time(c.db_type) else "")
+
+fn is_time(pg_type: str) bool:
+    return pg_type == "timestamptz" or pg_type == "timestamp"
+```
+
+## deps/sqlgen/enums.tn
+
+```tern
+# sqlgen: PostgreSQL enum types as Tern enums (see sqlgen.tn)
+#
+#   CREATE TYPE order_status AS ENUM ('pending', 'in_progress', 'shipped');
+#
+# becomes
+#
+#   enum OrderStatus:
+#       Pending
+#       InProgress
+#       Shipped
+#
+#   fn order_status_label(v: OrderStatus) str       "in_progress" for InProgress
+#
+# Rows read the labels into the enum (pg.fetch matches a label to its variant); parameters
+# of the type are sent as their label.
+
+struct EnumType:
+    oid: int
+    pg_name: str                # order_status
+    name: str                   # OrderStatus
+    labels: [str]               # as PostgreSQL has them, in order
+    variants: [str]             # the variant for each label
+
+fn enum_name(pg_type: str) str:
+    return camel(ident_of(pg_type))
+
+fn label_fn(pg_type: str) str:
+    return ident_of(pg_type) + "_label"
+
+# anything but letters and digits -> _, lower case
+fn ident_of(s: str) str:
+    out = ""
+    for ch in s.lower():
+        c = ch.byte(0)
+        out += ch if ident_byte(c) else "_"
+    if out == "" or is_digit(out.byte(0)):
+        out = "t_" + out
+    return out
+
+# "in_progress", "in progress", "In-Progress" -> InProgress (and it must read back: the
+# decoder matches labels to variants ignoring case, _, - and spaces)
+fn variant_name(label: str) Result[str, str]:
+    out = ""
+    up = true
+    for ch in label:
+        c = ch.byte(0)
+        if ident_byte(c) and c != 95:
+            out += ch.upper() if up else ch
+            up = false
+        else:
+            up = true
+    loose = label.lower().replace("_", "").replace("-", "").replace(" ", "")
+    if out == "" or loose != out.lower():
+        return Err(f"the label '{label}' can't be a variant name (use letters, digits, _, - and spaces)")
+    if is_digit(out.byte(0)):
+        return Err(f"the label '{label}' can't be a variant name (it starts with a digit)")
+    return Ok(out)
+
+# the enum types the queries use, with their labels
+fn find_enums(dbase: Database, ds: [Described]) Result[[EnumType], str]:
+    match dbase:
+        Postgres(p):
+            return _pg_enums(p, ds)
+        Sqlite(d):
+            none: [EnumType] = []
+            return Ok(none)
+
+fn _pg_enums(p: pg.Pool, ds: [Described]) Result[[EnumType], str]:
+    out: [EnumType] = []
+    seen: {int: bool} = {}
+    for d in ds:
+        cols = d.cols
+        for c in d.params:
+            cols.push(c)
+        for c in cols:
+            if c.enum_oid == 0 or c.enum_oid in seen:
+                continue
+            seen[c.enum_oid] = true
+            rows = p.query("SELECT enumlabel::text AS l FROM pg_enum WHERE enumtypid = $1::oid ORDER BY enumsortorder", [str(c.enum_oid)])
+            labels = rows.map(fn(r) r["l"])
+            e = EnumType(c.enum_oid, c.db_type, enum_name(c.db_type), labels, [])
+            taken: {str: str} = {}
+            for l in labels:
+                v = variant_name(l).map_err(fn(x) f"sqlgen: enum {c.db_type}: {x}")?
+                if v in taken:
+                    return Err(f"sqlgen: enum {c.db_type}: the labels '{taken[v]}' and '{l}' both become {v}")
+                taken[v] = l
+                e.variants.push(v)
+            out.push(e)
+    return Ok(out)
+
+fn emit_enum(e: EnumType) str:
+    out = f"\n# the PostgreSQL enum {e.pg_name}\nenum {e.name}:\n"
+    for v in e.variants:
+        out += f"    {v}\n"
+    out += f"\n# the label PostgreSQL knows a {e.name} by\nfn {label_fn(e.pg_name)}(v: {e.name}) str:\n    match v:\n"
+    for i, v in e.variants:
+        out += f"        {v}:\n            return {quote(e.labels[i])}\n"
+    return out
+```
+
+## deps/sqlgen/infer.tn
+
+```tern
+# sqlgen: SQLite doesn't know its parameters' types, so they're read from where each one is
+# used: `col = ?1` (and <, >, <=, >=, <>, !=, LIKE) takes col's type, INSERT INTO t (a, b)
+# VALUES (?1, ?2) takes a's and b's, LIMIT / OFFSET take int. Anything else is str unless
+# written @name:type.
+
+# the table columns' declared types: "users.id" and (when no two tables disagree) "id"
+fn column_types(d: sqlite.Db) {str: str}:
+    out: {str: str} = {}
+    clash: {str: bool} = {}
+    rows = d.query("SELECT m.name AS tbl, p.name AS col, p.type AS type FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type IN ('table', 'view')", [])
+    for r in rows:
+        ty = sqlite_type(r["type"])
+        out[r["tbl"] + "." + r["col"]] = ty
+        c = r["col"]
+        if c in out and out[c] != ty:
+            clash[c] = true
+        out[c] = ty
+    for c in clash.keys():
+        out.remove(c)
+    return out
+
+# a declared type -> a Tern type, by SQLite's affinity rules (plus BOOL)
+fn sqlite_type(decl: str) str:
+    d = decl.upper()
+    if d.contains("INT"):
+        return "int"
+    if d.contains("BOOL"):
+        return "bool"
+    if d.contains("REAL") or d.contains("FLOA") or d.contains("DOUB") or d.contains("NUMERIC") or d.contains("DECIMAL"):
+        return "float"
+    return "str"
+
+# the types of ?1 .. ?n ("" where nothing says)
+fn infer_params(sql: str, n: int, cols: {str: str}) [str]:
+    out = [""] * n
+    ts = _tokens(sql)
+    for i, t in ts:
+        p = _param_index(t)
+        if p < 0 or p >= n or out[p] != "":
+            continue
+        prev = ts[i - 1].upper() if i > 0 else ""
+        if prev == "LIMIT" or prev == "OFFSET":
+            out[p] = "int"
+        elif i >= 2 and _is_compare(prev):
+            out[p] = _type_of(cols, ts[i - 2])
+        elif i + 2 < len(ts) and _is_compare(ts[i + 1].upper()):
+            out[p] = _type_of(cols, ts[i + 2])
+    _infer_insert(ts, cols, &out)
+    return out
+
+# INSERT INTO t (a, b, ...) VALUES (?1, ?2, ...), row by row
+fn _infer_insert(ts: [str], cols: {str: str}, out: mut [str]):
+    i = 0
+    while i + 2 < len(ts):
+        if ts[i].upper() == "INSERT":
+            k = i + 1
+            while k < len(ts) and ts[k].upper() != "INTO":
+                k += 1
+            table = ts[k + 1] if k + 1 < len(ts) else ""
+            k += 2
+            names: [str] = []
+            if k < len(ts) and ts[k] == "(":
+                k += 1
+                while k < len(ts) and ts[k] != ")":
+                    if ts[k] != ",":
+                        names.push(copy(ts[k]))
+                    k += 1
+                k += 1
+            if k < len(ts) and ts[k].upper() == "VALUES":
+                k += 1
+                while k < len(ts) and ts[k] == "(":
+                    pos = 0
+                    k += 1
+                    depth = 0
+                    while k < len(ts) and not (ts[k] == ")" and depth == 0):
+                        if ts[k] == "(":
+                            depth += 1
+                        elif ts[k] == ")":
+                            depth -= 1
+                        elif ts[k] == "," and depth == 0:
+                            pos += 1
+                        elif depth == 0 and pos < len(names):
+                            p = _param_index(ts[k])
+                            if p >= 0 and p < len(out) and out[p] == "":
+                                out[p] = _type_of(cols, table + "." + names[pos])
+                        k += 1
+                    k += 1
+                    if k < len(ts) and ts[k] == ",":
+                        k += 1
+            i = k
+        else:
+            i += 1
+
+fn _type_of(cols: {str: str}, ident: str) str:
+    if ident in cols:
+        return cols[ident]
+    dot = ident.find(".")
+    if dot >= 0 and ident[dot + 1..] in cols:
+        return cols[ident[dot + 1..]]
+    return ""
+
+fn _is_compare(t: str) bool:
+    return t in ["=", "==", "<>", "!=", "<", ">", "<=", ">=", "LIKE", "GLOB", "IS"]
+
+# "?3" -> 2; anything else -> -1
+fn _param_index(t: str) int:
+    if len(t) < 2 or t[0] != "?":
+        return -1
+    return t[1..].to_int(0) - 1
+
+# identifiers (a.b kept together), ?N parameters, operators and punctuation; strings,
+# numbers and comments become "0"
+fn _tokens(sql: str) [str]:
+    out: [str] = []
+    top = 0
+    i = 0
+    n = len(sql)
+    while i < n:
+        c = sql.byte(i)
+        j = i + 1
+        if c == 32 or c == 9 or c == 10 or c == 13:
+            i = j
+            continue
+        if c == 39:
+            while j < n and sql.byte(j) != 39:
+                j += 1
+            out.push("0")
+            i = j + 1
+            continue
+        if c == 45 and j < n and sql.byte(j) == 45:
+            while j < n and sql.byte(j) != 10:
+                j += 1
+            i = j
+            continue
+        if ident_start(c) or c == 34 or c == 96 or c == 91:            # names: a, "a", `a`, [a], a.b
+            name = ""
+            k = i
+            while k < n:
+                ch = sql.byte(k)
+                if ch == 34 or ch == 96 or ch == 91:
+                    close = 93 if ch == 91 else ch
+                    e = k + 1
+                    while e < n and sql.byte(e) != close:
+                        e += 1
+                    name += sql[k + 1..e]
+                    k = e + 1
+                elif ident_byte(ch):
+                    s = k
+                    while k < n and ident_byte(sql.byte(k)):
+                        k += 1
+                    name += sql[s..k]
+                else:
+                    break
+                if k < n and sql.byte(k) == 46:
+                    name += "."
+                    k += 1
+                else:
+                    break
+            out.push(name)
+            i = k
+            continue
+        if c == 63:                                         # ?N, or ?: one more than the highest so far
+            while j < n and is_digit(sql.byte(j)):
+                j += 1
+            num = sql[i + 1..j].to_int(0) if j > i + 1 else top + 1
+            top = max(top, num)
+            out.push("?" + str(num))
+            i = j
+            continue
+        if is_digit(c):
+            while j < n and (is_digit(sql.byte(j)) or sql.byte(j) == 46):
+                j += 1
+            out.push("0")
+            i = j
+            continue
+        two = sql[i..i + 2]
+        if two in ["<=", ">=", "<>", "!=", "=="]:
+            out.push(two)
+            i += 2
+            continue
+        out.push(sql[i])
+        i = j
+    return out
+```
+
+## deps/sqlgen/queries.tn
+
+```tern
+# sqlgen: reading a queries file (see sqlgen.tn)
+
+struct Query:
+    name: str                   # the function to generate
+    cmd: str                    # "one", "many", or "exec"
+    raw: str                    # the SQL as written
+    docs: [str]                 # the comment lines under `-- name:`
+    file: str
+    line: int
+
+# a query made ready for one database
+struct Prepared:
+    sql: str                    # @name parameters turned into $1, $2 (PostgreSQL) or ?1, ?2 (SQLite)
+    params: [str]               # the @names, in order ([] when the SQL numbers its own)
+    param_types: {str: str}     # from @name:type
+    nullable: {str: bool}       # from @name? (an Option, NULL when None)
+    forced: {str: bool}         # column -> nullable, from "col!" (false) and "col?" (true)
+    col_types: {str: str}       # column -> type, from "col: type"
+
+# the queries in a file: each starts with `-- name: NAME :one|:many|:exec`
+fn parse_queries(file: str, text: str) Result[[Query], str]:
+    out: [Query] = []
+    cur: [str] = []
+    head = ""
+    start = 0
+    lines = text.replace("\r\n", "\n").split("\n")
+    for i, line in lines:
+        t = line.trim()
+        if t.starts_with("-- name:"):
+            if head != "":
+                out.push(_query(file, start, head, cur)?)
+            elif _has_sql(cur):
+                return Err(f"{file}:{start + 1}: SQL before the first `-- name: NAME :one|:many|:exec` line")
+            head = t
+            start = i + 1
+            cur = []
+        else:
+            cur.push(line)
+    if head != "":
+        out.push(_query(file, start, head, cur)?)
+    seen: {str: int} = {}
+    for q in out:
+        if q.name in seen:
+            return Err(f"{file}:{q.line}: a query named {q.name} is already on line {seen[q.name]}")
+        seen[q.name] = q.line
+    return Ok(out)
+
+fn _query(file: str, line: int, head: str, body: [str]) Result[Query, str]:
+    where = f"{file}:{line}"
+    words = head[8..].trim().split(" ").filter(fn(w) w != "")
+    if len(words) != 2 or not words[1].starts_with(":"):
+        return Err(f"{where}: write `-- name: NAME :one` (or :many, :exec), not `{head}`")
+    name = words[0]
+    cmd = words[1][1..]
+    if not (cmd in ["one", "many", "exec"]):
+        return Err(f"{where}: {name}: `:{cmd}` should be :one (at most one row), :many (every row), or :exec (no rows)")
+    if not is_ident(name) or name in reserved() or name in keywords():
+        return Err(f"{where}: `{name}` can't name a function; use a name like get_user")
+    docs: [str] = []
+    k = 0
+    while k < len(body) and body[k].trim().starts_with("--"):
+        docs.push(body[k].trim()[2..].trim())
+        k += 1
+    sql = _code(body[k..]).trim()
+    while sql.ends_with(";"):
+        sql = sql[..len(sql) - 1].trim()
+    if sql == "":
+        return Err(f"{where}: {name} has no SQL")
+    if len(migrate.split_statements(sql)) > 1:
+        return Err(f"{where}: {name} has more than one statement; give each its own `-- name:`")
+    return Ok(Query(name, cmd, sql, docs, file, line))
+
+fn _code(lines: [str]) str:
+    return "\n".join(lines)
+
+fn _has_sql(lines: [str]) bool:          # anything but blank lines and -- comments
+    for l in lines:
+        t = l.trim()
+        if t != "" and not t.starts_with("--"):
+            return true
+    return false
+
+fn tern_types() [str]:
+    return ["int", "float", "bool", "str"]
+
+# @name[?][:type] parameters -> $N (mark "$") or ?N (mark "?"), the same name the same number;
+# "col!" / "col?" / "col: type" column names -> "col", remembering what they said. Quotes,
+# $$ bodies and comments are left alone.
+fn prepare(q: Query, mark: str) Result[Prepared, str]:
+    where = f"{q.file}:{q.line}: {q.name}"
+    sql = q.raw
+    pr = Prepared("", [], {}, {}, {}, {})
+    out = ""
+    i = 0
+    n = len(sql)
+    numbered = false
+    while i < n:
+        c = sql.byte(i)
+        j = i + 1
+        if c == 39:                                          # '...'
+            while j < n and sql.byte(j) != 39:
+                j += 1
+            j += 1
+        elif c == 34:                                        # "identifier", maybe with a note
+            while j < n and sql.byte(j) != 34:
+                j += 1
+            col = _column_note(&pr, sql[i + 1..j], where)?
+            out += "\"" + col + "\""
+            i = j + 1
+            continue
+        elif c == 45 and j < n and sql.byte(j) == 45:        # -- comment
+            while j < n and sql.byte(j) != 10:
+                j += 1
+        elif c == 47 and j < n and sql.byte(j) == 42:        # /* comment */
+            end = sql[j..].find("*/")
+            j = n if end < 0 else j + end + 2
+        elif c == 36 and j < n and is_digit(sql.byte(j)):    # $1
+            numbered = true
+            while j < n and is_digit(sql.byte(j)):
+                j += 1
+        elif c == 63 and mark == "?":                        # ? or ?1 (SQLite; jsonb operators in PostgreSQL)
+            numbered = true
+        elif c == 36 and mark == "$":                        # $tag$ ... $tag$
+            k = j
+            while k < n and ident_byte(sql.byte(k)):
+                k += 1
+            if k < n and sql.byte(k) == 36:
+                tag = sql[i..k + 1]
+                end = sql[k + 1..].find(tag)
+                j = n if end < 0 else k + 1 + end + len(tag)
+        elif c == 64 and j < n and ident_start(sql.byte(j)) and not _operator_before(sql, i):     # @name
+            while j < n and ident_byte(sql.byte(j)):
+                j += 1
+            pname = sql[i + 1..j]
+            if pname in keywords() or pname in ["pool", "conn"]:
+                return Err(f"{where}: rename the parameter @{pname}")
+            if j < n and sql[j] == "?":                                        # @name?
+                pr.nullable[pname] = true
+                j += 1
+            if j + 1 < n and sql[j] == ":" and sql[j + 1] != ":":               # @name:type
+                k = j + 1
+                while k < n and ident_byte(sql.byte(k)):
+                    k += 1
+                ty = sql[j + 1..k]
+                if not (ty in tern_types()):
+                    return Err(f"{where}: @{pname}:{ty}: the type is int, float, bool, or str")
+                pr.param_types[pname] = ty
+                j = k
+            k = index_of(pr.params, pname)
+            if k < 0:
+                pr.params.push(copy(pname))
+                k = len(pr.params) - 1
+            out += mark + str(k + 1)
+            i = j
+            continue
+        out += sql[i..j]
+        i = j
+    if numbered and len(pr.params) > 0:
+        return Err(f"{where}: use @name parameters or numbered ones, not both")
+    pr.sql = out
+    return Ok(pr)
+
+# "total!", "email?", "n: int", "n!: int" -> the column name, remembering the rest
+fn _column_note(pr: mut Prepared, inner: str, where: str) Result[str, str]:
+    col = inner
+    ty = ""
+    colon = inner.find(":")
+    if colon > 0:
+        ty = inner[colon + 1..].trim()
+        if not (ty in tern_types()):
+            return Err(f"{where}: \"{inner}\": the type after : is int, float, bool, or str")
+        col = inner[..colon].trim()
+    if len(col) > 1 and (col.ends_with("!") or col.ends_with("?")):
+        pr.forced[col[..len(col) - 1]] = col.ends_with("?")
+        col = col[..len(col) - 1]
+    if ty != "":
+        pr.col_types[col] = ty
+    return Ok(col)
+
+# `a <@ b`, `@@`, `x@y`: operators and other text, not parameters
+fn _operator_before(sql: str, i: int) bool:
+    return i > 0 and (ident_byte(sql.byte(i - 1)) or "<>@#~!=-+*/%^&|`?".contains(sql[i - 1]))
+
+fn index_of(xs: [str], x: str) int:
+    for i, y in xs:
+        if y == x:
+            return i
+    return -1
+
+fn is_digit(c: int) bool:
+    return c >= 48 and c <= 57
+
+fn ident_start(c: int) bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+fn ident_byte(c: int) bool:
+    return ident_start(c) or is_digit(c)
+
+fn is_ident(s: str) bool:
+    if s == "" or not ident_start(s.byte(0)):
+        return false
+    for i in 1..len(s):
+        if not ident_byte(s.byte(i)):
+            return false
+    return true
+```
+
+## deps/sqlgen/sqlgen.tn
+
+```tern
+# sqlgen: typed Tern functions from SQL queries, checked against a PostgreSQL or SQLite
+# database (like Go's sqlc).
+#
+# You write the queries, in SQL, each under a `-- name:` line (queries.sql):
+#
+#   -- name: get_user :one
+#   SELECT id, name, email FROM users WHERE id = @id;
+#
+#   -- name: list_users :many
+#   -- Every user, newest first.
+#   SELECT id, name FROM users ORDER BY id DESC LIMIT @max;
+#
+#   -- name: rename_user :exec
+#   UPDATE users SET name = @name WHERE id = @id;
+#
+# sqlgen asks the database for each query's parameter and column types, and writes a
+# module (users_db.tn) with a struct per result and a function per query:
+#
+#   struct GetUserRow:
+#       id: int
+#       name: str
+#       email: Option[str]          # the column can be NULL
+#
+#   PostgreSQL (import pg):
+#   fn get_user(pool: pg.Pool, id: int) Result[Option[GetUserRow], str]
+#   fn list_users(pool: pg.Pool, max: int) Result[[ListUsersRow], str]
+#   fn rename_user(pool: pg.Pool, name: str, id: int) Result[int, str]       (rows changed)
+#   SQLite (import sqlite; its errors are runtime errors, so no Result):
+#   fn get_user(conn: sqlite.Db, id: int) Option[GetUserRow]
+#   fn list_users(conn: sqlite.Db, max: int) [ListUsersRow]
+#   fn rename_user(conn: sqlite.Db, name: str, id: int) int                     (rows changed)
+#
+# so a typo in a column, a missing parameter, or a nullable column read as if it weren't is
+# an error when you generate (or `tern check`), not when the query runs.
+#
+# Running it: a program of your own (gen.tn),
+#
+#   import os
+#   import sqlgen
+#
+#   fn main() Result[int, str]:
+#       return sqlgen.cli(os.env("DATABASE_URL", "postgres://postgres@localhost/app"))   # or sqlite:app.db
+#
+#   tern run gen.tn -- queries.sql -o users_db.tn                   against the database as it is
+#   tern run gen.tn -- queries.sql -o users_db.tn --migrations migrations
+#                          in a scratch database made from your migrations (see migrate) and
+#                          dropped afterwards: no schema needed anywhere, good for CI
+#   tern run gen.tn -- ... --check    fail if users_db.tn isn't what sqlgen would write
+#
+# Functions:
+#   sqlgen.cli(url str) Result[int, str]           the command above (arguments from os.args())
+#   sqlgen.command(url str, args [str]) Result[int, str]   ... with the arguments given
+#   sqlgen.postgres(p pg.Pool) Database            sqlgen.sqlite(d sqlite.Db) Database
+#   sqlgen.generate(dbase Database, files [str]) Result[str, str]     the module's text
+#   sqlgen.parse_queries(file str, text str) Result[[Query], str]
+#
+# Queries:
+#   -- name: NAME :one      the first row, or None
+#   -- name: NAME :many     every row
+#   -- name: NAME :exec     the number of rows changed
+#   Comment lines right under the name line become the function's comment. Parameters are
+#   @name (the same name twice is one parameter), or numbered ($1 in PostgreSQL, ?1 or ?
+#   in SQLite: named arg1, arg2, ...). A query returning one column gives that column's
+#   values, not a Row.
+#   A query returning every column of one table, in order (SELECT * FROM users), uses the
+#   table's struct (User), shared by all such queries.
+#
+# Types: PostgreSQL's int2/int4/int8/oid -> int, float4/float8/numeric -> float, bool -> bool,
+# timestamptz/timestamp -> float (seconds since 1970, UTC, like time.now()), arrays of those
+# (and of text, varchar, uuid) -> [int], [float], [bool], [str], the rest (text, date, uuid,
+# json, enums) -> str, as PostgreSQL writes them.
+# SQLite goes by the declared type (INT... -> int, REAL/FLOAT/DOUBLE/NUMERIC -> float,
+# BOOL... -> bool, else str); an expression is str unless its name says `"n: int"`. SQLite
+# parameters take the type of the column they're compared with or inserted into (LIMIT and
+# OFFSET: int), else str; `@id:int` says it outright.
+# Enums: a PostgreSQL enum type becomes a Tern enum (order_status -> OrderStatus, labels
+# in_progress -> InProgress) and a function order_status_label(v) str; columns and parameters
+# of the type use it.
+# Nulls: a column is an Option unless it is a table column declared NOT NULL (with a LEFT /
+# RIGHT / FULL join, every column is). Say otherwise in its name: `count(*) AS "total!"`
+# (never null), `u.name AS "name?"` (maybe null), `count(*) AS "n!: int"` (SQLite).
+# A parameter that may be NULL is written @x? (Option[T] in the function; None is NULL).
+
+import crypto
+import sqlite
+import fs
+import migrate
+import os
+import pg
+
+fn postgres(p: pg.Pool) Database:
+    return Database.Postgres(p)
+
+fn sqlite(d: sqlite.Db) Database:
+    return Database.Sqlite(d)
+
+fn generate(dbase: Database, files: [str]) Result[str, str]:
+    cols_of: {str: str} = {}
+    if dbase is Sqlite(d):
+        cols_of = column_types(d)
+    ds: [Described] = []
+    names: {str: str} = {}
+    for f in files:
+        text = fs.try_read(f).context("sqlgen")?
+        qs = parse_queries(f, text)?
+        for q in qs:
+            if q.name in names:
+                return Err(f"{q.file}:{q.line}: {q.name} is also in {names[q.name]}")
+            names[q.name] = q.file
+            ds.push(describe_query(dbase, q, cols_of)?)
+    use_models(dbase, &ds)
+    enums = find_enums(dbase, ds)?
+    return Ok(emit(dbase, ds, enums, ", ".join(files.map(fn(f) _base(f)))))
+
+fn _base(path: str) str:
+    parts = path.split("/")
+    return parts[len(parts) - 1]
+
+# QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]
+fn cli(url: str) Result[int, str]:
+    return command(url, os.args()[1..])
+
+# the same, with the arguments given (`tern sqlgen` calls it)
+fn command(url: str, args: [str]) Result[int, str]:
+    usage = "usage: QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]"
+    files: [str] = []
+    out = ""
+    migrations = ""
+    check = false
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-o" and i + 1 < len(args):
+            out = args[i + 1]
+            i += 1
+        elif a == "--migrations" and i + 1 < len(args):
+            migrations = args[i + 1]
+            i += 1
+        elif a == "--check":
+            check = true
+        elif a.ends_with(".sql"):
+            files.push(a)
+        else:
+            return Err(f"sqlgen: unexpected `{a}`; {usage}")
+        i += 1
+    if len(files) == 0 or out == "":
+        return Err("sqlgen: " + usage)
+    code = generate_at(url, files, migrations)?
+    if check:
+        if fs.read(out) != code:
+            return Err(f"sqlgen: {out} is out of date: run sqlgen again")
+        print(f"{out} is up to date")
+        return Ok(0)
+    fs.try_write(out, code).context("sqlgen")?
+    print(f"wrote {out}")
+    return Ok(0)
+
+# generate() against the database at url (postgres://..., sqlite:PATH), or with migrations
+# given, against a scratch database made from them
+fn generate_at(url: str, files: [str], migrations: str) Result[str, str]:
+    if not (url.starts_with("postgres://") or url.starts_with("postgresql://")):
+        path = url[7..] if url.starts_with("sqlite:") else url
+        if migrations == "":
+            if not fs.exists(path):
+                return Err(f"sqlgen: no database at {path}")
+            return generate(Database.Sqlite(sqlite.open(path)), files)
+        dir = fs.temp_dir("sqlgen")
+        d = sqlite.open(dir + "/scratch.db")
+        r = _generate_migrated(Database.Sqlite(d), migrate.sqlite(d), files, migrations)
+        fs.remove_all(dir)
+        return r
+    p = pg.pool(url, 2)
+    if not p.ok():
+        return Err("sqlgen: can't connect: " + pg.error())
+    if migrations == "":
+        r = generate(Database.Postgres(p), files)
+        p.close()
+        return r
+    name = "sqlgen_" + crypto.hex(crypto.random_bytes(6))
+    made = p.run_script(f"CREATE DATABASE {name}").context("sqlgen: making a scratch database")
+    if made is Err(e):
+        p.close()
+        return Err(e)
+    scratch = pg.pool(with_database(url, name), 2)
+    r: Result[str, str] = Err("sqlgen: can't connect to the scratch database: " + pg.error())
+    if scratch.ok():
+        r = _generate_migrated(Database.Postgres(scratch), migrate.postgres(scratch), files, migrations)
+    scratch.close()
+    p.run_script(f"DROP DATABASE {name} WITH (FORCE)")
+    p.close()
+    return r
+
+fn _generate_migrated(dbase: Database, t: migrate.Target, files: [str], migrations: str) Result[str, str]:
+    t.up(migrations)?
+    return generate(dbase, files)
+
+# the same server, another database: postgres://user:pass@host:port/NAME?options
+fn with_database(url: str, name: str) str:
+    at = url.find("//") + 2
+    slash = url[at..].find("/")
+    q = url[at..].find("?")
+    if slash < 0:
+        if q < 0:
+            return url + "/" + name
+        return url[..at + q] + "/" + name + url[at + q..]
+    rest = url[at + slash + 1..]
+    k = rest.find("?")
+    return url[..at + slash + 1] + name + ("" if k < 0 else rest[k..])
 ```
 
 # Example programs

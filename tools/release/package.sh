@@ -30,6 +30,7 @@ target_of() {
 
 [ "$(uname -s)-$(uname -m)" = "Darwin-arm64" ] || { echo "release: run on an arm64 Mac (macos-arm64 is the native build)" >&2; exit 1; }
 mkdir -p "$OUT"
+(cd "$ROOT" && "$TERN" get >/dev/null)          # deps/ as tern.lock has it (shipped below)
 BUNDLE="$OUT/bundle"
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE"
@@ -64,6 +65,13 @@ for p in $platforms; do
     for name in $bundle_names; do
         cp -R "$BUNDLE/$name.git" "$stage/bundled/$name.git"
         printf '%s\n' "$(sed -n "s/^$name = \(.*\)@[^@]*\$/\1/p" "$ROOT/tern.mod")" > "$stage/bundled/$name.url"
+    done
+    # ... and checked out, with the root tern.mod and tern.lock: what `tern migrate` and
+    # `tern sqlgen` (tools/migrate.tn, tools/sqlgen.tn) import, and `tern guide NAME` reads
+    cp "$ROOT/tern.mod" "$ROOT/tern.lock" "$stage/"
+    mkdir -p "$stage/deps"
+    for name in $bundle_names; do
+        cp -R "$ROOT/deps/$name" "$stage/deps/$name"
     done
     printf '%s\n' "$VERSION ($REV)" > "$stage/VERSION"
     # (no AppleDouble ._ files or xattrs: GNU tar warns, and tern would compile ._x.tn)

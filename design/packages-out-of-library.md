@@ -1,6 +1,7 @@
 # Moving pg, sqlite, redis, migrate and sqlgen out of library/
 
-Status: planned, not started (2026-10-11). Decided with the user: only the standard library
+Status: step 1 done (2026-10-11: migrate and sqlgen are Ternlang-tn/migrate and
+Ternlang-tn/sqlgen); steps 2-5 in progress. Decided with the user: only the standard library
 is built in. These five are packages, and like roost, auth, grpc, queue, openapi and sentry
 (moved 2026-10-05, commit 00def0a) they belong in their own repositories, added with
 `tern add NAME`. Today they still ship inside an install (library/NAME/) because the compiler
@@ -27,13 +28,18 @@ This is Go's shape: `database/sql` (the generic part) is in the standard library
 
 ## Plan, in order
 
-1. **migrate and sqlgen** to Ternlang-tn/migrate and Ternlang-tn/sqlgen (private, v0.1.0).
+1. **Done.** **migrate and sqlgen** to Ternlang-tn/migrate and Ternlang-tn/sqlgen (private, v0.1.0).
    They keep importing pg and sqlite from library/ until those move. Follow the roost checklist
    below. `tern migrate` / `tern sqlgen`: either keep them as thin launchers that run the
    package's code (needs the install to carry the root `tern.mod` + `deps/`, or resolve from
    `bundled/`), or drop them for a per-package main (`tern run deps/migrate/cmd/main.tn`), the
    way sqlc and migrate are separate tools in Go. Leaning: keep the commands as launchers
-   (templates and docs use them).
+   (templates and docs use them). Done that way: an install carries the root `tern.mod`,
+   `tern.lock` and `deps/` (tools/release/package.sh), and tools/migrate.tn imports
+   deps/migrate. A program beside the main one that is named like a package (tools/migrate.tn,
+   examples/sql/migrate.tn) no longer hides the package: compiler/resolve/modules.tn
+   locate_module skips programs (the main file, files with `fn main`) when deps/ or library/
+   has the name.
 2. **A generic "rows into a struct" compiler feature**, not tied to any package name: the
    thing `sqlite.query_into` and `pg._decode_rows` both do. Candidates: a std `sql` module with
    the row-scanning intrinsic (the database/sql analogue), or a general compile-time

@@ -1,4 +1,5 @@
-# `tern sqlgen`: typed Tern functions from SQL queries (library/sqlgen; docs/packages/sqlgen.md).
+# `tern sqlgen`: typed Tern functions from SQL queries
+# (the sqlgen package: Tern's own copy, deps/sqlgen from the root tern.mod; docs/packages/sqlgen.md).
 #
 #   tern sqlgen [--db URL] QUERIES.sql ... -o OUT.tn [--migrations DIR] [--check]
 #

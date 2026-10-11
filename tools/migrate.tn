@@ -1,4 +1,5 @@
-# `tern migrate`: apply the .sql files in migrations/ (library/migrate; docs/packages/migrate.md).
+# `tern migrate`: apply the .sql files in migrations/
+# (the migrate package: Tern's own copy, deps/migrate from the root tern.mod; docs/packages/migrate.md).
 #
 #   tern migrate [--db URL] [--dir DIR] up | down [N] | status | new NAME
 #

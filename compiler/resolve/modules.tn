@@ -31,6 +31,7 @@ struct Module:
 struct Loader:
     root: str                   # the Tern installation (std/ lives here)
     project: str                # the main program's directory
+    main_stem: str              # its file's name without .tn
     order: [str]                # modules in the order they finished loading
     modules: {str: Module}
     loading: [str]
@@ -84,7 +85,9 @@ fn find_module(l: Loader, name: str, line: int, path: str) [str]:
     return []
 
 # The files of module `name` ([] if there is none): library/std, the first-party packages in
-# library/, the program's directory, then deps/ of the enclosing tern.mod.
+# library/, the program's directory, then deps/ of the enclosing tern.mod. A program in the
+# program's directory (the main file, or another file with `fn main`) is a module only when
+# nothing later has that name: migrate.tn can `import migrate`, the package.
 fn locate_module(l: Loader, name: str) [str]:
     root = pkg_root(l.project)
     bases = [join_path(l.root, "library/std"), join_path(l.root, "library"), l.project]
@@ -92,9 +95,13 @@ fn locate_module(l: Loader, name: str) [str]:
         bases = [join_path(l.root, "library/std"), l.project]
     if root != "":
         bases.push(join_path(root, "deps"))
+    program: [str] = []                # a program beside the main one, named like a package
     for base in bases:
         f = join_path(base, name + ".tn")
         if fs.exists(f) and len(fs.list(f)) == 0:
+            if base == l.project and len(program) == 0 and (name == l.main_stem or has_main(f)):
+                program.push(f)            # (the package wins: `import migrate` in migrate.tn)
+                continue
             return [f]
         d = join_path(base, name)
         entries = fs.list(d)
@@ -104,7 +111,13 @@ fn locate_module(l: Loader, name: str) [str]:
                 files.push(join_path(d, x))
         if len(files) > 0:
             return files
-    return []
+    return program
+
+fn has_main(f: str) bool:
+    for line in fs.read(f).split("\n"):
+        if line.starts_with("fn main("):
+            return true
+    return false
 
 struct Pending:             # an import to process after a module's files are read
     file: str
@@ -1101,7 +1114,9 @@ fn package_siblings(main_path: str) [str]:
     return files
 
 fn load_program(root: str, main_path: str) Program:
-    l = Loader(root, dirname(main_path), [], {}, [])
+    parts = main_path.split("/")
+    base = parts[len(parts) - 1]
+    l = Loader(root, dirname(main_path), base[..len(base) - 3] if base.ends_with(".tn") else base, [], {}, [])
     files = [main_path]
     for f in package_siblings(main_path):
         files.push(f)
