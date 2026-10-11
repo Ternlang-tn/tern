@@ -1,7 +1,9 @@
 # Moving pg, sqlite, redis, migrate and sqlgen out of library/
 
 Status: steps 1, 2 and 4 done (2026-10-11: migrate, sqlgen and pg are Ternlang-tn/NAME; std
-`sql` decodes rows for every driver); 3 (sqlite) and 5 (redis) in progress. Decided with the user: only the standard library
+`sql` decodes rows for every driver); 3 (sqlite) and 5 (redis) in progress.
+Redis (pure Tern, all suites pass) and sqlite (pure Tern + `os.at_exit`, most tests pass) are
+written but not landed: state, patches and next steps in ~/tern/wip/packages-out-of-library/. Decided with the user: only the standard library
 is built in. These five are packages, and like roost, auth, grpc, queue, openapi and sentry
 (moved 2026-10-05, commit 00def0a) they belong in their own repositories, added with
 `tern add NAME`. Today they still ship inside an install (library/NAME/) because the compiler
