@@ -10,7 +10,8 @@
 # code. Search runs in the browser from search.js (a script rather than JSON, so the site also
 # works from file://). The pages outside the docs (the home page, ternts, 404) are hand-written
 # HTML in docs/_home/, copied to the root with each <pre data-hl="tern|shell"> highlighted;
-# llms.txt, llms-full.txt, and GitHub Pages' CNAME and .nojekyll go there too.
+# llms.txt, llms-full.txt, sitemap.xml, robots.txt, and GitHub Pages' CNAME and .nojekyll go
+# there too.
 import fs
 import os
 import markdown
@@ -127,6 +128,7 @@ fn page_html(page: str, p: Page, nav: [NavItem]) str:
         "<meta charset=\"utf-8\">",
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
         f"<title>{escape(p.title, true)}{suffix}</title>",
+        f"<link rel=\"canonical\" href=\"{SITE}docs/{escape(out_path(page), true)}\">",
         f"<link rel=\"stylesheet\" href=\"{up}style.css\">",
         f"<link rel=\"icon\" href=\"{up}../favicon.svg\" type=\"image/svg+xml\">",
         "<script>try{var t=localStorage.getItem('tern-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>",
@@ -285,6 +287,23 @@ fn missing_links(out_dir: str, page: str) [str]:
             i = find_from(html, attr, e)
     return bad
 
+const SITE = "https://ternlang.dev/"
+
+# sitemap.xml: every page in the built site (not 404.html or the docs' copied sources), as the
+# URL it's served at (a directory's index.html as the directory)
+fn sitemap(out_dir: str) str:
+    urls = ""
+    for f in fs.walk(out_dir):
+        p = relpath(f, out_dir)
+        if not p.ends_with(".html") or p == "404.html" or p.starts_with("docs/src/"):
+            continue
+        if p == "index.html":
+            p = ""
+        elif p.ends_with("/index.html"):
+            p = p[..len(p) - 10]
+        urls += f"  <url><loc>{SITE}{escape(p, true)}</loc></url>\n"
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n" + urls + "</urlset>\n"
+
 fn nav_index(nav: [NavItem], it: NavItem) int:
     for k, x in nav:
         if x.has_section == it.has_section and x.section == it.section and x.title == it.title and x.path == it.path:
@@ -364,6 +383,8 @@ fn build(root: str, out_dir: str, check: bool, no_docs: bool) int:
     if not no_docs:
         copy_file(root + "/llms.txt", out_dir + "/llms.txt")
         copy_file(root + "/llms-full.txt", out_dir + "/llms-full.txt")
+    write_file(out_dir + "/sitemap.xml", sitemap(out_dir))
+    write_file(out_dir + "/robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {SITE}sitemap.xml\n")
     write_file(out_dir + "/CNAME", "ternlang.dev\n")
     write_file(out_dir + "/.nojekyll", "")
     for f in fs.walk(home):
