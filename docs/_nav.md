@@ -58,6 +58,7 @@
 - [log](std/log.md)
 - [html](std/html.md)
 - [csv](std/csv.md)
+- [sql](std/sql.md)
 
 ## Packages
 - [Overview](packages/index.md)

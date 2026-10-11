@@ -91,8 +91,9 @@ and transactions touch the pool's shared counters.
 
 The client is written in Tern: `library/pg/wire.tn` speaks the PostgreSQL protocol
 (startup, SCRAM-SHA-256, TLS, the extended query protocol with prepared statements) over
-`net`, and the pool is `library/pg/pg.tn`. Only the row decoders that `fetch`
-uses are generated C, made by the compiler for each struct.
+`net`, and the pool is `library/pg/pg.tn`. `fetch` hands the server's rows, as they came,
+to the standard library's [sql](../std/sql.md) module, whose decoder the compiler writes
+for each struct.
 
 ## Queries
 

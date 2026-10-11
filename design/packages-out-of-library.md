@@ -1,7 +1,7 @@
 # Moving pg, sqlite, redis, migrate and sqlgen out of library/
 
-Status: step 1 done (2026-10-11: migrate and sqlgen are Ternlang-tn/migrate and
-Ternlang-tn/sqlgen); steps 2-5 in progress. Decided with the user: only the standard library
+Status: steps 1 and 2 done (2026-10-11: migrate and sqlgen are Ternlang-tn/migrate and
+Ternlang-tn/sqlgen; std `sql` decodes rows for every driver, and pg uses it); 3-5 in progress. Decided with the user: only the standard library
 is built in. These five are packages, and like roost, auth, grpc, queue, openapi and sentry
 (moved 2026-10-05, commit 00def0a) they belong in their own repositories, added with
 `tern add NAME`. Today they still ship inside an install (library/NAME/) because the compiler
@@ -40,7 +40,10 @@ This is Go's shape: `database/sql` (the generic part) is in the standard library
    examples/sql/migrate.tn) no longer hides the package: compiler/resolve/modules.tn
    locate_module skips programs (the main file, files with `fn main`) when deps/ or library/
    has the name.
-2. **A generic "rows into a struct" compiler feature**, not tied to any package name: the
+2. **Done: std `sql`** (library/std/sql.tn, runtime/sql.h, docs/std/sql.md): `sql.decode_rows(raw,
+   &out)` fills a T or [T] from a driver-neutral row format (pg's DataRow messages verbatim, with
+   per-column formats instead of OIDs; `sql.rows` builds it value by value, for sqlite). Was:
+   **A generic "rows into a struct" compiler feature**, not tied to any package name: the
    thing `sqlite.query_into` and `pg._decode_rows` both do. Candidates: a std `sql` module with
    the row-scanning intrinsic (the database/sql analogue), or a general compile-time
    field-iteration feature that lets a package write the decoder in Tern. It must keep pg's

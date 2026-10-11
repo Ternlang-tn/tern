@@ -51,6 +51,7 @@ fn put_varint(w: mut Writer, v: int)  zigzag first: 0, -1, 1, -2 ... are 0, 1, 2
 fn put_bytes(w: mut Writer, s: str)
 fn len(w: Writer) int                 the bytes written so far
 fn bytes(w: mut Writer) str           what was written (the Writer can go on writing)
+fn patch_u32be(w: mut Writer, i: int, v: int)   overwrite 4 bytes written at i (a length known later)
 ```
 
 A put of an int writes its low bytes, so signed and unsigned values are written alike:

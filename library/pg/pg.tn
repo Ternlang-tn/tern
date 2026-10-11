@@ -69,6 +69,7 @@
 import crypto
 import json
 import net
+import sql
 import task
 import time
 
@@ -409,8 +410,8 @@ fn fetch[T](p: Pool, sql: str, params: [str]) Result[[T], str]:
     if error() != "":
         return Err(_fail("query failed"))
     rows: [T] = []
-    if not _decode_rows(raw, &rows):             # decoded by code made for T
-        why = _decode_error()                    # (which value didn't fit which field)
+    if sql.decode_rows(raw, &rows) < 0:          # decoded by code made for T
+        why = sql.decode_error()                 # (which value didn't fit which field)
         if why != "":
             return Err("pg: query failed: " + why)
         return Err("pg: query failed: the rows don't fit the type (check the column names and types)")

@@ -1,0 +1,103 @@
+# sql: what database drivers share, like Go's database/sql: rows read straight into structs.
+# A driver (the pg and sqlite packages, or your own) hands its rows over in the format below;
+# sql.decode_rows reads them into your struct type with code the compiler writes for it
+# (columns matched to fields by name, each value read by the field's type, no JSON between).
+#
+#   import sql
+#   b = sql.rows(["id", "name", "email"])
+#   b.row(3)                      # a row of 3 values, in column order
+#   b.put_int(7)
+#   b.put_text("Ada")
+#   b.put_null()
+#   users: [User] = []
+#   n = sql.decode_rows(b.bytes(), &users)      # the rows read; -1 if a value doesn't fit
+#   if n < 0:
+#       print(sql.decode_error())               # the value "x" doesn't fit id: int
+#
+#   sql.decode_rows(raw str, out: mut T or [T]) int
+#       Into a [T]: the rows replace its contents. Into a T: the first row fills the fields it
+#       has a column for (the others keep their values); the result counts every row. Fields
+#       may be int, float, bool, str, an enum without payloads (read from its label), [int]
+#       [float] [bool] [str] (a PostgreSQL array, or JSON), any type json.decode reads (from
+#       JSON text), or an Option of one (NULL is None; elsewhere NULL leaves the field zero).
+#       -1: a value doesn't fit its field (sql.decode_error() says which), or raw is malformed
+#       (decode_error() is "").
+#   sql.decode_error() str           why the last decode_rows on this thread returned -1
+#   sql.rows(columns [str]) Rows     builds raw rows: r.row(n), then n values, each one of
+#                                    r.put_int(v) put_float put_bool put_text put_null;
+#                                    r.bytes() str. Any column may hold any kind of value.
+#
+# The format (for a driver that forwards a server's bytes, as pg does with PostgreSQL's):
+#   header   u32 little-endian column count, then per column: u32le format, u32le name
+#            length, the name's bytes
+#   rows     each one 'D', u32 big-endian length (of what follows, counting itself), u16be
+#            field count, then per field: i32be length (-1: NULL) and that many bytes
+#   formats  sql.TEXT    the value as text ("42", "t", "2026-10-11 12:00:00+00", JSON)
+#            sql.INT     a signed big-endian integer of 1, 2, 4 or 8 bytes
+#            sql.FLOAT   a big-endian IEEE float of 4 or 8 bytes
+#            sql.BOOL    one byte, 0 or not
+#            sql.UINT    an unsigned big-endian integer of 1, 2, 4 or 8 bytes
+#            sql.TAGGED  each value starts with a byte giving its own format (one of the above)
+# (These rows are PostgreSQL's DataRow messages, so its rows need no copying.)
+
+import binary
+
+const TEXT = 0
+const INT = 1
+const FLOAT = 2
+const BOOL = 3
+const UINT = 4
+const TAGGED = 5
+
+struct Rows:
+    w: binary.Writer
+    _at: int                    # where the row being written starts (-1: none yet)
+
+fn rows(columns: [str]) Rows:
+    r = Rows(binary.writer(), -1)
+    r.w.put_u32le(len(columns))
+    for c in columns:
+        r.w.put_u32le(TAGGED)
+        r.w.put_u32le(len(c))
+        r.w.put_bytes(c)
+    return r
+
+fn _end_row(r: mut Rows):
+    if r._at >= 0:
+        r.w.patch_u32be(r._at + 1, r.w.len() - r._at - 1)
+
+# Starts a row of n values (the ones after n are ignored; a row may have fewer than the columns)
+fn row(r: mut Rows, n: int):
+    _end_row(&r)
+    r._at = r.w.len()
+    r.w.put_u8(68)                       # 'D'
+    r.w.put_u32be(0)                     # (its length, once it's written)
+    r.w.put_u16be(n)
+
+fn put_null(r: mut Rows):
+    r.w.put_u32be(-1)
+
+fn put_int(r: mut Rows, v: int):
+    r.w.put_u32be(9)
+    r.w.put_u8(INT)
+    r.w.put_u64be(v)
+
+fn put_float(r: mut Rows, v: float):
+    r.w.put_u32be(9)
+    r.w.put_u8(FLOAT)
+    r.w.put_f64be(v)
+
+fn put_bool(r: mut Rows, v: bool):
+    r.w.put_u32be(2)
+    r.w.put_u8(BOOL)
+    r.w.put_u8(1 if v else 0)
+
+fn put_text(r: mut Rows, s: str):
+    r.w.put_u32be(len(s) + 1)
+    r.w.put_u8(TEXT)
+    r.w.put_bytes(s)
+
+# The rows written so far (r can go on)
+fn bytes(r: mut Rows) str:
+    _end_row(&r)
+    return r.w.bytes()

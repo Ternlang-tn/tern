@@ -2816,11 +2816,13 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
             if bad:
                 err(&c, line, f"query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not {t}")
         return "int"
-    if f == "pg._decode_rows":                # (pg.fetch's rows, straight into structs)
+    if f == "sql.decode_rows":                # (a database driver's rows, straight into structs)
         row = elem(at[1]) if is_arr(at[1]) else at[1]
-        if at[1] != "?" and row != "?" and not (is_arr(at[1]) and row in c.tix and c.types[c.tix[row]].kind != "enum" and json_ok(c, row, [])):
-            err(&c, line, f"pg rows go into an array of structs whose fields json.decode can fill; not {at[1]}")
-        return "bool"
+        if not compat(at[0], "str"):
+            err(&c, line, "sql.decode_rows(raw, &out): raw is a str")
+        if at[1] != "?" and row != "?" and not (row in c.tix and c.types[c.tix[row]].kind != "enum" and json_ok(c, row, [])):
+            err(&c, line, f"sql.decode_rows fills a struct or an array of structs whose fields json.decode can fill; not {at[1]}")
+        return "int"
     if f == "flag._set":                      # flag._set(&out, field * 2 + first, i, x, s): see cgen_glue fset_body
         if at[0] != "?" and not (at[0] in c.tix and c.types[c.tix[at[0]]].kind != "enum"):
             err(&c, line, f"flag.parse fills a struct, not {at[0]}")

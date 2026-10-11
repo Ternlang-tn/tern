@@ -1386,10 +1386,11 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `deque` | ring-buffer deque: `new[T]()`, `of(xs)`, `d.push_back(x)`, `d.push_front(x)`, `d.pop_back()` / `d.pop_front()` (`Option[T]`), `d.front()`, `d.back()`, `d.at(i) T`, `d.put(i, x)`, `d.len()`, `d.is_empty()`, `d.to_array()`, `d.clear()` |
 | `bitset` | `new(n) Bitset` (grows), `b.set(i)`, `b.unset(i)`, `b.toggle(i)`, `b.has(i) bool`, `b.count()` (popcount), `b.ones() [int]`, `b.size()`, `b.union_with(o)`, `b.intersect_with(o)`, `b.subtract(o)` |
 | `url` | URLs by Go's net/url rules: `parse(text) Result[Url, str]`, parts as methods (`u.scheme() user() password() host() port() path() raw_query() fragment() opaque()`, plus `escaped_path() escaped_fragment() raw_path() raw_fragment() force_query() omit_host()`), setters (`u.set_path(p)`, `set_host`, `set_port`, `set_raw_query`, `set_fragment`, `set_scheme`, `set_user`, `set_password`), `u.parts() Parts` / `build(p: Parts) Url` for several at once, `format(u) str`, `resolve(base, ref: Url) Url`, `join(base, ref: str) Result[str, str]`, `u.host_port()`, `u.request_uri()`, `u.query() Query`; `parse_query(raw) Result[Query, str]`, `new_query()`, `q.get(k) str`, `q.get_all(k) [str]`, `q.has(k)`, `q.add(k, v)`, `q.set(k, v)`, `q.remove(k)`, `encode_query(q) str`, `query_string(pairs: {str: str}) str`; `query_escape`/`query_unescape`, `path_escape`/`path_unescape` (unescapes return `Result`) |
-| `binary` | Binary formats, bytes in a `str`: `writer() Writer` with `w.put_u8/u16be/u16le/u32be/u32le/u64be/u64le(v)`, `put_f32be/f32le/f64be/f64le(v)`, `put_uvarint(v)`, `put_varint(v)` (zigzag), `put_bytes(s)`, `len()`, `bytes() str`; `reader(data) Reader` with `r.read_u8()` ... `read_u64le()`, `read_i8/i16be/i16le/i32be/i32le()`, `read_f32be()` ... `read_f64le()`, `read_uvarint()`, `read_varint()`, `read_bytes(n)`, `skip(n)`, `has(n) bool`, `left() int`, `ok() bool`, `error() str` (a read that doesn't fit gives 0 and every later one too; the first problem is kept); at an offset: `u8(s, i)` ... `u64le(s, i)`, `i16be` ... `i32le`, `f32be` ... `f64le`, `set_u8(&s, i, v)` ... `set_f64le` (past the end: a runtime error); `uvarint_len(v)`, `varint_len(v)` |
+| `binary` | Binary formats, bytes in a `str`: `writer() Writer` with `w.put_u8/u16be/u16le/u32be/u32le/u64be/u64le(v)`, `put_f32be/f32le/f64be/f64le(v)`, `put_uvarint(v)`, `put_varint(v)` (zigzag), `put_bytes(s)`, `len()`, `bytes() str`, `patch_u32be(i, v)`; `reader(data) Reader` with `r.read_u8()` ... `read_u64le()`, `read_i8/i16be/i16le/i32be/i32le()`, `read_f32be()` ... `read_f64le()`, `read_uvarint()`, `read_varint()`, `read_bytes(n)`, `skip(n)`, `has(n) bool`, `left() int`, `ok() bool`, `error() str` (a read that doesn't fit gives 0 and every later one too; the first problem is kept); at an offset: `u8(s, i)` ... `u64le(s, i)`, `i16be` ... `i32le`, `f32be` ... `f64le`, `set_u8(&s, i, v)` ... `set_f64le` (past the end: a runtime error); `uvarint_len(v)`, `varint_len(v)` |
 | `toml` | TOML 1.0: `decode(text, &out) Result[int, str]` (fills a struct by field name, like `json.decode`), `parse(text) Result[json.Value, str]`, `encode(value) Result[str, str]` (a struct or map), `dump(v: json.Value) Result[str, str]`; dates and times are RFC 3339 strings; errors name the line |
 | `path` | paths as text, `/`-separated (Go's `path` rules): `join(a, b) str`, `join_all(parts) str`, `resolve(base, p) str` (an absolute p wins), `clean(p) str`, `dir(p) str`, `base(p) str`, `split(p) (str, str)`, `ext(p) str` (`".gz"`; none for `.bashrc`), `stem(p) str`, `with_ext(p, ext) str`, `parts(p) [str]`, `is_abs(p) bool`, `abs(p) str`, `rel(base, target) Result[str, str]`, `matches(pattern, name) bool` (`* ? [a-z] [!a-z] \x`), `glob(pattern) [str]` (sorted; `**` is any number of directories; hidden names only for a piece starting with `.`) |
 | `csv` | RFC 4180 CSV, like Go's `encoding/csv`. `parse(text)` (`Result[[[str]], str]`), `records(text)` (`Result[[{str: str}], str]`, the first row is the header), `reader(text) Reader` + `r.next(&row) bool` / `r.err` / `r.line` (one record at a time), `format(rows) str`, `format_row(row) str`; `options() Options` (`sep comment fields lazy_quotes trim_leading_space crlf`), `tsv()`, and `parse_with` / `records_with` / `reader_with` / `format_with` / `format_row_with` taking them; errors name the line and column |
+| `sql` | What database drivers share (Go's `database/sql`): `decode_rows(raw, &out) int` fills a struct or `[struct]` from a driver's rows (columns to fields by name; int, float, bool, str, label enums, arrays, JSON fields, Options; `-1` and `decode_error() str` when a value doesn't fit), `rows(columns) Rows` with `r.row(n)`, `put_int/put_float/put_bool/put_text/put_null`, `bytes()` builds them; `TEXT INT FLOAT BOOL UINT TAGGED` name the formats ([std/sql.md](std/sql.md)) |
 | `html` | escaping and templates that escape by default. `escape(s) str`; `render(template, data_json) str`, `render_file(path, data_json) str` (parsed once, reloaded on change; `{{> file}}` includes); `error() str`; Result forms `try_render(template, data_json)`, `try_render_file(path, data_json)` (`Result[str, str]`). Tags: `{{x}}` `{{a.b}}` `{{.}}` escaped, `{{{x}}}` raw, `{{json x}}`, `{{#each xs}}..{{/each}}` with `{{@index}}`, `{{#if x}}..{{else}}..{{/if}}`, `{{#unless x}}`, `{{! comment}}`; data is `json.encode(value)` |
 | `tls` | TLS (aws-lc, which `tern` builds once per target and links only when imported; `TERN_TLS=system` uses the system's OpenSSL); importing it also enables `https://` in `http.get/fetch` and `s.listen_tls(...)` / `roost.serve_tls(r, port, cert, key)` / `roost.start_tls(r, host, port, cert, key) Server`. `connect(host, port) net.Conn` (verified; `c.ok()`, else `tls.error()`), `connect_insecure(host, port)`, `upgrade(c, host) bool` (STARTTLS), `server(cert, key) Server`, `accept(c, s) bool`, `version(c) str`, `trust(ca_file) bool`; `dial(host, port) Result[net.Conn, str]`; ALPN: `set_alpn(s, protocols: [str])` (server, preferred first), `connect_alpn(host, port, protocols) net.Conn`, `alpn(c) str` (the protocol agreed, e.g. `"h2"`) |
 | `testing` | `eq_int eq_float eq_str eq_bool (got, want)`, `eq_ints eq_strs`, `near(got, want, tol)`, `is_true(cond, what)`, `is_false`, `includes(s, sub)`, `fail(msg)`: checks for `tern test` ([cli.md](cli.md#testing)) |
@@ -1833,6 +1834,7 @@ The comments at the top of each module document it.
 #   w.put_uvarint(v int)   7 bits a byte, low first (LEB128); v is read as unsigned (-1: 10 bytes)
 #   w.put_varint(v int)    zigzag first (0 -1 1 -2 -> 0 1 2 3): small negatives stay short
 #   w.put_bytes(s str)     w.len() int      w.bytes() str (what was written; w can go on)
+#   w.patch_u32be(i int, v int)   overwrite 4 bytes written earlier (a length, once known)
 # Reader (data and a position; a read that doesn't fit sets err, the first problem with its
 # offset, moves to the end and returns 0 or "", so a parser checks once at the end):
 #   binary.reader(data str) Reader             fields: data str, pos int, err str
@@ -1984,6 +1986,10 @@ fn len(w: Writer) int:
 
 fn bytes(w: mut Writer) str:
     return _wdone(&w._buf, &w._n, &w._end)
+
+# Overwrites 4 bytes already written at i (a length known only afterwards, say)
+fn patch_u32be(w: mut Writer, i: int, v: int):
+    _set(&w._buf, i, v, 4 + _BE)
 
 fn put_bytes(w: mut Writer, s: str):
     if not _wfits(w._buf, w._n, w._end, len(s)):
@@ -9861,6 +9867,114 @@ fn groups(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [
 #       ...                                                         # the last few bytes one at a time
 ```
 
+## library/std/sql.tn
+
+```tern
+# sql: what database drivers share, like Go's database/sql: rows read straight into structs.
+# A driver (the pg and sqlite packages, or your own) hands its rows over in the format below;
+# sql.decode_rows reads them into your struct type with code the compiler writes for it
+# (columns matched to fields by name, each value read by the field's type, no JSON between).
+#
+#   import sql
+#   b = sql.rows(["id", "name", "email"])
+#   b.row(3)                      # a row of 3 values, in column order
+#   b.put_int(7)
+#   b.put_text("Ada")
+#   b.put_null()
+#   users: [User] = []
+#   n = sql.decode_rows(b.bytes(), &users)      # the rows read; -1 if a value doesn't fit
+#   if n < 0:
+#       print(sql.decode_error())               # the value "x" doesn't fit id: int
+#
+#   sql.decode_rows(raw str, out: mut T or [T]) int
+#       Into a [T]: the rows replace its contents. Into a T: the first row fills the fields it
+#       has a column for (the others keep their values); the result counts every row. Fields
+#       may be int, float, bool, str, an enum without payloads (read from its label), [int]
+#       [float] [bool] [str] (a PostgreSQL array, or JSON), any type json.decode reads (from
+#       JSON text), or an Option of one (NULL is None; elsewhere NULL leaves the field zero).
+#       -1: a value doesn't fit its field (sql.decode_error() says which), or raw is malformed
+#       (decode_error() is "").
+#   sql.decode_error() str           why the last decode_rows on this thread returned -1
+#   sql.rows(columns [str]) Rows     builds raw rows: r.row(n), then n values, each one of
+#                                    r.put_int(v) put_float put_bool put_text put_null;
+#                                    r.bytes() str. Any column may hold any kind of value.
+#
+# The format (for a driver that forwards a server's bytes, as pg does with PostgreSQL's):
+#   header   u32 little-endian column count, then per column: u32le format, u32le name
+#            length, the name's bytes
+#   rows     each one 'D', u32 big-endian length (of what follows, counting itself), u16be
+#            field count, then per field: i32be length (-1: NULL) and that many bytes
+#   formats  sql.TEXT    the value as text ("42", "t", "2026-10-11 12:00:00+00", JSON)
+#            sql.INT     a signed big-endian integer of 1, 2, 4 or 8 bytes
+#            sql.FLOAT   a big-endian IEEE float of 4 or 8 bytes
+#            sql.BOOL    one byte, 0 or not
+#            sql.UINT    an unsigned big-endian integer of 1, 2, 4 or 8 bytes
+#            sql.TAGGED  each value starts with a byte giving its own format (one of the above)
+# (These rows are PostgreSQL's DataRow messages, so its rows need no copying.)
+
+import binary
+
+const TEXT = 0
+const INT = 1
+const FLOAT = 2
+const BOOL = 3
+const UINT = 4
+const TAGGED = 5
+
+struct Rows:
+    w: binary.Writer
+    _at: int                    # where the row being written starts (-1: none yet)
+
+fn rows(columns: [str]) Rows:
+    r = Rows(binary.writer(), -1)
+    r.w.put_u32le(len(columns))
+    for c in columns:
+        r.w.put_u32le(TAGGED)
+        r.w.put_u32le(len(c))
+        r.w.put_bytes(c)
+    return r
+
+fn _end_row(r: mut Rows):
+    if r._at >= 0:
+        r.w.patch_u32be(r._at + 1, r.w.len() - r._at - 1)
+
+# Starts a row of n values (the ones after n are ignored; a row may have fewer than the columns)
+fn row(r: mut Rows, n: int):
+    _end_row(&r)
+    r._at = r.w.len()
+    r.w.put_u8(68)                       # 'D'
+    r.w.put_u32be(0)                     # (its length, once it's written)
+    r.w.put_u16be(n)
+
+fn put_null(r: mut Rows):
+    r.w.put_u32be(-1)
+
+fn put_int(r: mut Rows, v: int):
+    r.w.put_u32be(9)
+    r.w.put_u8(INT)
+    r.w.put_u64be(v)
+
+fn put_float(r: mut Rows, v: float):
+    r.w.put_u32be(9)
+    r.w.put_u8(FLOAT)
+    r.w.put_f64be(v)
+
+fn put_bool(r: mut Rows, v: bool):
+    r.w.put_u32be(2)
+    r.w.put_u8(BOOL)
+    r.w.put_u8(1 if v else 0)
+
+fn put_text(r: mut Rows, s: str):
+    r.w.put_u32be(len(s) + 1)
+    r.w.put_u8(TEXT)
+    r.w.put_bytes(s)
+
+# The rows written so far (r can go on)
+fn bytes(r: mut Rows) str:
+    _end_row(&r)
+    return r.w.bytes()
+```
+
 ## library/std/task.tn
 
 ```tern
@@ -11558,6 +11672,7 @@ Imported by name like the standard library (`import roost`).
 import crypto
 import json
 import net
+import sql
 import task
 import time
 
@@ -11898,8 +12013,8 @@ fn fetch[T](p: Pool, sql: str, params: [str]) Result[[T], str]:
     if error() != "":
         return Err(_fail("query failed"))
     rows: [T] = []
-    if not _decode_rows(raw, &rows):             # decoded by code made for T
-        why = _decode_error()                    # (which value didn't fit which field)
+    if sql.decode_rows(raw, &rows) < 0:          # decoded by code made for T
+        why = sql.decode_error()                 # (which value didn't fit which field)
         if why != "":
             return Err("pg: query failed: " + why)
         return Err("pg: query failed: the rows don't fit the type (check the column names and types)")
@@ -12407,7 +12522,7 @@ fn _binary(oid: int) bool:
 
 # Runs sql with params. mode 0: the rows affected; 1: the rows as JSON (typed); 2: as JSON,
 # every value a string (NULL: ""); 3: like 1, only the first row, an object ("null": none);
-# 4: raw, for the decoders the compiler writes (pg._decode_rows).
+# 4: raw, for the decoders the compiler writes (sql.decode_rows).
 fn _run(c: mut Conn, sql: str, params: [str], mode: int) Reply:
     if c.broken:
         return _fail_reply("pg: the connection is broken")
@@ -12548,13 +12663,25 @@ fn _json_value(v: str, oid: int, mode: int) str:
             return v
     return json_quote(v)
 
-# the raw rows' header (runtime/pg.h, tern_pgd_*): the columns, their types and formats;
-# after it come the DataRow messages, whole
+# the raw rows' header (library/std/sql.tn): the columns and how their values are written;
+# after it come the DataRow messages, whole (they're the rows sql.decode_rows reads)
 fn _raw_header(st: Stmt, binary: bool) str:
     out = _le32(len(st.cols))
     for k, col in st.cols:
-        out += _le32(st.types[k]) + _le32(1 if binary and _binary(st.types[k]) else 0) + _le32(len(col)) + col
+        out += _le32(_format(st.types[k]) if binary else sql.TEXT) + _le32(len(col)) + col
     return out
+
+# how a binary field of PostgreSQL type oid is written, as std sql names it
+fn _format(oid: int) int:
+    if oid == 16:
+        return sql.BOOL
+    if oid == 20 or oid == 21 or oid == 23:
+        return sql.INT
+    if oid == 26:
+        return sql.UINT
+    if oid == 700 or oid == 701:
+        return sql.FLOAT
+    return sql.TEXT
 
 # Several statements in one string, through the simple protocol: in one implicit transaction
 # unless the script has its own BEGIN / COMMIT; the first error stops the rest. The rows

@@ -29,6 +29,7 @@
 #   w.put_uvarint(v int)   7 bits a byte, low first (LEB128); v is read as unsigned (-1: 10 bytes)
 #   w.put_varint(v int)    zigzag first (0 -1 1 -2 -> 0 1 2 3): small negatives stay short
 #   w.put_bytes(s str)     w.len() int      w.bytes() str (what was written; w can go on)
+#   w.patch_u32be(i int, v int)   overwrite 4 bytes written earlier (a length, once known)
 # Reader (data and a position; a read that doesn't fit sets err, the first problem with its
 # offset, moves to the end and returns 0 or "", so a parser checks once at the end):
 #   binary.reader(data str) Reader             fields: data str, pos int, err str
@@ -180,6 +181,10 @@ fn len(w: Writer) int:
 
 fn bytes(w: mut Writer) str:
     return _wdone(&w._buf, &w._n, &w._end)
+
+# Overwrites 4 bytes already written at i (a length known only afterwards, say)
+fn patch_u32be(w: mut Writer, i: int, v: int):
+    _set(&w._buf, i, v, 4 + _BE)
 
 fn put_bytes(w: mut Writer, s: str):
     if not _wfits(w._buf, w._n, w._end, len(s)):

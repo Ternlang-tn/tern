@@ -118,7 +118,7 @@ struct Gen:
     o_params: {str: [str]}  # function -> read-only parameters its `_o` variant takes owned (see consumed_params)
     o_used: {str: bool}     # ... the functions whose `_o` variant is called
     gen_o: bool             # generating an `_o` variant now
-    pg_rows: {str: bool}    # row types pg.fetch decodes (tern_pgd_<m> glue)
+    sql_rows: {str: bool}   # what sql.decode_rows fills: T or [T] (tern_sqld_<m> glue)
     enum_names: {str: bool} # enums read from text (tern_ev_<m>: a variant by name)
     map_slots: {str: str}   # "m|k" -> C pointer to m[k]'s value inside `if k in m:` (see map_hit_if)
     web_calls: bool         # the generated code calls the engine's builtins (http._*, see web_call)
