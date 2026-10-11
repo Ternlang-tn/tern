@@ -605,6 +605,48 @@ static inline __attribute__((always_inline)) void str_append_pieces(Str_t **p, c
     for (int i = 0; i < k; i++) { tern_cpy(w, ps[i].p, (size_t)ps[i].n); w += ps[i].n; }
     s->len += (uint32_t)tot;
 }
+// A string a loop only appends to (codegen string builders): its write position and the end
+// of its room, kept in locals while the loop runs; the length goes back at tern_sb_close.
+// A string that isn't ours (or a literal) has no room: the first append copies it.
+typedef struct { char *w, *e; } tern_sb;
+static inline tern_sb tern_sb_open(Str_t **p) {
+    Str_t *s = *p;
+    tern_sb b;
+    b.w = s->data + s->len;
+    b.e = tern_is_unique(&s->rc) ? s->data + str_cap(s) : b.w;
+    return b;
+}
+// (exact: s.reserve(n), room for n and no more when s must be copied anyway)
+__attribute__((noinline)) static Str_t *tern_sb_grow(Str_t *s, char *w, int64_t n, bool exact) {
+    if (w != s->data + s->len) s->len = (uint32_t)(w - s->data);   // (written to: s is ours)
+    Str_t *t = s;
+    if (exact) str_reserve_room(&t, n);
+    else str_reserve(&t, n);
+    return t;
+}
+static inline __attribute__((always_inline)) void tern_sb_pieces(tern_sb *b, Str_t **p, const tern_piece *ps, int k) {
+    int64_t tot = 0;
+    for (int i = 0; i < k; i++) tot += ps[i].n;
+    if (TERN_UNLIKELY(b->e - b->w < tot)) {
+        Str_t *s = tern_sb_grow(*p, b->w, tot, false);
+        *p = s;
+        b->w = s->data + s->len;
+        b->e = s->data + str_cap(s);
+    }
+    for (int i = 0; i < k; i++) { tern_cpy(b->w, ps[i].p, (size_t)ps[i].n); b->w += ps[i].n; }
+}
+static inline void tern_sb_reserve(tern_sb *b, Str_t **p, int64_t n) {
+    if (n > 0 && b->e - b->w < n) {
+        Str_t *s = tern_sb_grow(*p, b->w, n, true);
+        *p = s;
+        b->w = s->data + s->len;
+        b->e = s->data + str_cap(s);
+    }
+}
+static inline void tern_sb_close(tern_sb *b, Str_t **p) {
+    Str_t *s = *p;
+    if (b->w != s->data + s->len) s->len = (uint32_t)(b->w - s->data);
+}
 // s = s[..hi]: shortened in place when s is ours (the bytes past hi are no one's), else a copy
 static inline void str_truncate(Str_t **p, int64_t hi, int line) {
     Str_t *s = *p;

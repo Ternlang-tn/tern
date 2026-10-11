@@ -34,7 +34,7 @@ fn cur(g: Gen) int:
     return len(g.fxs) - 1
 
 fn push_fx(g: mut Gen, has_parent: bool):
-    g.fxs.push(FnCtx(has_parent, [], [[]], [], {}, {}, [], {}, {}, {}))
+    g.fxs.push(FnCtx(has_parent, [], [[]], [], {}, {}, [], {}, {}, {}, {}))
 
 fn declare(g: mut Gen, name: str, ty: str, lv: str, owned: bool) VRef:
     k = len(g.fxs) - 1
@@ -163,7 +163,9 @@ fn stmts(g: mut Gen, ss0: [Stmt], lines: mut [str], ind: int):
         mark = line_mark(g, stmt_line(s))
         if mark != "":
             lines.push(mark)
+        sbs = open_builders(&g, s, &lines, ind)
         stmt(&g, s, &lines, ind)
+        close_builders(&g, sbs, &lines, ind)
     g.blocks.pop()
     g.bpos.pop()
     g.bloop.pop()
@@ -1215,7 +1217,8 @@ fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, line
                 Name(al, at, an, aq):
                     if len(rest) > 0 and an == n and (not (n in names_of(rest)) or appends_own_slice(rest, target)):
                         # s = s + x (+ y ...) on a string: append in place when s isn't shared (amortized O(1))
-                        body = piece_appends(&g, rest, &cx)
+                        sb = get(g.fxs[cur(g)].builders, n, "")
+                        body = piece_appends(&g, rest, &cx, sb)
                         if len(body) == 0:
                             for r in rest:
                                 for x in str_appends(&g, r, &cx):
@@ -1232,7 +1235,7 @@ fn assign_in(g: mut Gen, line: int, target: Expr, e: Expr, cx: mut StmtCtx, line
         rest = parts[1..]
         if len(rest) > 0 and same_place(parts[0], target) and (not reads_place(rest, target) or appends_own_slice(rest, target)):
             # s.f += x / xs[i] += x on a string: append in place too (the slot owns its string)
-            body = piece_appends(&g, rest, &cx)
+            body = piece_appends(&g, rest, &cx, "")
             if len(body) == 0:
                 for r in rest:
                     for x in str_appends(&g, r, &cx):
@@ -2031,8 +2034,8 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
 # s += a + b + ...: when every piece is a slice, a literal, chr(n), t[i] or a string variable
 # or field, one append for all of them (one capacity check, each piece copied in turn); []
 # otherwise. The pieces are worked out in order, each into its own slot.
-fn piece_appends(g: mut Gen, rest: [Expr], cx: mut StmtCtx) [str]:
-    if len(rest) < 2:
+fn piece_appends(g: mut Gen, rest: [Expr], cx: mut StmtCtx, sb: str) [str]:
+    if len(rest) < (1 if sb != "" else 2):
         return []
     for r in rest:
         if not piece_kind(r):
@@ -2054,8 +2057,155 @@ fn piece_appends(g: mut Gen, rest: [Expr], cx: mut StmtCtx) [str]:
             _:
                 c = borrow(&g, &cx, expr(&g, r, &cx), "str")
                 out += f"{arr}[{i}] = tern_piece_str({c}); "
-    out += f"str_append_pieces(&{chr(1)}, {arr}, {len(rest)}); }}"
+    if sb != "":
+        out += f"tern_sb_pieces(&{sb}, &{chr(1)}, {arr}, {len(rest)}); }}"
+    else:
+        out += f"str_append_pieces(&{chr(1)}, {arr}, {len(rest)}); }}"
     return [out]
+
+# ---------------------------------------------------------------- string builders
+#
+# A loop whose only uses of a string variable are `s += pieces` (each piece a slice, a
+# literal, chr(n), t[i] or a string variable or field: piece_kind) keeps the string's write
+# position and the end of its room in C locals (a tern_sb) while it runs: an append is a
+# compare and a copy, with no load of the length the last append stored, and the length goes
+# back into the string after the loop (a return from inside it just releases the string).
+
+fn open_builders(g: mut Gen, s: Stmt, lines: mut [str], ind: int) [str]:
+    out: [str] = []
+    k = cur(g)
+    for n in builder_vars(&g, s):
+        b = tmp(&g, "_sb")
+        lines.push(pad(ind) + f"tern_sb {b} = tern_sb_open(&{var_of(&g, n).lv});")
+        g.fxs[k].builders[n] = b
+        out.push(n)
+    return out
+
+fn close_builders(g: mut Gen, names: [str], lines: mut [str], ind: int):
+    k = cur(g)
+    for n in names:
+        b = g.fxs[k].builders[n]
+        lines.push(pad(ind) + f"tern_sb_close(&{b}, &{var_of(&g, n).lv});")
+        g.fxs[k].builders.remove(n)
+
+fn builder_vars(g: mut Gen, s: Stmt) [str]:
+    body: [Stmt] = []
+    extra: [Expr] = []
+    match s:
+        While(l, c, b):
+            body = b
+            extra = [c]
+        For(l, v, lo, hi, b):
+            body = b
+            extra = [lo, hi]
+        Foreach(l, v, v2, it, b, ts):
+            if expr_ty(it).starts_with("chan["):
+                return []
+            body = b
+            extra = [it]
+        _:
+            return []
+    cands: {str: bool} = {}
+    others: {str: bool} = {}
+    has_scope = false
+    sb_stmts(g, body, &cands, &others, &has_scope)
+    for e in extra:
+        gw_expr(g, e, "names", &others)
+    out: [str] = []
+    if has_scope:
+        return out
+    k = cur(g)
+    for n in keys(cands).sorted():
+        if n in others or n in g.fxs[k].builders:
+            continue
+        r = lookup(&g, n)
+        if r.lvl != k or var(g, r).ty != "str":
+            continue
+        out.push(n)
+    return out
+
+# `s.reserve(n)` on a variable: its name, or ""
+fn sb_reserve_of(e: Expr) str:
+    match e:
+        Call(l, t, f, args, kw, lc, md):
+            if f == "reserve" and len(args) == 2:
+                match args[0]:
+                    Ref(rl, rt, place):
+                        if is_name(place):
+                            return name_of(place)
+                    _:
+                        pass
+        _:
+            pass
+    return ""
+
+# `n += pieces`: the name it appends to, or ""
+fn sb_target(target: Expr, e: Expr) str:
+    if not is_name(target):
+        return ""
+    n = name_of(target)
+    parts = plus_chain(e)
+    if len(parts) < 2 or not is_name(parts[0]) or name_of(parts[0]) != n:
+        return ""
+    for x in parts[1..]:
+        if not piece_kind(x):
+            return ""
+    return n
+
+fn sb_stmts(g: Gen, ss: [Stmt], cands: mut {str: bool}, others: mut {str: bool}, has_scope: mut bool):
+    for st in ss:
+        match st:
+            Assign(l, target, e):
+                n = sb_target(target, e)
+                if n != "":
+                    cands[n] = true
+                    parts = plus_chain(e)
+                    for x in parts[1..]:
+                        gw_expr(g, x, "names", &others)
+                else:
+                    gw_stmt(g, st, "names", &others)
+            Decl(l, name, annot, e, ty):
+                others[name] = true
+                gw_expr(g, e, "names", &others)
+            ExprStmt(l, e):
+                n = sb_reserve_of(e)
+                if n != "":           # s.reserve(n): room in the builder
+                    match e:
+                        Call(cl, ct, f, args, kw, lc, md):
+                            gw_expr(g, args[1], "names", &others)
+                        _:
+                            pass
+                else:
+                    gw_stmt(g, st, "names", &others)
+            If(l, c, th, el):
+                gw_expr(g, c, "names", &others)
+                sb_stmts(g, th, &cands, &others, &has_scope)
+                sb_stmts(g, el, &cands, &others, &has_scope)
+            While(l, c, b):
+                gw_expr(g, c, "names", &others)
+                sb_stmts(g, b, &cands, &others, &has_scope)
+            For(l, v, lo, hi, b):
+                gw_expr(g, lo, "names", &others)
+                gw_expr(g, hi, "names", &others)
+                sb_stmts(g, b, &cands, &others, &has_scope)
+            Foreach(l, v, v2, it, b, ts):
+                gw_expr(g, it, "names", &others)
+                sb_stmts(g, b, &cands, &others, &has_scope)
+            Do(l, b):
+                sb_stmts(g, b, &cands, &others, &has_scope)
+            Match(l, subj, arms, ex):
+                gw_expr(g, subj, "names", &others)
+                for a in arms:
+                    match a.pat:
+                        PLit(pl, pe):
+                            gw_expr(g, pe, "names", &others)
+                        _:
+                            pass
+                    sb_stmts(g, a.body, &cands, &others, &has_scope)
+            Parallel(l, tasks, h):
+                has_scope = true
+            _:
+                gw_stmt(g, st, "names", &others)
 
 fn piece_kind(e: Expr) bool:
     match e:
@@ -2847,7 +2997,12 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         pl = ref_place(args[0])
         p = place_lv(&g, pl, &cx)
         n = expr(&g, args[1], &cx).code
-        if compressed(&g, pl):
+        sb = ""
+        if is_name(pl):
+            sb = get(g.fxs[cur(g)].builders, name_of(pl), "")
+        if sb != "":
+            cx.pre.push(f"tern_sb_reserve(&{sb}, &{p}, {n});")
+        elif compressed(&g, pl):
             sv = tmp(&g, "_s")
             cv = tmp(&g, "_c")
             cx.pre.push(f"{{ tern_ref* {sv} = &{p}; Str_t* {cv} = {dec("*" + sv, "str")}; str_reserve_room(&{cv}, {n}); *{sv} = tern_enc({cv}); }}")
