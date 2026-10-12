@@ -1,0 +1,19 @@
+# a generic call on a variable whose type is known only later (`xs = []`, pushed to after):
+# inferred again once it is (json.encode / json.decode are generic too)
+import json
+
+struct Todo:
+    id: int
+
+fn count[T](xs: [T]) int:
+    return len(xs)
+
+fn main():
+    todos = []
+    for i in 0..2:
+        todos.push(Todo(i))
+    print(count(todos), json.encode(todos))
+    back = []
+    print(json.decode("[{\"id\": 5}]", &back))
+    back.push(Todo(1))
+    print(json.encode(back))

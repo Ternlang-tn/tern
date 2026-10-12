@@ -28,7 +28,9 @@ ada 36
 ```
 
 There is no reflection in Tern: the compiler writes a dedicated encoder and decoder for each
-type you use with `json`, so both are fast and type-checked at compile time.
+type you use with `json`, so both are fast and type-checked at compile time. Like Rust's serde
+derive, they are Tern code: a struct's or an enum's is put together from its fields, and the
+rest (numbers, strings, arrays, maps, Options, the scanner) is in `library/std/json/`.
 
 ## How types map to JSON
 
@@ -413,3 +415,9 @@ shop 1 false 10.0.0.2 {"max_body_mb": 16}
 {"name":"shop","workers":1,"debug":true,"servers":[{"host":"10.0.0.2","port":9000}],"limits":{"max_body_mb":16}}
 config is not valid JSON for Config; using defaults 4
 ```
+
+## Speed
+
+Encoding and then decoding 300k structs three times (`bench/tern/json.tn`, one thread):
+Tern runs 3.74G instructions in 107 MB, Rust's serde_json 5.20G in 178 MB, and Go's
+encoding/json 20.6G in 262 MB. The numbers are in `bench/results.md`.

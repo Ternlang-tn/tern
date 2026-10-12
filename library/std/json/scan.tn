@@ -1,0 +1,497 @@
+# json: the scanner the decoders read with. JSON as json.decode has always taken it:
+# whitespace (space, tab, CR, LF) before any token; a number is what C's strtod reads whole
+# from a sign and then a run of 0-9 . e E + -; strings undo \n \t \r \b \f \uXXXX (a surrogate
+# pair as one character) and take any other escaped byte as itself.
+
+import simd
+
+struct _P:
+    s: str
+    i: int
+    depth: int          # values _skip is inside
+    kl: int             # the last key's length (-1: it had escapes; it's in kbuf)
+    kv: bytes16         # ... its first 16 bytes (zeros past its end)
+    ka: int             # ... where it starts in s
+    kbuf: str
+
+fn _lanes() bytes16:
+    return simd.of("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f")
+
+fn _ws_p(p: mut _P):
+    if p.i < len(p.s) and p.s.byte(p.i) > 32:     # (the usual case: nothing to skip)
+        return
+    _ws_run(&p)
+
+fn _ws_run(p: mut _P):
+    s = p.s
+    n = len(s)
+    i = p.i
+    while i < n:
+        c = s.byte(i)
+        if c > 32 or (c != 32 and c != 10 and c != 13 and c != 9):
+            break
+        i += 1
+    p.i = i
+
+# the byte c next (after whitespace): taken
+fn _eat(p: mut _P, c: int) bool:
+    if p.i < len(p.s) and p.s.byte(p.i) == c:
+        p.i += 1
+        return true
+    _ws_p(&p)
+    if p.i < len(p.s) and p.s.byte(p.i) == c:
+        p.i += 1
+        return true
+    return false
+
+# is the next byte c? (no whitespace skipped)
+fn _peek(p: _P, c: int) bool:
+    return p.i < len(p.s) and p.s.byte(p.i) == c
+
+# null next: taken
+fn _null(p: mut _P) bool:
+    s = p.s
+    i = p.i
+    if i < len(s) and s.byte(i) > 32 and s.byte(i) != 110:
+        return false
+    _ws_p(&p)
+    i = p.i
+    if i + 4 <= len(s) and s.byte(i) == 110 and s.byte(i + 1) == 117 and s.byte(i + 2) == 108 and s.byte(i + 3) == 108:
+        p.i = i + 4
+        return true
+    return false
+
+# the first " or \ in s[i0..n] (n if none)
+fn _quote_or_bs(s: str, i0: int, n: int) int:
+    i = i0
+    while i < n:
+        v = simd.load_upto(s, i)
+        k = simd.first_lane(simd.eq(v, simd.splat(34)) | simd.eq(v, simd.splat(92)))
+        if k < 16:
+            return min(i + k, n)
+        i += 16
+    return n
+
+fn _hx(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    d = c | 32
+    if d >= 97 and d <= 102:
+        return d - 87
+    return -1
+
+fn _hex4p(s: str, i: int) int:
+    v = 0
+    for k in 0..4:
+        h = _hx(s.byte(i + k))
+        if h < 0:
+            return -1
+        v = v * 16 + h
+    return v
+
+# cp as UTF-8 (a lone surrogate too, as 3 bytes)
+fn _utf8_to(o: mut str, cp: int):
+    if cp < 0x80:
+        o += chr(cp)
+    elif cp < 0x800:
+        o += chr(0xc0 | (cp >> 6)) + chr(0x80 | (cp & 63))
+    elif cp < 0x10000:
+        o += chr(0xe0 | (cp >> 12)) + chr(0x80 | ((cp >> 6) & 63)) + chr(0x80 | (cp & 63))
+    else:
+        o += chr(0xf0 | (cp >> 18)) + chr(0x80 | ((cp >> 12) & 63)) + chr(0x80 | ((cp >> 6) & 63)) + chr(0x80 | (cp & 63))
+
+# a string's text with its escapes undone, from just after its opening " (at p.i)
+fn _str_body(p: mut _P, out: mut str) bool:
+    s = p.s
+    n = len(s)
+    a = p.i
+    q = _quote_or_bs(s, a, n)
+    if q < n and s.byte(q) == 34:          # no escapes: one copy
+        out = s[a..q]
+        p.i = q + 1
+        return true
+    o = s[a..q]
+    i = q
+    while i < n:
+        c = s.byte(i)
+        if c == 34:
+            p.i = i + 1
+            out = o
+            return true
+        if c != 92:
+            t = _quote_or_bs(s, i, n)
+            o += s[i..t]
+            i = t
+            continue
+        i += 1
+        if i >= n:
+            break
+        e = s.byte(i)
+        i += 1
+        if e == 117:
+            if n - i < 4:
+                break
+            cp = _hex4p(s, i)
+            i += 4
+            if cp < 0:
+                break
+            if cp >= 0xd800 and cp < 0xdc00 and n - i >= 6 and s.byte(i) == 92 and s.byte(i + 1) == 117:
+                lo = _hex4p(s, i + 2)
+                if lo >= 0xdc00 and lo < 0xe000:
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                    i += 6
+            _utf8_to(&o, cp)
+        elif e == 110:
+            o += "\n"
+        elif e == 116:
+            o += "\t"
+        elif e == 114:
+            o += "\r"
+        elif e == 98:
+            o += "\x08"
+        elif e == 102:
+            o += "\x0c"
+        else:
+            o += chr(e)
+    return false
+
+# an object's key and the `:` after it. The key stays where it is in the text (kl, kv, ka),
+# unless it has escapes (then kbuf, kl -1).
+fn _key(p: mut _P) bool:
+    if not _eat(&p, 34):
+        return false
+    s = p.s
+    a = p.i
+    v = simd.load_upto(s, a)
+    kq = simd.first_lane(simd.eq(v, simd.splat(34)) | simd.eq(v, simd.splat(92)))
+    q = a + kq if kq < 16 else _quote_or_bs(s, a + 16, len(s))
+    if q < len(s) and s.byte(q) == 34:
+        p.kl = q - a
+        p.ka = a
+        p.kv = v & simd.lt(_lanes(), simd.splat(kq))
+        p.i = q + 1
+    else:
+        k = ""
+        if not _str_body(&p, &k):
+            return false
+        p.kl = -1
+        p.kbuf = k
+    if p.i < len(s) and s.byte(p.i) == 58:
+        p.i += 1
+        return true
+    return _eat(&p, 58)
+
+# is the last key `name` (n bytes long, its first 16 bytes v, zeros after)?
+fn _key_is(p: _P, n: int, v: bytes16, name: str) bool:
+    if p.kl == n:
+        return p.kv == v and (n <= 16 or p.s[p.ka..p.ka + n] == name)
+    return p.kl < 0 and p.kbuf == name
+
+# the last key as a string
+fn _key_str(p: _P) str:
+    if p.kl < 0:
+        return p.kbuf
+    return p.s[p.ka..p.ka + p.kl]
+
+# a byte that can be part of a number: 0-9 . e E - +
+fn _numch(c: int) bool:
+    return (c >= 48 and c <= 57) or c == 46 or c == 101 or c == 69 or c == 45 or c == 43
+
+# the number at p.i (after whitespace): [+-] then a run of _numch bytes; its end, or -1
+# (an empty run, or more than 60 bytes)
+fn _numtok(p: mut _P) int:
+    _ws_p(&p)
+    s = p.s
+    n = len(s)
+    i = p.i
+    if i < n and (s.byte(i) == 45 or s.byte(i) == 43):
+        i += 1
+    d = i
+    while i < n and _numch(s.byte(i)):
+        i += 1
+    if i == d or i - p.i > 60:
+        return -1
+    return i
+
+# is s[a0..e] one whole decimal number as strtod reads it ([+-] digits [. digits] [e [+-] digits],
+# a digit somewhere before the e)?
+fn _numok(s: str, a0: int, e: int) bool:
+    a = a0
+    if s.byte(a) == 45 or s.byte(a) == 43:
+        a += 1
+    digits = 0
+    while a < e and s.byte(a) >= 48 and s.byte(a) <= 57:
+        a += 1
+        digits += 1
+    if a < e and s.byte(a) == 46:
+        a += 1
+        while a < e and s.byte(a) >= 48 and s.byte(a) <= 57:
+            a += 1
+            digits += 1
+    if digits == 0:
+        return false
+    if a < e and (s.byte(a) == 101 or s.byte(a) == 69):
+        a += 1
+        if a < e and (s.byte(a) == 45 or s.byte(a) == 43):
+            a += 1
+        ed = a
+        while a < e and s.byte(a) >= 48 and s.byte(a) <= 57:
+            a += 1
+        if a == ed:
+            return false
+    return a == e
+
+# 10^k for k in 0..22 (each exact as a float)
+fn _pow10(k: int) float:
+    if k < 8:
+        if k < 4:
+            return [1.0, 10.0, 100.0, 1000.0][k]
+        return [1e4, 1e5, 1e6, 1e7][k - 4]
+    if k < 16:
+        if k < 12:
+            return [1e8, 1e9, 1e10, 1e11][k - 8]
+        return [1e12, 1e13, 1e14, 1e15][k - 12]
+    if k < 20:
+        return [1e16, 1e17, 1e18, 1e19][k - 16]
+    return [1e20, 1e21, 1e22][k - 20]
+
+# s[a0..e] (checked by _numok) as strtod reads it: worked out here when the digits fit in 2^53
+# and the power of ten is exact (one rounding, so the same float), else by strtod
+fn _numval(s: str, a0: int, e: int) float:
+    a = a0
+    neg = s.byte(a) == 45
+    if neg or s.byte(a) == 43:
+        a += 1
+    w = 0
+    nd = 0
+    scale = 0
+    frac = false
+    i = a
+    while i < e:
+        c = s.byte(i)
+        if c == 46:
+            frac = true
+        elif c >= 48 and c <= 57:
+            if nd >= 15:
+                return s[a0..e].to_float(0.0)
+            w = w * 10 + (c - 48)
+            if w != 0:
+                nd += 1
+            if frac:
+                scale -= 1
+        else:
+            break
+        i += 1
+    if i < e:
+        i += 1
+        eneg = false
+        if s.byte(i) == 45 or s.byte(i) == 43:
+            eneg = s.byte(i) == 45
+            i += 1
+        x = 0
+        while i < e:
+            if x < 100000:
+                x = x * 10 + (s.byte(i) - 48)
+            i += 1
+        scale += -x if eneg else x
+    if scale < -22 or scale > 22:
+        return s[a0..e].to_float(0.0)
+    v = float(w)
+    if scale < 0:
+        v = v / _pow10(-scale)
+    else:
+        v = v * _pow10(scale)
+    return -v if neg else v
+
+fn _dec_float(p: mut _P, out: mut float) bool:
+    _ws_p(&p)
+    s = p.s
+    n = len(s)
+    i = p.i
+    neg = false
+    if i < n and s.byte(i) == 45:
+        neg = true
+        i += 1
+    w = 0
+    nd = 0
+    scale = 0
+    d = i
+    while i < n and nd < 16:               # the plain case first: [-] digits [. digits]
+        c = s.byte(i) - 48
+        if c < 0 or c > 9:
+            break
+        w = w * 10 + c
+        if w != 0:
+            nd += 1
+        i += 1
+    if i > d and i < n and s.byte(i) == 46 and nd < 16:
+        i += 1
+        f = i
+        while i < n and nd < 16:
+            c = s.byte(i) - 48
+            if c < 0 or c > 9:
+                break
+            w = w * 10 + c
+            if w != 0:
+                nd += 1
+            i += 1
+        scale = f - i
+        if i == f and i < n and _numch(s.byte(i)):
+            return _dec_float_slow(&p, &out)
+    if i > d and nd < 16 and scale >= -22 and (i == n or not _numch(s.byte(i))) and i - p.i <= 60:
+        v = float(w)
+        if scale < 0:
+            v = v / _pow10(-scale)
+        out = -v if neg else v
+        p.i = i
+        return true
+    return _dec_float_slow(&p, &out)
+
+fn _dec_float_slow(p: mut _P, out: mut float) bool:
+    e = _numtok(&p)
+    if e < 0 or not _numok(p.s, p.i, e):
+        return false
+    out = _numval(p.s, p.i, e)
+    p.i = e
+    return true
+
+fn _dec_int(p: mut _P, out: mut int) bool:
+    _ws_p(&p)
+    s = p.s
+    n = len(s)
+    i = p.i
+    neg = false
+    if i < n and s.byte(i) == 45:
+        neg = true
+        i += 1
+    d = i
+    u = 0
+    while i < n:                           # the plain case first: [-] digits
+        c = s.byte(i) - 48
+        if c < 0 or c > 9:
+            break
+        if u < 0 or u > 922337203685477580 or (u == 922337203685477580 and c > (8 if neg else 7)):     # (u < 0: already -2^63)
+            u = -1
+            break
+        u = u * 10 + c
+        i += 1
+    if u >= 0 and i > d and i - p.i <= 60 and (i == n or not _numch(s.byte(i))):
+        out = -u if neg else u
+        p.i = i
+        return true
+    return _dec_int_slow(&p, &out)
+
+# an integer as strtoll reads it (past int64 is an error); else a number that is a whole
+# float inside the int range (3.0 or 1e2, not 3.5)
+fn _dec_int_slow(p: mut _P, out: mut int) bool:
+    e = _numtok(&p)
+    if e < 0:
+        return false
+    s = p.s
+    a = p.i
+    neg = s.byte(a) == 45
+    if neg or s.byte(a) == 43:
+        a += 1
+    u = 0
+    i = a
+    while i < e:
+        c = s.byte(i) - 48
+        if c < 0 or c > 9:
+            break
+        if u < 0 or u > 922337203685477580 or (u == 922337203685477580 and c > (8 if neg else 7)):     # (u < 0: already -2^63)
+            return false
+        u = u * 10 + c
+        i += 1
+    if i == e and i > a:
+        out = -u if neg else u
+        p.i = e
+        return true
+    if not _numok(s, p.i, e):
+        return false
+    v = _numval(s, p.i, e)
+    if not (v > -9.2e18 and v < 9.2e18) or v != float(int(v)):
+        return false
+    out = int(v)
+    p.i = e
+    return true
+
+fn _dec_bool(p: mut _P, out: mut bool) bool:
+    _ws_p(&p)
+    s = p.s
+    i = p.i
+    if i + 4 <= len(s) and s.byte(i) == 116 and s.byte(i + 1) == 114 and s.byte(i + 2) == 117 and s.byte(i + 3) == 101:
+        p.i = i + 4
+        out = true
+        return true
+    if i + 5 <= len(s) and s.byte(i) == 102 and s.byte(i + 1) == 97 and s.byte(i + 2) == 108 and s.byte(i + 3) == 115 and s.byte(i + 4) == 101:
+        p.i = i + 5
+        out = false
+        return true
+    return false
+
+fn _dec_str(p: mut _P, out: mut str) bool:
+    if not _eat(&p, 34):
+        return false
+    return _str_body(&p, &out)
+
+# past any one value (nested at most 256 deep)
+fn _skip(p: mut _P) bool:
+    _ws_p(&p)
+    if p.i >= len(p.s):
+        return false
+    p.depth += 1
+    if p.depth > 256:
+        return false
+    ok = true
+    c = p.s.byte(p.i)
+    if c == 34:
+        t = ""
+        ok = _dec_str(&p, &t)
+    elif c == 123 or c == 91:
+        close = 125 if c == 123 else 93
+        p.i += 1
+        if not _eat(&p, close):
+            while true:
+                if c == 123 and not _key(&p):
+                    ok = false
+                    break
+                if not _skip(&p):
+                    ok = false
+                    break
+                if not _eat(&p, 44):
+                    break
+            ok = ok and _eat(&p, close)
+    elif c == 116 or c == 102:
+        b = false
+        ok = _dec_bool(&p, &b)
+    elif c == 110:
+        ok = _null(&p)
+    else:
+        x = 0.0
+        ok = _dec_float(&p, &x)
+    p.depth -= 1
+    return ok
+
+# does s name an enum variant loosely: ignoring case and _ - and spaces? ("in_progress",
+# "IN-PROGRESS" and "in progress" all name InProgress)
+fn _loose(s: str, name: str) bool:
+    i = 0
+    j = 0
+    while true:
+        while i < len(s) and (s.byte(i) == 95 or s.byte(i) == 45 or s.byte(i) == 32):
+            i += 1
+        while j < len(name) and name.byte(j) == 95:
+            j += 1
+        if i == len(s) or j == len(name):
+            return i == len(s) and j == len(name)
+        a = s.byte(i)
+        b = name.byte(j)
+        if a >= 65 and a <= 90:
+            a += 32
+        if b >= 65 and b <= 90:
+            b += 32
+        if a != b:
+            return false
+        i += 1
+        j += 1
+    return false

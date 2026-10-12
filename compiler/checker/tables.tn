@@ -139,10 +139,6 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "http.serve":
         return ["*"]
-    if name == "json.encode":
-        return ["let"]
-    if name == "json.decode":
-        return ["let", "inout"]
     if name == "flag._set":
         return ["inout", "let", "let", "let", "let"]
     if name == "flag._layout":
@@ -866,10 +862,6 @@ fn is_builtin(name: str) bool:
     if name == "json_quote":
         return true
     if name == "http.serve":
-        return true
-    if name == "json.encode":
-        return true
-    if name == "json.decode":
         return true
     if name == "flag._set":
         return true

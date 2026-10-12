@@ -828,6 +828,59 @@ static inline uint32_t tern_utf8_seq(const unsigned char *p, uint32_t n) {
     }
     return 0;
 }
+// s appended as a JSON string (log lines, database text); the json module escapes in Tern
+// Does any of these 8 bytes need escaping (a control byte, '"' or '\\')? Exact as a yes/no:
+// the borrow tricks only go wrong in bytes above one that really matches.
+static inline bool tern_json_esc8(uint64_t x) {
+    const uint64_t ones = 0x0101010101010101ull, high = 0x8080808080808080ull;
+    uint64_t q = x ^ (ones * '"'), b = x ^ (ones * '\\');
+    return (((x - ones * 0x20) & ~x) | ((q - ones) & ~q) | ((b - ones) & ~b)) & high;
+}
+static void str_append_json(Str_t **o, const Str_t *s) {
+    uint32_t n = s->len;
+    const char *d = s->data;
+    // room for all of it up front (escapes are rare): one growth at most, not one per piece
+    Str_t *t = *o;
+    if (!(tern_is_unique(&t->rc) && str_cap(t) - (int64_t)t->len >= (int64_t)n + 2)) str_reserve(o, (int64_t)n + 2);
+    str_append_raw(o, "\"", 1);
+    uint32_t start = 0, i = 0;
+    for (;;) {
+        while (i + 8 <= n) {                     // 8 ASCII bytes at a time to the next byte to
+            uint64_t x; memcpy(&x, d + i, 8);    // escape or check (non-ASCII)
+            if (tern_json_esc8(x) || (x & 0x8080808080808080ull)) break;
+            i += 8;
+        }
+        if (i >= n) break;
+        unsigned char c = (unsigned char)d[i];
+        if (c >= 0x80) {                         // a run of non-ASCII characters in one go
+            const unsigned char *p = (const unsigned char *)d + i, *e = (const unsigned char *)d + n;
+            uint32_t k = 1;
+            while (p < e && *p >= 0x80 && (k = tern_utf8_seq(p, (uint32_t)(e - p)))) p += k;
+            i = (uint32_t)(p - (const unsigned char *)d);
+            if (p == e || *p < 0x80) continue;
+            str_append_raw(o, d + start, i - start);      // not well-formed UTF-8: U+FFFD, as
+            str_append_raw(o, "\xEF\xBF\xBD", 3);           // Go's encoder does, so the output is
+            start = ++i;                                   // always valid JSON (RFC 8259)
+            continue;
+        }
+        if (c >= 0x20 && c != '"' && c != '\\') { i++; continue; }
+        str_append_raw(o, d + start, i - start);
+        char esc[8]; int k = 2;
+        if (c == '"') memcpy(esc, "\\\"", 2);
+        else if (c == '\\') memcpy(esc, "\\\\", 2);
+        else if (c == '\n') memcpy(esc, "\\n", 2);
+        else if (c == '\r') memcpy(esc, "\\r", 2);
+        else if (c == '\t') memcpy(esc, "\\t", 2);
+        else {
+            static const char hex[] = "0123456789abcdef";
+            memcpy(esc, "\\u00", 4); esc[4] = hex[c >> 4]; esc[5] = hex[c & 15]; k = 6;
+        }
+        str_append_raw(o, esc, k);
+        start = ++i;
+    }
+    str_append_raw(o, d + start, n - start);
+    str_append_raw(o, "\"", 1);
+}
 static Str_t *str_json_quote(const Str_t *s) {       // "...", escaped for JSON
     Str_t *out = str_new(s->len + 2);
     str_append_raw(&out, "\"", 1);

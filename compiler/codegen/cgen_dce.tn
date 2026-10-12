@@ -95,6 +95,10 @@ fn dce_expr(g: Gen, e0: Expr, live: mut {str: bool}, todo: mut [str]):
         match e:
             Call(l, t, fname, args, kw, lc, md):
                 dce_mark(g, fname, &live, &todo)
+                if fname == "sql.decode_rows":     # (its C glue decodes JSON columns with json._dec[T])
+                    for f in g.fns:
+                        if f.name.starts_with("json._dec["):
+                            dce_mark(g, f.name, &live, &todo)
             Name(l, t, n, q):
                 dce_mark(g, q, &live, &todo)
                 dce_mark(g, n, &live, &todo)

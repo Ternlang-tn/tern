@@ -5010,6 +5010,8 @@ fn _load_file(path: str) Result[_Tpl, str]:
 # TERN_WEB_MAX_CONNS for the engine. The servers and the client need sockets and threads, so
 # not wasm; the request and response functions work everywhere.
 
+import json                     # (req.json(&v) is json.decode(req.body, &v))
+
 struct Request:
     method: str                 # "GET", "POST", ...
     path: str                   # "/users/42" (without the query string)
@@ -5516,7 +5518,289 @@ fn metrics_text() str:
     return _metrics_text()
 ```
 
-## library/std/json.tn
+## library/std/json/codec.tn
+
+```tern
+# json: the encoders and decoders the compiler puts together for each type. _enc[T] / _dec[T]
+# (json.tn) become, by T's kind:
+#   int byte float f32 bool str      _enc_int ... / _dec_int ...
+#   [E]                              _enc_arr[E] / _dec_arr[E]
+#   {str: V} {int: V}                _enc_map_s[V] _enc_map_i[V] / _dec_map_s[V] _dec_map_i[V]
+#   Option[T]                        _enc_opt[T] / _dec_opt[T]     (null is None)
+#   a struct or an enum              made from its fields (compiler/checker/json_codec.tn)
+# A decoder that needs fresh values (an array's elements, a map's values) is handed one: z.
+
+import simd
+
+# ---------------------------------------------------------------- encoding
+
+# bytes a string can't hold as they are: control bytes, " and \ (and non-ASCII, checked)
+fn _esc16(v: bytes16) bytes16:
+    return simd.lt(v, simd.splat(32)) | simd.eq(v, simd.splat(34)) | simd.eq(v, simd.splat(92)) | simd.lt(simd.splat(127), v)
+
+# the length of the UTF-8 sequence at s[i..n] (2 to 4 bytes), 0 if it isn't a well-formed one
+fn _utf8_seq(s: str, i: int, n: int) int:
+    c = s.byte(i)
+    if c >= 0xc2 and c <= 0xdf:
+        if i + 1 < n and (s.byte(i + 1) & 0xc0) == 0x80:
+            return 2
+        return 0
+    if c >= 0xe0 and c <= 0xef:
+        if i + 2 >= n:
+            return 0
+        c1 = s.byte(i + 1)
+        if (c1 & 0xc0) != 0x80 or (s.byte(i + 2) & 0xc0) != 0x80:
+            return 0
+        if c == 0xe0 and c1 < 0xa0:        # overlong
+            return 0
+        if c == 0xed and c1 >= 0xa0:       # a surrogate
+            return 0
+        return 3
+    if c >= 0xf0 and c <= 0xf4:
+        if i + 3 >= n:
+            return 0
+        c1 = s.byte(i + 1)
+        if (c1 & 0xc0) != 0x80 or (s.byte(i + 2) & 0xc0) != 0x80 or (s.byte(i + 3) & 0xc0) != 0x80:
+            return 0
+        if c == 0xf0 and c1 < 0x90:        # overlong
+            return 0
+        if c == 0xf4 and c1 >= 0x90:       # past U+10FFFF
+            return 0
+        return 4
+    return 0
+
+fn _hexd(d: int) str:
+    return "0123456789abcdef"[d..d + 1]
+
+# s as a JSON string: " \ and control bytes escaped, a byte that isn't well-formed UTF-8 as
+# U+FFFD (as Go's encoder does), so the output is always valid JSON
+fn _enc_str(o: mut str, v: str):
+    n = len(v)
+    o.reserve(n + 2)
+    o += "\""
+    run = 0
+    i = 0
+    while i < n:
+        m = _esc16(simd.load_upto(v, i)) & simd.lt(_lanes(), simd.splat(min(n - i, 16)))
+        if not simd.any(m):
+            i += 16
+            continue
+        i += simd.first_lane(m)
+        c = v.byte(i)
+        if c >= 128:
+            k = _utf8_seq(v, i, n)
+            if k > 0:
+                i += k
+                continue
+            o += v[run..i] + "\xef\xbf\xbd"
+            i += 1
+            run = i
+            continue
+        o += v[run..i]
+        if c == 34:
+            o += "\\\""
+        elif c == 92:
+            o += "\\\\"
+        elif c == 10:
+            o += "\\n"
+        elif c == 13:
+            o += "\\r"
+        elif c == 9:
+            o += "\\t"
+        else:
+            o += "\\u00" + _hexd(c >> 4) + _hexd(c & 15)
+        i += 1
+        run = i
+    o += v[run..n] + "\""
+
+fn _enc_int(o: mut str, v: int):
+    o += str(v)
+
+fn _enc_byte(o: mut str, v: byte):
+    o += str(v)
+
+# infinities and NaN have no JSON: null
+fn _enc_float(o: mut str, v: float):
+    if v - v == 0.0:
+        o += str(v)
+    else:
+        o += "null"
+
+fn _enc_f32(o: mut str, v: f32):
+    if float(v) - float(v) == 0.0:
+        o += str(v)
+    else:
+        o += "null"
+
+fn _enc_bool(o: mut str, v: bool):
+    o += "true" if v else "false"
+
+fn _enc_arr[E](o: mut str, v: [E]):
+    o += "["
+    for i, x in v:
+        if i > 0:
+            o += ","
+        _enc[E](&o, x)
+    o += "]"
+
+fn _enc_map_s[V](o: mut str, v: {str: V}):
+    o += "{"
+    first = true
+    for k, x in v:
+        if not first:
+            o += ","
+        first = false
+        _enc_str(&o, k)
+        o += ":"
+        _enc[V](&o, x)
+    o += "}"
+
+# int keys are written as strings ({"1": ...}), as JSON's keys are strings
+fn _enc_map_i[V](o: mut str, v: {int: V}):
+    o += "{"
+    first = true
+    for k, x in v:
+        if not first:
+            o += ","
+        first = false
+        o += "\""
+        o += str(k)
+        o += "\":"
+        _enc[V](&o, x)
+    o += "}"
+
+fn _enc_opt[T](o: mut str, v: Option[T]):
+    match v:
+        Some(x):
+            _enc[T](&o, x)
+        None:
+            o += "null"
+
+# ---------------------------------------------------------------- decoding
+
+fn _dec_byte(p: mut _P, out: mut byte) bool:
+    n = 0
+    if not _dec_int(&p, &n) or n < 0 or n > 255:
+        return false
+    out = byte(n)
+    return true
+
+fn _dec_f32(p: mut _P, out: mut f32) bool:
+    x = 0.0
+    if not _dec_float(&p, &x):
+        return false
+    out = f32(x)
+    return true
+
+# an array: the first four elements wait in locals, so a short array (most are) is made once
+# at its size
+fn _dec_arr[E](p: mut _P, out: mut [E], z: E) bool:
+    if not _eat(&p, 91):
+        return false
+    if _eat(&p, 93):
+        out = []
+        return true
+    e0 = z
+    if not _dec[E](&p, &e0):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0]
+        return true
+    e1 = z
+    if not _dec[E](&p, &e1):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0, e1]
+        return true
+    e2 = z
+    if not _dec[E](&p, &e2):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0, e1, e2]
+        return true
+    e3 = z
+    if not _dec[E](&p, &e3):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0, e1, e2, e3]
+        return true
+    a = [e0, e1, e2, e3]
+    while true:
+        e = z
+        if not _dec[E](&p, &e):
+            return false
+        a.push(e)
+        if not _eat(&p, 44):
+            break
+    if not _eat(&p, 93):
+        return false
+    out = a
+    return true
+
+fn _dec_map_s[V](p: mut _P, out: mut {str: V}, z: V) bool:
+    if not _eat(&p, 123):
+        return false
+    m: {str: V} = {}
+    if not _eat(&p, 125):
+        while true:
+            k = ""
+            if not _dec_str(&p, &k) or not _eat(&p, 58):
+                return false
+            x = z
+            if not _dec[V](&p, &x):
+                return false
+            m[k] = x
+            if not _eat(&p, 44):
+                break
+        if not _eat(&p, 125):
+            return false
+    out = m
+    return true
+
+# int keys: written as strings of digits ("12", "-3"); anything else fails
+fn _dec_map_i[V](p: mut _P, out: mut {int: V}, z: V) bool:
+    if not _eat(&p, 123):
+        return false
+    m: {int: V} = {}
+    if not _eat(&p, 125):
+        while true:
+            k = ""
+            if not _dec_str(&p, &k) or not _eat(&p, 58):
+                return false
+            n = k.to_int(-9223372036854775807 - 1)
+            if n == -9223372036854775807 - 1:
+                return false
+            x = z
+            if not _dec[V](&p, &x):
+                return false
+            m[n] = x
+            if not _eat(&p, 44):
+                break
+        if not _eat(&p, 125):
+            return false
+    out = m
+    return true
+
+fn _dec_opt[T](p: mut _P, out: mut Option[T], z: T) bool:
+    if _null(&p):
+        out = None
+        return true
+    x = z
+    if not _dec[T](&p, &x):
+        return false
+    out = Some(x)
+    return true
+```
+
+## library/std/json/json.tn
 
 ```tern
 # json: encode and decode any Tern value.
@@ -5526,8 +5810,8 @@ fn metrics_text() str:
 #   ok = json.decode(req.body, &user)        # fills user; false (and no change) if invalid
 #   s = json.schema[User]()                  # User's JSON Schema (2020-12), as text
 #
-# Both are built into the compiler, which generates a dedicated encoder/decoder for
-# each type (no reflection). Struct fields map to JSON object keys by name; missing
+# Each type gets its own encoder and decoder, made while compiling (no reflection; see
+# codec.tn and the compiler's checker/json_codec.tn). Struct fields map to JSON object keys by name; missing
 # keys keep their current value; unknown keys are ignored; null keeps the value.
 # To tell a missing key from an empty value, make the field an Option and start it at None:
 # a missing key (or null) leaves None, "" gives Some("").
@@ -5548,6 +5832,32 @@ fn metrics_text() str:
 #
 # Objects keep their keys in order (and repeated keys, as written); numbers keep their text
 # too, so int_or reads integers beyond float's 2^53 exactly.
+
+import simd
+
+fn encode[T](value: T) str:
+    o = ""
+    _enc[T](&o, value)
+    return o
+
+fn decode[T](text: str, out: mut T) bool:
+    p = _P(text, 0, 0, 0, simd.splat(0), 0, "")
+    d = out                                 # into a copy: bad input leaves out as it was
+    if not _dec[T](&p, &d):
+        return false
+    _ws_p(&p)
+    if p.i != len(text):
+        return false
+    out = d
+    return true
+
+# T's encoder and decoder: the compiler makes each one for its T (by kind, from codec.tn's
+# templates, or for a struct or an enum from its fields), so these bodies are never used
+fn _enc[T](o: mut str, v: T):
+    pass
+
+fn _dec[T](p: mut _P, out: mut T) bool:
+    return false
 
 enum Value:
     Null
@@ -5863,6 +6173,508 @@ fn dump(v: Value) str:
             for i, k in keys:
                 parts.push(json_quote(k) + ":" + dump(vals[i]))
             return "{" + ",".join(parts) + "}"
+```
+
+## library/std/json/scan.tn
+
+```tern
+# json: the scanner the decoders read with. JSON as json.decode has always taken it:
+# whitespace (space, tab, CR, LF) before any token; a number is what C's strtod reads whole
+# from a sign and then a run of 0-9 . e E + -; strings undo \n \t \r \b \f \uXXXX (a surrogate
+# pair as one character) and take any other escaped byte as itself.
+
+import simd
+
+struct _P:
+    s: str
+    i: int
+    depth: int          # values _skip is inside
+    kl: int             # the last key's length (-1: it had escapes; it's in kbuf)
+    kv: bytes16         # ... its first 16 bytes (zeros past its end)
+    ka: int             # ... where it starts in s
+    kbuf: str
+
+fn _lanes() bytes16:
+    return simd.of("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f")
+
+fn _ws_p(p: mut _P):
+    if p.i < len(p.s) and p.s.byte(p.i) > 32:     # (the usual case: nothing to skip)
+        return
+    _ws_run(&p)
+
+fn _ws_run(p: mut _P):
+    s = p.s
+    n = len(s)
+    i = p.i
+    while i < n:
+        c = s.byte(i)
+        if c > 32 or (c != 32 and c != 10 and c != 13 and c != 9):
+            break
+        i += 1
+    p.i = i
+
+# the byte c next (after whitespace): taken
+fn _eat(p: mut _P, c: int) bool:
+    if p.i < len(p.s) and p.s.byte(p.i) == c:
+        p.i += 1
+        return true
+    _ws_p(&p)
+    if p.i < len(p.s) and p.s.byte(p.i) == c:
+        p.i += 1
+        return true
+    return false
+
+# is the next byte c? (no whitespace skipped)
+fn _peek(p: _P, c: int) bool:
+    return p.i < len(p.s) and p.s.byte(p.i) == c
+
+# null next: taken
+fn _null(p: mut _P) bool:
+    s = p.s
+    i = p.i
+    if i < len(s) and s.byte(i) > 32 and s.byte(i) != 110:
+        return false
+    _ws_p(&p)
+    i = p.i
+    if i + 4 <= len(s) and s.byte(i) == 110 and s.byte(i + 1) == 117 and s.byte(i + 2) == 108 and s.byte(i + 3) == 108:
+        p.i = i + 4
+        return true
+    return false
+
+# the first " or \ in s[i0..n] (n if none)
+fn _quote_or_bs(s: str, i0: int, n: int) int:
+    i = i0
+    while i < n:
+        v = simd.load_upto(s, i)
+        k = simd.first_lane(simd.eq(v, simd.splat(34)) | simd.eq(v, simd.splat(92)))
+        if k < 16:
+            return min(i + k, n)
+        i += 16
+    return n
+
+fn _hx(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    d = c | 32
+    if d >= 97 and d <= 102:
+        return d - 87
+    return -1
+
+fn _hex4p(s: str, i: int) int:
+    v = 0
+    for k in 0..4:
+        h = _hx(s.byte(i + k))
+        if h < 0:
+            return -1
+        v = v * 16 + h
+    return v
+
+# cp as UTF-8 (a lone surrogate too, as 3 bytes)
+fn _utf8_to(o: mut str, cp: int):
+    if cp < 0x80:
+        o += chr(cp)
+    elif cp < 0x800:
+        o += chr(0xc0 | (cp >> 6)) + chr(0x80 | (cp & 63))
+    elif cp < 0x10000:
+        o += chr(0xe0 | (cp >> 12)) + chr(0x80 | ((cp >> 6) & 63)) + chr(0x80 | (cp & 63))
+    else:
+        o += chr(0xf0 | (cp >> 18)) + chr(0x80 | ((cp >> 12) & 63)) + chr(0x80 | ((cp >> 6) & 63)) + chr(0x80 | (cp & 63))
+
+# a string's text with its escapes undone, from just after its opening " (at p.i)
+fn _str_body(p: mut _P, out: mut str) bool:
+    s = p.s
+    n = len(s)
+    a = p.i
+    q = _quote_or_bs(s, a, n)
+    if q < n and s.byte(q) == 34:          # no escapes: one copy
+        out = s[a..q]
+        p.i = q + 1
+        return true
+    o = s[a..q]
+    i = q
+    while i < n:
+        c = s.byte(i)
+        if c == 34:
+            p.i = i + 1
+            out = o
+            return true
+        if c != 92:
+            t = _quote_or_bs(s, i, n)
+            o += s[i..t]
+            i = t
+            continue
+        i += 1
+        if i >= n:
+            break
+        e = s.byte(i)
+        i += 1
+        if e == 117:
+            if n - i < 4:
+                break
+            cp = _hex4p(s, i)
+            i += 4
+            if cp < 0:
+                break
+            if cp >= 0xd800 and cp < 0xdc00 and n - i >= 6 and s.byte(i) == 92 and s.byte(i + 1) == 117:
+                lo = _hex4p(s, i + 2)
+                if lo >= 0xdc00 and lo < 0xe000:
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                    i += 6
+            _utf8_to(&o, cp)
+        elif e == 110:
+            o += "\n"
+        elif e == 116:
+            o += "\t"
+        elif e == 114:
+            o += "\r"
+        elif e == 98:
+            o += "\x08"
+        elif e == 102:
+            o += "\x0c"
+        else:
+            o += chr(e)
+    return false
+
+# an object's key and the `:` after it. The key stays where it is in the text (kl, kv, ka),
+# unless it has escapes (then kbuf, kl -1).
+fn _key(p: mut _P) bool:
+    if not _eat(&p, 34):
+        return false
+    s = p.s
+    a = p.i
+    v = simd.load_upto(s, a)
+    kq = simd.first_lane(simd.eq(v, simd.splat(34)) | simd.eq(v, simd.splat(92)))
+    q = a + kq if kq < 16 else _quote_or_bs(s, a + 16, len(s))
+    if q < len(s) and s.byte(q) == 34:
+        p.kl = q - a
+        p.ka = a
+        p.kv = v & simd.lt(_lanes(), simd.splat(kq))
+        p.i = q + 1
+    else:
+        k = ""
+        if not _str_body(&p, &k):
+            return false
+        p.kl = -1
+        p.kbuf = k
+    if p.i < len(s) and s.byte(p.i) == 58:
+        p.i += 1
+        return true
+    return _eat(&p, 58)
+
+# is the last key `name` (n bytes long, its first 16 bytes v, zeros after)?
+fn _key_is(p: _P, n: int, v: bytes16, name: str) bool:
+    if p.kl == n:
+        return p.kv == v and (n <= 16 or p.s[p.ka..p.ka + n] == name)
+    return p.kl < 0 and p.kbuf == name
+
+# the last key as a string
+fn _key_str(p: _P) str:
+    if p.kl < 0:
+        return p.kbuf
+    return p.s[p.ka..p.ka + p.kl]
+
+# a byte that can be part of a number: 0-9 . e E - +
+fn _numch(c: int) bool:
+    return (c >= 48 and c <= 57) or c == 46 or c == 101 or c == 69 or c == 45 or c == 43
+
+# the number at p.i (after whitespace): [+-] then a run of _numch bytes; its end, or -1
+# (an empty run, or more than 60 bytes)
+fn _numtok(p: mut _P) int:
+    _ws_p(&p)
+    s = p.s
+    n = len(s)
+    i = p.i
+    if i < n and (s.byte(i) == 45 or s.byte(i) == 43):
+        i += 1
+    d = i
+    while i < n and _numch(s.byte(i)):
+        i += 1
+    if i == d or i - p.i > 60:
+        return -1
+    return i
+
+# is s[a0..e] one whole decimal number as strtod reads it ([+-] digits [. digits] [e [+-] digits],
+# a digit somewhere before the e)?
+fn _numok(s: str, a0: int, e: int) bool:
+    a = a0
+    if s.byte(a) == 45 or s.byte(a) == 43:
+        a += 1
+    digits = 0
+    while a < e and s.byte(a) >= 48 and s.byte(a) <= 57:
+        a += 1
+        digits += 1
+    if a < e and s.byte(a) == 46:
+        a += 1
+        while a < e and s.byte(a) >= 48 and s.byte(a) <= 57:
+            a += 1
+            digits += 1
+    if digits == 0:
+        return false
+    if a < e and (s.byte(a) == 101 or s.byte(a) == 69):
+        a += 1
+        if a < e and (s.byte(a) == 45 or s.byte(a) == 43):
+            a += 1
+        ed = a
+        while a < e and s.byte(a) >= 48 and s.byte(a) <= 57:
+            a += 1
+        if a == ed:
+            return false
+    return a == e
+
+# 10^k for k in 0..22 (each exact as a float)
+fn _pow10(k: int) float:
+    if k < 8:
+        if k < 4:
+            return [1.0, 10.0, 100.0, 1000.0][k]
+        return [1e4, 1e5, 1e6, 1e7][k - 4]
+    if k < 16:
+        if k < 12:
+            return [1e8, 1e9, 1e10, 1e11][k - 8]
+        return [1e12, 1e13, 1e14, 1e15][k - 12]
+    if k < 20:
+        return [1e16, 1e17, 1e18, 1e19][k - 16]
+    return [1e20, 1e21, 1e22][k - 20]
+
+# s[a0..e] (checked by _numok) as strtod reads it: worked out here when the digits fit in 2^53
+# and the power of ten is exact (one rounding, so the same float), else by strtod
+fn _numval(s: str, a0: int, e: int) float:
+    a = a0
+    neg = s.byte(a) == 45
+    if neg or s.byte(a) == 43:
+        a += 1
+    w = 0
+    nd = 0
+    scale = 0
+    frac = false
+    i = a
+    while i < e:
+        c = s.byte(i)
+        if c == 46:
+            frac = true
+        elif c >= 48 and c <= 57:
+            if nd >= 15:
+                return s[a0..e].to_float(0.0)
+            w = w * 10 + (c - 48)
+            if w != 0:
+                nd += 1
+            if frac:
+                scale -= 1
+        else:
+            break
+        i += 1
+    if i < e:
+        i += 1
+        eneg = false
+        if s.byte(i) == 45 or s.byte(i) == 43:
+            eneg = s.byte(i) == 45
+            i += 1
+        x = 0
+        while i < e:
+            if x < 100000:
+                x = x * 10 + (s.byte(i) - 48)
+            i += 1
+        scale += -x if eneg else x
+    if scale < -22 or scale > 22:
+        return s[a0..e].to_float(0.0)
+    v = float(w)
+    if scale < 0:
+        v = v / _pow10(-scale)
+    else:
+        v = v * _pow10(scale)
+    return -v if neg else v
+
+fn _dec_float(p: mut _P, out: mut float) bool:
+    _ws_p(&p)
+    s = p.s
+    n = len(s)
+    i = p.i
+    neg = false
+    if i < n and s.byte(i) == 45:
+        neg = true
+        i += 1
+    w = 0
+    nd = 0
+    scale = 0
+    d = i
+    while i < n and nd < 16:               # the plain case first: [-] digits [. digits]
+        c = s.byte(i) - 48
+        if c < 0 or c > 9:
+            break
+        w = w * 10 + c
+        if w != 0:
+            nd += 1
+        i += 1
+    if i > d and i < n and s.byte(i) == 46 and nd < 16:
+        i += 1
+        f = i
+        while i < n and nd < 16:
+            c = s.byte(i) - 48
+            if c < 0 or c > 9:
+                break
+            w = w * 10 + c
+            if w != 0:
+                nd += 1
+            i += 1
+        scale = f - i
+        if i == f and i < n and _numch(s.byte(i)):
+            return _dec_float_slow(&p, &out)
+    if i > d and nd < 16 and scale >= -22 and (i == n or not _numch(s.byte(i))) and i - p.i <= 60:
+        v = float(w)
+        if scale < 0:
+            v = v / _pow10(-scale)
+        out = -v if neg else v
+        p.i = i
+        return true
+    return _dec_float_slow(&p, &out)
+
+fn _dec_float_slow(p: mut _P, out: mut float) bool:
+    e = _numtok(&p)
+    if e < 0 or not _numok(p.s, p.i, e):
+        return false
+    out = _numval(p.s, p.i, e)
+    p.i = e
+    return true
+
+fn _dec_int(p: mut _P, out: mut int) bool:
+    _ws_p(&p)
+    s = p.s
+    n = len(s)
+    i = p.i
+    neg = false
+    if i < n and s.byte(i) == 45:
+        neg = true
+        i += 1
+    d = i
+    u = 0
+    while i < n:                           # the plain case first: [-] digits
+        c = s.byte(i) - 48
+        if c < 0 or c > 9:
+            break
+        if u < 0 or u > 922337203685477580 or (u == 922337203685477580 and c > (8 if neg else 7)):     # (u < 0: already -2^63)
+            u = -1
+            break
+        u = u * 10 + c
+        i += 1
+    if u >= 0 and i > d and i - p.i <= 60 and (i == n or not _numch(s.byte(i))):
+        out = -u if neg else u
+        p.i = i
+        return true
+    return _dec_int_slow(&p, &out)
+
+# an integer as strtoll reads it (past int64 is an error); else a number that is a whole
+# float inside the int range (3.0 or 1e2, not 3.5)
+fn _dec_int_slow(p: mut _P, out: mut int) bool:
+    e = _numtok(&p)
+    if e < 0:
+        return false
+    s = p.s
+    a = p.i
+    neg = s.byte(a) == 45
+    if neg or s.byte(a) == 43:
+        a += 1
+    u = 0
+    i = a
+    while i < e:
+        c = s.byte(i) - 48
+        if c < 0 or c > 9:
+            break
+        if u < 0 or u > 922337203685477580 or (u == 922337203685477580 and c > (8 if neg else 7)):     # (u < 0: already -2^63)
+            return false
+        u = u * 10 + c
+        i += 1
+    if i == e and i > a:
+        out = -u if neg else u
+        p.i = e
+        return true
+    if not _numok(s, p.i, e):
+        return false
+    v = _numval(s, p.i, e)
+    if not (v > -9.2e18 and v < 9.2e18) or v != float(int(v)):
+        return false
+    out = int(v)
+    p.i = e
+    return true
+
+fn _dec_bool(p: mut _P, out: mut bool) bool:
+    _ws_p(&p)
+    s = p.s
+    i = p.i
+    if i + 4 <= len(s) and s.byte(i) == 116 and s.byte(i + 1) == 114 and s.byte(i + 2) == 117 and s.byte(i + 3) == 101:
+        p.i = i + 4
+        out = true
+        return true
+    if i + 5 <= len(s) and s.byte(i) == 102 and s.byte(i + 1) == 97 and s.byte(i + 2) == 108 and s.byte(i + 3) == 115 and s.byte(i + 4) == 101:
+        p.i = i + 5
+        out = false
+        return true
+    return false
+
+fn _dec_str(p: mut _P, out: mut str) bool:
+    if not _eat(&p, 34):
+        return false
+    return _str_body(&p, &out)
+
+# past any one value (nested at most 256 deep)
+fn _skip(p: mut _P) bool:
+    _ws_p(&p)
+    if p.i >= len(p.s):
+        return false
+    p.depth += 1
+    if p.depth > 256:
+        return false
+    ok = true
+    c = p.s.byte(p.i)
+    if c == 34:
+        t = ""
+        ok = _dec_str(&p, &t)
+    elif c == 123 or c == 91:
+        close = 125 if c == 123 else 93
+        p.i += 1
+        if not _eat(&p, close):
+            while true:
+                if c == 123 and not _key(&p):
+                    ok = false
+                    break
+                if not _skip(&p):
+                    ok = false
+                    break
+                if not _eat(&p, 44):
+                    break
+            ok = ok and _eat(&p, close)
+    elif c == 116 or c == 102:
+        b = false
+        ok = _dec_bool(&p, &b)
+    elif c == 110:
+        ok = _null(&p)
+    else:
+        x = 0.0
+        ok = _dec_float(&p, &x)
+    p.depth -= 1
+    return ok
+
+# does s name an enum variant loosely: ignoring case and _ - and spaces? ("in_progress",
+# "IN-PROGRESS" and "in progress" all name InProgress)
+fn _loose(s: str, name: str) bool:
+    i = 0
+    j = 0
+    while true:
+        while i < len(s) and (s.byte(i) == 95 or s.byte(i) == 45 or s.byte(i) == 32):
+            i += 1
+        while j < len(name) and name.byte(j) == 95:
+            j += 1
+        if i == len(s) or j == len(name):
+            return i == len(s) and j == len(name)
+        a = s.byte(i)
+        b = name.byte(j)
+        if a >= 65 and a <= 90:
+            a += 32
+        if b >= 65 and b <= 90:
+            b += 32
+        if a != b:
+            return false
+        i += 1
+        j += 1
+    return false
 ```
 
 ## library/std/log.tn
@@ -10823,6 +11635,7 @@ fn groups(p: Prog, sc: mut Scratch, s: str, st: int, e: int, ns: int, out: mut [
 # (These rows are PostgreSQL's DataRow messages, so its rows need no copying.)
 
 import binary
+import json                     # (JSON columns decode with json.decode's decoders)
 
 const TEXT = 0
 const INT = 1

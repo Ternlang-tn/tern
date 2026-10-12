@@ -67,8 +67,6 @@ struct Gen:
     task_defs: [str]
     lit_texts: [str]        # string literals in order of first use
     lits: {str: str}        # literal text -> global name
-    json_enc: {str: bool}
-    json_dec: {str: bool}
     uses_sqlite: bool
     uses_db_query: bool
     uses_http: bool
@@ -132,7 +130,7 @@ struct Gen:
     vloop_n: int
 
 fn new_gen(root: str, prog: Program, array_types: {str: bool}, map_types: {str: bool}, fn_types: {str: bool}) Gen:
-    g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {}, {}, {},
+    g = Gen(root, prog.types, {}, prog.fns, {}, array_types, map_types, fn_types, {}, 0, [], [], [], [], {},
             false, false, false, {}, [], [], [], {}, 0, [], false, [], {}, {}, {}, {}, {}, "", {}, {}, {}, {}, [], "", false, false, {}, {}, [], {}, {}, "", 0, {}, [], [], [], [], [], 0, "void", {}, {}, [], [], [], false, {}, {}, false, {}, {}, {}, false, "top", {}, {}, {}, {}, [], 0)
     for i in 0..len(prog.types):
         g.tix[prog.types[i].name] = i

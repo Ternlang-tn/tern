@@ -1,0 +1,339 @@
+# json.encode / json.decode: each type's encoder and decoder, written as Tern (like a derive).
+#
+# library/std/json has `fn encode[T]`, which calls `_enc[T](&o, value)`, and `fn decode[T]`,
+# which calls `_dec[T](&p, &out)`. Those two are placeholders: an instance of either is made
+# here instead of from its (empty) body, by T's kind. A scalar, an array, a map or an Option
+# calls the matching function in library/std/json/codec.tn (_enc_int, _enc_arr[E], ...); a
+# struct or an enum gets a body built from its fields, as the parser would build it, which
+# is then checked and compiled like any other function. Decoders that need a fresh value of
+# a type (an array's elements) are passed one: json_zero.
+from syntax import Arm, Expr, Func, Param, Pattern, Stmt
+
+fn jc_name(l: int, n: str) Expr:
+    return Expr.Name(l, "", n, "")
+
+fn jc_call(l: int, f: str, args: [Expr]) Expr:
+    return Expr.Call(l, "", f, args, [], "", ["?"])
+
+fn jc_ref(l: int, e: Expr) Expr:
+    return Expr.Ref(l, "", e)
+
+fn jc_str(l: int, s: str) Expr:
+    return Expr.Lit(l, "", "str", s)
+
+fn jc_int(l: int, n: int) Expr:
+    return Expr.Lit(l, "", "int", str(n))
+
+fn jc_bool(l: int, b: bool) Expr:
+    return Expr.Lit(l, "", "bool", "true" if b else "false")
+
+fn jc_not(l: int, e: Expr) Expr:
+    return Expr.Not(l, "", e)
+
+fn jc_field(l: int, obj: Expr, n: str) Expr:
+    return Expr.Field(l, "", obj, n)
+
+# o += text
+fn jc_append(l: int, text: str) Stmt:
+    return Stmt.Assign(l, jc_name(l, "o"), Expr.Bin(l, "op=", "+", jc_name(l, "o"), jc_str(l, text)))
+
+fn jc_do(l: int, e: Expr) Stmt:
+    return Stmt.ExprStmt(l, e)
+
+fn jc_ret(l: int, e: Expr) Stmt:
+    return Stmt.Return(l, [e])
+
+fn jc_if(l: int, cond: Expr, then: [Stmt], els: [Stmt]) Stmt:
+    return Stmt.If(l, cond, then, els)
+
+# if not e: return false
+fn jc_or_fail(l: int, e: Expr) Stmt:
+    return jc_if(l, jc_not(l, e), [jc_ret(l, jc_bool(l, false))], [])
+
+# json._eat(&p, c)
+fn jc_eat(l: int, c: int) Expr:
+    return jc_call(l, "json._eat", [jc_ref(l, jc_name(l, "p")), jc_int(l, c)])
+
+# json._enc[t](&o, v) / json._dec[t](&p, &place)
+fn jc_enc(l: int, t: str, v: Expr) Stmt:
+    return jc_do(l, jc_call(l, f"json._enc[{t}]", [jc_ref(l, jc_name(l, "o")), v]))
+
+fn jc_dec(l: int, t: str, place: Expr) Expr:
+    return jc_call(l, f"json._dec[{t}]", [jc_ref(l, jc_name(l, "p")), jc_ref(l, place)])
+
+fn json_option_inner(c: Checker, t: str) str:     # Option[T] -> T ("" if t isn't an Option)
+    if t.starts_with("prelude.Option[") and t in c.tix:
+        return t[15..len(t) - 1]
+    return ""
+
+# A fresh value of type t: what an array element or a map value is decoded into (a struct
+# keeps the fields the JSON leaves out at these). An enum: a variant without fields (else
+# the first variant, its fields fresh).
+fn json_zero(c: Checker, t: str, l: int) Expr:
+    if t == "int":
+        return jc_int(l, 0)
+    if t == "byte":
+        return jc_call(l, "byte", [jc_int(l, 0)])
+    if t == "float":
+        return Expr.Lit(l, "", "float", "0.0")
+    if t == "f32":
+        return jc_call(l, "f32", [Expr.Lit(l, "", "float", "0.0")])
+    if t == "bool":
+        return jc_bool(l, false)
+    if t == "str":
+        return jc_str(l, "")
+    if is_arr(t):
+        return Expr.Array(l, "", [])
+    if is_map(t):
+        return Expr.Map(l, "", [], [])
+    if json_option_inner(c, t) != "":
+        return Expr.Variant(l, "", "prelude.Option", "None", [], [], [], false)
+    node = c.types[c.tix[t]]
+    if node.kind == "enum":
+        for v in node.variants:
+            if len(v.fields) == 0:
+                return Expr.Variant(l, "", t, v.name, [], [], [], false)
+        v0 = node.variants[0]
+        args: [Expr] = []
+        for f in v0.fields:
+            args.push(json_zero(c, f.ty, l))
+        return Expr.Variant(l, "", t, v0.name, args, [], [], false)
+    args: [Expr] = []
+    for f in node.fields:
+        args.push(json_zero(c, f.ty, l))
+    return Expr.New(l, "", t, args, [])
+
+# json._key_is(p, len(name), name's first 16 bytes, name)
+fn jc_key_is(l: int, name: str) Expr:
+    head = name[..min(len(name), 16)]
+    while len(head) < 16:
+        head += "\x00"
+    return jc_call(l, "json._key_is", [jc_name(l, "p"), jc_int(l, len(name)), jc_call(l, "simd.of", [jc_str(l, head)]), jc_str(l, name)])
+
+# ok = a key's decoder: an if/elif chain over the names (an unknown key's value is skipped)
+fn jc_key_chain(l: int, arms: [Stmt]) [Stmt]:
+    chain = [Stmt.Assign(l, jc_name(l, "ok"), jc_call(l, "json._skip", [jc_ref(l, jc_name(l, "p"))]))]
+    i = len(arms) - 1
+    while i >= 0:
+        match arms[i]:
+            If(li, cond, then, els):
+                chain = [Stmt.If(li, cond, then, chain)]
+            _:
+                pass
+        i -= 1
+    return chain
+
+# while true: key; the value (each: if key: ok = decode); ok?; `,` or the end
+fn jc_object_loop(l: int, arms: [Stmt]) Stmt:
+    body: [Stmt] = [jc_or_fail(l, jc_call(l, "json._key", [jc_ref(l, jc_name(l, "p"))])), Stmt.Assign(l, jc_name(l, "ok"), jc_bool(l, true))]
+    for s in jc_key_chain(l, arms):
+        body.push(s)
+    body.push(jc_or_fail(l, jc_name(l, "ok")))
+    body.push(jc_if(l, jc_not(l, jc_eat(l, 44)), [Stmt.Break(l)], []))
+    return Stmt.While(l, jc_bool(l, true), body)
+
+# if <key is name>: ok = decode into place
+fn jc_key_arm(l: int, name: str, t: str, place: Expr, extra: [Stmt]) Stmt:
+    then = extra
+    then.push(Stmt.Assign(l, jc_name(l, "ok"), jc_dec(l, t, place)))
+    return jc_if(l, jc_key_is(l, name), then, [])
+
+# ---------------------------------------------------------------- encoders
+
+fn json_enc_body(c: Checker, t: str, l: int) [Stmt]:
+    o = jc_ref(l, jc_name(l, "o"))
+    v = jc_name(l, "v")
+    if t == "int" or t == "byte" or t == "float" or t == "f32" or t == "bool" or t == "str":
+        return [jc_do(l, jc_call(l, f"json._enc_{t}", [o, v]))]
+    if is_arr(t):
+        return [jc_do(l, jc_call(l, f"json._enc_arr[{elem(t)}]", [o, v]))]
+    if is_map(t):
+        kv = map_kv(t)
+        k = "s" if kv.k == "str" else "i"
+        return [jc_do(l, jc_call(l, f"json._enc_map_{k}[{kv.v}]", [o, v]))]
+    inner = json_option_inner(c, t)
+    if inner != "":
+        return [jc_do(l, jc_call(l, f"json._enc_opt[{inner}]", [o, v]))]
+    node = c.types[c.tix[t]]
+    if node.kind == "enum":
+        return [json_enc_enum(c, t, l)]
+    out: [Stmt] = []
+    text = "{"
+    for i, f in node.fields:
+        text += ("," if i > 0 else "") + "\"" + f.name + "\":"
+        out.push(jc_append(l, text))
+        out.push(jc_enc(l, f.ty, jc_field(l, v, f.name)))
+        text = ""
+    out.push(jc_append(l, text + "}"))
+    return out
+
+# A variant without fields is its name ("Active"); one with fields is an object holding it
+# under its name: {"Circle": 1.5} for one field, {"Rect": {"w": 2.0, "h": 3.0}} for more
+# (serde's "externally tagged" form).
+fn json_enc_enum(c: Checker, t: str, l: int) Stmt:
+    arms: [Arm] = []
+    for v in c.types[c.tix[t]].variants:
+        body: [Stmt] = []
+        binds: [str] = []
+        for k in 0..len(v.fields):
+            binds.push(f"x{k}")
+        if len(v.fields) == 0:
+            body.push(jc_append(l, "\"" + v.name + "\""))
+        elif len(v.fields) == 1:
+            body.push(jc_append(l, "{\"" + v.name + "\":"))
+            body.push(jc_enc(l, v.fields[0].ty, jc_name(l, "x0")))
+            body.push(jc_append(l, "}"))
+        else:
+            text = "{\"" + v.name + "\":{"
+            for k, f in v.fields:
+                text += ("," if k > 0 else "") + "\"" + f.name + "\":"
+                body.push(jc_append(l, text))
+                body.push(jc_enc(l, f.ty, jc_name(l, f"x{k}")))
+                text = ""
+            body.push(jc_append(l, "}}"))
+        arms.push(Arm(Pattern.PVariant(l, v.name, "", binds), body))
+    return Stmt.Match(l, jc_name(l, "v"), arms, false)
+
+# ---------------------------------------------------------------- decoders
+
+fn json_dec_body(c: Checker, t: str, l: int) [Stmt]:
+    pr = jc_ref(l, jc_name(l, "p"))
+    out = jc_ref(l, jc_name(l, "out"))
+    if t == "int" or t == "byte" or t == "float" or t == "f32" or t == "bool" or t == "str":
+        return [jc_ret(l, jc_call(l, f"json._dec_{t}", [pr, out]))]
+    if is_arr(t):
+        return [jc_ret(l, jc_call(l, f"json._dec_arr[{elem(t)}]", [pr, out, json_zero(c, elem(t), l)]))]
+    if is_map(t):
+        kv = map_kv(t)
+        k = "s" if kv.k == "str" else "i"
+        return [jc_ret(l, jc_call(l, f"json._dec_map_{k}[{kv.v}]", [pr, out, json_zero(c, kv.v, l)]))]
+    inner = json_option_inner(c, t)
+    if inner != "":
+        return [jc_ret(l, jc_call(l, f"json._dec_opt[{inner}]", [pr, out, json_zero(c, inner, l)]))]
+    if c.types[c.tix[t]].kind == "enum":
+        return json_dec_enum(c, t, l)
+    return json_dec_struct(c, t, l)
+
+# Fields map to keys by name: a missing key keeps the field's value, and so does null; an
+# Option field takes null as None, and is None when its key is missing. A later repeat of a
+# key decodes again over the first.
+fn json_dec_struct(c: Checker, t: str, l: int) [Stmt]:
+    out = jc_name(l, "out")
+    opt_arms: [Stmt] = []
+    arms: [Stmt] = []
+    unseen: [Stmt] = []
+    pre: [Stmt] = [jc_or_fail(l, jc_eat(l, 123))]
+    for i, f in c.types[c.tix[t]].fields:
+        place = jc_field(l, out, f.name)
+        if json_option_inner(c, f.ty) != "":
+            seen = f"seen{i}"
+            pre.push(Stmt.Assign(l, jc_name(l, seen), jc_bool(l, false)))
+            opt_arms.push(jc_key_arm(l, f.name, f.ty, place, [Stmt.Assign(l, jc_name(l, seen), jc_bool(l, true))]))
+            unseen.push(jc_if(l, jc_not(l, jc_name(l, seen)), [Stmt.Assign(l, place, json_zero(c, f.ty, l))], []))
+        else:
+            arms.push(jc_key_arm(l, f.name, f.ty, place, []))
+    # (Option fields first, so they see their null; then a null for any other key is passed over)
+    all = opt_arms
+    all.push(jc_if(l, jc_call(l, "json._null", [jc_ref(l, jc_name(l, "p"))]), [Stmt.Assign(l, jc_name(l, "ok"), jc_bool(l, true))], []))
+    for a in arms:
+        all.push(a)
+    body = pre
+    body.push(jc_if(l, jc_not(l, jc_eat(l, 125)), [jc_object_loop(l, all), jc_or_fail(l, jc_eat(l, 125))], []))
+    for s in unseen:
+        body.push(s)
+    body.push(jc_ret(l, jc_bool(l, true)))
+    return body
+
+# "Name" for a variant without fields; {"Name": payload} for one with (its one field's value,
+# or an object of its fields, each starting fresh or None). A name matches exactly first,
+# then loosely ("active" for Active, "in_progress" for InProgress: json._loose).
+fn json_dec_enum(c: Checker, t: str, l: int) [Stmt]:
+    vs = c.types[c.tix[t]].variants
+    p = jc_name(l, "p")
+    out = jc_name(l, "out")
+    units: [Stmt] = [Stmt.Assign(l, jc_name(l, "s"), jc_str(l, "")), jc_or_fail(l, jc_call(l, "json._dec_str", [jc_ref(l, p), jc_ref(l, jc_name(l, "s"))]))]
+    loose: [Stmt] = []
+    for v in vs:
+        if len(v.fields) == 0:
+            set = [Stmt.Assign(l, out, Expr.Variant(l, "", t, v.name, [], [], [], false)), jc_ret(l, jc_bool(l, true))]
+            units.push(jc_if(l, Expr.Bin(l, "", "==", jc_name(l, "s"), jc_str(l, v.name)), set, []))
+            loose.push(jc_if(l, jc_call(l, "json._loose", [jc_name(l, "s"), jc_str(l, v.name)]), set, []))
+    for s in loose:
+        units.push(s)
+    units.push(jc_ret(l, jc_bool(l, false)))
+    body: [Stmt] = [jc_do(l, jc_call(l, "json._ws_p", [jc_ref(l, p)])), jc_if(l, jc_call(l, "json._peek", [p, jc_int(l, 34)]), units, [])]
+    body.push(jc_or_fail(l, jc_eat(l, 123)))
+    body.push(jc_or_fail(l, jc_call(l, "json._key", [jc_ref(l, p)])))
+    body.push(Stmt.Assign(l, jc_name(l, "k"), jc_call(l, "json._key_str", [p])))
+    body.push(Stmt.Assign(l, jc_name(l, "vi"), jc_int(l, -1)))
+    exact: [Stmt] = []
+    near: [Stmt] = []
+    for i, v in vs:
+        if len(v.fields) > 0:
+            set = [Stmt.Assign(l, jc_name(l, "vi"), jc_int(l, i))]
+            exact.push(jc_if(l, Expr.Bin(l, "", "==", jc_name(l, "k"), jc_str(l, v.name)), set, []))
+            near.push(jc_if(l, jc_call(l, "json._loose", [jc_name(l, "k"), jc_str(l, v.name)]), set, []))
+    for s in near:
+        exact.push(s)
+    chain: [Stmt] = []                      # if exact: vi = i elif ... (exact names first)
+    i = len(exact) - 1
+    while i >= 0:
+        match exact[i]:
+            If(li, cond, then, els):
+                chain = [Stmt.If(li, cond, then, chain)]
+            _:
+                pass
+        i -= 1
+    for s in chain:
+        body.push(s)
+    for i, v in vs:
+        if len(v.fields) == 0:
+            continue
+        names: [Expr] = []
+        arm: [Stmt] = []
+        for k, f in v.fields:
+            x = f"v{i}x{k}"
+            names.push(jc_name(l, x))
+            arm.push(Stmt.Decl(l, x, f.ty, json_zero(c, f.ty, l), ""))
+        if len(v.fields) == 1:
+            arm.push(jc_or_fail(l, jc_dec(l, v.fields[0].ty, jc_name(l, f"v{i}x0"))))
+        else:
+            arms: [Stmt] = []
+            for k, f in v.fields:
+                arms.push(jc_key_arm(l, f.name, f.ty, jc_name(l, f"v{i}x{k}"), []))
+            arm.push(jc_or_fail(l, jc_eat(l, 123)))
+            arm.push(jc_if(l, jc_not(l, jc_eat(l, 125)), [jc_object_loop(l, arms), jc_or_fail(l, jc_eat(l, 125))], []))
+        arm.push(jc_or_fail(l, jc_eat(l, 125)))
+        arm.push(Stmt.Assign(l, out, Expr.Variant(l, "", t, v.name, names, [], [], false)))
+        arm.push(jc_ret(l, jc_bool(l, true)))
+        body.push(jc_if(l, Expr.Bin(l, "", "==", jc_name(l, "vi"), jc_int(l, i)), arm, []))
+    body.push(jc_ret(l, jc_bool(l, false)))
+    return body
+
+# ---------------------------------------------------------------- instances
+
+# The instance json._enc[t] / json._dec[t] (g is json._enc or json._dec), registered like a
+# generic function's instance.
+fn json_codec(c: mut Checker, g: str, t: str, line: int) str:
+    name = g + "[" + t + "]"
+    f = c.fns[c.fix[g]]
+    l = f.line
+    inst = f
+    inst.name = name
+    inst.tparams = []
+    inst.bounds = []
+    ps: [Param] = []
+    for p in f.params:
+        ps.push(Param(p.line, p.name, p.mode, subst_type(p.ty, f.tparams, [t])))
+    inst.params = ps
+    if t.contains("?"):                 # (a first pass before a variable's type is inferred: checked again)
+        inst.body = [] if g == "json._enc" else [jc_ret(l, jc_bool(l, false))]
+    else:
+        inst.body = json_enc_body(c, t, l) if g == "json._enc" else json_dec_body(c, t, l)
+    c.fix[name] = len(c.fns)
+    c.fns.push(inst)
+    c.inst_note[name] = f" (in `{name}`, made for line {line})"
+    c.inst_targs[name] = [t]
+    for p in inst.params:
+        note_type(&c, p.ty, p.line)
+    return name
