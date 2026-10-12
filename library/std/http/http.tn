@@ -220,10 +220,7 @@ fn param_int(req: Request, name: str, default: int) int:
     return _param(req.params, name).to_int(default)
 
 fn params(req: Request) {str: str}:
-    out: {str: str} = {}
-    for i in 0.._param_count(req.params):
-        out[_param_at(req.params, i, false)] = _param_at(req.params, i, true)
-    return out
+    return _params(req.params)
 
 fn query(req: Request, name: str) str:
     return _form(req.raw_query, name)
@@ -236,14 +233,6 @@ fn form(req: Request, name: str) str:
 
 fn forms(req: Request) {str: str}:
     return _pairs(req.body)
-
-fn _pairs(q: str) {str: str}:
-    out: {str: str} = {}
-    for i in 0.._form_count(q):
-        k = _form_at(q, i, false)
-        if k != "":
-            out[k] = _form_at(q, i, true)
-    return out
 
 fn _param_of(h: str, key: str) str:
     for piece in h.split(";"):
@@ -265,15 +254,15 @@ fn parts(req: Request) [Part]:
         return out
     body = req.body
     delim = "--" + boundary
-    pos = _find_from(body, delim, 0)
+    pos = body.find_from(delim, 0)
     while pos >= 0:
         pos += len(delim)
         if body[pos..pos + 2] == "--":
             break
-        head_end = _find_from(body, "\r\n\r\n", pos)
+        head_end = body.find_from("\r\n\r\n", pos)
         if head_end < 0:
             break
-        next = _find_from(body, "\r\n" + delim, head_end + 4)
+        next = body.find_from("\r\n" + delim, head_end + 4)
         if next < 0:
             break
         p = Part("", "", "", body[head_end + 4..next])
