@@ -34,6 +34,10 @@ fn grow(n: int) str:
         i += 1
     return out
 
+struct Span:
+    off: int
+    n: int
+
 fn main():
     print(upto(10, 4), upto(3, 9), upto(0, 0) == "")
     print(early(["a", "b"]), early(["a", "stop", "c"]))
@@ -53,3 +57,15 @@ fn main():
     for i in 0..3:
         acc += "<" + str(i)[..1]
     print(acc, len(acc))
+    # a read of the string inside a struct literal (its fields are kw) keeps the builder out
+    spans: [Span] = []
+    data = ""
+    for z in ["ab", "cde", "f"]:
+        spans.push(Span(len(data), len(z)))
+        data += z
+    for sp in spans:
+        print(sp.off, sp.n)
+    named = ""
+    for z in ["x", "yz"]:
+        print(Span(n=len(named), off=0).n)
+        named += z
