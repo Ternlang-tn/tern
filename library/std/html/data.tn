@@ -1,0 +1,376 @@
+# html: the render's data, a JSON value, parsed into flat arrays: values in _Data.vals (a
+# container's members are a run of _Data.mem), strings left in the text unless they have
+# escapes (those are decoded into _Data.dec).
+
+import simd
+
+const _NULL = 0
+const _FALSE = 1
+const _TRUE = 2
+const _NUM = 3
+const _STR = 4
+const _ARR = 5
+const _OBJ = 6
+
+struct _V:
+    kind: int
+    s: int          # a string's or number's text: src[s..s + n], or dec[-1 - s..] when s < 0;
+    n: int          # an array's or object's JSON text: src[s..s + n]
+    first: int      # an array's or object's members: mem[first..first + count]; anything
+    count: int      # else's JSON text: src[first..first + count] (for {{json}})
+
+# a value's JSON text: src[_raw(v).._raw(v) + _rawn(v)]
+fn _raw(v: _V) int:
+    return v.s if v.kind >= _ARR else v.first
+
+fn _rawn(v: _V) int:
+    return v.n if v.kind >= _ARR else v.count
+
+struct _M:
+    ks: int         # an object member's key (as _V.s: in src, or decoded in dec)
+    kn: int
+    v: int          # the value: an index into vals
+
+struct _Data:
+    src: str
+    dec: str
+    vals: [_V]
+    mem: [_M]
+    stk: [_M]       # members of the containers being parsed
+    i: int
+    depth: int
+
+fn _parse_data(src: str) _Data:
+    d = _Data(src, "", [], [], [], 0, 0)
+    return d
+
+fn _ws(d: mut _Data):
+    n = len(d.src)
+    while d.i < n:
+        c = d.src.byte(d.i)
+        if c != 32 and c != 10 and c != 13 and c != 9:
+            return
+        d.i += 1
+
+fn _hexval(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 97 and c <= 102:
+        return c - 87
+    if c >= 65 and c <= 70:
+        return c - 55
+    return -1
+
+# four hex digits at q (fewer if they'd reach e; a non-hex digit counts as 0)
+fn _hex4(s: str, q: int, e: int) int:
+    cp = 0
+    for k in 1..5:
+        if q + k >= e:
+            break
+        v = _hexval(s.byte(q + k))
+        cp = cp * 16 + (0 if v < 0 else v)
+    return cp
+
+fn _utf8(out: mut str, cp: int):
+    if cp < 0x80:
+        out += chr(cp)
+    elif cp < 0x800:
+        out += chr(0xC0 | cp >> 6) + chr(0x80 | (cp & 63))
+    elif cp < 0x10000:
+        out += chr(0xE0 | cp >> 12) + chr(0x80 | (cp >> 6 & 63)) + chr(0x80 | (cp & 63))
+    else:
+        out += chr(0xF0 | cp >> 18) + chr(0x80 | (cp >> 12 & 63)) + chr(0x80 | (cp >> 6 & 63)) + chr(0x80 | (cp & 63))
+
+# a string at d.i (its opening quote): its text as (s, n), see _V.s
+fn _str(d: mut _Data, s: mut int, n: mut int) bool:
+    src = d.src
+    e = len(src)
+    start = d.i + 1
+    i = start
+    plain = true
+    quote = simd.splat(34)
+    bslash = simd.splat(92)
+    while i < e:
+        if i + 16 <= e:                                 # 16 bytes without " or \: skip them
+            v = simd.load(src, i)
+            k = simd.first_lane(simd.eq(v, quote) | simd.eq(v, bslash))
+            i += k
+            if k == 16:
+                continue
+        c = src.byte(i)
+        if c == 34:
+            break
+        if c == 92:
+            plain = false
+            i += 1
+        i += 1
+    if i >= e:
+        return false
+    d.i = i + 1
+    if plain:
+        s = start
+        n = i - start
+        return true
+    base = len(d.dec)
+    q = start
+    run = start
+    while q < i:
+        if src.byte(q) != 92:
+            q += 1
+            continue
+        d.dec += src[run..q]
+        q += 1
+        c = src.byte(q)
+        if c == 110:
+            d.dec += "\n"
+        elif c == 116:
+            d.dec += "\t"
+        elif c == 114:
+            d.dec += "\r"
+        elif c == 98:
+            d.dec += "\x08"
+        elif c == 102:
+            d.dec += "\x0c"
+        elif c == 117:
+            cp = _hex4(src, q, i)
+            q += 4
+            if cp >= 0xD800 and cp < 0xDC00 and q + 6 < i and src.byte(q + 1) == 92 and src.byte(q + 2) == 117:
+                lo = _hex4(src, q + 2, i)                       # a surrogate pair
+                if lo >= 0xDC00 and lo < 0xE000:
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                    q += 6
+            _utf8(&d.dec, cp)
+        else:
+            d.dec += chr(c)
+        q += 1
+        run = q
+    if run < i:
+        d.dec += src[run..i]
+    s = -1 - base
+    n = len(d.dec) - base
+    return true
+
+fn _lit(s: str, i: int, w: str) bool:
+    if len(s) - i < len(w):
+        return false
+    for k in 0..len(w):
+        if s.byte(i + k) != w.byte(k):
+            return false
+    return true
+
+# a number's bytes (as the C took them: also NUL)
+fn _numch(c: int) bool:
+    return (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46 or c == 101 or c == 69 or c == 0
+
+# the value at d.i: its index in d.vals, or -1 if it isn't JSON. A value is pushed after its
+# members (so the root is the last one).
+fn _value(d: mut _Data) int:
+    _ws(&d)
+    n = len(d.src)
+    if d.i >= n:
+        return -1
+    d.depth += 1
+    if d.depth > 200:
+        return -1
+    raw = d.i
+    c = d.src.byte(raw)
+    kind = _NULL
+    s = 0
+    sn = 0
+    first = 0
+    count = 0
+    if c == 34:
+        if not _str(&d, &s, &sn):
+            return -1
+        kind = _STR
+    elif c == 91 or c == 123:
+        obj = c == 123
+        close = 125 if obj else 93
+        d.i += 1
+        base = len(d.stk)
+        _ws(&d)
+        if d.i < n and d.src.byte(d.i) == close:
+            d.i += 1
+        else:
+            while true:
+                ks = 0
+                kn = 0
+                _ws(&d)
+                if obj:
+                    if d.i >= n or d.src.byte(d.i) != 34 or not _str(&d, &ks, &kn):
+                        return -1
+                    _ws(&d)
+                    if d.i >= n or d.src.byte(d.i) != 58:
+                        return -1
+                    d.i += 1
+                kid = _value(&d)
+                if kid < 0:
+                    return -1
+                d.stk.push(_M(ks, kn, kid))
+                _ws(&d)
+                if d.i < n and d.src.byte(d.i) == 44:
+                    d.i += 1
+                    continue
+                if d.i < n and d.src.byte(d.i) == close:
+                    d.i += 1
+                    break
+                return -1
+        first = len(d.mem)
+        count = len(d.stk) - base
+        for k in base..len(d.stk):
+            d.mem.push(d.stk[k])
+        while len(d.stk) > base:
+            d.stk.pop()
+        kind = _OBJ if obj else _ARR
+        s = raw
+        sn = d.i - raw
+    elif _lit(d.src, raw, "true"):
+        kind = _TRUE
+        d.i += 4
+    elif _lit(d.src, raw, "false"):
+        kind = _FALSE
+        d.i += 5
+    elif _lit(d.src, raw, "null"):
+        d.i += 4
+    else:
+        while d.i < n and _numch(d.src.byte(d.i)):
+            d.i += 1
+        if d.i == raw:
+            return -1
+        kind = _NUM
+        s = raw
+        sn = d.i - raw
+    if kind < _ARR:
+        first = raw
+        count = d.i - raw
+    d.depth -= 1
+    d.vals.push(_V(kind, s, sn, first, count))
+    return len(d.vals) - 1
+
+# is the number text src[a..a + n] nonzero, as C's strtod reads it (the longest prefix that is
+# a number; past a NUL nothing counts)? strtod is exact, so only an exponent below about -324
+# makes nonzero digits 0: the digits are shortened (with a sticky digit) to fit to_float.
+fn _num_nonzero(src: str, a: int, n: int) bool:
+    e = a + n
+    i = a
+    if i < e and (src.byte(i) == 43 or src.byte(i) == 45):
+        i += 1
+    isig = i
+    digits = ""
+    lead = -1           # the position (in digits) of the first nonzero digit
+    intn = 0            # digits before the point
+    seen = false
+    while i < e and src.byte(i) >= 48 and src.byte(i) <= 57:
+        if lead < 0 and src.byte(i) != 48:
+            lead = len(digits)
+        digits += src[i]
+        intn += 1
+        seen = true
+        i += 1
+    if i < e and src.byte(i) == 46:
+        i += 1
+        while i < e and src.byte(i) >= 48 and src.byte(i) <= 57:
+            if lead < 0 and src.byte(i) != 48:
+                lead = len(digits)
+            digits += src[i]
+            seen = true
+            i += 1
+    if isig == e:                                       # a sign alone (only a root value: see below)
+        return _inf_nan(src, e)
+    if e - isig == 1 and src.byte(isig) == 48 and e < len(src) and (src.byte(e) == 120 or src.byte(e) == 88):
+        return _hex_nonzero(src, e + 1)
+    if not seen or lead < 0:
+        return false
+    exp = 0
+    if i < e and (src.byte(i) == 101 or src.byte(i) == 69):
+        j = i + 1
+        neg = false
+        if j < e and (src.byte(j) == 43 or src.byte(j) == 45):
+            neg = src.byte(j) == 45
+            j += 1
+        if j < e and src.byte(j) >= 48 and src.byte(j) <= 57:
+            while j < e and src.byte(j) >= 48 and src.byte(j) <= 57:
+                if exp < 100000:
+                    exp = exp * 10 + src.byte(j) - 48
+                j += 1
+            if neg:
+                exp = -exp
+    lexp = intn - 1 - lead + exp        # the first nonzero digit is that power of 10
+    if lexp > -320:
+        return true
+    if lexp < -330:
+        return false
+    sig = digits[lead..]
+    if len(sig) > 40:
+        sticky = false
+        for k in 40..len(sig):
+            if sig.byte(k) != 48:
+                sticky = true
+        sig = sig[..40] + ("1" if sticky else "")
+    return ("0." + sig + "e" + str(lexp + 1)).to_float(0.0) != 0.0
+
+# strtod reads on past a number's bytes when they are a sign alone or [sign] 0 and an x
+# follows: inf, nan or a hex float. That happens only for the root value, which may be followed
+# by anything (inside an array or object a number is followed by , ] } or space).
+fn _inf_nan(s: str, i: int) bool:
+    w = s[i..min(i + 3, len(s))].lower()
+    return w == "inf" or w == "nan"
+
+fn _hexd(c: int) int:
+    return _hexval(c)
+
+# the hex float after "0x" at i is nonzero (0x alone is the number 0)
+fn _hex_nonzero(s: str, i0: int) bool:
+    e = len(s)
+    i = i0
+    lead = -1           # the first nonzero digit's position among the digits, and its value
+    leadv = 0
+    nd = 0
+    intn = 0
+    more = false        # a nonzero bit after the leading one
+    while i < e and _hexd(s.byte(i)) >= 0:
+        v = _hexd(s.byte(i))
+        if lead < 0 and v != 0:
+            lead = nd
+            leadv = v
+        elif lead >= 0 and v != 0:
+            more = true
+        nd += 1
+        intn += 1
+        i += 1
+    if i < e and s.byte(i) == 46:
+        i += 1
+        while i < e and _hexd(s.byte(i)) >= 0:
+            v = _hexd(s.byte(i))
+            if lead < 0 and v != 0:
+                lead = nd
+                leadv = v
+            elif lead >= 0 and v != 0:
+                more = true
+            nd += 1
+            i += 1
+    if nd == 0 or lead < 0:
+        return false
+    exp = 0
+    if i < e and (s.byte(i) == 112 or s.byte(i) == 80):
+        j = i + 1
+        neg = false
+        if j < e and (s.byte(j) == 43 or s.byte(j) == 45):
+            neg = s.byte(j) == 45
+            j += 1
+        if j < e and s.byte(j) >= 48 and s.byte(j) <= 57:
+            while j < e and s.byte(j) >= 48 and s.byte(j) <= 57:
+                if exp < 100000:
+                    exp = exp * 10 + s.byte(j) - 48
+                j += 1
+            if neg:
+                exp = -exp
+    top = 3
+    while (leadv >> top) & 1 == 0:
+        top -= 1
+    if leadv & ((1 << top) - 1) != 0:
+        more = true
+    bexp = 4 * (intn - 1 - lead) + top + exp       # the leading bit is 2 to this power
+    if bexp >= -1074:
+        return true
+    return bexp == -1075 and more                  # above half the smallest double rounds up

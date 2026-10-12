@@ -3955,7 +3955,488 @@ fn drain[T: Ord](h: mut Heap[T]) [T]:
     return out
 ```
 
-## library/std/html.tn
+## library/std/html/data.tn
+
+```tern
+# html: the render's data, a JSON value, parsed into flat arrays: values in _Data.vals (a
+# container's members are a run of _Data.mem), strings left in the text unless they have
+# escapes (those are decoded into _Data.dec).
+
+import simd
+
+const _NULL = 0
+const _FALSE = 1
+const _TRUE = 2
+const _NUM = 3
+const _STR = 4
+const _ARR = 5
+const _OBJ = 6
+
+struct _V:
+    kind: int
+    s: int          # a string's or number's text: src[s..s + n], or dec[-1 - s..] when s < 0;
+    n: int          # an array's or object's JSON text: src[s..s + n]
+    first: int      # an array's or object's members: mem[first..first + count]; anything
+    count: int      # else's JSON text: src[first..first + count] (for {{json}})
+
+# a value's JSON text: src[_raw(v).._raw(v) + _rawn(v)]
+fn _raw(v: _V) int:
+    return v.s if v.kind >= _ARR else v.first
+
+fn _rawn(v: _V) int:
+    return v.n if v.kind >= _ARR else v.count
+
+struct _M:
+    ks: int         # an object member's key (as _V.s: in src, or decoded in dec)
+    kn: int
+    v: int          # the value: an index into vals
+
+struct _Data:
+    src: str
+    dec: str
+    vals: [_V]
+    mem: [_M]
+    stk: [_M]       # members of the containers being parsed
+    i: int
+    depth: int
+
+fn _parse_data(src: str) _Data:
+    d = _Data(src, "", [], [], [], 0, 0)
+    return d
+
+fn _ws(d: mut _Data):
+    n = len(d.src)
+    while d.i < n:
+        c = d.src.byte(d.i)
+        if c != 32 and c != 10 and c != 13 and c != 9:
+            return
+        d.i += 1
+
+fn _hexval(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 97 and c <= 102:
+        return c - 87
+    if c >= 65 and c <= 70:
+        return c - 55
+    return -1
+
+# four hex digits at q (fewer if they'd reach e; a non-hex digit counts as 0)
+fn _hex4(s: str, q: int, e: int) int:
+    cp = 0
+    for k in 1..5:
+        if q + k >= e:
+            break
+        v = _hexval(s.byte(q + k))
+        cp = cp * 16 + (0 if v < 0 else v)
+    return cp
+
+fn _utf8(out: mut str, cp: int):
+    if cp < 0x80:
+        out += chr(cp)
+    elif cp < 0x800:
+        out += chr(0xC0 | cp >> 6) + chr(0x80 | (cp & 63))
+    elif cp < 0x10000:
+        out += chr(0xE0 | cp >> 12) + chr(0x80 | (cp >> 6 & 63)) + chr(0x80 | (cp & 63))
+    else:
+        out += chr(0xF0 | cp >> 18) + chr(0x80 | (cp >> 12 & 63)) + chr(0x80 | (cp >> 6 & 63)) + chr(0x80 | (cp & 63))
+
+# a string at d.i (its opening quote): its text as (s, n), see _V.s
+fn _str(d: mut _Data, s: mut int, n: mut int) bool:
+    src = d.src
+    e = len(src)
+    start = d.i + 1
+    i = start
+    plain = true
+    quote = simd.splat(34)
+    bslash = simd.splat(92)
+    while i < e:
+        if i + 16 <= e:                                 # 16 bytes without " or \: skip them
+            v = simd.load(src, i)
+            k = simd.first_lane(simd.eq(v, quote) | simd.eq(v, bslash))
+            i += k
+            if k == 16:
+                continue
+        c = src.byte(i)
+        if c == 34:
+            break
+        if c == 92:
+            plain = false
+            i += 1
+        i += 1
+    if i >= e:
+        return false
+    d.i = i + 1
+    if plain:
+        s = start
+        n = i - start
+        return true
+    base = len(d.dec)
+    q = start
+    run = start
+    while q < i:
+        if src.byte(q) != 92:
+            q += 1
+            continue
+        d.dec += src[run..q]
+        q += 1
+        c = src.byte(q)
+        if c == 110:
+            d.dec += "\n"
+        elif c == 116:
+            d.dec += "\t"
+        elif c == 114:
+            d.dec += "\r"
+        elif c == 98:
+            d.dec += "\x08"
+        elif c == 102:
+            d.dec += "\x0c"
+        elif c == 117:
+            cp = _hex4(src, q, i)
+            q += 4
+            if cp >= 0xD800 and cp < 0xDC00 and q + 6 < i and src.byte(q + 1) == 92 and src.byte(q + 2) == 117:
+                lo = _hex4(src, q + 2, i)                       # a surrogate pair
+                if lo >= 0xDC00 and lo < 0xE000:
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                    q += 6
+            _utf8(&d.dec, cp)
+        else:
+            d.dec += chr(c)
+        q += 1
+        run = q
+    if run < i:
+        d.dec += src[run..i]
+    s = -1 - base
+    n = len(d.dec) - base
+    return true
+
+fn _lit(s: str, i: int, w: str) bool:
+    if len(s) - i < len(w):
+        return false
+    for k in 0..len(w):
+        if s.byte(i + k) != w.byte(k):
+            return false
+    return true
+
+# a number's bytes (as the C took them: also NUL)
+fn _numch(c: int) bool:
+    return (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46 or c == 101 or c == 69 or c == 0
+
+# the value at d.i: its index in d.vals, or -1 if it isn't JSON. A value is pushed after its
+# members (so the root is the last one).
+fn _value(d: mut _Data) int:
+    _ws(&d)
+    n = len(d.src)
+    if d.i >= n:
+        return -1
+    d.depth += 1
+    if d.depth > 200:
+        return -1
+    raw = d.i
+    c = d.src.byte(raw)
+    kind = _NULL
+    s = 0
+    sn = 0
+    first = 0
+    count = 0
+    if c == 34:
+        if not _str(&d, &s, &sn):
+            return -1
+        kind = _STR
+    elif c == 91 or c == 123:
+        obj = c == 123
+        close = 125 if obj else 93
+        d.i += 1
+        base = len(d.stk)
+        _ws(&d)
+        if d.i < n and d.src.byte(d.i) == close:
+            d.i += 1
+        else:
+            while true:
+                ks = 0
+                kn = 0
+                _ws(&d)
+                if obj:
+                    if d.i >= n or d.src.byte(d.i) != 34 or not _str(&d, &ks, &kn):
+                        return -1
+                    _ws(&d)
+                    if d.i >= n or d.src.byte(d.i) != 58:
+                        return -1
+                    d.i += 1
+                kid = _value(&d)
+                if kid < 0:
+                    return -1
+                d.stk.push(_M(ks, kn, kid))
+                _ws(&d)
+                if d.i < n and d.src.byte(d.i) == 44:
+                    d.i += 1
+                    continue
+                if d.i < n and d.src.byte(d.i) == close:
+                    d.i += 1
+                    break
+                return -1
+        first = len(d.mem)
+        count = len(d.stk) - base
+        for k in base..len(d.stk):
+            d.mem.push(d.stk[k])
+        while len(d.stk) > base:
+            d.stk.pop()
+        kind = _OBJ if obj else _ARR
+        s = raw
+        sn = d.i - raw
+    elif _lit(d.src, raw, "true"):
+        kind = _TRUE
+        d.i += 4
+    elif _lit(d.src, raw, "false"):
+        kind = _FALSE
+        d.i += 5
+    elif _lit(d.src, raw, "null"):
+        d.i += 4
+    else:
+        while d.i < n and _numch(d.src.byte(d.i)):
+            d.i += 1
+        if d.i == raw:
+            return -1
+        kind = _NUM
+        s = raw
+        sn = d.i - raw
+    if kind < _ARR:
+        first = raw
+        count = d.i - raw
+    d.depth -= 1
+    d.vals.push(_V(kind, s, sn, first, count))
+    return len(d.vals) - 1
+
+# is the number text src[a..a + n] nonzero, as C's strtod reads it (the longest prefix that is
+# a number; past a NUL nothing counts)? strtod is exact, so only an exponent below about -324
+# makes nonzero digits 0: the digits are shortened (with a sticky digit) to fit to_float.
+fn _num_nonzero(src: str, a: int, n: int) bool:
+    e = a + n
+    i = a
+    if i < e and (src.byte(i) == 43 or src.byte(i) == 45):
+        i += 1
+    isig = i
+    digits = ""
+    lead = -1           # the position (in digits) of the first nonzero digit
+    intn = 0            # digits before the point
+    seen = false
+    while i < e and src.byte(i) >= 48 and src.byte(i) <= 57:
+        if lead < 0 and src.byte(i) != 48:
+            lead = len(digits)
+        digits += src[i]
+        intn += 1
+        seen = true
+        i += 1
+    if i < e and src.byte(i) == 46:
+        i += 1
+        while i < e and src.byte(i) >= 48 and src.byte(i) <= 57:
+            if lead < 0 and src.byte(i) != 48:
+                lead = len(digits)
+            digits += src[i]
+            seen = true
+            i += 1
+    if isig == e:                                       # a sign alone (only a root value: see below)
+        return _inf_nan(src, e)
+    if e - isig == 1 and src.byte(isig) == 48 and e < len(src) and (src.byte(e) == 120 or src.byte(e) == 88):
+        return _hex_nonzero(src, e + 1)
+    if not seen or lead < 0:
+        return false
+    exp = 0
+    if i < e and (src.byte(i) == 101 or src.byte(i) == 69):
+        j = i + 1
+        neg = false
+        if j < e and (src.byte(j) == 43 or src.byte(j) == 45):
+            neg = src.byte(j) == 45
+            j += 1
+        if j < e and src.byte(j) >= 48 and src.byte(j) <= 57:
+            while j < e and src.byte(j) >= 48 and src.byte(j) <= 57:
+                if exp < 100000:
+                    exp = exp * 10 + src.byte(j) - 48
+                j += 1
+            if neg:
+                exp = -exp
+    lexp = intn - 1 - lead + exp        # the first nonzero digit is that power of 10
+    if lexp > -320:
+        return true
+    if lexp < -330:
+        return false
+    sig = digits[lead..]
+    if len(sig) > 40:
+        sticky = false
+        for k in 40..len(sig):
+            if sig.byte(k) != 48:
+                sticky = true
+        sig = sig[..40] + ("1" if sticky else "")
+    return ("0." + sig + "e" + str(lexp + 1)).to_float(0.0) != 0.0
+
+# strtod reads on past a number's bytes when they are a sign alone or [sign] 0 and an x
+# follows: inf, nan or a hex float. That happens only for the root value, which may be followed
+# by anything (inside an array or object a number is followed by , ] } or space).
+fn _inf_nan(s: str, i: int) bool:
+    w = s[i..min(i + 3, len(s))].lower()
+    return w == "inf" or w == "nan"
+
+fn _hexd(c: int) int:
+    return _hexval(c)
+
+# the hex float after "0x" at i is nonzero (0x alone is the number 0)
+fn _hex_nonzero(s: str, i0: int) bool:
+    e = len(s)
+    i = i0
+    lead = -1           # the first nonzero digit's position among the digits, and its value
+    leadv = 0
+    nd = 0
+    intn = 0
+    more = false        # a nonzero bit after the leading one
+    while i < e and _hexd(s.byte(i)) >= 0:
+        v = _hexd(s.byte(i))
+        if lead < 0 and v != 0:
+            lead = nd
+            leadv = v
+        elif lead >= 0 and v != 0:
+            more = true
+        nd += 1
+        intn += 1
+        i += 1
+    if i < e and s.byte(i) == 46:
+        i += 1
+        while i < e and _hexd(s.byte(i)) >= 0:
+            v = _hexd(s.byte(i))
+            if lead < 0 and v != 0:
+                lead = nd
+                leadv = v
+            elif lead >= 0 and v != 0:
+                more = true
+            nd += 1
+            i += 1
+    if nd == 0 or lead < 0:
+        return false
+    exp = 0
+    if i < e and (s.byte(i) == 112 or s.byte(i) == 80):
+        j = i + 1
+        neg = false
+        if j < e and (s.byte(j) == 43 or s.byte(j) == 45):
+            neg = s.byte(j) == 45
+            j += 1
+        if j < e and s.byte(j) >= 48 and s.byte(j) <= 57:
+            while j < e and s.byte(j) >= 48 and s.byte(j) <= 57:
+                if exp < 100000:
+                    exp = exp * 10 + s.byte(j) - 48
+                j += 1
+            if neg:
+                exp = -exp
+    top = 3
+    while (leadv >> top) & 1 == 0:
+        top -= 1
+    if leadv & ((1 << top) - 1) != 0:
+        more = true
+    bexp = 4 * (intn - 1 - lead) + top + exp       # the leading bit is 2 to this power
+    if bexp >= -1074:
+        return true
+    return bexp == -1075 and more                  # above half the smallest double rounds up
+```
+
+## library/std/html/escape.tn
+
+```tern
+# html: escaping, 16 bytes at a time. A block's bytes to replace as a mask, then from one to
+# the next (the clean run before each is one append, its entity another).
+
+import simd
+
+fn escape(s: str) str:
+    i = _first_esc(s, 0, len(s))
+    if i == len(s):
+        return s
+    out = ""
+    out.reserve(len(s) + _growth(s, i))           # exactly its length
+    _esc_into(&out, s, 0, len(s))
+    return out
+
+# how many bytes escaping s[i..] adds: & and ' 4 each, < and > 3, " 5
+fn _growth(s: str, i0: int) int:
+    n = len(s)
+    g = 0
+    i = i0
+    while i < n:
+        v = simd.load_upto(s, i)
+        w = (simd.eq(v | simd.splat(2), simd.splat(62)) & simd.splat(3)) | (simd.eq(v | simd.splat(1), simd.splat(39)) & simd.splat(4)) | (simd.eq(v, simd.splat(34)) & simd.splat(5))
+        g += simd.sum(w)                            # (load_upto's zeros past the end add 0)
+        i += 16
+    return g
+
+# lanes 0 to 15, to compare with a count: simd.lt(_lanes(), simd.splat(k)) is the first k
+fn _lanes() bytes16:
+    return simd.of("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f")
+
+# the lanes of the 16 bytes at i that are before b
+fn _upto(i: int, b: int) bytes16:
+    return simd.lt(_lanes(), simd.splat(min(b - i, 16)))
+
+# & < > " ' : 255 in their lanes (< and > are 60 and 62, & and ' are 38 and 39)
+fn _html16(v: bytes16) bytes16:
+    return simd.eq(v | simd.splat(2), simd.splat(62)) | simd.eq(v | simd.splat(1), simd.splat(39)) | simd.eq(v, simd.splat(34))
+
+# < > & : the bytes {{json}} writes as \u escapes
+fn _json16(v: bytes16) bytes16:
+    return simd.eq(v | simd.splat(2), simd.splat(62)) | simd.eq(v, simd.splat(38))
+
+# the first byte of s[i..b] that escape replaces (b if none)
+fn _first_esc(s: str, i0: int, b: int) int:
+    i = i0
+    while i < b:
+        k = simd.first_lane(_html16(simd.load_upto(s, i)) & _upto(i, b))
+        if k < 16:
+            return i + k
+        i += 16
+    return b
+
+fn _entity(c: int) str:
+    if c == 38:
+        return "&amp;"
+    if c == 60:
+        return "&lt;"
+    if c == 62:
+        return "&gt;"
+    if c == 34:
+        return "&quot;"
+    return "&#39;"
+
+# out += s[a..b] escaped
+fn _esc_into(out: mut str, s: str, a: int, b: int):
+    run = a
+    i = a
+    while i < b:
+        m = _html16(simd.load_upto(s, i)) & _upto(i, b)
+        if simd.any(m):
+            bits = simd.bits(m)
+            while bits != 0:
+                k = i + simd.first(bits)
+                out += s[run..k] + _entity(s.byte(k))
+                run = k + 1
+                bits &= bits - 1
+        i += 16
+    out += s[run..b]
+
+# out += s[a..b] with < > & as < > & (safe inside <script>)
+fn _json_into(out: mut str, s: str, a: int, b: int):
+    run = a
+    i = a
+    while i < b:
+        m = _json16(simd.load_upto(s, i)) & _upto(i, b)
+        if simd.any(m):
+            bits = simd.bits(m)
+            while bits != 0:
+                k = i + simd.first(bits)
+                c = s.byte(k)
+                out += s[run..k] + ("\\u003c" if c == 60 else "\\u003e" if c == 62 else "\\u0026")
+                run = k + 1
+                bits &= bits - 1
+        i += 16
+    out += s[run..b]
+```
+
+## library/std/html/html.tn
 
 ```tern
 # html: HTML escaping and templates that escape by default.
@@ -3998,6 +4479,430 @@ fn try_render_file(path: str, data: str) Result[str, str]:
     if error() != "":
         return Err("html: render failed: " + error())
     return Ok(out)
+```
+
+## library/std/html/render.tn
+
+```tern
+# html: rendering a template's nodes over the data. Names are looked up in the innermost
+# {{#each}} element first, then outward.
+
+import task
+
+struct _R:
+    out: str
+    sv: [int]       # the scopes' values (indexes into the data's vals; -1: none)
+    si: [int]       # their {{@index}} (-1 at the root)
+    depth: int      # partials inside partials
+    err: str
+
+fn _set_error(e: str):
+    task.local_set("html.error", e)
+
+fn error() str:
+    return task.local_get("html.error")
+
+fn render(template: str, data: str) str:
+    t = _Tpl(template, [], false, "", "", 0.0)
+    e = _compile(&t)
+    if e != "":
+        _set_error(e)
+        return ""
+    return _render_with(t, data)
+
+fn render_file(path: str, data: str) str:
+    match _load_file(_cap(_cnul(path), 1023)):
+        Ok(t):
+            return _render_with(t, data)
+        Err(e):
+            _set_error(e)
+            return ""
+
+fn _render_with(t: _Tpl, data: str) str:
+    d = _Data(data, "", [], [], [], 0, 0)
+    root = -1
+    if len(data) > 0:
+        d.vals.reserve(len(data) / 12 + 4)       # (json.encode output: a value per ~15 bytes)
+        d.mem.reserve(len(data) / 12 + 4)
+        root = _value(&d)
+        if root < 0:
+            _set_error("the data isn't JSON (pass json.encode(value))")
+            return ""
+    r = _R("", [root], [-1], 0, "")
+    if not _render(&r, d, t, 0, len(t.nodes)):
+        _set_error(r.err)
+        return ""
+    _set_error("")
+    return r.out
+
+# does key k (a member's ks, kn) equal s[a..a + n]?
+fn _key_is(d: _Data, ks: int, s: str, a: int, n: int) bool:
+    if ks >= 0:
+        for k in 0..n:
+            if d.src.byte(ks + k) != s.byte(a + k):
+                return false
+        return true
+    b = -1 - ks
+    for k in 0..n:
+        if d.dec.byte(b + k) != s.byte(a + k):
+            return false
+    return true
+
+fn _member(d: _Data, v: int, s: str, a: int, n: int) int:
+    if v < 0 or d.vals[v].kind != _OBJ:
+        return -1
+    first = d.vals[v].first
+    for k in first..first + d.vals[v].count:
+        if d.mem[k].kn == n and _key_is(d, d.mem[k].ks, s, a, n):
+            return d.mem[k].v
+    return -1
+
+fn _dot(s: str, a: int, b: int) int:
+    for k in a..b:
+        if s.byte(k) == 46:
+            return k
+    return -1
+
+# the value named s[a..a + n]: an index into d.vals, -1 if there's none, or -2 - i for an
+# {{@index}} of i
+fn _lookup(r: _R, d: _Data, s: str, a: int, n: int) int:
+    top = len(r.sv) - 1
+    if n == 1 and s.byte(a) == 46:
+        return r.sv[top]
+    if n == 6 and _starts(s, a, a + n, "@index"):
+        i = top
+        while i >= 0:
+            if r.si[i] >= 0:
+                return -2 - r.si[i]
+            i -= 1
+        return -1
+    e = a + n
+    dot = _dot(s, a, e)
+    first = n if dot < 0 else dot - a
+    v = -1
+    i = top
+    while i >= 0 and v < 0:
+        v = _member(d, r.sv[i], s, a, first)
+        i -= 1
+    while v >= 0 and dot >= 0:
+        b = dot + 1
+        dot = _dot(s, b, e)
+        v = _member(d, v, s, b, (e if dot < 0 else dot) - b)
+    return v
+
+fn _truthy(d: _Data, v: int) bool:
+    if v == -1:
+        return false
+    if v < -1:
+        return v != -2                          # an {{@index}}: not 0
+    k = d.vals[v].kind
+    if k == _NULL or k == _FALSE:
+        return false
+    if k == _NUM:
+        s = d.vals[v].s
+        n = d.vals[v].n
+        if n == 1 and d.src.byte(s) == 48:
+            return false
+        return _num_nonzero(d.src, s, n)
+    if k == _STR:
+        return d.vals[v].n > 0
+    if k == _ARR or k == _OBJ:
+        return d.vals[v].count > 0
+    return true
+
+# a value as text: strings and (as JSON) arrays and objects escaped unless raw
+fn _scalar(out: mut str, d: _Data, v: int, escape: bool):
+    if v == -1:
+        return
+    if v < -1:
+        out += str(-2 - v)
+        return
+    k = d.vals[v].kind
+    if k == _STR:
+        s = d.vals[v].s
+        n = d.vals[v].n
+        if s >= 0:
+            if escape:
+                _esc_into(&out, d.src, s, s + n)
+            else:
+                out += d.src[s..s + n]
+        else:
+            b = -1 - s
+            if escape:
+                _esc_into(&out, d.dec, b, b + n)
+            else:
+                out += d.dec[b..b + n]
+    elif k == _NUM:
+        out += d.src[d.vals[v].s..d.vals[v].s + d.vals[v].n]
+    elif k == _TRUE:
+        out += "true"
+    elif k == _FALSE:
+        out += "false"
+    elif k == _ARR or k == _OBJ:
+        a = d.vals[v].s
+        if escape:
+            _esc_into(&out, d.src, a, a + d.vals[v].n)
+        else:
+            out += d.src[a..a + d.vals[v].n]
+
+# {{json x}}: the value's JSON text, safe inside <script> (an {{@index}} writes nothing)
+fn _json_out(out: mut str, d: _Data, v: int):
+    if v == -1:
+        out += "null"
+    elif v >= 0:
+        a = _raw(d.vals[v])
+        _json_into(&out, d.src, a, a + _rawn(d.vals[v]))
+
+fn _render(r: mut _R, d: _Data, t: _Tpl, lo: int, hi: int) bool:
+    i = lo
+    while i < hi:
+        nd = t.nodes[i]
+        k = nd.kind
+        if k == _TEXT:
+            r.out += t.src[nd.a..nd.a + nd.n]
+        elif k == _VAR:
+            _scalar(&r.out, d, _lookup(r, d, t.src, nd.a, nd.n), true)
+        elif k == _RAW:
+            _scalar(&r.out, d, _lookup(r, d, t.src, nd.a, nd.n), false)
+        elif k == _JSON:
+            _json_out(&r.out, d, _lookup(r, d, t.src, nd.a, nd.n))
+        elif k == _IF or k == _UNLESS:
+            yes = _truthy(d, _lookup(r, d, t.src, nd.a, nd.n)) == (k == _IF)
+            end = nd.jump                               # an {{else}} or the {{/if}}
+            close = end
+            if t.nodes[end].kind == _ELSE:
+                close = t.nodes[end].jump
+            if yes:
+                if not _render(&r, d, t, i + 1, end):
+                    return false
+            elif close != end:
+                if not _render(&r, d, t, end + 1, close):
+                    return false
+            i = close
+        elif k == _EACH:
+            v = _lookup(r, d, t.src, nd.a, nd.n)
+            end = nd.jump
+            if v >= 0 and (d.vals[v].kind == _ARR or d.vals[v].kind == _OBJ) and len(r.sv) < 64:
+                first = d.vals[v].first
+                for j in 0..d.vals[v].count:
+                    r.sv.push(d.mem[first + j].v)
+                    r.si.push(j)
+                    ok = _render(&r, d, t, i + 1, end)
+                    r.sv.pop()
+                    r.si.pop()
+                    if not ok:
+                        return false
+            i = end
+        elif k == _PARTIAL:
+            name = _cnul(t.src[nd.a..nd.a + nd.n])
+            if not t.file:
+                r.err = _err(f"line {nd.line}: " + "{{> " + name + "}} works in html.render_file only")
+                return false
+            if r.depth > 16:
+                r.err = "partials nested too deeply (a loop?)"
+                return false
+            match _load_file(_cap(t.dir + "/" + name, 2047)):
+                Ok(pt):
+                    r.depth += 1
+                    ok = _render(&r, d, pt, 0, len(pt.nodes))
+                    r.depth -= 1
+                    if not ok:
+                        return false
+                Err(e):
+                    r.err = e
+                    return false
+        i += 1
+    return true
+```
+
+## library/std/html/tpl.tn
+
+```tern
+# html: templates, parsed once into a list of nodes. A block's opener jumps to its {{else}} or
+# its {{/...}}; an {{else}} jumps to the {{/...}}; the {{/...}} back to its opener.
+
+import fs
+import task
+
+const _TEXT = 0
+const _VAR = 1
+const _RAW = 2
+const _JSON = 3
+const _EACH = 4
+const _IF = 5
+const _UNLESS = 6
+const _ELSE = 7
+const _END = 8
+const _PARTIAL = 9
+
+struct _Node:
+    kind: int
+    a: int          # its text: src[a..a + n] (a name, or the text a _TEXT node writes)
+    n: int
+    jump: int
+    line: int
+
+struct _Tpl:
+    src: str
+    nodes: [_Node]
+    file: bool      # from render_file: {{> x}} works, relative to dir
+    dir: str
+    path: str
+    mtime: float
+
+# error messages are kept to 255 bytes, and a name in one ends at a NUL byte (as the C did)
+fn _cap(s: str, n: int) str:
+    return s[..n] if len(s) > n else s
+
+fn _cnul(s: str) str:
+    for k in 0..len(s):
+        if s.byte(k) == 0:
+            return s[..k]
+    return s
+
+fn _err(msg: str) str:
+    return _cap(msg, 255)
+
+fn _starts(s: str, a: int, b: int, w: str) bool:
+    if b - a < len(w):
+        return false
+    for k in 0..len(w):
+        if s.byte(a + k) != w.byte(k):
+            return false
+    return true
+
+fn _lines(s: str, a: int, b: int) int:
+    n = 0
+    for k in a..b:
+        if s.byte(k) == 10:
+            n += 1
+    return n
+
+# t.src into t.nodes: "" or what's wrong
+fn _compile(t: mut _Tpl) str:
+    src = t.src
+    e = len(src)
+    open: [int] = []
+    line = 1
+    p = 0
+    t.nodes = []
+    while p < e:
+        o = src.find_from("{{", p)
+        if o < 0:
+            t.nodes.push(_Node(_TEXT, p, e - p, -1, line))
+            break
+        if o > p:
+            t.nodes.push(_Node(_TEXT, p, o - p, -1, line))
+        line += _lines(src, p, o)
+        triple = o + 2 < e and src.byte(o + 2) == 123
+        c = o + (3 if triple else 2)
+        close = src.find_from("}}}" if triple else "}}", c)
+        if close < 0:
+            return _err(f"line {line}: a " + "{{ without }}")
+        a = c
+        b = close
+        while a < b and src.byte(a) == 32:
+            a += 1
+        while b > a and src.byte(b - 1) == 32:
+            b -= 1
+        p = close + (3 if triple else 2)
+        if triple:
+            t.nodes.push(_Node(_RAW, a, b - a, -1, line))
+            continue
+        if a < b and src.byte(a) == 33:                 # {{! a comment }}
+            continue
+        if _starts(src, a, b, "json "):
+            a += 5
+            while a < b and src.byte(a) == 32:
+                a += 1
+            t.nodes.push(_Node(_JSON, a, b - a, -1, line))
+            continue
+        if a < b and src.byte(a) == 62:                 # {{> partial}}
+            a += 1
+            while a < b and src.byte(a) == 32:
+                a += 1
+            t.nodes.push(_Node(_PARTIAL, a, b - a, -1, line))
+            continue
+        if a < b and src.byte(a) == 35:                 # {{#...}}
+            kind = -1
+            if b - a > 6 and _starts(src, a, b, "#each "):
+                kind = _EACH
+                a += 6
+            elif b - a > 4 and _starts(src, a, b, "#if "):
+                kind = _IF
+                a += 4
+            elif b - a > 8 and _starts(src, a, b, "#unless "):
+                kind = _UNLESS
+                a += 8
+            else:
+                return _err(f"line {line}: unknown block " + "{{" + _cnul(src[a..b]) + "}} (use #each, #if, #unless)")
+            while a < b and src.byte(a) == 32:
+                a += 1
+            if len(open) == 64:
+                return _err(f"line {line}: blocks nested too deeply")
+            open.push(len(t.nodes))
+            t.nodes.push(_Node(kind, a, b - a, -1, line))
+            continue
+        if b - a == 4 and _starts(src, a, b, "else"):
+            top = -1 if len(open) == 0 else t.nodes[open[len(open) - 1]].kind
+            if top != _IF and top != _UNLESS:
+                return _err(f"line {line}: " + "{{else}} outside {{#if}}")
+            t.nodes[open[len(open) - 1]].jump = len(t.nodes)      # the if jumps here when false
+            open[len(open) - 1] = len(t.nodes)
+            t.nodes.push(_Node(_ELSE, a, 0, -1, line))
+            continue
+        if a < b and src.byte(a) == 47:                 # {{/...}}
+            if len(open) == 0:
+                return _err(f"line {line}: " + "{{" + _cnul(src[a..b]) + "}} closes nothing")
+            opener = open.pop()
+            t.nodes[opener].jump = len(t.nodes)
+            t.nodes.push(_Node(_END, a, 0, opener, line))
+            continue
+        t.nodes.push(_Node(_VAR, a, b - a, -1, line))
+    if len(open) > 0:
+        return _err(f"line {t.nodes[open[len(open) - 1]].line}: " + "{{#...}} is never closed")
+    return ""
+
+# template files are parsed once and kept (parsed again when the file changes)
+struct _Files:
+    m: {str: _Tpl}
+
+const _FILES = task.shared(_Files({}))
+
+fn _cached(f: _Files, path: str, mtime: float) Option[_Tpl]:
+    if path in f.m:
+        t = f.m[path]
+        if t.mtime == mtime:
+            return Some(t)
+    return None
+
+fn _keep(f: mut _Files, t: _Tpl):
+    f.m[t.path] = t
+
+fn _load_file(path: str) Result[_Tpl, str]:
+    info = fs.stat(path)
+    if not info.exists:
+        return Err(_err("can't read the template " + _cnul(path)))
+    match _cached(_FILES.get(), path, info.modified):
+        Some(t):
+            return Ok(t)
+        None:
+            pass
+    src = fs.read(path)
+    if src == "" and not info.is_dir and fs.error() != "":
+        return Err(_err("can't read the template " + _cnul(path)))
+    slash = -1
+    dir = _cap(path, 1023)
+    for k in 0..len(dir):
+        if dir.byte(k) == 47:
+            slash = k
+    dir = dir[..slash] if slash >= 0 else "."
+    t = _Tpl(src, [], true, dir, path, info.modified)
+    e = _compile(&t)
+    if e != "":
+        return Err(_err(path + ": " + e))
+    _FILES.update(fn(f) _keep(&f, t))
+    return Ok(t)
 ```
 
 ## library/std/http.tn

@@ -690,6 +690,33 @@ URL-like strings: every part, format, resolve, escapes, parse_query; and old vs
 new on 500k parses, 300k random Parts and 400k resolves (only raw_path differs, by design:
 Go's RawPath is the input as written, even when it is not a valid escaping).
 
+## html (2026-10-12: Tern, was C)
+
+`tern run bench/std/run.tn -- html`: a page of 1,000 users (a table row each with an
+`{{#if}}`, `{{@index}}`, six values and an `{{#each}}` of tags) rendered from the program's
+structs, 300 times; a one-line template with two values, a million times; escaping 1 MB of
+text with an entity every ~25 bytes, 300 times. Best of 5, load ~14. Tern encodes the structs
+with `json.encode` and renders that; Go: html/template `Execute` on the struct (it also escapes
+by context); Rust: handlebars 6 (the same template syntax) on the struct through serde.
+
+| | Tern | Go | Rust |
+|---|---|---|---|
+| page | **398 us** | 3389 us | 1893 us |
+| one-line template | **264 ns** | 840 ns | 372 ns |
+| escape | **1418 MB/s** | 662 MB/s | 672 MB/s |
+| peak RSS | **5.6 MB** | 23.9 MB | 7.9 MB |
+
+The module was C (runtime/html.h) until 2026-10-12. Against the C build, cycles
+(`/usr/bin/time -l`, best of 3): escape 0.83 vs 1.47 G, one-line template 0.91 vs 1.18 G,
+page 0.45 vs 0.53 G, render_file with a partial per row 2.01 vs 2.03 G (both mostly the stat
+that notices a changed file); peak RSS 4.26 vs 5.16, 2.00 vs 2.03, 3.54 vs 5.23, 2.16 vs 2.15 MB. Same
+output on 800,000 random templates and data and 15,000 template files with partials, except
+where the C read past its buffer: it ran strtod on a root number's text, unbounded, so
+`{{#if .}}` over data "1" could be false. What it took: values pushed once, after their
+members (no field writes into the array), a 5-int value record, arrays sized up front with the
+new `xs.reserve(n)` (growing by doubling faulted in fresh pages every render), and the
+escaped length counted 16 bytes at a time so the output is allocated once.
+
 ## toml (2026-10-11: Tern, was C)
 
 `tern run bench/std/run.tn -- toml`: a 9.7 MB Cargo.lock-like file of 40,000 packages from one
