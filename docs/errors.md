@@ -5796,33 +5796,6 @@ fn main():
 true Pair{n: 2, s: "b"}
 ```
 
-### json.decode(text, &value): text must be a str
-
-```tern error
-import json
-
-fn main():
-    n = 0
-    ok = json.decode(42, &n)
-```
-
-```error
-5: error: json.decode(text, &value): text must be a str
-```
-
-```tern
-import json
-
-fn main():
-    n = 0
-    ok = json.decode("42", &n)
-    print(ok, n)
-```
-
-```output
-true 42
-```
-
 ### query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not TYPE
 
 Each row becomes one struct, with columns matched to fields by name.

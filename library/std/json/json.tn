@@ -5,8 +5,8 @@
 #   ok = json.decode(req.body, &user)        # fills user; false (and no change) if invalid
 #   s = json.schema[User]()                  # User's JSON Schema (2020-12), as text
 #
-# Both are built into the compiler, which generates a dedicated encoder/decoder for
-# each type (no reflection). Struct fields map to JSON object keys by name; missing
+# Each type gets its own encoder and decoder, made while compiling (no reflection; see
+# codec.tn and the compiler's checker/json_codec.tn). Struct fields map to JSON object keys by name; missing
 # keys keep their current value; unknown keys are ignored; null keeps the value.
 # To tell a missing key from an empty value, make the field an Option and start it at None:
 # a missing key (or null) leaves None, "" gives Some("").
@@ -27,6 +27,32 @@
 #
 # Objects keep their keys in order (and repeated keys, as written); numbers keep their text
 # too, so int_or reads integers beyond float's 2^53 exactly.
+
+import simd
+
+fn encode[T](value: T) str:
+    o = ""
+    _enc[T](&o, value)
+    return o
+
+fn decode[T](text: str, out: mut T) bool:
+    p = _P(text, 0, 0, 0, simd.splat(0), 0, "")
+    d = out                                 # into a copy: bad input leaves out as it was
+    if not _dec[T](&p, &d):
+        return false
+    _ws_p(&p)
+    if p.i != len(text):
+        return false
+    out = d
+    return true
+
+# T's encoder and decoder: the compiler makes each one for its T (by kind, from codec.tn's
+# templates, or for a struct or an enum from its fields), so these bodies are never used
+fn _enc[T](o: mut str, v: T):
+    pass
+
+fn _dec[T](p: mut _P, out: mut T) bool:
+    return false
 
 enum Value:
     Null

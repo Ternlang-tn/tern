@@ -212,6 +212,21 @@ answer: 19727 37492219
 
 answer: 999998 6000000 498998294
 
+## json (2026-10-12: the encoders and decoders are Tern, were generated C)
+
+bench/tern/json.tn (encode + decode 300k structs, 3 times), best of 5, one thread:
+
+| | instructions | cycles | peak RSS |
+|---|---:|---:|---:|
+| **Tern** | **3.74G** | **0.66G** | **106.8 MB** |
+| Tern, the C codecs before | 4.22G | 0.73G | 106.8 MB |
+| Rust (serde_json) | 5.20G | 1.14G | 178.3 MB |
+| Go (encoding/json) | 20.58G | 4.21G | 261.9 MB |
+
+Decoding alone runs 13% fewer instructions and 15% fewer cycles than the C did: keys are
+compared in place (16 bytes at once, no string per key), numbers parse in one pass (strtod
+only for long or extreme ones), and short arrays wait in locals so they're made once at their size.
+
 ## lines, sort, json (2026-09-29 11:25, 64-bit references; load average 105 → 85, so wall times are noise; instructions retired and peak RAM are load-independent)
 
 | benchmark | Tern | Rust | Go |

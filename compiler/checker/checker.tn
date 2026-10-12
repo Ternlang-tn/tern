@@ -276,9 +276,15 @@ fn check_tparams(c: mut Checker, file: str, line: int, owner: str, tparams: [str
 # generic functions and types are only templates: the code generator gets their instances
 fn drop_templates(c: mut Checker):
     keep: [Func] = []
-    for f in c.fns:
-        if len(f.tparams) == 0:
+    for f in c.fns:                         # (and instances a first pass made for a type not yet inferred)
+        if len(f.tparams) == 0 and not (f.name.contains("?") and f.name in c.inst_targs):
             keep.push(f)
+    for t in keys(c.array_types):
+        if t.contains("?"):
+            c.array_types.remove(t)
+    for t in keys(c.map_types):
+        if t.contains("?"):
+            c.map_types.remove(t)
     ts: [TypeDecl] = []
     for t in c.types:
         if len(t.tparams) == 0:
@@ -2408,6 +2414,12 @@ fn call(c: mut Checker, e: Expr, expected: str) Expr:
             bi = builtin_instead(&c, fname, &args)
             if bi != "":
                 return call(&c, Expr.Call(l, t0, bi, args, kw, bi, md), expected)
+            if fname.contains("?") and fname in c.inst_targs and is_template_fn(c, generic_base(fname)):
+                # an instance an earlier pass made before a variable's type was known (show[[?]]
+                # for `xs = []`, pushed to later): inferred again now
+                again = infer_call(&c, l, generic_base(fname), args, expected)
+                if again != "" and again != fname:
+                    return call(&c, Expr.Call(l, t0, again, args, kw, again, md), expected)
             local = find_var(&c, lc)
             if local >= 0 and (is_fn(c.vars[local].ty) or (not (fname in c.fix) and not is_builtin(fname))):
                 # f(x) where f is a variable holding a function
@@ -2793,10 +2805,6 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if sp.ret != "void":
             note_type(&c, sp.ret, line)
         return sp.ret
-    if f == "json.encode":
-        if not json_ok(c, at[0], []):
-            err(&c, line, f"json.encode can't handle {at[0]}")
-        return "str"
     if f == "sqlite.query_into":
         t = at[3]
         row = t
@@ -2822,6 +2830,14 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
             err(&c, line, "sql.decode_rows(raw, &out): raw is a str")
         if at[1] != "?" and row != "?" and not (row in c.tix and c.types[c.tix[row]].kind != "enum" and json_ok(c, row, [])):
             err(&c, line, f"sql.decode_rows fills a struct or an array of structs whose fields json.decode can fill; not {at[1]}")
+        elif row in c.tix and "json._dec" in c.fix:
+            json_cols: [str] = []                     # JSON columns: decoded by json._dec[T] (cgen_glue json_field)
+            for fl in c.types[c.tix[row]].fields:
+                ft = json_option_inner(c, fl.ty) if json_option_inner(c, fl.ty) != "" else fl.ty
+                if not (ft == "int" or ft == "float" or ft == "bool" or ft == "str") and not label_enum(c, ft):
+                    json_cols.push(ft)
+            for ft in json_cols:
+                instantiate_fn(&c, "json._dec", [ft], line)
         return "int"
     if f == "flag._set":                      # flag._set(&out, field * 2 + first, i, x, s): see cgen_glue fset_body
         if at[0] != "?" and not (at[0] in c.tix and c.types[c.tix[at[0]]].kind != "enum"):
@@ -2831,12 +2847,6 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         return "bool"
     if f == "flag._layout":                   # flag._layout(v): the table of v's fields (cgen_glue flag_layout)
         return "str"
-    if f == "json.decode":
-        if not compat(at[0], "str"):
-            err(&c, line, "json.decode(text, &value): text must be a str")
-        if not json_ok(c, at[1], []):
-            err(&c, line, f"json.decode can't fill a {at[1]}")
-        return "bool"
     if f == "str":
         if not (at[0] == "int" or at[0] == "float" or at[0] == "bool" or at[0] == "str" or at[0] == "byte" or at[0] == "f32" or at[0] == "?"):
             err(&c, line, f"str() converts int, float, bool, or str, not {at[0]}")

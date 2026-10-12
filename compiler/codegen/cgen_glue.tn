@@ -6,33 +6,6 @@ from checker import c_buffer, c_callback_ok, c_scalar, elem, fn_parts, is_arr, i
 
 # ---------------------------------------------------------------- JSON: one encoder and one decoder per type
 
-fn need_json(g: mut Gen, t: str, decode: bool):
-    if decode:
-        if t in g.json_dec:
-            return
-        g.json_dec[t] = true
-    else:
-        if t in g.json_enc:
-            return
-        g.json_enc[t] = true
-    if is_arr(t):
-        need_json(&g, elem(t), decode)
-    elif is_map(t):
-        need_json(&g, map_kv(t).v, decode)
-    elif is_json_option(g, t):
-        need_json(&g, option_inner(t), decode)
-    elif is_enum(g, t):
-        if decode:
-            g.enum_names[t] = true
-        variants = g.types[g.tix[t]].variants
-        for v in variants:
-            for f in v.fields:
-                need_json(&g, f.ty, decode)
-    elif t in g.tix:
-        fields = g.types[g.tix[t]].fields
-        for f in fields:
-            need_json(&g, f.ty, decode)
-
 fn unit_only(g: Gen, t: str) bool:     # an enum whose variants carry nothing: JSON strings
     for v in g.types[g.tix[t]].variants:
         if len(v.fields) > 0:
@@ -69,125 +42,6 @@ fn zero(g: Gen, t: str) str:
     if t == "bool":
         return "false"
     return "NULL"
-
-fn je_body(g: Gen, t: str) str:
-    m = mangle(t)
-    if t == "int" or t == "byte":
-        return "str_append_int(o, v);"
-    if t == "float":
-        return "str_append_json_float(o, v);"
-    if t == "f32":
-        return "str_append_json_f32(o, v);"
-    if t == "bool":
-        return "str_append_bool(o, v);"
-    if t == "str":
-        return "str_append_json(o, v);"
-    if t == "[bool]":
-        return "str_append_raw(o, \"[\", 1); for (int64_t i = 0; i < v->len; i++) { if (i) str_append_raw(o, \",\", 1); str_append_bool(o, Ab_bit(v, i)); } str_append_raw(o, \"]\", 1);"
-    if is_arr(t):
-        et = elem(t)
-        return "str_append_raw(o, \"[\", 1); for (uint32_t i = 0; i < v->len; i++) { if (i) str_append_raw(o, \",\", 1); je_" + mangle(et) + "(o, " + dec("v->data[i]", et) + "); } str_append_raw(o, \"]\", 1);"
-    if is_map(t):
-        kv = map_kv(t)
-        key = "str_append_raw(o, \"\\\"\", 1); str_append_int(o, e->key); str_append_raw(o, \"\\\"\", 1);"
-        if kv.k == "str":
-            key = "str_append_json(o, (Str_t*)tern_dec(e->key));"
-        return "str_append_raw(o, \"{\", 1); bool first = true; for (uint32_t i = 0; i < v->used; i++) { " + m + "_e* e = &v->e[i]; if (!" + m + "_live(v, i)) continue; if (!first) str_append_raw(o, \",\", 1); first = false; " + key + " str_append_raw(o, \":\", 1); je_" + mangle(kv.v) + "(o, " + dec("e->val", kv.v) + "); } str_append_raw(o, \"}\", 1);"
-    if is_json_option(g, t):
-        inner = option_inner(t)
-        si = variant_index(g.types[g.tix[t]], "Some")
-        val = dec("v.u." + cf("Some") + "." + cf("value"), inner)
-        return f"if (v.tag == {si}) je_{mangle(inner)}(o, {val}); else str_append_raw(o, \"null\", 4);"
-    if is_enum(g, t):
-        return enum_je(g, t)
-    parts = ["str_append_raw(o, \"{\", 1);"]
-    fields = g.types[g.tix[t]].fields
-    for i in 0..len(fields):
-        f = fields[i]
-        sep = ","
-        if i == 0:
-            sep = ""
-        text = sep + "\"" + f.name + "\":"
-        parts.push("str_append_raw(o, " + c_lit(text) + ", " + str(len(text)) + "); je_" + mangle(f.ty) + "(o, " + dec("v." + cf(f.name), f.ty) + ");")
-    parts.push("str_append_raw(o, \"}\", 1);")
-    return " ".join(parts)
-
-fn jd_body(g: Gen, t: str) str:
-    m = mangle(t)
-    ct = ctype(t)
-    if t == "int":
-        return "return jp_int(j, out);"
-    if t == "byte":                          # a number from 0 to 255
-        return "int64_t n; if (!jp_int(j, &n) || n < 0 || n > 255) return false; *out = (uint8_t)n; return true;"
-    if t == "float":
-        return "return jp_float(j, out);"
-    if t == "f32":
-        return "double d; if (!jp_float(j, &d)) return false; *out = (float)d; return true;"
-    if t == "bool":
-        return "return jp_bool(j, out);"
-    if t == "str":
-        return "Str_t* s; if (!jp_str(j, &s)) return false; rl_s(*out); *out = s; return true;"
-    if is_arr(t):
-        et = elem(t)
-        em = mangle(et)
-        drop = ""
-        if is_rc(g, et):
-            drop = "rl_" + em + "(e);"
-        if et == "bool":                     # (bit-packed: grown as before)
-            return "if (!jp_eat(j, '[')) return false; " + ct + " a = " + m + "_new(0); if (!jp_eat(j, ']')) { do { bool e = false; if (!jd_" + em + "(j, &e)) { rl_" + m + "(a); return false; } " + m + "_push(&a, e); } while (jp_eat(j, ',')); if (!jp_eat(j, ']')) { rl_" + m + "(a); return false; } } rl_" + m + "(*out); *out = a; return true;"
-        # the first 16 elements wait in a local buffer, so a short array (most are) is
-        # allocated once at its size; a longer one grows as usual and is fitted at the end
-        bufdrop = ""
-        if is_rc(g, et):
-            bufdrop = "for (int i = 0; i < n; i++) rl_" + em + "(buf[i]); "
-        ce = ctype(et)
-        s = "if (!jp_eat(j, '[')) return false; " + ce + " buf[16]; int n = 0; " + ct + " a = NULL; "
-        s += "if (!jp_eat(j, ']')) { do { " + ce + " e = " + zero(g, et) + "; if (!jd_" + em + "(j, &e)) { " + drop + " goto fail; } "
-        s += "if (!a && n < 16) { buf[n++] = e; continue; } "
-        s += "if (!a) { a = " + m + "_new(32); for (int i = 0; i < n; i++) " + m + "_push(&a, buf[i]); n = 0; } " + m + "_push(&a, e); } while (jp_eat(j, ',')); "
-        s += "if (!jp_eat(j, ']')) goto fail; } "
-        s += "if (!a) { a = " + m + "_new(n); for (int i = 0; i < n; i++) " + m + "_push(&a, buf[i]); } else a = " + m + "_fit(a); "
-        s += "rl_" + m + "(*out); *out = a; return true; fail: " + bufdrop + "if (a) rl_" + m + "(a); return false;"
-        return s
-    if is_map(t):
-        kv = map_kv(t)
-        vm = mangle(kv.v)
-        drop = ""
-        if is_rc(g, kv.v):
-            drop = "rl_" + vm + "(v);"
-        key = "int64_t key = str_to_int(k, INT64_MIN); rl_s(k); if (key == INT64_MIN) { rl_" + m + "(mp); return false; }"
-        if kv.k == "str":
-            key = "Str_t* key = k;"
-        return "if (!jp_eat(j, '{')) return false; " + ct + " mp = " + m + "_new(0); if (!jp_eat(j, '}')) { do { Str_t* k; if (!jp_str(j, &k)) { rl_" + m + "(mp); return false; } if (!jp_eat(j, ':')) { rl_s(k); rl_" + m + "(mp); return false; } " + ctype(kv.v) + " v = " + zero(g, kv.v) + "; if (!jd_" + vm + "(j, &v)) { " + drop + " rl_s(k); rl_" + m + "(mp); return false; } " + key + " " + m + "_put(&mp, key, v); } while (jp_eat(j, ',')); if (!jp_eat(j, '}')) { rl_" + m + "(mp); return false; } } rl_" + m + "(*out); *out = mp; return true;"
-    if is_json_option(g, t):
-        inner = option_inner(t)
-        im = mangle(inner)
-        si = variant_index(g.types[g.tix[t]], "Some")
-        drop_x = f"rl_{im}(x); " if is_rc(g, inner) else ""
-        drop_out = f"rl_{m}(*out); " if is_rc(g, t) else ""
-        some = f"{ct} n = {{0}}; n.tag = {si}; n.u.{cf("Some")}.{cf("value")} = {enc("x", inner)};"
-        return f"if (jp_null(j)) {{ {option_none(g, t, "*out")} return true; }} {ctype(inner)} x = {zero(g, inner)}; if (!jd_{im}(j, &x)) {{ {drop_x}return false; }} {drop_out}{some} *out = n; return true;"
-    if is_enum(g, t):
-        return enum_jd(g, t)
-    # A field that is an Option takes null itself (None), and is None when the object
-    # doesn't have it; other fields skip a null (keeping their value).
-    arms: [str] = []
-    opt_arms: [str] = []
-    seen_decl = ""
-    unseen = ""
-    for i, f in g.types[g.tix[t]].fields:
-        fm = mangle(f.ty)
-        target = "ok = jd_" + fm + "(j, &out->" + cf(f.name) + ");"
-        if is_heap(f.ty):
-            target = "{ " + ctype(f.ty) + " cur = " + dec("out->" + cf(f.name), f.ty) + "; ok = jd_" + fm + "(j, &cur); out->" + cf(f.name) + " = tern_enc(cur); }"
-        test = "if (str_eq_lit(k, " + c_lit(f.name) + ", " + str(len(f.name)) + ")) "
-        if is_json_option(g, f.ty):
-            opt_arms.push(test + f"{{ seen{i} = true; {target} }} else ")
-            seen_decl += f"bool seen{i} = false; "
-            unseen += f"if (!seen{i}) {{ {option_none(g, f.ty, "out->" + cf(f.name))} }} "
-        else:
-            arms.push("else " + test + target)
-    return "if (!jp_eat(j, '{')) return false; " + seen_decl + "if (!jp_eat(j, '}')) { do { Str_t* k; if (!jp_str(j, &k)) return false; if (!jp_eat(j, ':')) { rl_s(k); return false; } bool ok; " + "".join(opt_arms) + "if (jp_null(j)) ok = true; " + " ".join(arms) + " else ok = jp_skip(j); rl_s(k); if (!ok) return false; } while (jp_eat(j, ',')); if (!jp_eat(j, '}')) return false; } " + unseen + "return true;"
 
 # ---------------------------------------------------------------- JSON Schema
 
@@ -254,26 +108,14 @@ fn _schema(g: Gen, t: str, defs: mut {str: str}, order: mut [str]) str:
     defs[n] = "{\"type\":\"object\",\"properties\":{" + ",".join(props) + "},\"required\":[" + ",".join(req) + "]}"
     return ref
 
-fn gen_json(g: Gen) [str]:
-    protos: [str] = []
-    defs: [str] = []
+# C helpers the generated code calls: enum variants by name (database labels) and flag setters
+fn gen_glue(g: Gen) [str]:
+    out: [str] = []
     for t in sorted_keys(g.enum_names):
-        protos.push(enum_index_fn(g, t))
-    for t in sorted_keys(g.json_enc):
-        m = mangle(t)
-        ct = ctype(t)
-        protos.push("static void je_" + m + "(Str_t** o, " + ct + " v);")
-        defs.push("static void je_" + m + "(Str_t** o, " + ct + " v) { " + je_body(g, t) + " }")
-    for t in sorted_keys(g.json_dec):
-        m = mangle(t)
-        ct = ctype(t)
-        protos.push("static bool jd_" + m + "(tern_jp* j, " + ct + "* out);")
-        defs.push("static bool jd_" + m + "(tern_jp* j, " + ct + "* out) { " + jd_body(g, t) + " }")
+        out.push(enum_index_fn(g, t))
     for t in sorted_keys(g.fsets):
-        defs.push("static bool tern_fs_" + mangle(t) + "(" + ctype(t) + "* o, int64_t f, int64_t i, double x, Str_t* s) { " + fset_body(g, t) + " }")
-    for d in defs:
-        protos.push(d)
-    return protos
+        out.push("static bool tern_fs_" + mangle(t) + "(" + ctype(t) + "* o, int64_t f, int64_t i, double x, Str_t* s) { " + fset_body(g, t) + " }")
+    return out
 
 # flag._layout(v): std flag's table of the fields of v's struct type, one record per field:
 #   [size: 2 bytes][n][name: n bytes][n][kind][L or -][O or -][index: 2 bytes][choices: "A,B"]
@@ -495,9 +337,15 @@ fn sqld_value(g: Gen, t: str, x: str) str:
             cty = {"int": "int64_t", "float": "double", "bool": "bool"}[et]
             fill = f"for (uint32_t i = 0; i < parts->len; i++) {{ Str_t* s = (Str_t*)tern_dec(parts->data[i]); {cty} el; if (!tern_sqld_{et}(s->data, (int32_t)s->len, &el)) {{ rl_As((As_t*)parts); {drop}goto bad; }} {m}_push(&{x}, el); }} rl_As((As_t*)parts);"
         sql_arr = f"StrArr_t* parts; if (tern_sql_array_split(p, len, &parts) != 1) {{ {drop}goto bad; }} {fill}"
-        json = f"tern_jp j = {{ p, p + len, 0 }}; if (!jd_{m}(&j, &{x})) {{ {drop}goto bad; }}"
-        return f"{ct} {x} = {m}_new(0); if (len > 0 && p[0] == '{{') {{ {sql_arr} }} else {{ {json} }}"
-    return f"{ct} {x} = {zero(g, t)}; {{ tern_jp j = {{ p, p + len, 0 }}; if (!jd_{mangle(t)}(&j, &{x})) {{ {drop}goto bad; }} }}"
+        return f"{ct} {x} = {m}_new(0); if (len > 0 && p[0] == '{{') {{ {sql_arr} }} else {{ {json_field(g, t, x, drop)} }}"
+    return f"{ct} {x} = {zero(g, t)}; {json_field(g, t, x, drop)}"
+
+# C: decode the JSON at p (len bytes) into x, a t, with json.decode's decoder for t (the
+# Tern function json._dec[t], which the checker made for this field), or goto bad
+fn json_field(g: Gen, t: str, x: str, drop: str) str:
+    pt = ctype("json._P")
+    fill = f"jp.{cf("s")} = {enc("str_from(p, len)", "str")}; jp.{cf("kbuf")} = {enc("TERN_EMPTY_STR", "str")};"
+    return f"{{ {pt} jp = {{0}}; {fill} bool jok = {cfn("json._dec[" + t + "]")}(&jp, &{x}); rl_{mangle("json._P")}(jp); if (!jok) {{ {drop}goto bad; }} }}"
 
 # The decoders for row type `row`: into a [row] (arr), into one row (one), or both.
 fn sql_rows_glue(g: Gen, row: str, arr: bool, one: bool) str:
@@ -1239,67 +1087,6 @@ fn enum_index_fn(g: Gen, t: str) str:
         exact.push(f"if ({want} && tern_name_exact(s, n, {c_lit(v.name)})) return {i};")
         loose.push(f"if ({want} && tern_name_loose(s, n, {c_lit(v.name)})) return {i};")
     return f"static int tern_ev_{mangle(t)}(const char* s, int64_t n, bool units) {{ " + " ".join(exact) + " " + " ".join(loose) + " return -1; }"
-
-fn enum_je(g: Gen, t: str) str:
-    node = g.types[g.tix[t]]
-    cases: [str] = []
-    for i, v in node.variants:
-        if len(v.fields) == 0:
-            text = "\"" + v.name + "\""
-            cases.push(f"case {i}: str_append_raw(o, {c_lit(text)}, {len(text)}); break;")
-            continue
-        head = "{\"" + v.name + "\":"
-        parts = [f"str_append_raw(o, {c_lit(head)}, {len(head)});"]
-        if len(v.fields) == 1:
-            f = v.fields[0]
-            parts.push(f"je_{mangle(f.ty)}(o, {dec("v.u." + cf(v.name) + "." + cf(f.name), f.ty)});")
-            parts.push("str_append_raw(o, \"}\", 1);")
-        else:
-            parts.push("str_append_raw(o, \"{\", 1);")
-            for k, f in v.fields:
-                key = ("," if k > 0 else "") + "\"" + f.name + "\":"
-                parts.push(f"str_append_raw(o, {c_lit(key)}, {len(key)}); je_{mangle(f.ty)}(o, {dec("v.u." + cf(v.name) + "." + cf(f.name), f.ty)});")
-            parts.push("str_append_raw(o, \"}}\", 2);")
-        cases.push(f"case {i}: " + " ".join(parts) + " break;")
-    return "switch (v.tag) { " + " ".join(cases) + " default: break; }"
-
-# a fresh value of type t: zero, but None for an Option (a field the JSON leaves out)
-fn init_val(g: Gen, t: str) str:
-    if is_json_option(g, t):
-        return f"(({ctype(t)}){{ .tag = {variant_index(g.types[g.tix[t]], "None")} }})"
-    return zero(g, t)
-
-fn enum_jd(g: Gen, t: str) str:
-    node = g.types[g.tix[t]]
-    m = mangle(t)
-    ct = ctype(t)
-    drop_out = f"rl_{m}(*out); " if is_rc(g, t) else ""
-    units: [str] = []
-    payloads: [str] = []
-    for i, v in node.variants:
-        if len(v.fields) == 0:
-            units.push(f"case {i}: {drop_out}*out = ({ct}){{ .tag = {i} }}; return true;")
-            continue
-        decls: [str] = []
-        drops: [str] = []
-        sets: [str] = []
-        for k, f in v.fields:
-            decls.push(f"{ctype(f.ty)} x{k} = {init_val(g, f.ty)};")
-            if is_rc(g, f.ty):
-                drops.push(f"rl_{mangle(f.ty)}(x{k});")
-            sets.push(f"nv.u.{cf(v.name)}.{cf(f.name)} = {enc("x" + str(k), f.ty)};")
-        body = ""
-        if len(v.fields) == 1:
-            body = f"if (!jd_{mangle(v.fields[0].ty)}(j, &x0)) goto fail{i};"
-        else:
-            arms: [str] = []
-            for k, f in v.fields:
-                arms.push(f"if (tern_name_exact(fk->data, fk->len, {c_lit(f.name)})) ok = jd_{mangle(f.ty)}(j, &x{k}); else")
-            body = f"if (!jp_eat(j, '{{')) goto fail{i}; if (!jp_eat(j, '}}')) {{ do {{ Str_t* fk; if (!jp_str(j, &fk)) goto fail{i}; if (!jp_eat(j, ':')) {{ rl_s(fk); goto fail{i}; }} bool ok; " + " ".join(arms) + f" ok = jp_skip(j); rl_s(fk); if (!ok) goto fail{i}; }} while (jp_eat(j, ',')); if (!jp_eat(j, '}}')) goto fail{i}; }}"
-        payloads.push(f"case {i}: {{ " + " ".join(decls) + f" {body} if (!jp_eat(j, '}}')) goto fail{i}; {{ {ct} nv = {{0}}; nv.tag = {i}; " + " ".join(sets) + f" {drop_out}*out = nv; return true; }} fail{i}: " + " ".join(drops) + " return false; }")
-    s1 = f"jp_ws(j); if (j->p < j->end && *j->p == '\"') {{ Str_t* s; if (!jp_str(j, &s)) return false; int k = tern_ev_{m}(s->data, s->len, true); rl_s(s); switch (k) {{ " + " ".join(units) + " default: return false; } }"
-    s2 = f"if (!jp_eat(j, '{{')) return false; {{ Str_t* s; if (!jp_str(j, &s)) return false; if (!jp_eat(j, ':')) {{ rl_s(s); return false; }} int k = tern_ev_{m}(s->data, s->len, false); rl_s(s); switch (k) {{ " + " ".join(payloads) + " default: return false; } }"
-    return s1 + " " + s2
 
 # a string enum; with payloads, oneOf the names and {"Name": payload} objects
 fn _enum_schema(g: Gen, t: str, defs: mut {str: str}, order: mut [str]) str:

@@ -354,7 +354,7 @@ fn lsp_suite(ctx: Ctx) int:
     ok(&c, "hover shows signature and comment", h.contents.value.contains("fn area(w: int, h: int) int") and h.contents.value.contains("The area of"), m)
     enc = at(uri, 4, line4.find("encode"))
     m = request(&c, "textDocument/definition", enc)
-    ok(&c, "definition in std", result_loc(m).uri.ends_with("/std/json.tn"), m)
+    ok(&c, "definition in std", result_loc(m).uri.ends_with("/std/json/json.tn"), m)
     m = request(&c, "textDocument/definition", at(uri, 3, 4))
     l = result_loc(m)
     ok(&c, "definition in the same file", l.uri == uri and l.range.start.line == 3, m)

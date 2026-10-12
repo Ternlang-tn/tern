@@ -169,6 +169,11 @@ fn instantiate_fn(c: mut Checker, g: str, targs: [str], line: int) str:
     name = g + "[" + ",".join(targs) + "]"
     if name in c.fix:
         return name
+    if g == "json._enc" or g == "json._dec":     # (made from T's kind or fields: json_codec.tn)
+        return json_codec(&c, g, targs[0], line)
+    if (g == "json.encode" or g == "json.decode") and len(targs) == 1 and targs[0] != "?" and not json_ok(c, targs[0], []):
+        err(&c, line, f"json.encode can't handle {targs[0]}" if g == "json.encode" else f"json.decode can't fill a {targs[0]}")
+        return ""
     f = c.fns[c.fix[g]]
     if nesting(name) > 24:
         err(&c, line, f"`{g}` would need endlessly many versions: each call makes its type arguments bigger ({name[..min(80, len(name))]}...)")

@@ -1,0 +1,277 @@
+# json: the encoders and decoders the compiler puts together for each type. _enc[T] / _dec[T]
+# (json.tn) become, by T's kind:
+#   int byte float f32 bool str      _enc_int ... / _dec_int ...
+#   [E]                              _enc_arr[E] / _dec_arr[E]
+#   {str: V} {int: V}                _enc_map_s[V] _enc_map_i[V] / _dec_map_s[V] _dec_map_i[V]
+#   Option[T]                        _enc_opt[T] / _dec_opt[T]     (null is None)
+#   a struct or an enum              made from its fields (compiler/checker/json_codec.tn)
+# A decoder that needs fresh values (an array's elements, a map's values) is handed one: z.
+
+import simd
+
+# ---------------------------------------------------------------- encoding
+
+# bytes a string can't hold as they are: control bytes, " and \ (and non-ASCII, checked)
+fn _esc16(v: bytes16) bytes16:
+    return simd.lt(v, simd.splat(32)) | simd.eq(v, simd.splat(34)) | simd.eq(v, simd.splat(92)) | simd.lt(simd.splat(127), v)
+
+# the length of the UTF-8 sequence at s[i..n] (2 to 4 bytes), 0 if it isn't a well-formed one
+fn _utf8_seq(s: str, i: int, n: int) int:
+    c = s.byte(i)
+    if c >= 0xc2 and c <= 0xdf:
+        if i + 1 < n and (s.byte(i + 1) & 0xc0) == 0x80:
+            return 2
+        return 0
+    if c >= 0xe0 and c <= 0xef:
+        if i + 2 >= n:
+            return 0
+        c1 = s.byte(i + 1)
+        if (c1 & 0xc0) != 0x80 or (s.byte(i + 2) & 0xc0) != 0x80:
+            return 0
+        if c == 0xe0 and c1 < 0xa0:        # overlong
+            return 0
+        if c == 0xed and c1 >= 0xa0:       # a surrogate
+            return 0
+        return 3
+    if c >= 0xf0 and c <= 0xf4:
+        if i + 3 >= n:
+            return 0
+        c1 = s.byte(i + 1)
+        if (c1 & 0xc0) != 0x80 or (s.byte(i + 2) & 0xc0) != 0x80 or (s.byte(i + 3) & 0xc0) != 0x80:
+            return 0
+        if c == 0xf0 and c1 < 0x90:        # overlong
+            return 0
+        if c == 0xf4 and c1 >= 0x90:       # past U+10FFFF
+            return 0
+        return 4
+    return 0
+
+fn _hexd(d: int) str:
+    return "0123456789abcdef"[d..d + 1]
+
+# s as a JSON string: " \ and control bytes escaped, a byte that isn't well-formed UTF-8 as
+# U+FFFD (as Go's encoder does), so the output is always valid JSON
+fn _enc_str(o: mut str, v: str):
+    n = len(v)
+    o.reserve(n + 2)
+    o += "\""
+    run = 0
+    i = 0
+    while i < n:
+        m = _esc16(simd.load_upto(v, i)) & simd.lt(_lanes(), simd.splat(min(n - i, 16)))
+        if not simd.any(m):
+            i += 16
+            continue
+        i += simd.first_lane(m)
+        c = v.byte(i)
+        if c >= 128:
+            k = _utf8_seq(v, i, n)
+            if k > 0:
+                i += k
+                continue
+            o += v[run..i] + "\xef\xbf\xbd"
+            i += 1
+            run = i
+            continue
+        o += v[run..i]
+        if c == 34:
+            o += "\\\""
+        elif c == 92:
+            o += "\\\\"
+        elif c == 10:
+            o += "\\n"
+        elif c == 13:
+            o += "\\r"
+        elif c == 9:
+            o += "\\t"
+        else:
+            o += "\\u00" + _hexd(c >> 4) + _hexd(c & 15)
+        i += 1
+        run = i
+    o += v[run..n] + "\""
+
+fn _enc_int(o: mut str, v: int):
+    o += str(v)
+
+fn _enc_byte(o: mut str, v: byte):
+    o += str(v)
+
+# infinities and NaN have no JSON: null
+fn _enc_float(o: mut str, v: float):
+    if v - v == 0.0:
+        o += str(v)
+    else:
+        o += "null"
+
+fn _enc_f32(o: mut str, v: f32):
+    if float(v) - float(v) == 0.0:
+        o += str(v)
+    else:
+        o += "null"
+
+fn _enc_bool(o: mut str, v: bool):
+    o += "true" if v else "false"
+
+fn _enc_arr[E](o: mut str, v: [E]):
+    o += "["
+    for i, x in v:
+        if i > 0:
+            o += ","
+        _enc[E](&o, x)
+    o += "]"
+
+fn _enc_map_s[V](o: mut str, v: {str: V}):
+    o += "{"
+    first = true
+    for k, x in v:
+        if not first:
+            o += ","
+        first = false
+        _enc_str(&o, k)
+        o += ":"
+        _enc[V](&o, x)
+    o += "}"
+
+# int keys are written as strings ({"1": ...}), as JSON's keys are strings
+fn _enc_map_i[V](o: mut str, v: {int: V}):
+    o += "{"
+    first = true
+    for k, x in v:
+        if not first:
+            o += ","
+        first = false
+        o += "\""
+        o += str(k)
+        o += "\":"
+        _enc[V](&o, x)
+    o += "}"
+
+fn _enc_opt[T](o: mut str, v: Option[T]):
+    match v:
+        Some(x):
+            _enc[T](&o, x)
+        None:
+            o += "null"
+
+# ---------------------------------------------------------------- decoding
+
+fn _dec_byte(p: mut _P, out: mut byte) bool:
+    n = 0
+    if not _dec_int(&p, &n) or n < 0 or n > 255:
+        return false
+    out = byte(n)
+    return true
+
+fn _dec_f32(p: mut _P, out: mut f32) bool:
+    x = 0.0
+    if not _dec_float(&p, &x):
+        return false
+    out = f32(x)
+    return true
+
+# an array: the first four elements wait in locals, so a short array (most are) is made once
+# at its size
+fn _dec_arr[E](p: mut _P, out: mut [E], z: E) bool:
+    if not _eat(&p, 91):
+        return false
+    if _eat(&p, 93):
+        out = []
+        return true
+    e0 = z
+    if not _dec[E](&p, &e0):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0]
+        return true
+    e1 = z
+    if not _dec[E](&p, &e1):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0, e1]
+        return true
+    e2 = z
+    if not _dec[E](&p, &e2):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0, e1, e2]
+        return true
+    e3 = z
+    if not _dec[E](&p, &e3):
+        return false
+    if not _eat(&p, 44):
+        if not _eat(&p, 93):
+            return false
+        out = [e0, e1, e2, e3]
+        return true
+    a = [e0, e1, e2, e3]
+    while true:
+        e = z
+        if not _dec[E](&p, &e):
+            return false
+        a.push(e)
+        if not _eat(&p, 44):
+            break
+    if not _eat(&p, 93):
+        return false
+    out = a
+    return true
+
+fn _dec_map_s[V](p: mut _P, out: mut {str: V}, z: V) bool:
+    if not _eat(&p, 123):
+        return false
+    m: {str: V} = {}
+    if not _eat(&p, 125):
+        while true:
+            k = ""
+            if not _dec_str(&p, &k) or not _eat(&p, 58):
+                return false
+            x = z
+            if not _dec[V](&p, &x):
+                return false
+            m[k] = x
+            if not _eat(&p, 44):
+                break
+        if not _eat(&p, 125):
+            return false
+    out = m
+    return true
+
+# int keys: written as strings of digits ("12", "-3"); anything else fails
+fn _dec_map_i[V](p: mut _P, out: mut {int: V}, z: V) bool:
+    if not _eat(&p, 123):
+        return false
+    m: {int: V} = {}
+    if not _eat(&p, 125):
+        while true:
+            k = ""
+            if not _dec_str(&p, &k) or not _eat(&p, 58):
+                return false
+            n = k.to_int(-9223372036854775807 - 1)
+            if n == -9223372036854775807 - 1:
+                return false
+            x = z
+            if not _dec[V](&p, &x):
+                return false
+            m[n] = x
+            if not _eat(&p, 44):
+                break
+        if not _eat(&p, 125):
+            return false
+    out = m
+    return true
+
+fn _dec_opt[T](p: mut _P, out: mut Option[T], z: T) bool:
+    if _null(&p):
+        out = None
+        return true
+    x = z
+    if not _dec[T](&p, &x):
+        return false
+    out = Some(x)
+    return true

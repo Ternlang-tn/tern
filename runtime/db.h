@@ -1,4 +1,23 @@
 // Tern runtime: the sqlite package (SQLite): per-thread connections, statement cache, request snapshots.
+// Does text (a database label) name the enum variant `name`? Exactly, or
+// ignoring case and _ - and spaces: "in_progress", "IN-PROGRESS", "in progress" all name
+// InProgress. (The generated tern_ev_<enum> tries every variant exactly before any loosely; the json
+// module has its own, json._loose.)
+static bool tern_name_loose(const char *s, int64_t n, const char *name) {
+    const char *e = s + n;
+    for (;;) {
+        while (s < e && (*s == '_' || *s == '-' || *s == ' ')) s++;
+        while (*name == '_') name++;
+        if (s == e || !*name) return s == e && !*name;
+        char a = *s >= 'A' && *s <= 'Z' ? (char)(*s + 32) : *s, b = *name >= 'A' && *name <= 'Z' ? (char)(*name + 32) : *name;
+        if (a != b) return false;
+        s++; name++;
+    }
+}
+static inline bool tern_name_exact(const char *s, int64_t n, const char *name) {
+    return (int64_t)strlen(name) == n && memcmp(s, name, (size_t)n) == 0;
+}
+
 #ifdef TERN_WITH_SQLITE
 // ---------------------------------------------------------------- sqlite (SQLite)
 // A Db names a database file; every thread lazily opens its own connection to it

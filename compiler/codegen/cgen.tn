@@ -3201,13 +3201,6 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
                 cx.pre.push(w)
             return CE(t, is_rc(g, ret))
         return CE(c, is_rc(g, ret))
-    if f == "json.encode":
-        t = expr_ty(args[0])
-        need_json(&g, t, false)
-        c = borrow(&g, &cx, expr(&g, args[0], &cx), t)
-        s = tmp(&g, "_t")
-        cx.pre.push(f"Str_t* {s} = TERN_EMPTY_STR; je_{mangle(t)}(&{s}, {c});")
-        return CE(s, true)
     if f == "sqlite.query_into":
         g.uses_sqlite = true
         a = borrow_all(&g, args[..3], &cx)
@@ -3238,8 +3231,8 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         row_fields = g.types[g.tix[elem(t) if is_arr(t) else t]].fields
         for fl in row_fields:
             inner = option_inner(fl.ty) if is_json_option(g, fl.ty) else fl.ty
-            if not sql_flat(inner):
-                need_json(&g, inner, true)     # (a jsonb column into a struct, array or map field)
+            if is_enum(g, inner) and unit_only(g, inner):
+                g.enum_names[inner] = true     # (a label: tern_ev_<m>; other fields that aren't flat are JSON: json._dec[T])
         lv = place_lv(&g, place, &cx)
         n = tmp(&g, "_n")
         if compressed(&g, place):
@@ -3259,44 +3252,6 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         lv = place_lv(&g, place, &cx)
         a = borrow_all(&g, args[1..], &cx)
         return CE(f"tern_fs_{mangle(t)}(&{lv}, {a[0]}, {a[1]}, {a[2]}, {a[3]})", false)
-    if f == "json.decode":
-        text = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
-        place = ref_place(args[1])
-        t = place_ty(&g, place)
-        need_json(&g, t, true)
-        ct = ctype(t)
-        m = mangle(t)
-        lv = place_lv(&g, place, &cx)
-        d = tmp(&g, "_d")
-        j = tmp(&g, "_j")
-        ok = tmp(&g, "_ok")
-        crv = ""
-        slot = ""
-        is_c = compressed(&g, place)
-        if is_c:
-            slot = tmp(&g, "_s")
-            cx.pre.push(f"tern_ref* {slot} = &{lv};")
-            crv = dec(f"*{slot}", t)
-        else:
-            slot = tmp(&g, "_p")
-            cx.pre.push(f"{ct}* {slot} = &{lv};")
-            crv = f"*{slot}"
-        store = f"*{slot} = {d};"
-        if is_c:
-            store = f"*{slot} = tern_enc({d});"
-        rc = is_rc(g, t)
-        # decode into a copy, so bad input leaves the value untouched
-        keep = ""
-        if rc:
-            keep = f"rt_{m}({d});"
-        cx.pre.push(f"{ct} {d} = {crv}; {keep}")
-        cx.pre.push(f"tern_jp {j} = {{ {text}->data, {text}->data + {text}->len, 0 }};")
-        cx.pre.push(f"bool {ok} = jd_{m}(&{j}, &{d}) && (jp_ws(&{j}), {j}.p == {j}.end);")
-        if rc:
-            cx.pre.push(f"if ({ok}) {{ rl_{m}({crv}); {store} }} else rl_{m}({d});")
-        else:
-            cx.pre.push(f"if ({ok}) {{ {store} }}")
-        return CE(ok, false)
     if f == "get" or f == "keys" or f == "values":
         a = borrow_all(&g, args, &cx)
         m = mangle(expr_ty(args[0]))
@@ -4115,8 +4070,7 @@ fn program(g: mut Gen) str:
         out.push(x)
     for x in g.task_protos:
         out.push(x)
-    out.push("// ---- JSON")
-    for x in gen_json(g):
+    for x in gen_glue(g):
         out.push(x)
     if g.uses_db_query:
         out.push(db_query_glue(g))

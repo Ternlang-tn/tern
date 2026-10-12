@@ -100,6 +100,8 @@
 # TERN_WEB_MAX_CONNS for the engine. The servers and the client need sockets and threads, so
 # not wasm; the request and response functions work everywhere.
 
+import json                     # (req.json(&v) is json.decode(req.body, &v))
+
 struct Request:
     method: str                 # "GET", "POST", ...
     path: str                   # "/users/42" (without the query string)

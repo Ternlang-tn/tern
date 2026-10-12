@@ -41,6 +41,7 @@
 # (These rows are PostgreSQL's DataRow messages, so its rows need no copying.)
 
 import binary
+import json                     # (JSON columns decode with json.decode's decoders)
 
 const TEXT = 0
 const INT = 1
