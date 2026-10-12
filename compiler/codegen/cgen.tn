@@ -2015,6 +2015,19 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
             if f == "chr" and len(args) == 1 and is_builtin(f):      # one byte, stored
                 c = expr(&g, args[0], &cx).code
                 return [f"str_append_chr(&{d}, {c}, {src_line(g, l)});"]
+            if f == "str" and len(args) == 1 and is_builtin(f):      # s += str(n): the digits written in place
+                at = expr_ty(args[0])
+                fa = ""
+                if at == "int" or at == "byte":
+                    fa = "str_append_int"
+                elif at == "float":
+                    fa = "str_append_float"
+                elif at == "f32":
+                    fa = "str_append_f32"
+                elif at == "bool":
+                    fa = "str_append_bool"
+                if fa != "":
+                    return [f"{fa}(&{d}, {expr(&g, args[0], &cx).code});"]
         Index(l, t, obj, idx):
             if expr_ty(obj) == "str":                # s += t[i]: the byte, not a 1-byte string
                 c = borrow(&g, &cx, expr(&g, obj, &cx), "str")
@@ -2207,6 +2220,23 @@ fn sb_stmts(g: Gen, ss: [Stmt], cands: mut {str: bool}, others: mut {str: bool},
             _:
                 gw_stmt(g, st, "uses", &others)
 
+# an array literal of number literals only (indexed at once, it's a constant table)
+fn number_table(e: Expr) bool:
+    match e:
+        Array(l, t, items):
+            if len(items) == 0:
+                return false
+            for x in items:
+                match x:
+                    Lit(lx, tx, kind, text):
+                        if kind != "int" and kind != "float":
+                            return false
+                    _:
+                        return false
+            return true
+        _:
+            return false
+
 fn piece_kind(e: Expr) bool:
     match e:
         Slice(l, t, obj, lo, hi):
@@ -2307,6 +2337,21 @@ fn expr(g: mut Gen, e: Expr, cx: mut StmtCtx) CE:
                 c = borrow(&g, &cx, expr(&g, obj, &cx), ot)
                 key = borrow(&g, &cx, expr(&g, idx, &cx), expr_ty(idx))
                 return CE(dec(f"(*{mangle(ot)}_at({c}, {key}, {src_line(g, l)}))", t), false)
+            if (ot == "[int]" or ot == "[float]") and number_table(obj):     # [1.0, 10.0, 100.0][k]: a C table, not an array built each time
+                n = 0
+                vals: [str] = []
+                match obj:
+                    Array(la, ta, items):
+                        n = len(items)
+                        for x in items:
+                            vals.push(expr(&g, x, &cx).code)
+                    _:
+                        pass
+                tb = tmp(&g, "_tb")
+                iv = tmp(&g, "_i")
+                cx.pre.push(f"static const {ctype(elem(ot))} {tb}[{n}] = {{ " + ", ".join(vals) + " };")
+                cx.pre.push(f"int64_t {iv} = {expr(&g, idx, &cx).code}; if (TERN_UNLIKELY((uint64_t){iv} >= {n})) tern_oob({iv}, {n}, {src_line(g, l)});")
+                return CE(f"{tb}[{iv}]", false)
             hv = hoisted_array(g, obj)
             if hv != "":
                 hl = fixed_len_of(&g, obj)
