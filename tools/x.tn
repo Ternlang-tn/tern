@@ -59,7 +59,7 @@ fn main():
             if st != 0:
                 status = st
     elif cmd == "build":
-        status = step(root, "build bin/tern", f"{tern} build compiler/main.tn -o bin/tern.new && mv bin/tern.new bin/tern")
+        status = step(root, "build bin/tern", f"mkdir -p bin && {tern} build compiler/main.tn -o bin/tern.new && mv bin/tern.new bin/tern")
     elif cmd == "bootstrap":
         status = step(root, "regenerate bootstrap/ternc.c", f"{tern} emit compiler/main.tn > bootstrap/ternc.c.new && mv bootstrap/ternc.c.new bootstrap/ternc.c")
     elif cmd == "docs":
