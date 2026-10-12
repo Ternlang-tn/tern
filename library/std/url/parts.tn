@@ -152,10 +152,17 @@ fn _lower_is(raw: str, lit: str) bool:
 fn _part(s: str, mode: int) Result[str, str]:
     if mode != HOST and mode != ZONE and not s.contains("%"):
         return Ok(s)
-    b = _bad(s, mode)
+    b = -1
+    d = ""
+    if mode == HOST or mode == ZONE:
+        b = _bad(s, mode)
+        if b < 0:
+            d = _unescape(s, mode)
+    else:
+        d = _decode(s, mode, true, &b)       # (checked as it goes)
     if b >= 0:
         return Err(_bad_message(s, b, mode).strip_prefix("url: "))
-    return Ok(_unescape(s, mode))
+    return Ok(d)
 
 # raw[a0..a1] is the authority: [user[:password]@]host[:port]
 fn _authority(u: mut Parts, raw: str, a0: int, a1: int) Result[int, str]:
@@ -406,4 +413,4 @@ fn _set_path(u: mut Parts, p: str):
         u.raw_path = p
 
 # RFC 3986 5.2: merge ref onto base's directory and drop "." and ".." (_resolve_path, in
-# runtime/url.h, is Go's resolvePath step for step: where its slashes go is part of the answer)
+# resolve.tn, is Go's resolvePath step for step: where its slashes go is part of the answer)

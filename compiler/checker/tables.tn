@@ -619,18 +619,6 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "bitset._tz":
         return ["let"]
-    if name == "url._escape":
-        return ["let", "let"]
-    if name == "url._unescape":
-        return ["let", "let"]
-    if name == "url._bad":
-        return ["let", "let"]
-    if name == "url._scan":
-        return ["let"]
-    if name == "url._resolve_path":
-        return ["let", "let"]
-    if name == "url._split":
-        return ["let", "let"]
     if name == "binary._get":
         return ["let", "let", "let"]
     if name == "binary._f32s":
@@ -1365,18 +1353,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "bitset._tz":
         return true
-    if name == "url._escape":
-        return true
-    if name == "url._unescape":
-        return true
-    if name == "url._bad":
-        return true
-    if name == "url._scan":
-        return true
-    if name == "url._resolve_path":
-        return true
-    if name == "url._split":
-        return true
     if name == "binary._get":
         return true
     if name == "binary._f32s":
@@ -1978,18 +1954,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "int")]
     if name == "bitset._tz":
         return [Spec(["int"], "int")]
-    if name == "url._escape":
-        return [Spec(["str", "int"], "str")]
-    if name == "url._unescape":
-        return [Spec(["str", "int"], "str")]
-    if name == "url._bad":
-        return [Spec(["str", "int"], "int")]
-    if name == "url._scan":
-        return [Spec(["str"], "int")]
-    if name == "url._resolve_path":
-        return [Spec(["str", "str"], "str")]
-    if name == "url._split":
-        return [Spec(["str", "int"], "int")]
     if name == "binary._get":
         return [Spec(["str", "int", "int"], "int")]
     if name == "binary._f32s":
@@ -2199,18 +2163,6 @@ fn std_template(name: str) str:
         return "((int64_t)__builtin_popcountll((uint64_t)({0})))"
     if name == "bitset._tz":
         return "tern_ctz64({0})"
-    if name == "url._escape":
-        return "tern_url_escape({0}, {1})"
-    if name == "url._unescape":
-        return "tern_url_unescape({0}, {1})"
-    if name == "url._bad":
-        return "tern_url_bad({0}, {1})"
-    if name == "url._scan":
-        return "tern_url_scan({0})"
-    if name == "url._resolve_path":
-        return "tern_url_resolve_path({0}, {1})"
-    if name == "url._split":
-        return "tern_url_split({0}, {1})"
     if name == "binary._get":
         return "tern_bin_get({0}, {1}, {2}, {line})"
     if name == "binary._f32s":

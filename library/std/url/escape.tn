@@ -1,4 +1,8 @@
-# url: escaping (runtime/url.h, by Go's net/url rules).
+# url: escaping, by the rules of Go's net/url (RFC 3986): which bytes each part of a URL must
+# escape. A string with nothing to change comes back as it is (no copy).
+
+import binary
+import simd
 
 const PATH = 1
 const SEGMENT = 2
@@ -21,12 +25,300 @@ fn path_unescape(s: str) Result[str, str]:
     return _unescape_as(s, SEGMENT)
 
 fn _unescape_as(s: str, mode: int) Result[str, str]:
-    b = _bad(s, mode)
-    if b >= 0:
-        return Err(_bad_message(s, b, mode))
-    return Ok(_unescape(s, mode))
+    b = -1
+    if mode == HOST or mode == ZONE:
+        b = _bad(s, mode)
+        if b < 0:
+            return Ok(_unescape(s, mode))
+    else:
+        d = _decode(s, mode, true, &b)       # (checked as it goes)
+        if b < 0:
+            return Ok(d)
+    return Err(_bad_message(s, b, mode))
 
 fn _bad_message(s: str, b: int, mode: int) str:
     if s.byte(b) == 37:
         return f"url: invalid escape \"{s[b..min(b + 3, len(s))]}\""
     return f"url: invalid character \"{s[b]}\" in host name"
+
+# The bytes each mode escapes. Below 128: bit c of _lo_mask(mode) (c < 64) or of
+# _hi_mask(mode) (c - 64); every byte from 128 up is escaped. _nib(mode) is the same set for a
+# 16-byte lookup: lane l has bit h set when byte h * 16 + l (h < 8) is escaped.
+fn _lo_mask(mode: int) int:
+    if mode == SEGMENT:
+        return -2882136979347079169
+    if mode == HOST or mode == ZONE:
+        return -9223231118977794049
+    if mode == USER:
+        return -3170384947684835329
+    if mode == QUERY:
+        return -288054454291267585
+    if mode == FRAGMENT:
+        return 5764608270358544383
+    return -3458756061324902401                     # PATH (and anything else)
+
+fn _hi_mask(mode: int) int:
+    if mode == HOST or mode == ZONE:
+        return -5188146765093666815
+    if mode == USER or mode == QUERY:
+        return -5188146764422578175
+    return -5188146764422578176
+
+const _NIBS = "\x47\x07\x07\x07\x03\x07\x03\x07\x07\x07\x07\xa3\xab\xa3\x2b\x8b\x47\x07\x07\x07\x03\x07\x03\x07\x07\x07\x07\xab\xaf\xa3\x2b\x8f\x57\x03\x03\x07\x03\x07\x03\x03\x03\x03\x03\x83\xa3\x83\x23\x8f\x57\x03\x03\x07\x03\x07\x03\x03\x03\x03\x03\x83\xa3\x83\x23\x8f\x57\x07\x07\x07\x03\x07\x03\x07\x07\x07\x0f\xa3\xab\xa3\x2b\x8f\x57\x07\x07\x07\x07\x07\x07\x07\x07\x07\x0f\xaf\xaf\xab\x2b\x8f\x47\x03\x07\x07\x03\x07\x03\x07\x03\x03\x03\xa3\xab\xa3\x2b\x83"
+
+fn _nib(mode: int) bytes16:
+    m = mode if mode >= 1 and mode <= 7 else PATH
+    return simd.load(_NIBS, (m - 1) * 16)
+
+const _HEXU = "0123456789ABCDEF"
+
+# does the mode with these masks escape byte c (0 to 255)?
+fn _esc(c: int, lo: int, hi: int) bool:
+    if c < 64:
+        return (lo >>> c) & 1 != 0
+    if c < 128:
+        return (hi >>> (c - 64)) & 1 != 0
+    return true
+
+fn _needs(c: int, mode: int) bool:
+    return _esc(c, _lo_mask(mode), _hi_mask(mode))
+
+# the escaped bytes of v: 255 in their lanes
+fn _esc16(v: bytes16, nib: bytes16) bytes16:
+    bit = simd.of("\x01\x02\x04\x08\x10\x20\x40\x80\x00\x00\x00\x00\x00\x00\x00\x00")
+    hit = simd.lookup(nib, v & simd.splat(15)) & simd.lookup(bit, v >> 4)
+    return ~simd.eq(hit, simd.splat(0)) | ~simd.le(v, simd.splat(127))
+
+# lanes 0 to 15, to compare with a count: simd.lt(_lanes(), simd.splat(k)) is the first k
+fn _lanes() bytes16:
+    return simd.of("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f")
+
+# the lanes of the 16 bytes at i that are inside s[..n]
+fn _upto(i: int, n: int) bytes16:
+    return simd.lt(_lanes(), simd.splat(min(n - i, 16)))
+
+# the first byte of s from i on that mode escapes (len(s) if none), 16 at a time
+fn _first_esc(s: str, i0: int, mode: int) int:
+    n = len(s)
+    nib = _nib(mode)
+    i = i0
+    while i < n:
+        k = simd.first_lane(_esc16(simd.load_upto(s, i), nib) & _upto(i, n))
+        if k < 16:
+            return i + k
+        i += 16
+    return n
+
+const _PCT = "%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F%20%21%22%23%24%25%26%27%28%29%2A%2B%2C%2D%2E%2F%30%31%32%33%34%35%36%37%38%39%3A%3B%3C%3D%3E%3F%40%41%42%43%44%45%46%47%48%49%4A%4B%4C%4D%4E%4F%50%51%52%53%54%55%56%57%58%59%5A%5B%5C%5D%5E%5F%60%61%62%63%64%65%66%67%68%69%6A%6B%6C%6D%6E%6F%70%71%72%73%74%75%76%77%78%79%7A%7B%7C%7D%7E%7F%80%81%82%83%84%85%86%87%88%89%8A%8B%8C%8D%8E%8F%90%91%92%93%94%95%96%97%98%99%9A%9B%9C%9D%9E%9F%A0%A1%A2%A3%A4%A5%A6%A7%A8%A9%AA%AB%AC%AD%AE%AF%B0%B1%B2%B3%B4%B5%B6%B7%B8%B9%BA%BB%BC%BD%BE%BF%C0%C1%C2%C3%C4%C5%C6%C7%C8%C9%CA%CB%CC%CD%CE%CF%D0%D1%D2%D3%D4%D5%D6%D7%D8%D9%DA%DB%DC%DD%DE%DF%E0%E1%E2%E3%E4%E5%E6%E7%E8%E9%EA%EB%EC%ED%EE%EF%F0%F1%F2%F3%F4%F5%F6%F7%F8%F9%FA%FB%FC%FD%FE%FF"
+
+# Escaping goes 16 bytes at a time: a block's escaped bytes as a mask, then from one to the
+# next (the clean run before each is one append, its escape another).
+fn _escape(s: str, mode: int) str:
+    n = len(s)
+    nib = _nib(mode)
+    q = mode == QUERY
+    one = simd.splat(1)
+    sp = simd.splat(32)
+    escs = 0                      # escaped bytes, and the spaces among them (QUERY: "+")
+    plus = 0
+    i = 0
+    while i < n:
+        v = simd.load_upto(s, i)
+        m = _esc16(v, nib) & _upto(i, n)
+        escs += simd.sum(m & one)
+        if q:
+            plus += simd.sum(m & simd.eq(v, sp) & one)
+        i += 16
+    if escs == 0:
+        return s
+    out = ""
+    out.reserve(n + 2 * (escs - plus))
+    run = 0
+    i = 0
+    while i < n:
+        hit = _esc16(simd.load_upto(s, i), nib) & _upto(i, n)
+        m = simd.bits(hit) if simd.any(hit) else 0
+        while m != 0:
+            j = i + simd.first(m)
+            c = s.byte(j)
+            if q and c == 32:
+                out += s[run..j] + "+"
+            else:
+                out += s[run..j] + _PCT[c * 3..c * 3 + 3]
+            run = j + 1
+            m = m & (m - 1)
+        i += 16
+    out += s[run..n]
+    return out
+
+fn _unhex(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    l = c | 32
+    if l >= 97 and l <= 102:
+        return l - 87
+    return -1
+
+# the byte two hex digits stand for (they must be hex digits: "a" & 15 is 1, and its bit 6
+# adds the 9 that makes it 10)
+fn _hex2(a: int, b: int) int:
+    return ((a & 15) + 9 * (a >> 6)) << 4 | ((b & 15) + 9 * (b >> 6))
+
+# the first "%" (or "+" too, with plus) in s from i on, or len(s)
+fn _next_pct(s: str, i0: int, plus: bool) int:
+    n = len(s)
+    pc = simd.splat(37)
+    pl = simd.splat(43 if plus else 37)
+    i = i0
+    while i < n:
+        v = simd.load_upto(s, i)
+        k = simd.first_lane(simd.eq(v, pc) | simd.eq(v, pl))
+        if k < 16:
+            return i + k
+        i += 16
+    return n
+
+# Where s stops being a valid escaping for mode: -1 if it is valid, else the index of the
+# bad "%" (a bad escape) or, for a host or zone, of a byte that can't be there.
+fn _bad(s: str, mode: int) int:
+    n = len(s)
+    if n <= 16 and mode != HOST and mode != ZONE and not simd.any(simd.eq(simd.load_upto(s, 0), simd.splat(37))):
+        return -1                 # (a short part with no "%": the usual case, in one load)
+    if mode != HOST and mode != ZONE:
+        pc = simd.splat(37)
+        i = 0
+        while i < n:              # (only the escapes to check, by bit masks)
+            hit = simd.eq(simd.load_upto(s, i), pc)
+            m = simd.bits(hit) if simd.any(hit) else 0
+            while m != 0:
+                j = i + simd.first(m)
+                if j + 2 >= n or _unhex(s.byte(j + 1)) < 0 or _unhex(s.byte(j + 2)) < 0:
+                    return j
+                m = m & (m - 1)
+            i += 16
+        return -1
+    lo = _lo_mask(HOST)
+    hi = _hi_mask(HOST)
+    i = 0
+    while i < n:
+        c = s.byte(i)
+        if c == 37:
+            if i + 2 >= n or _unhex(s.byte(i + 1)) < 0 or _unhex(s.byte(i + 2)) < 0:
+                return i
+            pct25 = s.byte(i + 1) == 50 and s.byte(i + 2) == 53
+            if mode == HOST and _unhex(s.byte(i + 1)) < 8 and not pct25:
+                return i
+            if mode == ZONE:
+                v = _unhex(s.byte(i + 1)) << 4 | _unhex(s.byte(i + 2))
+                if not pct25 and v != 32 and _esc(v, lo, hi):
+                    return i
+            i += 2
+        elif c < 128 and _esc(c, lo, hi):
+            return i
+        i += 1
+    return -1
+
+# s unescaped for mode (s must be valid: _bad(s, mode) < 0): from one "%" (or "+") to the
+# next, 16 bytes at a time, as _escape goes
+fn _unescape(s: str, mode: int) str:
+    bad = -1
+    return _decode(s, mode, false, &bad)
+
+# Decoding with check: an escape that isn't one ("%" without two hex digits after it) stops
+# it, with bad set to where (the same place _bad finds), so validating and decoding are one
+# pass. From one "%" (or "+") to the next by bit masks, 16 bytes at a time.
+fn _decode(s: str, mode: int, check: bool, bad: mut int) str:
+    n = len(s)
+    pc = simd.splat(37)
+    pl = simd.splat(43 if mode == QUERY else 37)
+    if n <= 16:                   # a short part: nothing to do, or only "+" to make " "
+        v = simd.load_upto(s, 0)
+        if not simd.any(simd.eq(v, pc)):
+            p = simd.eq(v, pl)
+            if not simd.any(p):
+                return s
+            if mode == QUERY:
+                t = simd.to_str((v & ~p) | (simd.splat(32) & p))
+                t = t[..n]
+                return t
+        return _decode_short(s, mode, check, &bad)
+    out = ""
+    run = 0
+    i = 0
+    while i < n:
+        v = simd.load_upto(s, i)
+        hit = simd.eq(v, pc) | simd.eq(v, pl)
+        m = simd.bits(hit) if simd.any(hit) else 0
+        while m != 0:
+            j = i + simd.first(m)
+            if j >= run:          # (not inside the escape before it)
+                if run == 0:
+                    out.reserve(n)
+                if j + 4 <= n:        # "%XY" (or "+") and one more byte, in one read
+                    w = binary.u32le(s, j)
+                    if w & 255 == 43:
+                        out += s[run..j] + " "
+                        run = j + 1
+                    else:
+                        x = (w >> 8) & 255
+                        y = (w >> 16) & 255
+                        if check and not (_ishex(x) and _ishex(y)):
+                            bad = j
+                            return ""
+                        out += s[run..j] + chr(_hex2(x, y) & 255)
+                        run = j + 3
+                elif s.byte(j) == 43:
+                    out += s[run..j] + " "
+                    run = j + 1
+                elif j + 2 < n:
+                    if check and not (_ishex(s.byte(j + 1)) and _ishex(s.byte(j + 2))):
+                        bad = j
+                        return ""
+                    out += s[run..j] + chr(_hex2(s.byte(j + 1), s.byte(j + 2)) & 255)
+                    run = j + 3
+                else:
+                    if check:
+                        bad = j
+                        return ""
+                    out += s[run..j] + "%"    # (a "%" too near the end to be an escape)
+                    run = j + 1
+            m = m & (m - 1)
+        i = max(i + 16, run)
+    if run == 0:
+        return s
+    out += s[run..n]
+    return out
+
+fn _ishex(c: int) bool:
+    return c - 48 < 10 and c >= 48 or (c | 32) - 97 < 6 and (c | 32) >= 97
+
+# a part of 16 bytes or less with something to decode: a byte at a time
+fn _decode_short(s: str, mode: int, check: bool, bad: mut int) str:
+    n = len(s)
+    plus = mode == QUERY
+    out = ""
+    out.reserve(n)
+    run = 0
+    i = 0
+    while i < n:
+        c = s.byte(i)
+        if c == 37:
+            if i + 2 < n:
+                x = s.byte(i + 1)
+                y = s.byte(i + 2)
+                if check and not (_ishex(x) and _ishex(y)):
+                    bad = i
+                    return ""
+                out += s[run..i] + chr(_hex2(x, y) & 255)
+                i += 3
+                run = i
+                continue
+            if check:
+                bad = i
+                return ""
+        elif c == 43 and plus:
+            out += s[run..i] + " "
+            run = i + 1
+        i += 1
+    out += s[run..n]
+    return out

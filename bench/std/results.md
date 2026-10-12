@@ -649,28 +649,36 @@ not pursued once the 4-ary heap led. Tried and dropped: growing the deque by 1.5
 2x (wrap by compare, not mask): 4 MB less, 5% slower; checking bounds before the uniqueness
 check: slower.
 
-## url (2026-10-03)
+## url (2026-10-12: Tern, was C)
 
 `tern run bench/std/run.tn -- url`: a million generated URLs (paths, queries, some escapes,
-ports, user info, fragments), ns per URL, best of 5 interleaved runs. Go: net/url; Rust: the
+ports, user info, fragments), ns per URL, best of 5 runs, load ~10. Go: net/url; Rust: the
 url crate (WHATWG, which also normalizes), with form_urlencoded for queries and escapes.
 
 | | Tern | Go | Rust |
 |---|---|---|---|
-| parse (and read host, path, query, port) | **195** | 320 | 238 |
-| format | **4** | 162 | 26 |
-| resolve + format | **94** | 534 | 124 |
-| query pairs | **93** | 189 | 110 |
-| query_escape + unescape | **90** | 200 | 271 |
+| parse (and read host, path, query, port) | **177** | 322 | 237 |
+| format | **4** | 165 | 23 |
+| resolve + format | **95** | 538 | 115 |
+| query pairs | **79** | 195 | 100 |
+| query_escape + unescape | **90** | 199 | 241 |
 | peak RSS | **238 MB** | 529 MB | 496 MB |
 
-Cycles per URL (load-independent, `/usr/bin/time -l`): parse 819 vs Rust 999, format 20 vs
-105, resolve 393 vs 516, query 384 vs 462, escape 382 vs 1049.
+Cycles per URL (2026-10-03, load-independent, `/usr/bin/time -l`): parse 819 vs Rust 999,
+format 20 vs 105, resolve 393 vs 516, query 384 vs 462, escape 382 vs 1049.
+
+The module is all Tern since 2026-10-12 (runtime/url.h and its six builtins are gone). Against
+the C build, best of 7 interleaved, ns per URL: parse 172 vs 185, query 77 vs 83, resolve 90 vs
+89 and escape 86 vs 87 (both 91/88 by median), peak RSS 250.6 MB for both; byte-identical
+output on fuzzed URL-like strings (every part, format, resolve, query, escapes, the byte-level
+functions). What it took: multi-piece and byte appends and string builders in the compiler
+(86df667, ee9a7c4), simd.load_upto for 16-byte scans up to a string's end, query pairs walked
+by offsets with no split array, and validate+decode fused into one pass.
 
 The Url used to be a struct of decoded parts: format was 91 ns, resolve 206, and on a small
 set that fits in cache format already matched Rust (91 vs 93 cycles). At a million URLs each
 format touched five separate string blocks where Rust touches one. Now a Url is its text plus
-five ints of positions, like Rust's: parse finds the positions in one C pass (url._split) and,
+five ints of positions, like Rust's: parse finds the positions in one pass (url._split) and,
 when the text is already written as format would write it (lower-case scheme, nothing to
 escape or drop), keeps the caller's string, so a parsed URL costs 48 bytes and format returns
 the text itself (Rust's to_string copies). Other URLs go through the part-by-part parser and
