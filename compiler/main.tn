@@ -119,6 +119,19 @@ struct Options:
     profile_use: str           # --profile-use FILE: optimize with that (merged) profile
     strip: bool                # --strip: no symbol table, no function or module names in the binary
 
+# the Tern checkout around the working directory (a worktree's tasks act on that worktree,
+# not on the checkout this binary came from), else root
+fn x_checkout(root: str) str:
+    d = os.env("PWD", "")
+    while d != "" and d != "/":
+        if fs.exists(d + "/tools/x.tn") and fs.exists(d + "/runtime/tern_rt.h"):
+            return d
+        k = len(d) - 1
+        while k > 0 and d.byte(k) != 47:
+            k -= 1
+        d = d[..k]
+    return root
+
 fn quote(s: str) str:          # a shell word
     return "'" + s.replace("'", "'\\''") + "'"
 
@@ -1223,8 +1236,12 @@ fn main():
         rest.push(args[k])
     if cmd == "guide":
         os.exit(guide(root, rest))
-    if cmd == "x":                     # `tern run ROOT/tools/x.tn -- args`
-        line = quote(cli_exe()) + " run " + quote(root + "/tools/x.tn") + " --" + words(rest)
+    if cmd == "x":                     # `tern run TOP/tools/x.tn -- args`, TOP the checkout we're in
+        top = x_checkout(root)
+        env = "TERN_ROOT=" + quote(top)
+        if not fs.exists(top + "/bin/tern"):    # a fresh checkout: its tasks use this tern
+            env += " TERN=" + quote(cli_exe())
+        line = env + " " + quote(cli_exe()) + " run " + quote(top + "/tools/x.tn") + " --" + words(rest)
         os.exit(exit_status(c_system(line)))
     if cmd == "sqlgen" or cmd == "migrate" or cmd == "new" or cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "openapi-client" or cmd == "get" or cmd == "audit" or cmd == "repl":
         tool = "pkg" if cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "get" or cmd == "audit" else cmd.replace("-", "_")   # commands written in Tern:
