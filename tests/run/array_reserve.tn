@@ -1,0 +1,30 @@
+# xs.reserve(n): room for n more elements; copy-on-write when shared, inside a struct, 0 and huge
+
+struct P:
+    a: int
+    s: str
+
+struct H:
+    xs: [P]
+
+fn main():
+    xs: [int] = []
+    xs.reserve(1000)
+    for i in 0..1500:
+        xs.push(i)
+    print(len(xs), xs[1499])
+    ys = xs
+    ys.reserve(10)
+    ys.push(7)
+    print(len(xs), len(ys))
+    h = H([])
+    h.xs.reserve(3)
+    h.xs.push(P(1, "a"))
+    h.xs.reserve(0)
+    h.xs.reserve(100000)
+    print(h.xs[0].s, len(h.xs))
+    ss: [str] = ["x"]
+    t = ss
+    ss.reserve(5)
+    ss.push("y")
+    print(ss, t)

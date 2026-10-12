@@ -639,6 +639,9 @@ fn main():
 ```
 
 - `xs.extend(ys)` pushes every element of `ys` onto `xs`.
+- `xs.reserve(n)` makes room for `n` more elements in one block, so pushing that many doesn't
+  grow and copy the array on the way (like Go's `make([]T, 0, n)` or Rust's
+  `Vec::with_capacity`). It changes nothing else.
 - Slices clamp to the length (`[1, 2, 3][1..10]` is `[2, 3]`), for strings too.
 - Indexes start at 0. Out-of-range indexes are runtime errors. There are no negative
   indexes: the last element is `xs[len(xs) - 1]`.
@@ -963,7 +966,7 @@ cba hello, world: 24
 | `sep.join(parts)` | `str` (called on the separator, like Python) |
 | `s.to_int(default)`, `s.to_float(default)` | parsed number, or `default` if `s` isn't one (`to_int` doesn't allow spaces, and a number outside the int range gives `default`; `to_float` allows leading spaces) |
 | `s.byte(i)` | the byte at `i` as an `int` |
-| `s.reserve(n)` | room for `n` more bytes (`s` is changed: a `mut` place), so building a long string by `+=` doesn't grow and copy it on the way |
+| `s.reserve(n)` | room for `n` more bytes (`s` is changed: a `mut` place), so building a long string by `+=` doesn't grow and copy it on the way (`xs.reserve(n)` does the same for an array: `n` more elements) |
 | `s.repeat(n)`, `s * n` | repeated |
 | `str(x)` | `x` must be int, float, bool, or str |
 | `chr(n)` | one-byte string from a byte value (0 to 255; anything else is a runtime error) |

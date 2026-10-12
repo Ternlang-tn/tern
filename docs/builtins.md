@@ -47,7 +47,7 @@ reference, §7).
 ```text
 print len push pop chr copy float int sqrt abs sum min max str join split find contains
 starts_with ends_with replace trim upper lower to_int to_float byte repeat get remove
-keys values is_null map filter sort_by reversed url_decode json_quote to_bytes to_str
+keys values is_null map filter sort_by reversed url_decode json_quote to_bytes to_str reserve
 ```
 
 A function of your own may have one of these names. A call goes to yours when its first
@@ -372,6 +372,33 @@ c ["a", "b"]
 popped b
 popped a
 ```
+
+### reserve
+
+```text
+fn reserve(xs: mut [T], n: int)
+fn reserve(s: mut str, n: int)
+```
+
+Makes room for `n` more elements (or bytes, for a string) in one block; write
+`xs.reserve(n)`. Pushing (or `+=`) that many then doesn't grow and copy the array on the way:
+like Go's `make([]T, 0, n)` or Rust's `Vec::with_capacity`. The contents don't change, and
+when there is room already it does nothing. Reserving far more than you use costs memory.
+
+```tern
+fn main():
+    squares: [int] = []
+    squares.reserve(1000)
+    for i in 0..1000:
+        squares.push(i * i)
+    print(len(squares), squares[999])
+```
+
+```output
+1000 998001
+```
+
+Compile errors: `reserve() makes room in a str or an array (s.reserve(n)), not int`.
 
 ### map
 
