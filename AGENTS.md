@@ -34,8 +34,8 @@ Like Rust (rustc and std are Rust), Tern is written in Tern. C has two jobs and 
 
 Everything else is Tern: parsers, formats, protocols, std modules. New library code is
 written in Tern, never as a new `runtime/*.h` + builtin. Code that is C today (json, html,
-url, http/web parsing, term, strings...) moves to Tern as it is touched, as `re` (175f832)
-and `toml` did. A port lands only when it gives the same output as the C one (fuzz them
+http/web parsing, term, strings...) moves to Tern as it is touched, as `re` (175f832),
+`toml` and `url` did. A port lands only when it gives the same output as the C one (fuzz them
 against each other) and matches or beats it on speed and peak RSS in `bench/`. If the Tern
 version is slower, fix the compiler or add a primitive (as bytes16 / `std simd` was added for
 `re`), not a C escape hatch.

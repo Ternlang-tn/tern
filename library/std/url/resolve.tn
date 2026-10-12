@@ -1,5 +1,7 @@
 # url: references (RFC 3986 section 5), as Go's ResolveReference.
 
+import simd
+
 fn resolve(base: Url, ref: Url) Url:
     bf = _hi(base._pf)
     rf = _hi(ref._pf)
@@ -36,5 +38,133 @@ fn join(base: str, ref: str) Result[str, str]:
     r = parse(ref)?
     return Ok(format(resolve(b, r)))
 
-# RFC 3986 5.2: merge ref onto base's directory and drop "." and ".." (_resolve_path, in
-# runtime/url.h, is Go's resolvePath step for step: where its slashes go is part of the answer)
+# RFC 3986 5.2: merge ref onto base's directory and drop "." and ".." (_resolve_path is Go's
+# resolvePath step for step: where its slashes go is part of the answer)
+
+# _resolve_path(base, ref): RFC 3986 5.2's merge and remove_dot_segments as Go's resolvePath:
+# the elements of base's directory, then of the path (ref, or base when ref is empty). Base's
+# directory ends with "/", so no element spans the two. Go writes "/" and then the elements,
+# and drops one "/" if that made two; here the elements go into out alone, and the answer is
+# out if it starts with "/", else "/" + out. With no "." anywhere there is nothing to remove:
+# out is the merged path itself.
+fn _resolve_path(base: str, ref: str) str:
+    rel = ref != ""
+    pn = 0                        # base[..pn]: base's directory, when ref is relative
+    if rel and ref.byte(0) != 47:
+        i = len(base) - 1
+        while i >= 0 and base.byte(i) != 47:
+            i -= 1
+        pn = i + 1
+    fn_ = len(ref) if rel else len(base)
+    if pn + fn_ == 0:
+        return ""
+    pre_dot = _dot(base, pn)
+    dots = pre_dot or _dot(ref, fn_) if rel else _dot(base, fn_)
+    if not dots:
+        if pn == 0:
+            if rel:
+                return ref if ref.byte(0) == 47 else "/" + ref
+            return base if base.byte(0) == 47 else "/" + base
+        out = ""
+        out.reserve(pn + fn_ + 1)
+        if base.byte(0) != 47:
+            out += "/"
+        out += base[..pn]
+        out += ref
+        return out
+    out = ""
+    out.reserve(pn + fn_ + 2)
+    first = true
+    if pn > 0:
+        if pre_dot:
+            _elems(base, pn - 1, &out, &first)
+        else:
+            out += base[..pn - 1]     # (no "." or "..": its elements as they are)
+            first = false
+    end_dot = _elems(ref, fn_, &out, &first) if rel else _elems(base, fn_, &out, &first)
+    if end_dot:
+        out += "/"
+    if out != "" and out.byte(0) == 47:
+        return out
+    return "/" + out
+
+# is there a "." in s[..n]? (16 bytes at a time)
+fn _dot(s: str, n: int) bool:
+    d = simd.splat(46)
+    i = 0
+    while i < n:
+        k = simd.first_lane(simd.eq(simd.load_upto(s, i), d))
+        if k < 16:
+            return i + k < n
+        i += 16
+    return false
+
+# The elements of s[..n] written onto out as resolvePath writes them ("/" before each but the
+# first; "." skipped; ".." takes out back to its last "/"); whether the last was "." or "..".
+# What is written is held back as s[pa..pb] while it is one run of s, so a directory with
+# nothing to remove is one append.
+fn _elems(s: str, n: int, out: mut str, first: mut bool) bool:
+    pa = 0
+    pb = 0
+    start = 0
+    last_dot = false
+    k = -1
+    while k < n:
+        k = _slash(s, start, n)
+        el = k - start
+        dot = el == 1 and s.byte(start) == 46
+        dotdot = el == 2 and s.byte(start) == 46 and s.byte(start + 1) == 46
+        if dot:
+            first = false
+        elif dotdot:
+            q = pb - 1
+            while q >= pa and s.byte(q) != 47:
+                q -= 1
+            if q >= pa:
+                pb = q            # (the last "/" is in the held-back run)
+            else:
+                pb = pa
+                j = len(out) - 1
+                while j >= 0 and out.byte(j) != 47:
+                    j -= 1
+                if j < 0:
+                    out = ""
+                    first = true
+                else:
+                    out = out[..j]
+        else:
+            if first:
+                pa = start        # (nothing is held back before a first element)
+                pb = k
+            elif start > 0 and pb == start - 1:
+                pb = k            # the run goes on, "/" and all
+            else:
+                out += s[pa..pb]
+                if start > 0:
+                    pa = start - 1
+                else:
+                    out += "/"
+                    pa = start
+                pb = k
+            first = false
+        last_dot = dot or dotdot
+        start = k + 1
+    out += s[pa..pb]
+    return last_dot
+
+# the first "/" in s[i..n], or n: a byte at a time for the first 8 (path elements are mostly
+# short), then 16 at a time
+fn _slash(s: str, i0: int, n: int) int:
+    i = i0
+    e = min(i + 8, n)
+    while i < e:
+        if s.byte(i) == 47:
+            return i
+        i += 1
+    sl = simd.splat(47)
+    while i < n:
+        k = simd.first_lane(simd.eq(simd.load_upto(s, i), sl))
+        if k < 16:
+            return min(i + k, n)
+        i += 16
+    return n

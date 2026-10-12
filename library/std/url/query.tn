@@ -20,21 +20,22 @@ fn query(u: Url) Query:
     return q
 
 fn _pairs(raw: str, q: mut Query, strict: bool) Result[int, str]:
-    if raw == "":
-        return Ok(0)
-    for piece in raw.split("&"):
-        if piece == "":
+    n = len(raw)
+    a = 0
+    while a < n:                  # the piece raw[a..b] (no array of pieces, no copy of each)
+        b = _byte_at(raw, a, n, 38)
+        if b == a:
+            a = b + 1
             continue
-        if piece.contains(";"):
+        if _byte_at(raw, a, b, 59) < b:
             if strict:
                 return Err("url: invalid \";\" in query (use \"&\" between pairs)")
+            a = b + 1
             continue
-        k = piece
-        v = ""
-        e = piece.find("=")
-        if e >= 0:
-            k = piece[..e]
-            v = piece[e + 1..]
+        e = _byte_at(raw, a, b, 61)
+        k = raw[a..e]
+        v = raw[e + 1..b] if e < b else ""
+        a = b + 1
         bk = _bad(k, QUERY)
         bv = _bad(v, QUERY)
         if bk >= 0 or bv >= 0:

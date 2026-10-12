@@ -1,0 +1,233 @@
+# url: one pass over a URL to find its parts (parse's fast path).
+
+import simd
+
+# One pass over a URL, 16 bytes at a time: -1 if it has a control byte (or DEL), else
+# (h + 1) * 2 + pct, where h is the first "#" (len when none) and pct is 1 when a "%" comes
+# before it (without one, the parts need no unescaping).
+fn _scan(s: str) int:
+    n = len(s)
+    h = -1
+    pct = false
+    sp = simd.splat(32)
+    del = simd.splat(127)
+    hs = simd.splat(35)
+    pc = simd.splat(37)
+    i = 0
+    while i < n:
+        v = simd.load_upto(s, i)
+        if simd.any((simd.lt(v, sp) | simd.eq(v, del)) & _upto(i, n)):
+            return -1
+        if h < 0:
+            k = simd.first_lane(simd.eq(v, hs))
+            if k < 16:
+                h = i + k
+                pct = pct or simd.any(simd.eq(v, pc) & simd.lt(_lanes(), simd.splat(k)))
+            else:
+                pct = pct or simd.any(simd.eq(v, pc))
+        i += 16
+    if h < 0:
+        h = n
+    return (h + 1) * 2 + (1 if pct else 0)
+
+# format keeps these as written though the part's mode escapes them (url.tn _valid_encoded):
+# ! $ & ' ( ) * + , ; = : @ [ ]
+const _KEEP_LO = 0x2c00_1fd2_0000_0000
+const _KEEP_HI = 0x2800_0001
+
+fn _keep(c: int) bool:
+    if c < 64:
+        return (_KEEP_LO >>> c) & 1 != 0
+    if c < 128:
+        return (_KEEP_HI >>> (c - 64)) & 1 != 0
+    return false
+
+# the lanes of the 16 bytes at b that are in [lo, hi)
+fn _span(b: int, lo: int, hi: int) bytes16:
+    return ~simd.lt(_lanes(), simd.splat(max(lo - b, 0))) & simd.lt(_lanes(), simd.splat(min(hi - b, 16)))
+
+# is s[a..b] written as format writes it for mode (PATH or FRAGMENT)? (bad: a broken "%"
+# escape). 16 bytes at a time: _NC is the bytes format would rewrite (escaped by the mode and
+# not kept as written, "%" aside), as a lookup like _nib's.
+fn _canon_part(s: str, a: int, b: int, mode: int, bad: mut bool) bool:
+    nc = simd.of("\x47\x03\x07\x07\x03\x03\x03\x03\x03\x03\x03\x83\xab\x83\x2b\x8b") if mode == PATH else simd.of("\x47\x03\x07\x07\x03\x03\x03\x03\x03\x03\x03\x83\xab\x83\x2b\x83")
+    lane = _lanes()
+    pc = simd.splat(37)
+    ok = true
+    i = a
+    while i < b:
+        v = simd.load_upto(s, i)
+        keep = _upto(i, b)
+        if simd.any(_esc16(v, nc) & keep):
+            ok = false
+        pm = simd.eq(v, pc) & keep
+        k = simd.first_lane(pm)
+        while k < 16:
+            j = i + k
+            if j + 2 >= b or _unhex(s.byte(j + 1)) < 0 or _unhex(s.byte(j + 2)) < 0:
+                bad = true
+                return false
+            pm = pm & ~simd.lt(lane, simd.splat(k + 3))
+            k = simd.first_lane(pm)
+        i += 16
+    return ok
+
+# The host s[h0..a1]: -2 if a byte can't be there (one a host escapes, "%", "[") or there is
+# a second ":", else where its ":" is (-1: none); wide: a byte from 128 up
+fn _host_scan(s: str, h0: int, a1: int, wide: mut bool) int:
+    colon = -1
+    nib = _nib(HOST)
+    lane = _lanes()
+    i = h0
+    while i < a1:
+        v = simd.load_upto(s, i)
+        keep = _upto(i, a1)
+        big = ~simd.le(v, simd.splat(127))
+        if simd.any(((_esc16(v, nib) & ~big) | simd.eq(v, simd.splat(37)) | simd.eq(v, simd.splat(91))) & keep):
+            return -2
+        if simd.any(big & keep):
+            wide = true
+        cm = simd.eq(v, simd.splat(58)) & keep
+        k = simd.first_lane(cm)
+        if k < 16:
+            if colon >= 0 or simd.first_lane(cm & ~simd.lt(lane, simd.splat(k + 1))) < 16:
+                return -2
+            colon = i + k
+        i += 16
+    return colon
+
+# user info bytes Go accepts unescaped: letters, digits and - . _ : ~ ! $ & ' ( ) * + , ; = @
+fn _userinfo_ok(c: int) bool:
+    l = c | 32
+    if (l >= 97 and l <= 122) or (c >= 48 and c <= 57):
+        return true
+    if c < 64:
+        return (0x2c00_7fd2_0000_0000 >>> c) & 1 != 0
+    if c < 128:
+        return (0x4000_0000_8000_0001 >>> (c - 64)) & 1 != 0
+    return false
+
+# _split(raw, end): where the parts of raw[..end] (end: the "#" or the length) are, for the URLs
+# parse sees most, in one pass: 12 bits each of the scheme's ":" (0: none), the host's start
+# and end, the path's start (past the authority) and end (the "?" or end); bit 60: user info
+# before an "@"; bit 61: a path with nothing to unescape that format writes as it is; bit 62:
+# raw is already the URL as format writes it (scheme in lower case, nothing format would
+# escape or drop, the fragment too), so a Url can keep raw itself as its text. -1 for anything
+# else (an IP literal, a "%" in the authority, an opaque URL, anything over 4 KB, any error):
+# parse then takes its general path.
+fn _split(s: str, end: int) int:
+    n = len(s)
+    if n >= 4096 or end > n:
+        return -1
+    se = 0
+    pos = 0
+    canon = true
+    for i in 0..end:
+        c = s.byte(i)
+        l = c | 32
+        if l >= 97 and l <= 122:
+            if c != l:
+                canon = false
+            continue
+        if (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46:
+            if i == 0:
+                break
+            continue
+        if c == 58:
+            if i == 0:
+                return -1
+            se = i
+            pos = i + 1
+        break
+    if se == 0:
+        canon = true              # (no scheme: nothing was lowered)
+    pend = _byte_at(s, pos, end, 63)
+    slash = pos < pend and s.byte(pos) == 47
+    if not slash:
+        if se > 0:
+            return -1             # opaque
+        i = pos
+        while i < pend and s.byte(i) != 47:
+            if s.byte(i) == 58:
+                return -1         # (an error)
+            i += 1
+    h0 = 0
+    h1 = 0
+    p0 = pos
+    user = 0
+    two = slash and pos + 1 < pend and s.byte(pos + 1) == 47
+    if two and (se > 0 or not (pos + 2 < pend and s.byte(pos + 2) == 47)):
+        a0 = pos + 2
+        a1 = _slash(s, a0, pend)
+        at = a0 - 1
+        if _byte_at(s, a0, a1, 64) < a1:
+            at = a1 - 1
+            while at >= a0 and s.byte(at) != 64:
+                at -= 1
+        h0 = a0
+        has_user = false
+        if at >= a0:
+            colon = -1
+            for i in a0..at:
+                c = s.byte(i)
+                if not _userinfo_ok(c):
+                    return -1
+                l = c | 32
+                if (l >= 97 and l <= 122) or (c >= 48 and c <= 57):
+                    continue
+                if c == 58 and colon < 0:
+                    colon = i
+                elif _needs(c, USER):
+                    canon = false     # ("@", or a second ":")
+            # an empty user and password, or an empty password, are dropped
+            ue = colon if colon >= 0 else at
+            has_user = ue > a0 or (colon >= 0 and at > colon + 1)
+            if not has_user or (colon >= 0 and at == colon + 1):
+                canon = false
+            user = 1
+            h0 = at + 1
+        wide = false
+        colon = _host_scan(s, h0, a1, &wide)
+        if colon == -2:
+            return -1
+        if wide:
+            canon = false
+        h1 = a1
+        port = 0
+        if colon >= 0:
+            for i in colon + 1..a1:
+                d = s.byte(i)
+                if d < 48 or d > 57:
+                    return -1
+                port = port * 10 + d - 48
+                if port > 65535:
+                    return -1
+            if port == 0 or s.byte(colon + 1) == 48:
+                canon = false     # dropped, or written without its 0s
+            h1 = colon
+        if h1 == h0 and port == 0 and not has_user and a1 == pend:
+            canon = false         # "x://": no "//" back
+        p0 = a1
+    plain = 1
+    if _first_esc(s, p0, PATH) < pend:
+        plain = 0                 # ("%" escapes too)
+    bad = false
+    if plain == 0 and not _canon_part(s, p0, pend, PATH, &bad):
+        canon = false
+    if end < n:
+        if end + 1 == n or not _canon_part(s, end + 1, n, FRAGMENT, &bad):
+            canon = false
+    if bad:
+        return -1
+    return se | h0 << 12 | h1 << 24 | p0 << 36 | pend << 48 | user << 60 | plain << 61 | (1 if canon else 0) << 62
+
+# the first byte b in s[i..n], or n, 16 bytes at a time
+fn _byte_at(s: str, i0: int, n: int, b: int) int:
+    v = simd.splat(b)
+    i = i0
+    while i < n:
+        k = simd.first_lane(simd.eq(simd.load_upto(s, i), v))
+        if k < 16:
+            return min(i + k, n)
+        i += 16
+    return n

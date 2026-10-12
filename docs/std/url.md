@@ -193,21 +193,21 @@ info and fragments. For `parse` each program also reads the host, path, query an
 
 | ns per URL | Tern | Go | Rust |
 |---|---|---|---|
-| `parse` | **195** | 320 | 238 |
-| `format` | **4** | 162 | 26 |
-| `resolve` + `format` | **94** | 534 | 124 |
-| `query()`, every pair | **93** | 189 | 110 |
-| `query_escape` + unescape | **90** | 200 | 271 |
+| `parse` | **177** | 322 | 237 |
+| `format` | **4** | 165 | 23 |
+| `resolve` + `format` | **95** | 538 | 115 |
+| `query()`, every pair | **79** | 195 | 100 |
+| `query_escape` + unescape | **90** | 199 | 241 |
 | peak memory (1M parsed) | **238 MB** | 529 MB | 496 MB |
 
 (`format` is a string Tern already has, shared; Rust's `to_string` copies its text.)
 
 A `Url` is its text and five ints of positions, like Rust's. Parsing a URL already written the
 way `format` writes it (the scheme in lower case, nothing that must be escaped or dropped)
-finds the positions in one pass in C and keeps the string it was given, so a parsed URL costs
+finds the positions in one pass and keeps the string it was given, so a parsed URL costs
 48 bytes over its text and `format` hands back that text. Any other URL is parsed part by part
 and written once. Resolving a link with no scheme or host joins the base's text up to its
-path, the merged path (C, in one pass), and the link's query and fragment. Escaping is C with
-a table per kind of part; a part with nothing to change comes back without a copy. The answers
+path, the merged path (one pass), and the link's query and fragment. Escaping scans 16 bytes at a
+time with a table per kind of part; a part with nothing to change comes back without a copy. The answers
 agree with Go's on 200,000 random URL-like strings, for every part, `format`, `resolve`, both
 escapes and unescapes, and `parse_query`, except for the differences listed above.
