@@ -316,6 +316,8 @@ fn static_unique_locals(g: mut Gen, f: Func):
 #   "len"   names passed whole as `&x` to push or to a param that may change its length
 #   "asg"   names assigned to, or passed as `&name`
 #   "names" every name (names_in: kw dicts and the serve handler aren't walked)
+#   "uses"  every name, kw included (string builders: any read of the string but an append
+#           keeps it out; a struct literal's fields are kw)
 #   "places" every name read, fields on a name as their path "p.src" (places_in)
 
 fn length_changers(g: Gen, body: [Stmt]) {str: bool}:
@@ -431,7 +433,7 @@ fn gw_expr(g: Gen, e: Expr, mode: str, out: mut {str: bool}):
                 if not p.is_lit:
                     gw_expr(g, p.e[0], mode, &out)
         Name(l, t, n, q):
-            if mode == "names" or mode == "places":
+            if mode == "names" or mode == "places" or mode == "uses":
                 out[n] = true
         Field(l, t, obj, n):
             if mode == "places" and field_path(e) != "":

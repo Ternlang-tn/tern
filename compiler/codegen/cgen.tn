@@ -2110,7 +2110,7 @@ fn builder_vars(g: mut Gen, s: Stmt) [str]:
     has_scope = false
     sb_stmts(g, body, &cands, &others, &has_scope)
     for e in extra:
-        gw_expr(g, e, "names", &others)
+        gw_expr(g, e, "uses", &others)
     out: [str] = []
     if has_scope:
         return out
@@ -2161,51 +2161,51 @@ fn sb_stmts(g: Gen, ss: [Stmt], cands: mut {str: bool}, others: mut {str: bool},
                     cands[n] = true
                     parts = plus_chain(e)
                     for x in parts[1..]:
-                        gw_expr(g, x, "names", &others)
+                        gw_expr(g, x, "uses", &others)
                 else:
-                    gw_stmt(g, st, "names", &others)
+                    gw_stmt(g, st, "uses", &others)
             Decl(l, name, annot, e, ty):
                 others[name] = true
-                gw_expr(g, e, "names", &others)
+                gw_expr(g, e, "uses", &others)
             ExprStmt(l, e):
                 n = sb_reserve_of(e)
                 if n != "":           # s.reserve(n): room in the builder
                     match e:
                         Call(cl, ct, f, args, kw, lc, md):
-                            gw_expr(g, args[1], "names", &others)
+                            gw_expr(g, args[1], "uses", &others)
                         _:
                             pass
                 else:
-                    gw_stmt(g, st, "names", &others)
+                    gw_stmt(g, st, "uses", &others)
             If(l, c, th, el):
-                gw_expr(g, c, "names", &others)
+                gw_expr(g, c, "uses", &others)
                 sb_stmts(g, th, &cands, &others, &has_scope)
                 sb_stmts(g, el, &cands, &others, &has_scope)
             While(l, c, b):
-                gw_expr(g, c, "names", &others)
+                gw_expr(g, c, "uses", &others)
                 sb_stmts(g, b, &cands, &others, &has_scope)
             For(l, v, lo, hi, b):
-                gw_expr(g, lo, "names", &others)
-                gw_expr(g, hi, "names", &others)
+                gw_expr(g, lo, "uses", &others)
+                gw_expr(g, hi, "uses", &others)
                 sb_stmts(g, b, &cands, &others, &has_scope)
             Foreach(l, v, v2, it, b, ts):
-                gw_expr(g, it, "names", &others)
+                gw_expr(g, it, "uses", &others)
                 sb_stmts(g, b, &cands, &others, &has_scope)
             Do(l, b):
                 sb_stmts(g, b, &cands, &others, &has_scope)
             Match(l, subj, arms, ex):
-                gw_expr(g, subj, "names", &others)
+                gw_expr(g, subj, "uses", &others)
                 for a in arms:
                     match a.pat:
                         PLit(pl, pe):
-                            gw_expr(g, pe, "names", &others)
+                            gw_expr(g, pe, "uses", &others)
                         _:
                             pass
                     sb_stmts(g, a.body, &cands, &others, &has_scope)
             Parallel(l, tasks, h):
                 has_scope = true
             _:
-                gw_stmt(g, st, "names", &others)
+                gw_stmt(g, st, "uses", &others)
 
 fn piece_kind(e: Expr) bool:
     match e:
