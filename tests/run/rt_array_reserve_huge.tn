@@ -1,0 +1,8 @@
+# xs.reserve(n) past 4 billion elements is a runtime error, even when len + n would overflow
+fn main():
+    xs = [1, 2, 3]
+    xs.reserve(-5)
+    print(len(xs))
+    n = 9223372036854775807
+    xs.reserve(n)
+    print(len(xs))

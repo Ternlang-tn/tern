@@ -1,2 +1,2 @@
-3: error: reserve() makes room in a str (s.reserve(n)), not int
+3: error: reserve() makes room in a str or an array (s.reserve(n)), not int
 1 error(s); not compiled.

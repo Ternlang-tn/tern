@@ -2921,10 +2921,10 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
                 pass
         return "void"
     if f == "reserve":
-        if at[0] != "?" and at[0] != "str":
-            err(&c, line, f"reserve() makes room in a str (s.reserve(n)), not {at[0]}")
+        if at[0] != "?" and at[0] != "str" and not is_arr(at[0]):
+            err(&c, line, f"reserve() makes room in a str or an array (s.reserve(n)), not {at[0]}")
         if len(at) > 1 and at[1] != "?" and not compat(at[1], "int"):
-            err(&c, line, f"reserve(n) takes the number of bytes, not {at[1]}")
+            err(&c, line, f"reserve(n) takes a number (bytes of a str, elements of an array), not {at[1]}")
         return "void"
     if f == "push":
         if at[0] != "?" and not is_arr(at[0]):     # (the element type was checked with the call)
