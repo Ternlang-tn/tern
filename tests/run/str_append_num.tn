@@ -1,0 +1,20 @@
+# s += str(x) writes the number in place; [c0, c1, ...][k] on number literals is a constant table
+fn pow10(k: int) float:
+    return [1.0, 10.0, 100.0, 1000.0][k]
+
+fn main():
+    s = "n="
+    s += str(-42)
+    s += ","
+    s += str(2.5)
+    s += ","
+    s += str(f32(0.1))
+    s += ","
+    s += str(true)
+    s += ","
+    s += str(byte(200))
+    print(s)
+    t = 0.0
+    for k in 0..4:
+        t += pow10(k)
+    print(t, [7, 8, 9][2], [3, -1][1])
