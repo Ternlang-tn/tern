@@ -1,0 +1,82 @@
+# HTML templates: the same work as bench/std/go/html.go (html/template) and
+# bench/std/rust/src/bin/html.rs (handlebars). A page of 1,000 users from the program's structs
+# (Tern: json.encode, then render; Go: Execute on the struct; Rust: render of the struct, which
+# serde turns into a JSON value), a one-line template, and escaping 1 MB of text.
+import json
+import time
+import html
+
+struct User:
+    id: int
+    name: str
+    email: str
+    admin: bool
+    score: float
+    tags: [str]
+
+struct Page:
+    title: str
+    users: [User]
+
+const PAGE = """<!doctype html>
+<html><head><title>{{title}}</title></head>
+<body>
+<h1>{{title}}</h1>
+<table>
+{{#each users}}<tr class="{{#if admin}}admin{{else}}user{{/if}}">
+  <td>{{@index}}</td><td>{{id}}</td><td>{{name}}</td><td><a href="/u/{{id}}">{{email}}</a></td>
+  <td>{{score}}</td><td>{{#each tags}}<span>{{.}}</span>{{/each}}</td>
+</tr>
+{{/each}}</table>
+</body></html>
+"""
+
+struct Hello:
+    name: str
+    n: int
+
+fn next(x: mut int) int:
+    x = x * 6364136223846793005 + 1442695040888963407
+    return (x >>> 33) & 0x7fffffff
+
+fn page(n: int) Page:
+    x = 7
+    users: [User] = []
+    names = ["Ada", "Bob <b>", "Chloé", "D'Arcy", "Eve & Mallory", "Frank \"Fr\"", "Grace", "Heinrich Müller"]
+    langs = ["go", "rust", "c++", "<tern>", "web"]
+    for i in 0..n:
+        tags: [str] = []
+        for k in 0..next(&x) % 4:
+            tags.push(langs[next(&x) % 5])
+        name = names[next(&x) % 8]
+        users.push(User(i + 1000, name, name.lower().replace(" ", ".") + "@example.com", next(&x) % 5 == 0, float(next(&x) % 10000) / 100.0, tags))
+    return Page("Users & friends", users)
+
+fn text() str:
+    parts = ["plain words here ", "a < b ", "Tom & Jerry ", "\"quoted\" ", "it's ", "long run of ordinary text without anything special in it at all ", "é ü "]
+    x = 3
+    s = ""
+    while len(s) < 1 << 20:
+        s += parts[next(&x) % 7]
+    return s
+
+fn main():
+    p = page(1000)
+    runs = 300
+    sum = 0
+    t = time.now()
+    for r in 0..runs:
+        sum += len(html.render(PAGE, json.encode(p)))
+    print(f"page_us {int((time.now() - t) * 1e6 / float(runs))} {sum}")
+    n = 1_000_000
+    sum = 0
+    t = time.now()
+    for i in 0..n:
+        sum += len(html.render("<p>Hello {{name}}, you have {{n}} messages</p>", json.encode(Hello("Ada <3", i % 10))))
+    print(f"small_ns {int((time.now() - t) * 1e9 / float(n))} {sum}")
+    s = text()
+    sum = 0
+    t = time.now()
+    for r in 0..300:
+        sum += len(html.escape(s))
+    print(f"escape_MBps {int(float(len(s) * 300) / (time.now() - t) / 1e6)} {sum}")

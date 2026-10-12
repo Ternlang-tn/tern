@@ -1,0 +1,185 @@
+# html: templates, parsed once into a list of nodes. A block's opener jumps to its {{else}} or
+# its {{/...}}; an {{else}} jumps to the {{/...}}; the {{/...}} back to its opener.
+
+import fs
+import task
+
+const _TEXT = 0
+const _VAR = 1
+const _RAW = 2
+const _JSON = 3
+const _EACH = 4
+const _IF = 5
+const _UNLESS = 6
+const _ELSE = 7
+const _END = 8
+const _PARTIAL = 9
+
+struct _Node:
+    kind: int
+    a: int          # its text: src[a..a + n] (a name, or the text a _TEXT node writes)
+    n: int
+    jump: int
+    line: int
+
+struct _Tpl:
+    src: str
+    nodes: [_Node]
+    file: bool      # from render_file: {{> x}} works, relative to dir
+    dir: str
+    path: str
+    mtime: float
+
+# error messages are kept to 255 bytes, and a name in one ends at a NUL byte (as the C did)
+fn _cap(s: str, n: int) str:
+    return s[..n] if len(s) > n else s
+
+fn _cnul(s: str) str:
+    for k in 0..len(s):
+        if s.byte(k) == 0:
+            return s[..k]
+    return s
+
+fn _err(msg: str) str:
+    return _cap(msg, 255)
+
+fn _starts(s: str, a: int, b: int, w: str) bool:
+    if b - a < len(w):
+        return false
+    for k in 0..len(w):
+        if s.byte(a + k) != w.byte(k):
+            return false
+    return true
+
+fn _lines(s: str, a: int, b: int) int:
+    n = 0
+    for k in a..b:
+        if s.byte(k) == 10:
+            n += 1
+    return n
+
+# t.src into t.nodes: "" or what's wrong
+fn _compile(t: mut _Tpl) str:
+    src = t.src
+    e = len(src)
+    open: [int] = []
+    line = 1
+    p = 0
+    t.nodes = []
+    while p < e:
+        o = src.find_from("{{", p)
+        if o < 0:
+            t.nodes.push(_Node(_TEXT, p, e - p, -1, line))
+            break
+        if o > p:
+            t.nodes.push(_Node(_TEXT, p, o - p, -1, line))
+        line += _lines(src, p, o)
+        triple = o + 2 < e and src.byte(o + 2) == 123
+        c = o + (3 if triple else 2)
+        close = src.find_from("}}}" if triple else "}}", c)
+        if close < 0:
+            return _err(f"line {line}: a " + "{{ without }}")
+        a = c
+        b = close
+        while a < b and src.byte(a) == 32:
+            a += 1
+        while b > a and src.byte(b - 1) == 32:
+            b -= 1
+        p = close + (3 if triple else 2)
+        if triple:
+            t.nodes.push(_Node(_RAW, a, b - a, -1, line))
+            continue
+        if a < b and src.byte(a) == 33:                 # {{! a comment }}
+            continue
+        if _starts(src, a, b, "json "):
+            a += 5
+            while a < b and src.byte(a) == 32:
+                a += 1
+            t.nodes.push(_Node(_JSON, a, b - a, -1, line))
+            continue
+        if a < b and src.byte(a) == 62:                 # {{> partial}}
+            a += 1
+            while a < b and src.byte(a) == 32:
+                a += 1
+            t.nodes.push(_Node(_PARTIAL, a, b - a, -1, line))
+            continue
+        if a < b and src.byte(a) == 35:                 # {{#...}}
+            kind = -1
+            if b - a > 6 and _starts(src, a, b, "#each "):
+                kind = _EACH
+                a += 6
+            elif b - a > 4 and _starts(src, a, b, "#if "):
+                kind = _IF
+                a += 4
+            elif b - a > 8 and _starts(src, a, b, "#unless "):
+                kind = _UNLESS
+                a += 8
+            else:
+                return _err(f"line {line}: unknown block " + "{{" + _cnul(src[a..b]) + "}} (use #each, #if, #unless)")
+            while a < b and src.byte(a) == 32:
+                a += 1
+            if len(open) == 64:
+                return _err(f"line {line}: blocks nested too deeply")
+            open.push(len(t.nodes))
+            t.nodes.push(_Node(kind, a, b - a, -1, line))
+            continue
+        if b - a == 4 and _starts(src, a, b, "else"):
+            top = -1 if len(open) == 0 else t.nodes[open[len(open) - 1]].kind
+            if top != _IF and top != _UNLESS:
+                return _err(f"line {line}: " + "{{else}} outside {{#if}}")
+            t.nodes[open[len(open) - 1]].jump = len(t.nodes)      # the if jumps here when false
+            open[len(open) - 1] = len(t.nodes)
+            t.nodes.push(_Node(_ELSE, a, 0, -1, line))
+            continue
+        if a < b and src.byte(a) == 47:                 # {{/...}}
+            if len(open) == 0:
+                return _err(f"line {line}: " + "{{" + _cnul(src[a..b]) + "}} closes nothing")
+            opener = open.pop()
+            t.nodes[opener].jump = len(t.nodes)
+            t.nodes.push(_Node(_END, a, 0, opener, line))
+            continue
+        t.nodes.push(_Node(_VAR, a, b - a, -1, line))
+    if len(open) > 0:
+        return _err(f"line {t.nodes[open[len(open) - 1]].line}: " + "{{#...}} is never closed")
+    return ""
+
+# template files are parsed once and kept (parsed again when the file changes)
+struct _Files:
+    m: {str: _Tpl}
+
+const _FILES = task.shared(_Files({}))
+
+fn _cached(f: _Files, path: str, mtime: float) Option[_Tpl]:
+    if path in f.m:
+        t = f.m[path]
+        if t.mtime == mtime:
+            return Some(t)
+    return None
+
+fn _keep(f: mut _Files, t: _Tpl):
+    f.m[t.path] = t
+
+fn _load_file(path: str) Result[_Tpl, str]:
+    info = fs.stat(path)
+    if not info.exists:
+        return Err(_err("can't read the template " + _cnul(path)))
+    match _cached(_FILES.get(), path, info.modified):
+        Some(t):
+            return Ok(t)
+        None:
+            pass
+    src = fs.read(path)
+    if src == "" and not info.is_dir and fs.error() != "":
+        return Err(_err("can't read the template " + _cnul(path)))
+    slash = -1
+    dir = _cap(path, 1023)
+    for k in 0..len(dir):
+        if dir.byte(k) == 47:
+            slash = k
+    dir = dir[..slash] if slash >= 0 else "."
+    t = _Tpl(src, [], true, dir, path, info.modified)
+    e = _compile(&t)
+    if e != "":
+        return Err(_err(path + ": " + e))
+    _FILES.update(fn(f) _keep(&f, t))
+    return Ok(t)

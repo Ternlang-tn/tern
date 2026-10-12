@@ -308,7 +308,7 @@ struct tern_tb {
     const char *panic_fn;               // panic.h
     uint64_t rs[4];                     // random.h
     char panic_msg[256], panic_trace[256], trace_for[256];
-    char time_err[200], os_err[300], net_err[160], html_err[256], crypto_err[160], compress_err[160];
+    char time_err[200], os_err[300], net_err[160], crypto_err[160], compress_err[160];
     char fs_err[300], sql_err[512], web_err[200];    // std.h, sql.h, web.h
     uint64_t web_rng; int64_t web_date_sec; char web_date_buf[40];
     int64_t db_script_changed;          // db.h
@@ -340,7 +340,6 @@ _Static_assert(sizeof(struct tern_tb) <= ((size_t)4 << 10), "thread block must f
 #define tern_time_err (TERN_TB()->time_err)
 #define tern_os_err (TERN_TB()->os_err)
 #define tern_net_err (TERN_TB()->net_err)
-#define tern_html_err (TERN_TB()->html_err)
 #define tern_crypto_err (TERN_TB()->crypto_err)
 #define tern_compress_err (TERN_TB()->compress_err)
 #define tern_ld_comp (TERN_TB()->ld_comp)

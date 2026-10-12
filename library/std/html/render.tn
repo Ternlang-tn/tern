@@ -1,0 +1,229 @@
+# html: rendering a template's nodes over the data. Names are looked up in the innermost
+# {{#each}} element first, then outward.
+
+import task
+
+struct _R:
+    out: str
+    sv: [int]       # the scopes' values (indexes into the data's vals; -1: none)
+    si: [int]       # their {{@index}} (-1 at the root)
+    depth: int      # partials inside partials
+    err: str
+
+fn _set_error(e: str):
+    task.local_set("html.error", e)
+
+fn error() str:
+    return task.local_get("html.error")
+
+fn render(template: str, data: str) str:
+    t = _Tpl(template, [], false, "", "", 0.0)
+    e = _compile(&t)
+    if e != "":
+        _set_error(e)
+        return ""
+    return _render_with(t, data)
+
+fn render_file(path: str, data: str) str:
+    match _load_file(_cap(_cnul(path), 1023)):
+        Ok(t):
+            return _render_with(t, data)
+        Err(e):
+            _set_error(e)
+            return ""
+
+fn _render_with(t: _Tpl, data: str) str:
+    d = _Data(data, "", [], [], [], 0, 0)
+    root = -1
+    if len(data) > 0:
+        d.vals.reserve(len(data) / 12 + 4)       # (json.encode output: a value per ~15 bytes)
+        d.mem.reserve(len(data) / 12 + 4)
+        root = _value(&d)
+        if root < 0:
+            _set_error("the data isn't JSON (pass json.encode(value))")
+            return ""
+    r = _R("", [root], [-1], 0, "")
+    if not _render(&r, d, t, 0, len(t.nodes)):
+        _set_error(r.err)
+        return ""
+    _set_error("")
+    return r.out
+
+# does key k (a member's ks, kn) equal s[a..a + n]?
+fn _key_is(d: _Data, ks: int, s: str, a: int, n: int) bool:
+    if ks >= 0:
+        for k in 0..n:
+            if d.src.byte(ks + k) != s.byte(a + k):
+                return false
+        return true
+    b = -1 - ks
+    for k in 0..n:
+        if d.dec.byte(b + k) != s.byte(a + k):
+            return false
+    return true
+
+fn _member(d: _Data, v: int, s: str, a: int, n: int) int:
+    if v < 0 or d.vals[v].kind != _OBJ:
+        return -1
+    first = d.vals[v].first
+    for k in first..first + d.vals[v].count:
+        if d.mem[k].kn == n and _key_is(d, d.mem[k].ks, s, a, n):
+            return d.mem[k].v
+    return -1
+
+fn _dot(s: str, a: int, b: int) int:
+    for k in a..b:
+        if s.byte(k) == 46:
+            return k
+    return -1
+
+# the value named s[a..a + n]: an index into d.vals, -1 if there's none, or -2 - i for an
+# {{@index}} of i
+fn _lookup(r: _R, d: _Data, s: str, a: int, n: int) int:
+    top = len(r.sv) - 1
+    if n == 1 and s.byte(a) == 46:
+        return r.sv[top]
+    if n == 6 and _starts(s, a, a + n, "@index"):
+        i = top
+        while i >= 0:
+            if r.si[i] >= 0:
+                return -2 - r.si[i]
+            i -= 1
+        return -1
+    e = a + n
+    dot = _dot(s, a, e)
+    first = n if dot < 0 else dot - a
+    v = -1
+    i = top
+    while i >= 0 and v < 0:
+        v = _member(d, r.sv[i], s, a, first)
+        i -= 1
+    while v >= 0 and dot >= 0:
+        b = dot + 1
+        dot = _dot(s, b, e)
+        v = _member(d, v, s, b, (e if dot < 0 else dot) - b)
+    return v
+
+fn _truthy(d: _Data, v: int) bool:
+    if v == -1:
+        return false
+    if v < -1:
+        return v != -2                          # an {{@index}}: not 0
+    k = d.vals[v].kind
+    if k == _NULL or k == _FALSE:
+        return false
+    if k == _NUM:
+        s = d.vals[v].s
+        n = d.vals[v].n
+        if n == 1 and d.src.byte(s) == 48:
+            return false
+        return _num_nonzero(d.src, s, n)
+    if k == _STR:
+        return d.vals[v].n > 0
+    if k == _ARR or k == _OBJ:
+        return d.vals[v].count > 0
+    return true
+
+# a value as text: strings and (as JSON) arrays and objects escaped unless raw
+fn _scalar(out: mut str, d: _Data, v: int, escape: bool):
+    if v == -1:
+        return
+    if v < -1:
+        out += str(-2 - v)
+        return
+    k = d.vals[v].kind
+    if k == _STR:
+        s = d.vals[v].s
+        n = d.vals[v].n
+        if s >= 0:
+            if escape:
+                _esc_into(&out, d.src, s, s + n)
+            else:
+                out += d.src[s..s + n]
+        else:
+            b = -1 - s
+            if escape:
+                _esc_into(&out, d.dec, b, b + n)
+            else:
+                out += d.dec[b..b + n]
+    elif k == _NUM:
+        out += d.src[d.vals[v].s..d.vals[v].s + d.vals[v].n]
+    elif k == _TRUE:
+        out += "true"
+    elif k == _FALSE:
+        out += "false"
+    elif k == _ARR or k == _OBJ:
+        a = d.vals[v].s
+        if escape:
+            _esc_into(&out, d.src, a, a + d.vals[v].n)
+        else:
+            out += d.src[a..a + d.vals[v].n]
+
+# {{json x}}: the value's JSON text, safe inside <script> (an {{@index}} writes nothing)
+fn _json_out(out: mut str, d: _Data, v: int):
+    if v == -1:
+        out += "null"
+    elif v >= 0:
+        a = _raw(d.vals[v])
+        _json_into(&out, d.src, a, a + _rawn(d.vals[v]))
+
+fn _render(r: mut _R, d: _Data, t: _Tpl, lo: int, hi: int) bool:
+    i = lo
+    while i < hi:
+        nd = t.nodes[i]
+        k = nd.kind
+        if k == _TEXT:
+            r.out += t.src[nd.a..nd.a + nd.n]
+        elif k == _VAR:
+            _scalar(&r.out, d, _lookup(r, d, t.src, nd.a, nd.n), true)
+        elif k == _RAW:
+            _scalar(&r.out, d, _lookup(r, d, t.src, nd.a, nd.n), false)
+        elif k == _JSON:
+            _json_out(&r.out, d, _lookup(r, d, t.src, nd.a, nd.n))
+        elif k == _IF or k == _UNLESS:
+            yes = _truthy(d, _lookup(r, d, t.src, nd.a, nd.n)) == (k == _IF)
+            end = nd.jump                               # an {{else}} or the {{/if}}
+            close = end
+            if t.nodes[end].kind == _ELSE:
+                close = t.nodes[end].jump
+            if yes:
+                if not _render(&r, d, t, i + 1, end):
+                    return false
+            elif close != end:
+                if not _render(&r, d, t, end + 1, close):
+                    return false
+            i = close
+        elif k == _EACH:
+            v = _lookup(r, d, t.src, nd.a, nd.n)
+            end = nd.jump
+            if v >= 0 and (d.vals[v].kind == _ARR or d.vals[v].kind == _OBJ) and len(r.sv) < 64:
+                first = d.vals[v].first
+                for j in 0..d.vals[v].count:
+                    r.sv.push(d.mem[first + j].v)
+                    r.si.push(j)
+                    ok = _render(&r, d, t, i + 1, end)
+                    r.sv.pop()
+                    r.si.pop()
+                    if not ok:
+                        return false
+            i = end
+        elif k == _PARTIAL:
+            name = _cnul(t.src[nd.a..nd.a + nd.n])
+            if not t.file:
+                r.err = _err(f"line {nd.line}: " + "{{> " + name + "}} works in html.render_file only")
+                return false
+            if r.depth > 16:
+                r.err = "partials nested too deeply (a loop?)"
+                return false
+            match _load_file(_cap(t.dir + "/" + name, 2047)):
+                Ok(pt):
+                    r.depth += 1
+                    ok = _render(&r, d, pt, 0, len(pt.nodes))
+                    r.depth -= 1
+                    if not ok:
+                        return false
+                Err(e):
+                    r.err = e
+                    return false
+        i += 1
+    return true

@@ -1,0 +1,95 @@
+# html: escaping, 16 bytes at a time. A block's bytes to replace as a mask, then from one to
+# the next (the clean run before each is one append, its entity another).
+
+import simd
+
+fn escape(s: str) str:
+    i = _first_esc(s, 0, len(s))
+    if i == len(s):
+        return s
+    out = ""
+    out.reserve(len(s) + _growth(s, i))           # exactly its length
+    _esc_into(&out, s, 0, len(s))
+    return out
+
+# how many bytes escaping s[i..] adds: & and ' 4 each, < and > 3, " 5
+fn _growth(s: str, i0: int) int:
+    n = len(s)
+    g = 0
+    i = i0
+    while i < n:
+        v = simd.load_upto(s, i)
+        w = (simd.eq(v | simd.splat(2), simd.splat(62)) & simd.splat(3)) | (simd.eq(v | simd.splat(1), simd.splat(39)) & simd.splat(4)) | (simd.eq(v, simd.splat(34)) & simd.splat(5))
+        g += simd.sum(w)                            # (load_upto's zeros past the end add 0)
+        i += 16
+    return g
+
+# lanes 0 to 15, to compare with a count: simd.lt(_lanes(), simd.splat(k)) is the first k
+fn _lanes() bytes16:
+    return simd.of("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f")
+
+# the lanes of the 16 bytes at i that are before b
+fn _upto(i: int, b: int) bytes16:
+    return simd.lt(_lanes(), simd.splat(min(b - i, 16)))
+
+# & < > " ' : 255 in their lanes (< and > are 60 and 62, & and ' are 38 and 39)
+fn _html16(v: bytes16) bytes16:
+    return simd.eq(v | simd.splat(2), simd.splat(62)) | simd.eq(v | simd.splat(1), simd.splat(39)) | simd.eq(v, simd.splat(34))
+
+# < > & : the bytes {{json}} writes as \u escapes
+fn _json16(v: bytes16) bytes16:
+    return simd.eq(v | simd.splat(2), simd.splat(62)) | simd.eq(v, simd.splat(38))
+
+# the first byte of s[i..b] that escape replaces (b if none)
+fn _first_esc(s: str, i0: int, b: int) int:
+    i = i0
+    while i < b:
+        k = simd.first_lane(_html16(simd.load_upto(s, i)) & _upto(i, b))
+        if k < 16:
+            return i + k
+        i += 16
+    return b
+
+fn _entity(c: int) str:
+    if c == 38:
+        return "&amp;"
+    if c == 60:
+        return "&lt;"
+    if c == 62:
+        return "&gt;"
+    if c == 34:
+        return "&quot;"
+    return "&#39;"
+
+# out += s[a..b] escaped
+fn _esc_into(out: mut str, s: str, a: int, b: int):
+    run = a
+    i = a
+    while i < b:
+        m = _html16(simd.load_upto(s, i)) & _upto(i, b)
+        if simd.any(m):
+            bits = simd.bits(m)
+            while bits != 0:
+                k = i + simd.first(bits)
+                out += s[run..k] + _entity(s.byte(k))
+                run = k + 1
+                bits &= bits - 1
+        i += 16
+    out += s[run..b]
+
+# out += s[a..b] with < > & as < > & (safe inside <script>)
+fn _json_into(out: mut str, s: str, a: int, b: int):
+    run = a
+    i = a
+    while i < b:
+        m = _json16(simd.load_upto(s, i)) & _upto(i, b)
+        if simd.any(m):
+            bits = simd.bits(m)
+            while bits != 0:
+                k = i + simd.first(bits)
+                c = s.byte(k)
+                out += s[run..k] + ("\\u003c" if c == 60 else "\\u003e" if c == 62 else "\\u0026")
+                run = k + 1
+                bits &= bits - 1
+        i += 16
+    out += s[run..b]
