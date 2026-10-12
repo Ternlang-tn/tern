@@ -4905,7 +4905,7 @@ fn _load_file(path: str) Result[_Tpl, str]:
     return Ok(t)
 ```
 
-## library/std/http.tn
+## library/std/http/http.tn
 
 ```tern
 # http: HTTP servers and a client. Two servers: `http.serve`, a one-line server that calls
@@ -5130,10 +5130,7 @@ fn param_int(req: Request, name: str, default: int) int:
     return _param(req.params, name).to_int(default)
 
 fn params(req: Request) {str: str}:
-    out: {str: str} = {}
-    for i in 0.._param_count(req.params):
-        out[_param_at(req.params, i, false)] = _param_at(req.params, i, true)
-    return out
+    return _params(req.params)
 
 fn query(req: Request, name: str) str:
     return _form(req.raw_query, name)
@@ -5146,14 +5143,6 @@ fn form(req: Request, name: str) str:
 
 fn forms(req: Request) {str: str}:
     return _pairs(req.body)
-
-fn _pairs(q: str) {str: str}:
-    out: {str: str} = {}
-    for i in 0.._form_count(q):
-        k = _form_at(q, i, false)
-        if k != "":
-            out[k] = _form_at(q, i, true)
-    return out
 
 fn _param_of(h: str, key: str) str:
     for piece in h.split(";"):
@@ -5175,15 +5164,15 @@ fn parts(req: Request) [Part]:
         return out
     body = req.body
     delim = "--" + boundary
-    pos = _find_from(body, delim, 0)
+    pos = body.find_from(delim, 0)
     while pos >= 0:
         pos += len(delim)
         if body[pos..pos + 2] == "--":
             break
-        head_end = _find_from(body, "\r\n\r\n", pos)
+        head_end = body.find_from("\r\n\r\n", pos)
         if head_end < 0:
             break
-        next = _find_from(body, "\r\n" + delim, head_end + 4)
+        next = body.find_from("\r\n" + delim, head_end + 4)
         if next < 0:
             break
         p = Part("", "", "", body[head_end + 4..next])
@@ -5516,6 +5505,262 @@ fn enable_metrics():
 
 fn metrics_text() str:
     return _metrics_text()
+```
+
+## library/std/http/text.tn
+
+```tern
+# http: lookups in a request's raw text (headers, query strings and forms, cookies, path
+# parameters), url_encode, and a constant-time compare. They read the text where it is and
+# copy only the result.
+
+import binary
+import simd
+
+# c lowercased (ASCII letters only)
+fn _lc(c: int) int:
+    return c | 32 if c >= 65 and c <= 90 else c
+
+# does s[at..] start with name, ignoring ASCII case?
+fn _ieq_at(s: str, at: int, name: str) bool:
+    for k in 0..len(name):
+        if _lc(s.byte(at + k)) != _lc(name.byte(k)):
+            return false
+    return true
+
+# the value of header `name` (in any case) in "Name: value\r\n" lines, without the spaces
+# around it; "" if there's none. The newlines are found 16 bytes at a time, and a line is
+# looked at only when a `:` comes right after len(name) bytes.
+fn _header(head: str, name: str) str:
+    n = len(name)
+    end = len(head)
+    p = 0                                   # the line being looked at starts here
+    i = 0
+    while i < end:
+        m = simd.eq(simd.load_upto(head, i), simd.splat(10))
+        if simd.any(m):
+            bits = simd.bits(m)
+            while bits != 0:
+                le = i + simd.first(bits)
+                if le - p > n and head.byte(p + n) == 58 and _ieq_at(head, p, name):
+                    return _hval(head, p + n + 1, le)
+                p = le + 1
+                bits &= bits - 1
+        i += 16
+    if end - p > n and head.byte(p + n) == 58 and _ieq_at(head, p, name):
+        return _hval(head, p + n + 1, end)
+    return ""
+
+# head[v..ve] without spaces and tabs before it, or spaces, tabs and a CR after it
+fn _hval(head: str, v0: int, ve0: int) str:
+    v = v0
+    ve = ve0
+    while v < ve and (head.byte(v) == 32 or head.byte(v) == 9):
+        v += 1
+    while ve > v and (head.byte(ve - 1) == 13 or head.byte(ve - 1) == 32 or head.byte(ve - 1) == 9):
+        ve -= 1
+    return head[v..ve]
+
+fn _hexv(c: int) int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 97 and c <= 102:
+        return c - 87
+    if c >= 65 and c <= 70:
+        return c - 55
+    return -1
+
+# does s[a..b] have a % (or, with plus, a +)?
+fn _escaped(s: str, a: int, b: int, plus: bool) bool:
+    for i in a..b:
+        c = s.byte(i)
+        if c == 37 or (plus and c == 43):
+            return true
+    return false
+
+# s[a..b] with %XX undone (and, with plus, + as a space); a % without two hex digits stays
+fn _decode(s: str, a: int, b: int, plus: bool) str:
+    if not _escaped(s, a, b, plus):
+        return s[a..b]
+    o = ""
+    o.reserve(b - a)
+    run = a
+    i = a
+    while i < b:
+        c = s.byte(i)
+        if c == 43 and plus:
+            o += s[run..i] + " "
+            run = i + 1
+        elif c == 37 and i + 2 < b and _hexv(s.byte(i + 1)) >= 0 and _hexv(s.byte(i + 2)) >= 0:
+            o += s[run..i] + chr(_hexv(s.byte(i + 1)) * 16 + _hexv(s.byte(i + 2)))
+            i += 2
+            run = i + 1
+        i += 1
+    o += s[run..b]
+    return o
+
+# the value for key `name` in "a=1&b=2" (url-decoded, the key too); "" if absent. The & = % +
+# bytes are found 16 bytes at a time; each & ends a pair, and a pair is compared only there.
+fn _form(q: str, name: str) str:
+    end = len(q)
+    p = 0                                   # the pair being read starts here
+    eq = -1                                 # its first =
+    esc = false                             # a % or + in its key
+    i = 0
+    while i < end:
+        v = simd.load_upto(q, i)
+        m = simd.eq(v, simd.splat(38)) | simd.eq(v, simd.splat(61)) | simd.eq(v, simd.splat(37)) | simd.eq(v, simd.splat(43))
+        if simd.any(m):
+            bits = simd.bits(m)
+            while bits != 0:
+                k = i + simd.first(bits)
+                c = q.byte(k)
+                if c == 38:
+                    if _form_hit(q, p, k, eq, esc, name):
+                        return _decode(q, eq + 1, k, true) if eq >= 0 else ""
+                    p = k + 1
+                    eq = -1
+                    esc = false
+                elif eq < 0:
+                    if c == 61:
+                        eq = k
+                    else:
+                        esc = true
+                bits &= bits - 1
+        i += 16
+    if p < end and _form_hit(q, p, end, eq, esc, name):
+        return _decode(q, eq + 1, end, true) if eq >= 0 else ""
+    return ""
+
+# is the key of the pair q[p..e] (its first = at eq, or -1; esc: % or + in the key) name?
+fn _form_hit(q: str, p: int, e: int, eq: int, esc: bool, name: str) bool:
+    ke = eq if eq >= 0 else e
+    if esc:
+        return _decode(q, p, ke, true) == name
+    return ke - p == len(name) and q[p..ke] == name
+
+# every key and value of "a=1&b=2", decoded (a later key replaces an earlier one; empty keys
+# are left out)
+fn _pairs(q: str) {str: str}:
+    out: {str: str} = {}
+    end = len(q)
+    if end == 0:
+        return out
+    p = 0
+    while true:
+        e = q.find_from("&", p)
+        if e < 0:
+            e = end
+        eq = q[p..e].find("=")
+        ke = p + eq if eq >= 0 else e
+        k = _decode(q, p, ke, true)
+        if k != "":
+            out[k] = _decode(q, ke + 1, e, true) if eq >= 0 else ""
+        if e == end:
+            break
+        p = e + 1
+    return out
+
+# a cookie's value in a Cookie header ("a=1; b=2"), without quotes around it. The ; and =
+# bytes are found 16 bytes at a time; a cookie is compared only at the ; after it.
+fn _cookie(h: str, name: str) str:
+    end = len(h)
+    p = _cookie_start(h, 0)                 # the cookie being read starts here
+    eq = -1                                 # its first =
+    i = 0
+    while i < end:
+        v = simd.load_upto(h, i)
+        m = simd.eq(v, simd.splat(59)) | simd.eq(v, simd.splat(61))
+        if simd.any(m):
+            bits = simd.bits(m)
+            while bits != 0:
+                k = i + simd.first(bits)
+                if k >= p:
+                    if h.byte(k) == 61:
+                        if eq < 0:
+                            eq = k
+                    else:
+                        if eq >= 0 and eq - p == len(name) and h[p..eq] == name:
+                            return _cookie_value(h, eq + 1, k)
+                        p = _cookie_start(h, k)
+                        eq = -1
+                bits &= bits - 1
+        i += 16
+    if p < end and eq >= 0 and eq - p == len(name) and h[p..eq] == name:
+        return _cookie_value(h, eq + 1, end)
+    return ""
+
+# past the spaces and ;s at p
+fn _cookie_start(h: str, p0: int) int:
+    p = p0
+    while p < len(h) and (h.byte(p) == 32 or h.byte(p) == 59):
+        p += 1
+    return p
+
+# h[v..ve] without spaces after it, and without the quotes around it if it has them
+fn _cookie_value(h: str, v0: int, ve0: int) str:
+    v = v0
+    ve = ve0
+    while ve > v and h.byte(ve - 1) == 32:
+        ve -= 1
+    if ve - v >= 2 and h.byte(v) == 34 and h.byte(ve - 1) == 34:
+        v += 1
+        ve -= 1
+    return h[v..ve]
+
+# Path parameters come packed in one str (the engine's web_pack_params): per parameter, a
+# 1-byte name length, the name, a 4-byte (little-endian) value length, the decoded value.
+fn _param(packed: str, name: str) str:
+    p = 0
+    while p < len(packed):
+        nl = packed.byte(p)
+        nm = p + 1
+        vl = binary.u32le(packed, nm + nl)
+        v = nm + nl + 4
+        if nl == len(name) and packed[nm..nm + nl] == name:
+            return packed[v..v + vl]
+        p = v + vl
+    return ""
+
+fn _params(packed: str) {str: str}:
+    out: {str: str} = {}
+    p = 0
+    while p < len(packed):
+        nl = packed.byte(p)
+        nm = p + 1
+        vl = binary.u32le(packed, nm + nl)
+        v = nm + nl + 4
+        out[packed[nm..nm + nl]] = packed[v..v + vl]
+        p = v + vl
+    return out
+
+# a letter, digit, - _ . or ~: what url_encode leaves as it is
+fn _unreserved(c: int) bool:
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 45 or c == 95 or c == 46 or c == 126
+
+const _HEX = "0123456789ABCDEF"
+
+# s with every byte but A-Z a-z 0-9 - _ . ~ as %XX (for a query string or a path segment)
+fn url_encode(s: str) str:
+    o = ""
+    o.reserve(len(s))
+    run = 0
+    for i in 0..len(s):
+        c = s.byte(i)
+        if not _unreserved(c):
+            o += s[run..i] + "%" + chr(_HEX.byte(c >> 4)) + chr(_HEX.byte(c & 15))
+            run = i + 1
+    o += s[run..len(s)]
+    return o
+
+# a == b, in time that depends only on the lengths
+fn _ct_eq(a: str, b: str) bool:
+    if len(a) != len(b):
+        return false
+    d = 0
+    for i in 0..len(a):
+        d |= a.byte(i) ^ b.byte(i)
+    return d == 0
 ```
 
 ## library/std/json/codec.tn

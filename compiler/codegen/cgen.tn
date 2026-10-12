@@ -4374,17 +4374,14 @@ fn shares_name(a: {str: bool}, b: {str: bool}) bool:
 
 # ---------------------------------------------------------------- http's engine: the glue
 # between its C server (runtime/web.h) and Tern
-# handlers (library/std/http.tn): builds an http.Request, calls the handler closure, serializes the
+# handlers (library/std/http/): builds an http.Request, calls the handler closure, serializes the
 # http.Response, and runs a route's socket handler for WebSocket / event-stream responses.
 
-# f needs the engine (runtime/web.h, and with it tasks): every http builtin but the text
-# lookups in runtime/http_text.h, which a program that only reads requests (a test, the
-# one-line http.serve) uses without it
+# f needs the engine (runtime/web.h, and with it tasks): every http builtin (the lookups in a
+# request's text are Tern, library/std/http/text.tn, so a program that only reads requests
+# needs no engine)
 fn web_call(f: str) bool:
-    if not f.starts_with("http."):
-        return false
-    return not (f in ["http._header", "http._param", "http._param_count", "http._param_at", "http._form", "http._form_count",
-                      "http._form_at", "http._cookie", "http._ct_eq", "http._find_from", "http.url_encode"])
+    return f.starts_with("http.")
 
 fn web_glue(g: Gen) str:
     rq = ctype("http.Request")

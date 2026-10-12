@@ -291,24 +291,6 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "http._server_stop":
         return ["let"]
-    if name == "http._header":
-        return ["let", "let"]
-    if name == "http._param":
-        return ["let", "let"]
-    if name == "http._param_count":
-        return ["let"]
-    if name == "http._param_at":
-        return ["let", "let", "let"]
-    if name == "http._form":
-        return ["let", "let"]
-    if name == "http._form_count":
-        return ["let"]
-    if name == "http._form_at":
-        return ["let", "let", "let"]
-    if name == "http._cookie":
-        return ["let", "let"]
-    if name == "http._ct_eq":
-        return ["let", "let"]
     if name == "http._ws_accept":
         return ["let"]
     if name == "http._ws_recv":
@@ -343,8 +325,6 @@ fn builtin_modes(name: str) [str]:
         return []
     if name == "http._now_us":
         return []
-    if name == "http.url_encode":
-        return ["let"]
     if name == "http.error":
         return []
     if name == "crypto.sha256":
@@ -693,8 +673,6 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "fs._close":
         return ["let"]
-    if name == "http._find_from":
-        return ["let", "let", "let"]
     if name == "http._route_stream":
         return ["let"]
     if name == "http._server_limit":
@@ -1015,24 +993,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "http._server_stop":
         return true
-    if name == "http._header":
-        return true
-    if name == "http._param":
-        return true
-    if name == "http._param_count":
-        return true
-    if name == "http._param_at":
-        return true
-    if name == "http._form":
-        return true
-    if name == "http._form_count":
-        return true
-    if name == "http._form_at":
-        return true
-    if name == "http._cookie":
-        return true
-    if name == "http._ct_eq":
-        return true
     if name == "http._ws_accept":
         return true
     if name == "http._ws_recv":
@@ -1064,8 +1024,6 @@ fn is_builtin(name: str) bool:
     if name == "http._request_id":
         return true
     if name == "http._now_us":
-        return true
-    if name == "http.url_encode":
         return true
     if name == "http.error":
         return true
@@ -1415,8 +1373,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "fs._close":
         return true
-    if name == "http._find_from":
-        return true
     if name == "http._route_stream":
         return true
     if name == "http._server_limit":
@@ -1608,24 +1564,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "void")]
     if name == "http._server_stop":
         return [Spec(["int"], "void")]
-    if name == "http._header":
-        return [Spec(["str", "str"], "str")]
-    if name == "http._param":
-        return [Spec(["str", "str"], "str")]
-    if name == "http._param_count":
-        return [Spec(["str"], "int")]
-    if name == "http._param_at":
-        return [Spec(["str", "int", "bool"], "str")]
-    if name == "http._form":
-        return [Spec(["str", "str"], "str")]
-    if name == "http._form_count":
-        return [Spec(["str"], "int")]
-    if name == "http._form_at":
-        return [Spec(["str", "int", "bool"], "str")]
-    if name == "http._cookie":
-        return [Spec(["str", "str"], "str")]
-    if name == "http._ct_eq":
-        return [Spec(["str", "str"], "bool")]
     if name == "http._ws_accept":
         return [Spec(["str"], "str")]
     if name == "http._ws_recv":
@@ -1660,8 +1598,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "str")]
     if name == "http._now_us":
         return [Spec([], "int")]
-    if name == "http.url_encode":
-        return [Spec(["str"], "str")]
     if name == "http.error":
         return [Spec([], "str")]
     if name == "crypto.sha256":
@@ -2008,8 +1944,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "bool")]
     if name == "fs._close":
         return [Spec(["int"], "bool")]
-    if name == "http._find_from":
-        return [Spec(["str", "str", "int"], "int")]
     if name == "http._route_stream":
         return [Spec(["int"], "void")]
     if name == "http._server_limit":
@@ -2269,24 +2203,6 @@ fn std_template(name: str) str:
         return "web_server_wait({0}, {line})"
     if name == "http._server_stop":
         return "web_server_stop({0}, {line})"
-    if name == "http._header":
-        return "web_header_get({0}, {1})"
-    if name == "http._param":
-        return "web_param_get({0}, {1})"
-    if name == "http._param_count":
-        return "web_param_count({0})"
-    if name == "http._param_at":
-        return "web_param_at({0}, {1}, {2})"
-    if name == "http._form":
-        return "web_form_get({0}, {1})"
-    if name == "http._form_count":
-        return "web_form_count({0})"
-    if name == "http._form_at":
-        return "web_form_part({0}, {1}, {2})"
-    if name == "http._cookie":
-        return "web_cookie_get({0}, {1})"
-    if name == "http._ct_eq":
-        return "web_ct_eq({0}, {1})"
     if name == "http._ws_accept":
         return "web_ws_accept({0})"
     if name == "http._ws_recv":
@@ -2321,8 +2237,6 @@ fn std_template(name: str) str:
         return "web_request_id()"
     if name == "http._now_us":
         return "web_now_us()"
-    if name == "http.url_encode":
-        return "web_url_encode({0})"
     if name == "http.error":
         return "web_error()"
     if name == "crypto.sha256":
@@ -2595,8 +2509,6 @@ fn std_template(name: str) str:
         return "tern_file_flush({0}, {line})"
     if name == "fs._close":
         return "tern_file_close({0})"
-    if name == "http._find_from":
-        return "web_find_from({0}, {1}, {2})"
     if name == "http._route_stream":
         return "web_route_stream({0}, {line})"
     if name == "http._server_limit":

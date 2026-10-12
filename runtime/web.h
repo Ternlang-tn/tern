@@ -1,4 +1,4 @@
-// Tern runtime: the HTTP engine behind library/std/http.tn (roost is built on it).
+// Tern runtime: the HTTP engine behind library/std/http/ (roost is built on it).
 // ---------------------------------------------------------------- web
 // An HTTP/1.1 server on the task runtime (runtime/async.h): an accept task hands each
 // connection to a task of its own, spread over the workers. A connection task reads
@@ -10,8 +10,7 @@
 //
 // Also here: WebSocket framing (RFC 6455, both ends), server-sent events, an HTTP/1.1
 // client with keep-alive pooling per host, gzip (a small built-in deflate), and a
-// buffered log for middleware. (The header, query, cookie and path-parameter lookups the
-// Tern side calls are in http_text.h.)
+// buffered log for middleware.
 //
 // Idle and slow connections: a sweeper task per server shuts down connections idle
 // longer than TERN_WEB_IDLE_SEC (60), or whose request's head hasn't all arrived within
@@ -26,6 +25,42 @@
 #include <malloc.h>
 #endif
 
+// (the lookups the Tern side makes in a request's text are Tern: library/std/http/text.tn;
+// the engine has its own few)
+static inline bool web_ieqn(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x |= 32;
+        if (y >= 'A' && y <= 'Z') y |= 32;
+        if (x != y) return false;
+    }
+    return true;
+}
+
+// the value of header `name` (case-insensitive) in "Name: value\r\n" lines; "" if absent
+static Str_t *web_header_get(const Str_t *head, const Str_t *name) {
+    const char *p = head->data, *end = p + head->len;
+    size_t n = name->len;
+    while (p < end) {
+        const char *e = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *le = e ? e : end;
+        if ((size_t)(le - p) > n && p[n] == ':' && web_ieqn(p, name->data, n)) {
+            const char *v = p + n + 1, *ve = le;
+            while (v < ve && (*v == ' ' || *v == '\t')) v++;
+            while (ve > v && (ve[-1] == '\r' || ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+            return str_from(v, ve - v);
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    return TERN_EMPTY_STR;
+}
+static int web_hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
 typedef struct { const char *p; uint32_t n; } web_slice;
 
 static inline bool web_ieq(const char *a, size_t an, const char *lit) {

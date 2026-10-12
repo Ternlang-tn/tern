@@ -212,6 +212,22 @@ answer: 19727 37492219
 
 answer: 999998 6000000 498998294
 
+## http request lookups (2026-10-12: Tern, were C in runtime/http_text.h)
+
+A request with 12 headers, 6 query parameters and 5 cookies; 1M rounds of each row, cycles
+(best of 5, one thread). Header, query and cookie lookups find their delimiters 16 bytes at a
+time instead of calling memchr per line or pair.
+
+| row | C | Tern |
+|---|---:|---:|
+| 3 header lookups | 0.505G | **0.331G** |
+| 4 query lookups | 0.599G | **0.452G** |
+| 2 cookie lookups | 0.809G | **0.410G** |
+| queries() + headers() | 3.195G | **2.868G** |
+| url_encode | 0.338G | **0.183G** |
+| param + params() | 0.146G | 0.148G |
+| all of them | 5.673G | **4.409G** |
+
 ## json (2026-10-12: the encoders and decoders are Tern, were generated C)
 
 bench/tern/json.tn (encode + decode 300k structs, 3 times), best of 5, one thread:
