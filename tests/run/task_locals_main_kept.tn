@@ -1,0 +1,11 @@
+# a task-local main sets outside any task and never clears is kept to the end, not a leak
+# (as re.error / html.error leave one after a failed call)
+import re
+import task
+
+fn main():
+    task.local_set("a", "x" + str(len("yy")))
+    task.local_clear()
+    task.local_set("b", "z" + str(3))
+    print(task.local_get("b"))
+    print(re.compile("(").is_err(), re.error())

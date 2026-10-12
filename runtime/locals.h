@@ -14,6 +14,7 @@ static inline uint64_t tern_tl_task(void) { return 0; }      // (no tasks: one t
 typedef struct tern_tl { struct tern_tl *next; uint64_t task; int n, cap; Str_t **kv; } tern_tl;
 #define TERN_TL_SHARDS 64
 static struct { int lock; tern_tl *head; } tern_tl_tab[TERN_TL_SHARDS];
+static struct { int lock; tern_tl *head; } tern_tl_threads;     // the per-thread tables (for the leak report)
 #ifndef TERN_WITH_ASYNC
 static int64_t tern_tl_tasks;                  // (declared by async.h with tasks)
 TERN_TLS(struct tern_tl *tern_tl_thread;)
@@ -36,7 +37,12 @@ static tern_tl *tern_tl_of(uint64_t task, bool create) {
 static tern_tl *tern_tl_mine(bool create) {
     uint64_t task = tern_tl_task();
     if (task) return tern_tl_of(task, create);
-    if (!tern_tl_thread && create) tern_tl_thread = (tern_tl *)calloc(1, sizeof(tern_tl));
+    if (!tern_tl_thread && create && (tern_tl_thread = (tern_tl *)calloc(1, sizeof(tern_tl)))) {
+        tern_lock(&tern_tl_threads.lock);
+        tern_tl_thread->next = tern_tl_threads.head;
+        tern_tl_threads.head = tern_tl_thread;
+        tern_unlock(&tern_tl_threads.lock);
+    }
     return tern_tl_thread;
 }
 static void tern_tl_free(tern_tl *e) {
@@ -96,7 +102,14 @@ static tern_tl *tern_tl_take(uint64_t task) {
 static void tern_task_local_clear(void) {
     uint64_t task = tern_tl_task();
     tern_tl *e = task ? tern_tl_take(task) : tern_tl_thread;
-    if (!task) tern_tl_thread = NULL;
+    if (!task && e) {
+        tern_tl_thread = NULL;
+        tern_lock(&tern_tl_threads.lock);
+        tern_tl **pp = &tern_tl_threads.head;
+        while (*pp != e) pp = &(*pp)->next;
+        *pp = e->next;
+        tern_unlock(&tern_tl_threads.lock);
+    }
     if (e) tern_tl_free(e);
 }
 #ifdef TERN_WITH_ASYNC
@@ -113,14 +126,17 @@ static void tern_tl_forget(uint64_t task) {
     tern_tl *e = tern_tl_take(task);
     if (e) tern_tl_free(e);
 }
-// The leak report, as the program ends: a string only a task's locals still hold (one main
-// set and never cleared) isn't a leak. (Nothing can be freed here: this runs outside the
+// The leak report, as the program ends: a string only a task's (or a thread's) locals still
+// hold (one main set and never cleared) isn't a leak. (Nothing can be freed here: this runs outside the
 // threads whose heaps the strings came from.)
+static void tern_tl_count_one(tern_tl *e) {
+    for (int i = 0; i < 2 * e->n; i++) {
+        Str_t *s = e->kv[i];
+        if (s && s != TERN_EMPTY_STR && s->rc >= 0 && (s->rc & TERN_RC_MASK) == 1) tern_n_immortal++;
+    }
+}
 static void tern_tl_count_kept(void) {
     for (int sh = 0; sh < TERN_TL_SHARDS; sh++)
-        for (tern_tl *e = tern_tl_tab[sh].head; e; e = e->next)
-            for (int i = 0; i < 2 * e->n; i++) {
-                Str_t *s = e->kv[i];
-                if (s && s != TERN_EMPTY_STR && s->rc >= 0 && (s->rc & TERN_RC_MASK) == 1) tern_n_immortal++;
-            }
+        for (tern_tl *e = tern_tl_tab[sh].head; e; e = e->next) tern_tl_count_one(e);
+    for (tern_tl *e = tern_tl_threads.head; e; e = e->next) tern_tl_count_one(e);    // outside any task
 }
