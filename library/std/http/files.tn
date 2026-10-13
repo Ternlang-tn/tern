@@ -1,0 +1,187 @@
+# http: static files (http.static_file, http.file_response): the path checks, validators,
+# ranges and content types. Big files go out through the engine (runtime/web.h, upgrade 3).
+
+import fs
+import time
+
+# the Content-Type for path's extension (ASCII case ignored)
+fn _mime(path: str) str:
+    dot = -1
+    slash = -1
+    for i in 0..len(path):
+        c = path.byte(i)
+        if c == 46:
+            dot = i
+        elif c == 47:
+            slash = i
+    if dot < 0 or (slash >= 0 and dot < slash):
+        return "application/octet-stream"
+    ext = path[dot + 1..].lower()
+    if ext == "html" or ext == "htm":
+        return "text/html; charset=utf-8"
+    if ext == "css":
+        return "text/css; charset=utf-8"
+    if ext == "js" or ext == "mjs":
+        return "text/javascript; charset=utf-8"
+    if ext == "json" or ext == "map":
+        return "application/json"
+    if ext == "txt":
+        return "text/plain; charset=utf-8"
+    if ext == "md":
+        return "text/markdown; charset=utf-8"
+    if ext == "csv":
+        return "text/csv; charset=utf-8"
+    if ext == "xml":
+        return "application/xml"
+    if ext == "svg":
+        return "image/svg+xml"
+    if ext == "png":
+        return "image/png"
+    if ext == "jpg" or ext == "jpeg":
+        return "image/jpeg"
+    if ext == "gif":
+        return "image/gif"
+    if ext == "webp":
+        return "image/webp"
+    if ext == "avif":
+        return "image/avif"
+    if ext == "ico":
+        return "image/x-icon"
+    if ext == "woff":
+        return "font/woff"
+    if ext == "woff2":
+        return "font/woff2"
+    if ext == "ttf":
+        return "font/ttf"
+    if ext == "otf":
+        return "font/otf"
+    if ext == "wasm":
+        return "application/wasm"
+    if ext == "pdf":
+        return "application/pdf"
+    if ext == "zip":
+        return "application/zip"
+    if ext == "gz":
+        return "application/gzip"
+    if ext == "mp4":
+        return "video/mp4"
+    if ext == "webm":
+        return "video/webm"
+    if ext == "mp3":
+        return "audio/mpeg"
+    if ext == "wav":
+        return "audio/wav"
+    if ext == "ogg":
+        return "audio/ogg"
+    return "application/octet-stream"
+
+fn _st_status(status: int, msg: str) Response:
+    return Response(status, "text/plain; charset=utf-8", msg, "", 0)
+
+fn _st_hex(n: int) str:
+    d = "0123456789abcdef"
+    if n == 0:
+        return "0"
+    s = ""
+    v = n
+    while v > 0:
+        s = d[v & 15] + s
+        v >>= 4
+    return s
+
+# strtoll's value of s from its start (spaces, a sign, digits; 0 if none)
+fn _st_int(s: str) int:
+    i = 0
+    while i < len(s) and (s.byte(i) == 32 or (s.byte(i) >= 9 and s.byte(i) <= 13)):
+        i += 1
+    neg = false
+    if i < len(s) and (s.byte(i) == 43 or s.byte(i) == 45):
+        neg = s.byte(i) == 45
+        i += 1
+    v = 0
+    while i < len(s) and s.byte(i) >= 48 and s.byte(i) <= 57:
+        v = v * 10 + (s.byte(i) - 48)
+        i += 1
+    return -v if neg else v
+
+# dir/rel as a response (dir "": rel as given): ".." can't leave dir, dot files are 404 (but
+# .well-known), a directory serves its index.html; ETag / Last-Modified with 304s for
+# If-None-Match / If-Modified-Since, one byte range (206, or 416); a file over 256 KB is
+# streamed by the engine (upgrade 3, body "offset length path")
+fn _static(dir: str, rel: str, head: str) Response:
+    path = dir
+    if dir == "":
+        path = "" if len(rel) > 0 and rel.byte(0) == 47 else "."
+    while len(path) > 1 and path.byte(len(path) - 1) == 47:
+        path = path[..len(path) - 1]
+    if rel.contains("\x00"):
+        return _st_status(404, "not found")
+    p = 0
+    e = len(rel)
+    while p < e:
+        s = p
+        while p < e and rel.byte(p) != 47 and rel.byte(p) != 92:
+            p += 1
+        seg = rel[s..p]
+        if p < e:
+            p += 1
+        if seg == "" or seg == ".":
+            continue
+        if seg.byte(0) == 46 and seg != ".well-known":
+            return _st_status(404, "not found")
+        if len(path) + 1 + len(seg) >= 2048:
+            return _st_status(404, "not found")
+        path += "/" + seg
+    info = fs.stat(path)
+    if info.exists and info.is_dir:
+        if len(path) + 12 >= 2048:
+            return _st_status(404, "not found")
+        path += "/index.html"
+        info = fs.stat(path)
+    if not info.exists or info.is_dir:
+        return _st_status(404, "not found")
+    mtime = int(info.modified)
+    size = info.size
+    etag = "\"" + _st_hex(size) + "-" + _st_hex(mtime) + "\""
+    lm = time.format(float(mtime), "%a, %d %b %Y %H:%M:%S GMT")
+    inm = _header(head, "if-none-match")
+    fresh = inm != "" and (inm.contains(etag) or inm == "*")
+    if not fresh and _header(head, "if-modified-since") == lm:
+        fresh = true
+    hdrs = "ETag: " + etag + "\r\nLast-Modified: " + lm + "\r\nAccept-Ranges: bytes\r\n"
+    if fresh:
+        return Response(304, "", "", hdrs, 0)
+    off = 0
+    n = size
+    status = 200
+    range = _header(head, "range")
+    if len(range) > 6 and range.starts_with("bytes=") and not range.contains(","):
+        rb = range[6..min(len(range), 69)]
+        dash = rb.find("-")
+        if dash >= 0:
+            a = _st_int(rb[..dash]) if dash > 0 else -1
+            b = _st_int(rb[dash + 1..]) if dash + 1 < len(rb) else -1
+            if a < 0 and b > 0:
+                a = size - b if size > b else 0
+                b = size - 1
+            elif b < 0 or b >= size:
+                b = size - 1
+            if a < 0 or a >= size or a > b:
+                return Response(416, "text/plain; charset=utf-8", "range not satisfiable", hdrs + "Content-Range: bytes */" + str(size) + "\r\n", 0)
+            off = a
+            n = b - a + 1
+            status = 206
+            hdrs += "Content-Range: bytes " + str(a) + "-" + str(b) + "/" + str(size) + "\r\n"
+    mime = _mime(path)
+    if n > 262144:                                  # big: the engine streams it from the file
+        return Response(status, mime, str(off) + " " + str(n) + " " + path, hdrs, 3)
+    body = ""
+    if n > 0:
+        f = fs.open(path)
+        if not f.ok():
+            return _st_status(404, "not found")
+        body = f.read_at(off, n)
+        f.close()
+        if len(body) != n:
+            return _st_status(500, "can't read the file")
+    return Response(status, mime, body, hdrs, 0)

@@ -315,8 +315,6 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "http._log":
         return ["let"]
-    if name == "http._request_id":
-        return []
     if name == "http._now_us":
         return []
     if name == "http.error":
@@ -679,13 +677,9 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "http._peer":
         return ["let"]
-    if name == "http._client_ip":
-        return ["let", "let"]
     if name == "http._track_routes":
         return []
     if name == "http._route":
-        return ["let"]
-    if name == "http.trust_proxies":
         return ["let"]
     if name == "http._rl_new":
         return ["let", "let"]
@@ -707,8 +701,6 @@ fn builtin_modes(name: str) [str]:
         return []
     if name == "http._part_read":
         return ["let"]
-    if name == "http._static":
-        return ["let", "let", "let"]
     if name == "http._server_listen_tls":
         return ["let", "let", "let", "let", "let", "let"]
     return []
@@ -1016,8 +1008,6 @@ fn is_builtin(name: str) bool:
     if name == "http.forward":
         return true
     if name == "http._log":
-        return true
-    if name == "http._request_id":
         return true
     if name == "http._now_us":
         return true
@@ -1375,13 +1365,9 @@ fn is_builtin(name: str) bool:
         return true
     if name == "http._peer":
         return true
-    if name == "http._client_ip":
-        return true
     if name == "http._track_routes":
         return true
     if name == "http._route":
-        return true
-    if name == "http.trust_proxies":
         return true
     if name == "http._rl_new":
         return true
@@ -1402,8 +1388,6 @@ fn is_builtin(name: str) bool:
     if name == "http._part_next":
         return true
     if name == "http._part_read":
-        return true
-    if name == "http._static":
         return true
     if name == "http._server_listen_tls":
         return true
@@ -1584,8 +1568,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["http.Stream", "chan[str]"], "bool")]
     if name == "http._log":
         return [Spec(["str"], "void")]
-    if name == "http._request_id":
-        return [Spec([], "str")]
     if name == "http._now_us":
         return [Spec([], "int")]
     if name == "http.error":
@@ -1946,14 +1928,10 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int"], "void")]
     if name == "http._peer":
         return [Spec(["int"], "str")]
-    if name == "http._client_ip":
-        return [Spec(["int", "str"], "str")]
     if name == "http._track_routes":
         return [Spec([], "void")]
     if name == "http._route":
         return [Spec(["int"], "str")]
-    if name == "http.trust_proxies":
-        return [Spec(["int"], "void")]
     if name == "http._rl_new":
         return [Spec(["float", "float"], "int")]
     if name == "http._rl_take":
@@ -1974,8 +1952,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "http.Part")]
     if name == "http._part_read":
         return [Spec(["int"], "str")]
-    if name == "http._static":
-        return [Spec(["str", "str", "str"], "http.Response")]
     if name == "http._server_listen_tls":
         return [Spec(["int", "str", "int", "fn(http.Request)http.Response", "str", "str"], "int")]
     return []
@@ -2217,8 +2193,6 @@ fn std_template(name: str) str:
         return "({{ Shttp__Stream_t _s = {0}; web_sse_forward(_s.fd, _s.gen, {1}, {line}); }})"
     if name == "http._log":
         return "web_log({0})"
-    if name == "http._request_id":
-        return "web_request_id()"
     if name == "http._now_us":
         return "web_now_us()"
     if name == "http.error":
@@ -2509,14 +2483,10 @@ fn std_template(name: str) str:
         return "web_server_limit({0}, {1}, {line})"
     if name == "http._peer":
         return "web_peer({0})"
-    if name == "http._client_ip":
-        return "web_client_ip({0}, {1})"
     if name == "http._track_routes":
         return "web_track_routes()"
     if name == "http._route":
         return "web_route_of({0})"
-    if name == "http.trust_proxies":
-        return "web_trust_proxies({0})"
     if name == "http._rl_new":
         return "web_rl_new({0}, {1})"
     if name == "http._rl_take":
@@ -2537,8 +2507,6 @@ fn std_template(name: str) str:
         return "({{ web_part _p = web_part_next({line}); (Shttp__Part_t){{ .name = tern_enc(_p.name), .filename = tern_enc(_p.filename), .content_type = tern_enc(_p.ct), .data = tern_enc(TERN_EMPTY_STR) }}; }})"
     if name == "http._part_read":
         return "web_part_read({0}, {line})"
-    if name == "http._static":
-        return "({{ web_sres _s = web_static({0}, {1}, {2}); (Shttp__Response_t){{ .status = _s.status, .content_type = tern_enc(_s.ct), .body = tern_enc(_s.body), .headers = tern_enc(_s.headers), .upgrade = _s.up }}; }})"
     if name == "http._server_listen_tls":
         return "web_server_listen_tls({0}, {1}, {2}, {3}, {4}, {5}, {line})"
     return ""

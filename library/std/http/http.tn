@@ -100,7 +100,10 @@
 # TERN_WEB_MAX_CONNS for the engine. The servers and the client need sockets and threads, so
 # not wasm; the request and response functions work everywhere.
 
+import binary
 import json                     # (req.json(&v) is json.decode(req.body, &v))
+import random
+import task
 
 struct Request:
     method: str                 # "GET", "POST", ...
@@ -339,7 +342,44 @@ fn peer(req: Request) str:
 # X-Forwarded-For entry those proxies vouch for (counting from the right: the entries left of
 # it were written by the client and can say anything)
 fn client_ip(req: Request) str:
-    return _client_ip(req.conn, req.head)
+    hops = _HOPS.load()
+    if hops > 0:
+        xff = _header(req.head, "x-forwarded-for")
+        if xff != "":
+            count = 1                       # entries "client, proxy1, proxy2": the one hops from the right
+            for q in 0..len(xff):
+                if xff.byte(q) == 44:
+                    count += 1
+            want = max(count - hops, 0)
+            k = 0
+            s = 0
+            for q in 0..len(xff) + 1:
+                if q == len(xff) or xff.byte(q) == 44:
+                    if k == want:
+                        a = s
+                        e = q
+                        while a < e and xff.byte(a) == 32:
+                            a += 1
+                        while e > a and xff.byte(e - 1) == 32:
+                            e -= 1
+                        return xff[a..e]
+                    k += 1
+                    s = q + 1
+    peer = _peer(req.conn)                  # "1.2.3.4:5678" -> "1.2.3.4", "[::1]:5678" -> "::1"
+    if len(peer) > 0 and peer.byte(0) == 91:
+        rb = peer.find("]")
+        return peer[1..rb] if rb >= 0 else ""
+    colon = -1
+    for q in 0..len(peer):
+        if peer.byte(q) == 58:
+            colon = q
+    return peer[..colon] if colon >= 0 else peer
+
+# how many proxies in front of the server add to X-Forwarded-For (client_ip trusts that many)
+const _HOPS = task.atomic(0)
+
+fn trust_proxies(n: int):
+    _HOPS.store(max(n, 0))
 
 # the pattern of the route that matched ("/users/{id}"; "" if none), for error trackers and
 # logs; recorded once track_routes() was called (so servers that don't ask pay nothing)
@@ -580,7 +620,27 @@ fn consume(l: Limiter, key: str) float:
     return _rl_take(l.id, key)
 
 fn request_id() str:
-    return _request_id()
+    lo = -9223372036854775807 - 1
+    a = (random.int(lo, 9223372036854775807) & ~0xF000) | 0x4000          # version 4
+    b = (random.int(lo, 9223372036854775807) & 0x3FFFFFFFFFFFFFFF) | lo    # variant 10
+    out = "00000000-0000-0000-0000-000000000000"
+    binary.set_u64be(&out, 0, _hex8(a >> 32))
+    h = _hex8(a)
+    binary.set_u32be(&out, 9, h >> 32)
+    binary.set_u32be(&out, 14, h)
+    h = _hex8(b >> 32)
+    binary.set_u32be(&out, 19, h >> 32)
+    binary.set_u32be(&out, 24, h)
+    binary.set_u64be(&out, 28, _hex8(b))
+    return out
+
+# x's low 32 bits as 8 lowercase hex digits in a word, the first in its high byte
+fn _hex8(x: int) int:
+    v = x & 0xffffffff
+    v = (v | v << 16) & 0x0000FFFF0000FFFF
+    v = (v | v << 8) & 0x00FF00FF00FF00FF
+    v = (v | v << 4) & 0x0F0F0F0F0F0F0F0F
+    return v + 0x3030303030303030 + (((v + 0x0606060606060606) >> 4) & 0x0101010101010101) * 0x27
 
 # a == b, in time that depends only on the lengths (for comparing secrets)
 fn secure_equal(a: str, b: str) bool:

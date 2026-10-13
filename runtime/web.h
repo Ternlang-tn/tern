@@ -82,21 +82,6 @@ static uint64_t web_rand(void) {
     x ^= x << 13; x ^= x >> 7; x ^= x << 17;
     return web_rng = x;
 }
-static Str_t *web_request_id(void) {           // a random (version 4) UUID
-    static const char hex[] = "0123456789abcdef";
-    uint64_t a = web_rand(), b = web_rand();
-    a = (a & ~0xF000ull) | 0x4000ull;
-    b = (b & 0x3FFFFFFFFFFFFFFFull) | 0x8000000000000000ull;
-    uint8_t by[16];
-    for (int i = 0; i < 8; i++) { by[i] = (uint8_t)(a >> (56 - 8 * i)); by[8 + i] = (uint8_t)(b >> (56 - 8 * i)); }
-    char s[36];
-    int o = 0;
-    for (int i = 0; i < 16; i++) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) s[o++] = '-';
-        s[o++] = hex[by[i] >> 4]; s[o++] = hex[by[i] & 15];
-    }
-    return str_from(s, 36);
-}
 
 // ---- the Date header, formatted once a second per thread
 TERN_TLS(time_t web_date_sec;)
@@ -2039,54 +2024,7 @@ static void web_server_wait(int64_t id, int line) {
 }
 
 // ---------------------------------------------------------------- client addresses
-static int64_t web_trusted_hops;                 // web.trust_proxies(n)
-static void web_trust_proxies(int64_t n) { web_trusted_hops = n < 0 ? 0 : n; }
 static Str_t *web_peer(int64_t fd) { return tern_net_peer(fd); }
-static Str_t *web_client_ip(int64_t fd, const Str_t *head) {
-    if (web_trusted_hops > 0) {
-        Str_t *hn = str_from("x-forwarded-for", 15), *xff = web_header_get(head, hn);
-        rl_s(hn);
-        if (xff->len) {
-            // entries "client, proxy1, proxy2": take the one n from the right
-            const char *p = xff->data, *e = p + xff->len;
-            int64_t count = 1;
-            for (const char *q = p; q < e; q++) if (*q == ',') count++;
-            int64_t want = count - web_trusted_hops;
-            if (want < 0) want = 0;
-            int64_t i = 0;
-            const char *s = p;
-            for (const char *q = p; q <= e; q++) {
-                if (q == e || *q == ',') {
-                    if (i == want) {
-                        while (s < q && *s == ' ') s++;
-                        const char *t = q;
-                        while (t > s && t[-1] == ' ') t--;
-                        Str_t *r = str_from(s, t - s);
-                        rl_s(xff);
-                        return r;
-                    }
-                    i++;
-                    s = q + 1;
-                }
-            }
-        }
-        rl_s(xff);
-    }
-    Str_t *peer = tern_net_peer(fd);
-    // "1.2.3.4:5678" -> "1.2.3.4", "[::1]:5678" -> "::1"
-    const char *p = peer->data, *e = p + peer->len;
-    Str_t *r;
-    if (peer->len && p[0] == '[') {
-        const char *rb = (const char *)memchr(p, ']', peer->len);
-        r = str_from(p + 1, rb ? rb - p - 1 : 0);
-    } else {
-        const char *colon = NULL;
-        for (const char *q = p; q < e; q++) if (*q == ':') colon = q;
-        r = str_from(p, colon ? colon - p : peer->len);
-    }
-    rl_s(peer);
-    return r;
-}
 
 // ---------------------------------------------------------------- rate limiting (token buckets)
 typedef struct { uint64_t h; double tokens; int64_t last; char key[48]; } web_rl_ent;
@@ -2157,127 +2095,6 @@ static double web_rl_take(int64_t id, const Str_t *key) {
     else wait = (1 - e->tokens) / l->rate;
     tern_aunlock(&l->lock);
     return wait;
-}
-
-// ---------------------------------------------------------------- static files (web.static)
-typedef struct { int64_t status; Str_t *ct, *headers, *body; int64_t up; } web_sres;
-static const char *web_mime(const char *path) {
-    const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/');
-    if (!dot || (slash && dot < slash)) return "application/octet-stream";
-    static const char *map[][2] = {
-        {"html", "text/html; charset=utf-8"}, {"htm", "text/html; charset=utf-8"}, {"css", "text/css; charset=utf-8"},
-        {"js", "text/javascript; charset=utf-8"}, {"mjs", "text/javascript; charset=utf-8"}, {"json", "application/json"},
-        {"txt", "text/plain; charset=utf-8"}, {"md", "text/markdown; charset=utf-8"}, {"csv", "text/csv; charset=utf-8"},
-        {"xml", "application/xml"}, {"svg", "image/svg+xml"}, {"png", "image/png"}, {"jpg", "image/jpeg"},
-        {"jpeg", "image/jpeg"}, {"gif", "image/gif"}, {"webp", "image/webp"}, {"avif", "image/avif"}, {"ico", "image/x-icon"},
-        {"woff", "font/woff"}, {"woff2", "font/woff2"}, {"ttf", "font/ttf"}, {"otf", "font/otf"}, {"wasm", "application/wasm"},
-        {"pdf", "application/pdf"}, {"zip", "application/zip"}, {"gz", "application/gzip"}, {"mp4", "video/mp4"},
-        {"webm", "video/webm"}, {"mp3", "audio/mpeg"}, {"wav", "audio/wav"}, {"ogg", "audio/ogg"}, {"map", "application/json"},
-    };
-    for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (!strcasecmp(dot + 1, map[i][0])) return map[i][1];
-    return "application/octet-stream";
-}
-static web_sres web_sres_status(int64_t status, const char *msg) {
-    web_sres r = { status, str_from("text/plain; charset=utf-8", 25), TERN_EMPTY_STR, str_from(msg, (int64_t)strlen(msg)), 0 };
-    return r;
-}
-// the file for rel (a path relative to dir, already URL-decoded) as a response: 200 / 206 /
-// 304 / 404 / 416. Refuses "..", and dot files other than .well-known.
-static web_sres web_static(const Str_t *dir, const Str_t *rel, const Str_t *head) {
-    char path[2048];
-    int n;
-    if (dir->len) n = snprintf(path, sizeof path, "%.*s", (int)dir->len, dir->data);
-    else n = snprintf(path, sizeof path, "%s", rel->len && rel->data[0] == '/' ? "" : ".");   // file_response: as given
-    while (n > 1 && path[n - 1] == '/') path[--n] = 0;
-    const char *p = rel->data, *e = p + rel->len;
-    if (memchr(p, 0, rel->len)) return web_sres_status(404, "not found");
-    while (p < e) {
-        const char *s = p;
-        while (p < e && *p != '/' && *p != '\\') p++;
-        size_t len = (size_t)(p - s);
-        if (p < e) p++;
-        if (len == 0 || (len == 1 && s[0] == '.')) continue;
-        if (s[0] == '.' && !(len == 11 && !memcmp(s, ".well-known", 11))) return web_sres_status(404, "not found");
-        if (n + 1 + (int)len >= (int)sizeof path) return web_sres_status(404, "not found");
-        path[n++] = '/';
-        memcpy(path + n, s, len);
-        n += (int)len;
-        path[n] = 0;
-    }
-    struct stat st;
-    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
-        if (n + 12 >= (int)sizeof path) return web_sres_status(404, "not found");
-        memcpy(path + n, "/index.html", 12);
-        n += 11;
-    }
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return web_sres_status(404, "not found");
-#ifdef __APPLE__
-    int64_t mtime = st.st_mtimespec.tv_sec;
-#else
-    int64_t mtime = st.st_mtim.tv_sec;
-#endif
-    char etag[64], lm[64], hdrs[512];
-    snprintf(etag, sizeof etag, "\"%llx-%llx\"", (long long)st.st_size, (long long)mtime);
-    struct tm tm;
-    time_t mt = (time_t)mtime;
-    gmtime_r(&mt, &tm);
-    strftime(lm, sizeof lm, "%a, %d %b %Y %H:%M:%S GMT", &tm);
-    Str_t *hn = str_from("if-none-match", 13), *inm = web_header_get(head, hn);
-    rl_s(hn);
-    bool fresh = inm->len && (memmem(inm->data, inm->len, etag, strlen(etag)) || (inm->len == 1 && inm->data[0] == '*'));
-    rl_s(inm);
-    if (!fresh) {
-        Str_t *hm = str_from("if-modified-since", 17), *ims = web_header_get(head, hm);
-        rl_s(hm);
-        if (ims->len && ims->len == strlen(lm) && !memcmp(ims->data, lm, ims->len)) fresh = true;
-        rl_s(ims);
-    }
-    int hl = snprintf(hdrs, sizeof hdrs, "ETag: %s\r\nLast-Modified: %s\r\nAccept-Ranges: bytes\r\n", etag, lm);
-    if (fresh) {
-        web_sres r = { 304, TERN_EMPTY_STR, str_from(hdrs, hl), TERN_EMPTY_STR, 0 };
-        return r;
-    }
-    int64_t size = (int64_t)st.st_size, off = 0, len = size, status = 200;
-    Str_t *rn = str_from("range", 5), *range = web_header_get(head, rn);
-    rl_s(rn);
-    if (range->len > 6 && !memcmp(range->data, "bytes=", 6) && !memchr(range->data, ',', range->len)) {
-        char rb[64];
-        snprintf(rb, sizeof rb, "%.*s", (int)(range->len - 6 < 63 ? range->len - 6 : 63), range->data + 6);
-        char *dash = strchr(rb, '-');
-        if (dash) {
-            *dash = 0;
-            int64_t a = rb[0] ? strtoll(rb, NULL, 10) : -1, b = dash[1] ? strtoll(dash + 1, NULL, 10) : -1;
-            if (a < 0 && b > 0) { a = size > b ? size - b : 0; b = size - 1; }       // the last b bytes
-            else if (b < 0 || b >= size) b = size - 1;
-            if (a < 0 || a >= size || a > b) {
-                rl_s(range);
-                hl += snprintf(hdrs + hl, sizeof hdrs - hl, "Content-Range: bytes */%lld\r\n", (long long)size);
-                web_sres r = { 416, str_from("text/plain; charset=utf-8", 25), str_from(hdrs, hl), str_from("range not satisfiable", 21), 0 };
-                return r;
-            }
-            off = a; len = b - a + 1; status = 206;
-            hl += snprintf(hdrs + hl, sizeof hdrs - hl, "Content-Range: bytes %lld-%lld/%lld\r\n", (long long)a, (long long)b, (long long)size);
-        }
-    }
-    rl_s(range);
-    const char *mime = web_mime(path);
-    web_sres r = { status, str_from(mime, (int64_t)strlen(mime)), str_from(hdrs, hl), TERN_EMPTY_STR, 0 };
-    if (len <= 262144) {                             // small: read it into the body
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) { rl_s(r.ct); rl_s(r.headers); return web_sres_status(404, "not found"); }
-        Str_t *b = str_new(len);
-        ssize_t got = len ? pread(fd, b->data, (size_t)len, off) : 0;
-        close(fd);
-        if (got != len) { rl_s(b); rl_s(r.ct); rl_s(r.headers); return web_sres_status(500, "can't read the file"); }
-        if (len) b->len = (uint32_t)len;
-        r.body = b;
-    } else {                                         // big: web_respond streams it from the file
-        char spec[2100];
-        int sl = snprintf(spec, sizeof spec, "%lld %lld %s", (long long)off, (long long)len, path);
-        r.body = str_from(spec, sl);
-        r.up = 3;
-    }
-    return r;
 }
 
 // ---------------------------------------------------------------- HTTP client
