@@ -5295,6 +5295,198 @@ fn _ws_connect(url: str, hdrs: str) Socket:
     return Socket(c.fd, _ws_begin(c.fd, buf[end + 4..]))
 ```
 
+## library/std/http/files.tn
+
+```tern
+# http: static files (http.static_file, http.file_response): the path checks, validators,
+# ranges and content types. Big files go out through the engine (runtime/web.h, upgrade 3).
+
+import fs
+import time
+
+# the Content-Type for path's extension (ASCII case ignored)
+fn _mime(path: str) str:
+    dot = -1
+    slash = -1
+    for i in 0..len(path):
+        c = path.byte(i)
+        if c == 46:
+            dot = i
+        elif c == 47:
+            slash = i
+    if dot < 0 or (slash >= 0 and dot < slash):
+        return "application/octet-stream"
+    ext = path[dot + 1..].lower()
+    if ext == "html" or ext == "htm":
+        return "text/html; charset=utf-8"
+    if ext == "css":
+        return "text/css; charset=utf-8"
+    if ext == "js" or ext == "mjs":
+        return "text/javascript; charset=utf-8"
+    if ext == "json" or ext == "map":
+        return "application/json"
+    if ext == "txt":
+        return "text/plain; charset=utf-8"
+    if ext == "md":
+        return "text/markdown; charset=utf-8"
+    if ext == "csv":
+        return "text/csv; charset=utf-8"
+    if ext == "xml":
+        return "application/xml"
+    if ext == "svg":
+        return "image/svg+xml"
+    if ext == "png":
+        return "image/png"
+    if ext == "jpg" or ext == "jpeg":
+        return "image/jpeg"
+    if ext == "gif":
+        return "image/gif"
+    if ext == "webp":
+        return "image/webp"
+    if ext == "avif":
+        return "image/avif"
+    if ext == "ico":
+        return "image/x-icon"
+    if ext == "woff":
+        return "font/woff"
+    if ext == "woff2":
+        return "font/woff2"
+    if ext == "ttf":
+        return "font/ttf"
+    if ext == "otf":
+        return "font/otf"
+    if ext == "wasm":
+        return "application/wasm"
+    if ext == "pdf":
+        return "application/pdf"
+    if ext == "zip":
+        return "application/zip"
+    if ext == "gz":
+        return "application/gzip"
+    if ext == "mp4":
+        return "video/mp4"
+    if ext == "webm":
+        return "video/webm"
+    if ext == "mp3":
+        return "audio/mpeg"
+    if ext == "wav":
+        return "audio/wav"
+    if ext == "ogg":
+        return "audio/ogg"
+    return "application/octet-stream"
+
+fn _st_status(status: int, msg: str) Response:
+    return Response(status, "text/plain; charset=utf-8", msg, "", 0)
+
+fn _st_hex(n: int) str:
+    d = "0123456789abcdef"
+    if n == 0:
+        return "0"
+    s = ""
+    v = n
+    while v > 0:
+        s = d[v & 15] + s
+        v >>= 4
+    return s
+
+# strtoll's value of s from its start (spaces, a sign, digits; 0 if none)
+fn _st_int(s: str) int:
+    i = 0
+    while i < len(s) and (s.byte(i) == 32 or (s.byte(i) >= 9 and s.byte(i) <= 13)):
+        i += 1
+    neg = false
+    if i < len(s) and (s.byte(i) == 43 or s.byte(i) == 45):
+        neg = s.byte(i) == 45
+        i += 1
+    v = 0
+    while i < len(s) and s.byte(i) >= 48 and s.byte(i) <= 57:
+        v = v * 10 + (s.byte(i) - 48)
+        i += 1
+    return -v if neg else v
+
+# dir/rel as a response (dir "": rel as given): ".." can't leave dir, dot files are 404 (but
+# .well-known), a directory serves its index.html; ETag / Last-Modified with 304s for
+# If-None-Match / If-Modified-Since, one byte range (206, or 416); a file over 256 KB is
+# streamed by the engine (upgrade 3, body "offset length path")
+fn _static(dir: str, rel: str, head: str) Response:
+    path = dir
+    if dir == "":
+        path = "" if len(rel) > 0 and rel.byte(0) == 47 else "."
+    while len(path) > 1 and path.byte(len(path) - 1) == 47:
+        path = path[..len(path) - 1]
+    if rel.contains("\x00"):
+        return _st_status(404, "not found")
+    p = 0
+    e = len(rel)
+    while p < e:
+        s = p
+        while p < e and rel.byte(p) != 47 and rel.byte(p) != 92:
+            p += 1
+        seg = rel[s..p]
+        if p < e:
+            p += 1
+        if seg == "" or seg == ".":
+            continue
+        if seg.byte(0) == 46 and seg != ".well-known":
+            return _st_status(404, "not found")
+        if len(path) + 1 + len(seg) >= 2048:
+            return _st_status(404, "not found")
+        path += "/" + seg
+    info = fs.stat(path)
+    if info.exists and info.is_dir:
+        if len(path) + 12 >= 2048:
+            return _st_status(404, "not found")
+        path += "/index.html"
+        info = fs.stat(path)
+    if not info.exists or info.is_dir:
+        return _st_status(404, "not found")
+    mtime = int(info.modified)
+    size = info.size
+    etag = "\"" + _st_hex(size) + "-" + _st_hex(mtime) + "\""
+    lm = time.format(float(mtime), "%a, %d %b %Y %H:%M:%S GMT")
+    inm = _header(head, "if-none-match")
+    fresh = inm != "" and (inm.contains(etag) or inm == "*")
+    if not fresh and _header(head, "if-modified-since") == lm:
+        fresh = true
+    hdrs = "ETag: " + etag + "\r\nLast-Modified: " + lm + "\r\nAccept-Ranges: bytes\r\n"
+    if fresh:
+        return Response(304, "", "", hdrs, 0)
+    off = 0
+    n = size
+    status = 200
+    range = _header(head, "range")
+    if len(range) > 6 and range.starts_with("bytes=") and not range.contains(","):
+        rb = range[6..min(len(range), 69)]
+        dash = rb.find("-")
+        if dash >= 0:
+            a = _st_int(rb[..dash]) if dash > 0 else -1
+            b = _st_int(rb[dash + 1..]) if dash + 1 < len(rb) else -1
+            if a < 0 and b > 0:
+                a = size - b if size > b else 0
+                b = size - 1
+            elif b < 0 or b >= size:
+                b = size - 1
+            if a < 0 or a >= size or a > b:
+                return Response(416, "text/plain; charset=utf-8", "range not satisfiable", hdrs + "Content-Range: bytes */" + str(size) + "\r\n", 0)
+            off = a
+            n = b - a + 1
+            status = 206
+            hdrs += "Content-Range: bytes " + str(a) + "-" + str(b) + "/" + str(size) + "\r\n"
+    mime = _mime(path)
+    if n > 262144:                                  # big: the engine streams it from the file
+        return Response(status, mime, str(off) + " " + str(n) + " " + path, hdrs, 3)
+    body = ""
+    if n > 0:
+        f = fs.open(path)
+        if not f.ok():
+            return _st_status(404, "not found")
+        body = f.read_at(off, n)
+        f.close()
+        if len(body) != n:
+            return _st_status(500, "can't read the file")
+    return Response(status, mime, body, hdrs, 0)
+```
+
 ## library/std/http/gzip.tn
 
 ```tern
@@ -5622,7 +5814,10 @@ fn _gzip(data: str) str:
 # TERN_WEB_MAX_CONNS for the engine. The servers and the client need sockets and threads, so
 # not wasm; the request and response functions work everywhere.
 
+import binary
 import json                     # (req.json(&v) is json.decode(req.body, &v))
+import random
+import task
 
 struct Request:
     method: str                 # "GET", "POST", ...
@@ -5861,7 +6056,44 @@ fn peer(req: Request) str:
 # X-Forwarded-For entry those proxies vouch for (counting from the right: the entries left of
 # it were written by the client and can say anything)
 fn client_ip(req: Request) str:
-    return _client_ip(req.conn, req.head)
+    hops = _HOPS.load()
+    if hops > 0:
+        xff = _header(req.head, "x-forwarded-for")
+        if xff != "":
+            count = 1                       # entries "client, proxy1, proxy2": the one hops from the right
+            for q in 0..len(xff):
+                if xff.byte(q) == 44:
+                    count += 1
+            want = max(count - hops, 0)
+            k = 0
+            s = 0
+            for q in 0..len(xff) + 1:
+                if q == len(xff) or xff.byte(q) == 44:
+                    if k == want:
+                        a = s
+                        e = q
+                        while a < e and xff.byte(a) == 32:
+                            a += 1
+                        while e > a and xff.byte(e - 1) == 32:
+                            e -= 1
+                        return xff[a..e]
+                    k += 1
+                    s = q + 1
+    peer = _peer(req.conn)                  # "1.2.3.4:5678" -> "1.2.3.4", "[::1]:5678" -> "::1"
+    if len(peer) > 0 and peer.byte(0) == 91:
+        rb = peer.find("]")
+        return peer[1..rb] if rb >= 0 else ""
+    colon = -1
+    for q in 0..len(peer):
+        if peer.byte(q) == 58:
+            colon = q
+    return peer[..colon] if colon >= 0 else peer
+
+# how many proxies in front of the server add to X-Forwarded-For (client_ip trusts that many)
+const _HOPS = task.atomic(0)
+
+fn trust_proxies(n: int):
+    _HOPS.store(max(n, 0))
 
 # the pattern of the route that matched ("/users/{id}"; "" if none), for error trackers and
 # logs; recorded once track_routes() was called (so servers that don't ask pay nothing)
@@ -6102,7 +6334,27 @@ fn consume(l: Limiter, key: str) float:
     return _rl_take(l.id, key)
 
 fn request_id() str:
-    return _request_id()
+    lo = -9223372036854775807 - 1
+    a = (random.int(lo, 9223372036854775807) & ~0xF000) | 0x4000          # version 4
+    b = (random.int(lo, 9223372036854775807) & 0x3FFFFFFFFFFFFFFF) | lo    # variant 10
+    out = "00000000-0000-0000-0000-000000000000"
+    binary.set_u64be(&out, 0, _hex8(a >> 32))
+    h = _hex8(a)
+    binary.set_u32be(&out, 9, h >> 32)
+    binary.set_u32be(&out, 14, h)
+    h = _hex8(b >> 32)
+    binary.set_u32be(&out, 19, h >> 32)
+    binary.set_u32be(&out, 24, h)
+    binary.set_u64be(&out, 28, _hex8(b))
+    return out
+
+# x's low 32 bits as 8 lowercase hex digits in a word, the first in its high byte
+fn _hex8(x: int) int:
+    v = x & 0xffffffff
+    v = (v | v << 16) & 0x0000FFFF0000FFFF
+    v = (v | v << 8) & 0x00FF00FF00FF00FF
+    v = (v | v << 4) & 0x0F0F0F0F0F0F0F0F
+    return v + 0x3030303030303030 + (((v + 0x0606060606060606) >> 4) & 0x0101010101010101) * 0x27
 
 # a == b, in time that depends only on the lengths (for comparing secrets)
 fn secure_equal(a: str, b: str) bool:

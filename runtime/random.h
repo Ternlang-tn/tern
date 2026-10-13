@@ -15,7 +15,7 @@ static uint64_t tern_rand(void) {
 }
 static int64_t tern_rand_int(int64_t lo, int64_t hi) {       // lo..hi inclusive
     if (hi < lo) tern_panic(0, "random.int: hi < lo");
-    uint64_t span = (uint64_t)(hi - lo) + 1;
-    return span ? lo + (int64_t)(tern_rand() % span) : (int64_t)tern_rand();
+    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1;               // (unsigned: hi - lo can pass INT64_MAX)
+    return (int64_t)((uint64_t)lo + (span ? tern_rand() % span : tern_rand()));
 }
 static double tern_rand_float(void) { return (double)(tern_rand() >> 11) * 0x1.0p-53; }
