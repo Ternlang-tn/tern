@@ -332,7 +332,8 @@ fn gen_fn(g: mut Gen, f: Func, u: bool) str:
 
 # A const computed when the program runs (resolve/modules.tn add_lazy): its getter. The value
 # is computed by NAME__init the first time, by one task or thread (the others wait), and kept;
-# after that a use is an acquire load and a retain.
+# after that a use is an acquire load and a retain (a string or array is made immortal, so
+# that retain is a load and a branch).
 fn gen_lazy(g: Gen, f: Func) str:
     q = cfn(f.name)
     ct = ctype(f.ret)
@@ -354,6 +355,11 @@ fn gen_lazy(g: Gen, f: Func) str:
     if rc:
         out.push("#ifdef TERN_WITH_STATS")
         out.push(f"        tern_lazy_keep(tl_d_{q});")
+        if f.ret == "str" or f.ret.starts_with("["):
+            # (kept for good: immortal, so a use's retain and release are a load and a branch,
+            # not two atomic adds; the leak report frees it instead)
+            out.push("#else")
+            out.push(f"        if (tl_v_{q} && tl_v_{q}->rc >= 0) __atomic_fetch_or(&tl_v_{q}->rc, (int32_t)0x80000000, __ATOMIC_RELAXED);")
         out.push("#endif")
     out.push(f"        __atomic_store_n(&tl_s_{q}, 2, __ATOMIC_RELEASE);")
     out.push("        return;")
