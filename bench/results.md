@@ -212,6 +212,23 @@ answer: 19727 37492219
 
 answer: 999998 6000000 498998294
 
+## http client (2026-10-12: http.fetch is Tern, was C in runtime/web.h)
+
+The client process only (best of 3; the server is the same build each time), keep-alive
+connections from the pool, to 127.0.0.1:
+
+| | C | Tern |
+|---|---:|---:|
+| 20,000 GETs of a small JSON body, one task | 1.46G instr, 0.56G cycles | **1.39G, 0.52G** |
+| 3,000 GETs of a 64 KB body | 0.40G, 0.17G | **0.37G, 0.14G** |
+| 8 tasks x 5,000 GETs (4 threads) | 2.73G, 1.69G | **2.59G, 1.50G** |
+| https: 3,000 small GETs | 0.69G, 0.19G | **0.67G, 0.18G** |
+| https: 3,000 GETs of 64 KB | 1.51G, 0.45G | 1.51G, 0.44G |
+| https: 8 tasks x 1,000 small GETs | 1.09G, 0.53G | **1.05G, 0.48G** |
+
+A body with a Content-Length is read straight into a string of that size (one allocation),
+and reads wait only when the socket has nothing (net.refill_within), as the C did.
+
 ## http request lookups (2026-10-12: Tern, were C in runtime/http_text.h)
 
 A request with 12 headers, 6 query parameters and 5 cookies; 1M rounds of each row, cycles

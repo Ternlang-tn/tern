@@ -22,8 +22,12 @@
 # net.read_exact(c Conn, n int) str           net.write(c Conn, data str) bool (false: peer gone)
 # net.close(c Conn)                           net.peer(c Conn) str  ("1.2.3.4:5678")
 # net.starttls(c Conn, host str, verify bool) bool   TLS on an open connection (needs `import tls`)
+# net.starttls_within(c Conn, host str, verify bool, ms int) bool   the same, the handshake within ms
+# net.tls_linked() bool                       did the program import tls (so TLS works)?
+# net.write_within(c Conn, data str, ms int) bool    write; false once ms pass without room for the rest
 # net.pending(c Conn) bool                    a read wouldn't wait (data, or the end, is there)
 # net.refill(c Conn, buf mut str, used int, max int) int    drop buf[..used], read onto buf's end
+# net.refill_within(c Conn, buf mut str, used int, max int, ms int) int   the same; -1 if nothing came in ms
 # net.connect_within(host str, port int, ms int) Conn   connect (resolving too) within ms
 # net.wait_read(c Conn, ms int) bool          true once a read won't wait; false after ms
 # net.read_line_within(c Conn, ms int) str    a whole line, or "" if none came within ms (or the end)
@@ -54,6 +58,16 @@ fn dial(host: str, port: int) Result[Conn, str]:
 fn starttls(c: Conn, host: str, verify: bool) bool:
     return _starttls(c.fd, host, verify)
 
+fn starttls_within(c: Conn, host: str, verify: bool, ms: int) bool:
+    return _starttls_ms(c.fd, host, verify, ms)
+
+fn tls_linked() bool:
+    return _tls_linked()
+
+# all of data, or false (net.error() says why) once ms pass with the peer not taking the rest
+fn write_within(c: Conn, data: str, ms: int) bool:
+    return _write_ms(c.fd, data, ms)
+
 # Would a read return at once (data, or the end, is waiting)? A look without waiting: an idle
 # connection the other side closed says so here (a connection pool's health check).
 fn pending(c: Conn) bool:
@@ -65,6 +79,10 @@ fn pending(c: Conn) bool:
 #   n = c.refill(&buf, at, 65536)     # (then at = 0: what was at buf[at] is at buf[0])
 fn refill(c: Conn, buf: mut str, used: int, max: int) int:
     return _refill(c.fd, &buf, used, max)
+
+# refill, waiting at most ms for bytes: -1 when none came in time
+fn refill_within(c: Conn, buf: mut str, used: int, max: int, ms: int) int:
+    return _refill_ms(c.fd, &buf, used, max, ms)
 
 # connect, the whole attempt (resolving included) within ms milliseconds; check c.ok()
 fn connect_within(host: str, port: int, ms: int) Conn:

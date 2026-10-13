@@ -538,7 +538,7 @@ fn fetch_max(cr: ClientRequest, max_body: int) Response:
     headers = cr.headers
     hops = 0
     while true:
-        res = _fetch_max(method, url, headers, body, cr.timeout_ms, max_body)
+        res = _fetch(method, url, headers, body, cr.timeout_ms, max_body)
         if res.status < 300 or res.status >= 400 or res.status == 304 or hops >= cr.redirects:
             return res
         loc = _header(res.headers, "location")

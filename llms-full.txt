@@ -4905,6 +4905,321 @@ fn _load_file(path: str) Result[_Tpl, str]:
     return Ok(t)
 ```
 
+## library/std/http/client.tn
+
+```tern
+# http: the client's request and response (http.fetch): HTTP/1.1, over TLS for https://
+# (programs that import tls). Idle keep-alive connections wait in the engine's pool, per
+# scheme, host and port (_pool_take / _pool_put; see runtime/web.h), for any task to reuse.
+
+import net
+import time
+
+fn _cerr(msg: str) Response:
+    return Response(0, "", msg, "", 0)
+
+# is s[a..b] lit, ignoring ASCII case (lit in lowercase)?
+fn _ieq(s: str, a: int, b: int, lit: str) bool:
+    return b - a == len(lit) and _ieq_at(s, a, lit)
+
+# does a "Connection: close" line say the caller wants the connection closed after this?
+fn _says_close(hdrs: str) bool:
+    close = false
+    p = 0
+    e = len(hdrs)
+    while p < e:
+        nl = hdrs.find_from("\n", p)
+        le = nl if nl >= 0 else e
+        cl = hdrs[p..le].find(":")
+        if cl >= 0 and _ieq(hdrs, p, p + cl, "connection"):
+            v = p + cl + 1
+            ve = le
+            while v < ve and hdrs.byte(v) == 32:
+                v += 1
+            while ve > v and (hdrs.byte(ve - 1) == 13 or hdrs.byte(ve - 1) == 32):
+                ve -= 1
+            if _ieq(hdrs, v, ve, "close"):
+                close = true
+        p = le + 1
+    return close
+
+# Content-Length as C's strtoull reads it (spaces, a sign, digits): a value past any limit
+# for a negative or too big one
+fn _clen(s: str, a: int, e: int) int:
+    i = a
+    while i < e and (s.byte(i) == 32 or (s.byte(i) >= 9 and s.byte(i) <= 13)):
+        i += 1
+    neg = false
+    if i < e and (s.byte(i) == 43 or s.byte(i) == 45):
+        neg = s.byte(i) == 45
+        i += 1
+    v = 0
+    while i < e and s.byte(i) >= 48 and s.byte(i) <= 57:
+        if v < 1 << 60:
+            v = v * 10 + (s.byte(i) - 48)
+        i += 1
+    if neg and v != 0:
+        return 1 << 62
+    return v
+
+# read until buf holds `need` bytes, step bytes or more at a time: 1, or 0 at the end (or an
+# error), -1 past the deadline
+fn _cfill(c: net.Conn, buf: mut str, need: int, step: int, deadline: int) int:
+    while len(buf) < need:
+        r = c.refill_within(&buf, 0, max(need - len(buf), step), deadline - time.mono_ms())
+        if r < 0:
+            return -1
+        if r == 0:
+            return 0
+    return 1
+
+# A chunked body at buf[off..]: 1 complete (out its data, *used the bytes it took), 0 more
+# needed, -1 malformed, -2 over max. Each chunk: hex digits (12 at most), anything up to CRLF,
+# its data, then 2 bytes. Sized first, then copied into a string of exactly that size.
+fn _dechunk(buf: str, off: int, max: int, out: mut str, used: mut int) int:
+    total = 0
+    st = _chunks(buf, off, max, false, &out, &total, &used)
+    if st <= 0:
+        return st
+    o = ""
+    o.reserve(total)
+    _chunks(buf, off, max, true, &o, &total, &used)
+    out = o
+    return 1
+
+fn _chunks(buf: str, off: int, max: int, copy: bool, out: mut str, total: mut int, used: mut int) int:
+    n = len(buf)
+    at = off
+    got = 0
+    while true:
+        eol = buf.find_from("\r\n", at)
+        if eol < 0:
+            return -1 if n - at > 1024 else 0
+        sz = 0
+        q = at
+        digits = 0
+        while q < eol and _hexv(buf.byte(q)) >= 0:
+            sz = sz * 16 + _hexv(buf.byte(q))
+            q += 1
+            digits += 1
+            if digits > 12:
+                return -1
+        if digits == 0:
+            return -1
+        data = eol + 2
+        if sz == 0:
+            t = data                        # trailers, until an empty line
+            while true:
+                te = buf.find_from("\r\n", t)
+                if te < 0:
+                    return 0
+                if te == t:
+                    t += 2
+                    break
+                t = te + 2
+            total = got
+            used = t - off
+            return 1
+        if got + sz > max:
+            return -2
+        if n < data + sz + 2:
+            return 0
+        if copy:
+            out += buf[data..data + sz]
+        got += sz
+        at = data + sz + 2
+    return 0
+
+# one request and its response. max_body > 0: fail once the body would pass it (before reading
+# it, when Content-Length says so). A request that says "Connection: close" never leaves its
+# connection in the pool.
+fn _fetch(method: str, url: str, hdrs: str, body: str, timeout: int, max_body: int) Response:
+    timeout_ms = timeout if timeout > 0 else 30000
+    deadline = time.mono_ms() + timeout_ms
+    n = len(url)
+    tls = n >= 8 and _ieq(url, 0, 8, "https://")
+    if tls and not net.tls_linked():
+        return _cerr("https:// needs `import tls` (TLS is linked only into programs that import it)")
+    if not tls and (n < 7 or not _ieq(url, 0, 7, "http://")):
+        return _cerr("not an http:// or https:// url")
+    hs = 8 if tls else 7
+    pe = hs
+    while pe < n and url.byte(pe) != 47 and url.byte(pe) != 63 and url.byte(pe) != 35:
+        pe += 1
+    colon = -1
+    for q in hs..pe:
+        if url.byte(q) == 58:
+            colon = q
+    if pe - hs > 200 or pe == hs:
+        return _cerr("bad host in url")
+    host = url[hs..colon if colon >= 0 else pe]
+    port = 443 if tls else 80
+    if colon >= 0:
+        port = 0
+        for q in colon + 1..pe:
+            port = port * 10 + (url.byte(q) - 48)
+    key = ("tls:" if tls else "") + host + ":" + str(port)
+    path = url[pe..] if pe < n else "/"
+    hash = path.find("#")
+    if hash >= 0:
+        path = path[..hash]
+    req = method + " "
+    if len(path) > 0 and path.byte(0) == 63:
+        req += "/"
+    req += path + " HTTP/1.1\r\nHost: " + url[hs..pe] + "\r\n"
+    if len(hdrs) > 0:
+        req += hdrs
+        if hdrs.byte(len(hdrs) - 1) != 10:
+            req += "\r\n"
+    is_head = method == "HEAD"
+    req_close = _says_close(hdrs)
+    limit = max_body if max_body > 0 else 1 << 31
+    if len(body) > 0 or (method != "GET" and not is_head):
+        req += "Content-Length: " + str(len(body)) + "\r\n"
+    req += "\r\n"
+    if len(body) > 0 and len(body) <= 16384:   # (one write; a big body goes on its own)
+        req += body
+    for attempt in 0..2:
+        fd = _pool_take(key) if attempt == 0 else -1
+        reused = fd >= 0
+        c = net.Conn(fd)
+        if fd < 0:
+            c = net.connect_within(host, port, deadline - time.mono_ms())
+            if c.ok() and tls and not net.starttls_within(c, host, true, max(deadline - time.mono_ms(), 1)):
+                c.close()
+                return _cerr(net.error())
+            if not c.ok():
+                return _cerr(net.error())
+        sent = net.write_within(c, req, timeout_ms)
+        if sent and len(body) > 16384:
+            sent = net.write_within(c, body, timeout_ms)
+        if not sent:
+            c.close()
+            if reused:
+                continue
+            return _cerr("write failed")
+        buf = ""
+        end = -1
+        st = 1
+        while true:                         # the head
+            if len(buf) > 0:
+                end = buf.find("\r\n\r\n")
+            if end >= 0:
+                break
+            if len(buf) > 65536:
+                st = -2
+                break
+            st = _cfill(c, &buf, len(buf) + 1, 16384, deadline)     # (the head: small reads, a small buffer)
+            if st <= 0:
+                break
+        if end < 0:
+            c.close()
+            if st == 0 and len(buf) == 0 and reused:   # a pooled connection the server had closed
+                continue
+            return _cerr("timed out waiting for the response" if st < 0 else "connection closed before a response")
+        head = end + 4
+        if len(buf) < 12 or buf[..7] != "HTTP/1.":
+            c.close()
+            return _cerr("not an HTTP response")
+        status = (buf.byte(9) - 48) * 100 + (buf.byte(10) - 48) * 10 + (buf.byte(11) - 48)
+        keep = buf.byte(7) == 49
+        clen = 0
+        has_clen = false
+        chunked = false
+        ct = ""
+        hd = ""
+        p = buf.find("\n") + 1
+        while p < end:
+            e = buf.find_from("\r", p)
+            cl = buf[p..e].find(":")
+            if cl >= 0:
+                k = p + cl
+                v = k + 1
+                while v < e and buf.byte(v) == 32:
+                    v += 1
+                if _ieq(buf, p, k, "content-length"):
+                    clen = _clen(buf, v, e)
+                    has_clen = true
+                elif _ieq(buf, p, k, "transfer-encoding") and e - v >= 7 and _ieq(buf, e - 7, e, "chunked"):
+                    chunked = true
+                elif _ieq(buf, p, k, "connection"):
+                    if _ieq(buf, v, e, "close"):
+                        keep = false
+                    elif _ieq(buf, v, e, "keep-alive"):
+                        keep = true
+                if _ieq(buf, p, k, "content-type"):
+                    ct = buf[v..e]
+                else:
+                    hd += buf[p..e + 2]
+            p = e + 2
+        if req_close:
+            keep = false
+        if has_clen and clen > limit and not is_head and status != 204 and status != 304 and status >= 200:
+            c.close()
+            return _cerr("the response body is larger than the limit")
+        b = ""
+        ok = true
+        big = false
+        consumed = head
+        if is_head or status == 204 or status == 304 or status < 200:
+            consumed = head
+        elif chunked:
+            while true:
+                used = 0
+                dst = _dechunk(buf, head, limit, &b, &used)
+                if dst == 1:
+                    consumed = head + used
+                    break
+                if dst < 0:
+                    ok = false
+                    big = dst == -2
+                    break
+                if len(buf) - head > limit + 65536:
+                    ok = false
+                    big = true
+                    break
+                if _cfill(c, &buf, len(buf) + 1, 65536, deadline) <= 0:
+                    ok = false
+                    break
+        elif has_clen:                      # read straight into the body, made at its size
+            b = buf[head..min(len(buf), head + clen)]
+            consumed = min(len(buf), head + clen)
+            if len(b) < clen:
+                b.reserve(clen - len(b))
+                if _cfill(c, &b, clen, 65536, deadline) <= 0:
+                    ok = false
+                elif len(b) > clen:         # more came than the length said: not a connection to reuse
+                    b = b[..clen]
+                    consumed = -1
+        else:
+            keep = false                    # the body runs until the connection closes
+            while true:
+                fst = _cfill(c, &buf, len(buf) + 1, 65536, deadline)
+                if fst < 0:
+                    ok = false
+                    break
+                if len(buf) - head > limit:     # (checked at the end too: it may all have come with the head)
+                    ok = false
+                    big = true
+                    break
+                if fst == 0:
+                    break
+            if ok:
+                b = buf[head..]
+                consumed = len(buf)
+        if not ok:
+            c.close()
+            return _cerr("the response body is larger than the limit" if big else "the response ended early or timed out")
+        if keep and len(buf) == consumed:
+            _pool_put(key, c.fd)
+        else:
+            c.close()
+        if status == 0 and len(b) == 0:
+            return _cerr("connection failed")
+        return Response(status, ct, b, hd, 0)
+    return _cerr("connection failed")
+```
+
 ## library/std/http/http.tn
 
 ```tern
@@ -5448,7 +5763,7 @@ fn fetch_max(cr: ClientRequest, max_body: int) Response:
     headers = cr.headers
     hops = 0
     while true:
-        res = _fetch_max(method, url, headers, body, cr.timeout_ms, max_body)
+        res = _fetch(method, url, headers, body, cr.timeout_ms, max_body)
         if res.status < 300 or res.status >= 400 or res.status == 304 or hops >= cr.redirects:
             return res
         loc = _header(res.headers, "location")
@@ -7037,8 +7352,12 @@ fn error_with(msg: str, fields: {str: str}):
 # net.read_exact(c Conn, n int) str           net.write(c Conn, data str) bool (false: peer gone)
 # net.close(c Conn)                           net.peer(c Conn) str  ("1.2.3.4:5678")
 # net.starttls(c Conn, host str, verify bool) bool   TLS on an open connection (needs `import tls`)
+# net.starttls_within(c Conn, host str, verify bool, ms int) bool   the same, the handshake within ms
+# net.tls_linked() bool                       did the program import tls (so TLS works)?
+# net.write_within(c Conn, data str, ms int) bool    write; false once ms pass without room for the rest
 # net.pending(c Conn) bool                    a read wouldn't wait (data, or the end, is there)
 # net.refill(c Conn, buf mut str, used int, max int) int    drop buf[..used], read onto buf's end
+# net.refill_within(c Conn, buf mut str, used int, max int, ms int) int   the same; -1 if nothing came in ms
 # net.connect_within(host str, port int, ms int) Conn   connect (resolving too) within ms
 # net.wait_read(c Conn, ms int) bool          true once a read won't wait; false after ms
 # net.read_line_within(c Conn, ms int) str    a whole line, or "" if none came within ms (or the end)
@@ -7069,6 +7388,16 @@ fn dial(host: str, port: int) Result[Conn, str]:
 fn starttls(c: Conn, host: str, verify: bool) bool:
     return _starttls(c.fd, host, verify)
 
+fn starttls_within(c: Conn, host: str, verify: bool, ms: int) bool:
+    return _starttls_ms(c.fd, host, verify, ms)
+
+fn tls_linked() bool:
+    return _tls_linked()
+
+# all of data, or false (net.error() says why) once ms pass with the peer not taking the rest
+fn write_within(c: Conn, data: str, ms: int) bool:
+    return _write_ms(c.fd, data, ms)
+
 # Would a read return at once (data, or the end, is waiting)? A look without waiting: an idle
 # connection the other side closed says so here (a connection pool's health check).
 fn pending(c: Conn) bool:
@@ -7080,6 +7409,10 @@ fn pending(c: Conn) bool:
 #   n = c.refill(&buf, at, 65536)     # (then at = 0: what was at buf[at] is at buf[0])
 fn refill(c: Conn, buf: mut str, used: int, max: int) int:
     return _refill(c.fd, &buf, used, max)
+
+# refill, waiting at most ms for bytes: -1 when none came in time
+fn refill_within(c: Conn, buf: mut str, used: int, max: int, ms: int) int:
+    return _refill_ms(c.fd, &buf, used, max, ms)
 
 # connect, the whole attempt (resolving included) within ms milliseconds; check c.ok()
 fn connect_within(host: str, port: int, ms: int) Conn:

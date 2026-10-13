@@ -337,6 +337,15 @@ static tern_tls_conn *tern_tls_attach(int fd, SSL *s) {
 }
 // after tern_tls_read returned: is the socket drained (so the next read would only wait)?
 static bool tern_tls_drained(int fd) { tern_tls_conn *t = tern_tls_get(fd); return t && t->drained; }
+// decrypted bytes (or a whole record) wait in the session: a read returns them without the socket
+static bool tern_tls_pending(int fd) {
+    tern_tls_conn *t = tern_tls_get(fd);
+    if (!t) return false;
+    tern_alock(&t->lock);
+    bool p = t->rpos < t->rlen || SSL_has_pending(t->ssl);
+    tern_aunlock(&t->lock);
+    return p;
+}
 // make fd (a connected socket) a TLS client connection to host: false (net.error() says
 // why) if the handshake or the certificate check fails
 static bool tern_tls_client_alpn(int64_t fd, const Str_t *host, bool verify, int64_t timeout_ms, const Str_t *alpn);
