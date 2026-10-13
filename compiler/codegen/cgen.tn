@@ -3161,10 +3161,16 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         else:
             cx.pre.push(f"int64_t {n} = tern_csv_record({a[0]}, {a[1]}, {a[2]}, (StrArr_t**)&{rl}, &{ll});")
         return CE(n, false)
-    if f == "net._refill":                  # (fd, &buf, from, max): grows buf in place
+    if f == "net._refill" or f == "net._refill_ms":     # (fd, &buf, from, max[, ms]): grows buf in place
         g.uses_async = true
         g.std_mods["net"] = true
-        a = borrow_all(&g, [args[0], args[2], args[3]], &cx)
+        rest = [args[0], args[2], args[3]]
+        cfun = "tern_net_refill"
+        if f == "net._refill_ms":
+            rest.push(args[4])
+            cfun = "tern_net_refill_ms"
+        a = borrow_all(&g, rest, &cx)
+        more = ", ".join(a[1..])
         place = ref_place(args[1])
         lv = place_lv(&g, place, &cx)
         n = tmp(&g, "_n")
@@ -3173,9 +3179,9 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
             slot = tmp(&g, "_s")
             cr = tmp(&g, "_c")
             cx.pre.push(f"tern_ref* {slot} = &{lv}; Str_t* {cr} = (Str_t*)tern_dec(*{slot});")
-            cx.pre.push(f"int64_t {n} = tern_net_refill({a[0]}, &{cr}, {a[1]}, {a[2]}, {ln}); *{slot} = tern_enc({cr});")
+            cx.pre.push(f"int64_t {n} = {cfun}({a[0]}, &{cr}, {more}, {ln}); *{slot} = tern_enc({cr});")
         else:
-            cx.pre.push(f"int64_t {n} = tern_net_refill({a[0]}, &{lv}, {a[1]}, {a[2]}, {ln});")
+            cx.pre.push(f"int64_t {n} = {cfun}({a[0]}, &{lv}, {more}, {ln});")
         return CE(n, false)
     if (f == "simd.load_f32" or f == "simd.load") and len(g.vloops) > 0:
         vc = vload_call(&g, f, args, line, &cx)   # in a loop that may run without its checks

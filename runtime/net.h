@@ -27,6 +27,7 @@ static ssize_t tern_tls_write(int fd, const void *p, size_t n);
 static ssize_t tern_tls_writev(int fd, const struct iovec *iov, int cnt);
 static void tern_tls_close(int fd);
 static bool tern_tls_drained(int fd);
+static bool tern_tls_pending(int fd);
 static bool tern_tls_client(int64_t fd, const Str_t *host, bool verify, int64_t timeout_ms);
 #define TERN_IS_TLS(fd) TERN_UNLIKELY(tern_tls_has(fd))
 #else
@@ -520,7 +521,14 @@ static inline void tern_net_check(int64_t fd, int line) {
 }
 // one read(2) into p, waiting if nothing is there yet: bytes read, 0 at the end (or
 // once the connection is closed by another task), -1 on error
-static ssize_t tern_net_read_some(int fd, char *p, size_t n) {
+// deadline: a monotonic ms time to give up waiting at (-1: never): then -2, errno ETIMEDOUT
+static int64_t tern_net_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }
+static bool tern_net_wait_until(int fd, int64_t deadline) {
+    if (deadline < 0) { tern_fd_wait(fd, false, -1); return true; }
+    int64_t left = deadline - tern_net_now_ms();
+    return left > 0 && tern_fd_wait(fd, false, left);
+}
+static ssize_t tern_net_read_until(int fd, char *p, size_t n, int64_t deadline) {
     tern_fd *st = tern_fdst(fd);
     if (!tern_fd_enter(st)) return 0;
     ssize_t r;
@@ -529,7 +537,7 @@ static ssize_t tern_net_read_some(int fd, char *p, size_t n) {
     // in meanwhile). One syscall fewer per message than read-until-EAGAIN.
     if (st->drained && !__atomic_load_n(&st->hup, __ATOMIC_SEQ_CST) && tern_cur()) {
         st->drained = 0;
-        tern_fd_wait(fd, false, -1);
+        tern_net_wait_until(fd, deadline);     // (past the deadline: one read still looks)
     }
     for (;;) {
         r = tern_sock_read(fd, p, n);
@@ -537,13 +545,20 @@ static ssize_t tern_net_read_some(int fd, char *p, size_t n) {
         if (r >= 0) { st->drained = tern_sock_drained(fd, r, n); break; }
         int e = errno;
         if (tern_fd_closing(st)) { r = 0; break; }
-        if (e == EAGAIN || e == EWOULDBLOCK) { tern_fd_wait(fd, false, -1); continue; }
+        if (e == EAGAIN || e == EWOULDBLOCK) {
+            if (!tern_net_wait_until(fd, deadline)) { r = -2; errno = ETIMEDOUT; break; }
+            continue;
+        }
         if (e == EINTR) continue;
         tern_net_seterr("read", e);
         break;
     }
     tern_fd_exit(fd, st);
     return r;
+}
+static ssize_t tern_net_read_some(int fd, char *p, size_t n) {
+    ssize_t r = tern_net_read_until(fd, p, n, -1);
+    return r == -2 ? -1 : r;
 }
 // up to max bytes ("" at the end of the stream)
 static Str_t *tern_net_read(int64_t fd, int64_t max, int line) {
@@ -664,7 +679,8 @@ static Str_t *tern_net_read_exact(int64_t fd, int64_t n, int line) {
     return s;
 }
 // write all of data: false if the connection is gone (or closed by another task)
-static bool tern_net_write_raw(int fd, const char *p, size_t n) {
+// ms: how long to wait for room in all (-1: as long as it takes)
+static bool tern_net_write_until(int fd, const char *p, size_t n, int64_t ms) {
     tern_fd *st = tern_fdst(fd);
     if (!tern_fd_enter(st)) { tern_net_seterr("write", EBADF); return false; }
     bool ok = true;
@@ -673,7 +689,10 @@ static bool tern_net_write_raw(int fd, const char *p, size_t n) {
         if (r > 0) { p += r; n -= (size_t)r; continue; }
         int e = r < 0 ? errno : EPIPE;
         if (tern_fd_closing(st)) { tern_net_seterr("write", EBADF); ok = false; break; }
-        if (r < 0 && (e == EAGAIN || e == EWOULDBLOCK)) { tern_fd_wait(fd, true, -1); continue; }
+        if (r < 0 && (e == EAGAIN || e == EWOULDBLOCK)) {
+            if (!tern_fd_wait(fd, true, ms) && ms >= 0) { tern_net_seterr("write", ETIMEDOUT); ok = false; break; }
+            continue;
+        }
         if (r < 0 && e == EINTR) continue;
         tern_net_seterr("write", e);
         ok = false;
@@ -682,9 +701,15 @@ static bool tern_net_write_raw(int fd, const char *p, size_t n) {
     tern_fd_exit(fd, st);
     return ok;
 }
+static bool tern_net_write_raw(int fd, const char *p, size_t n) { return tern_net_write_until(fd, p, n, -1); }
 static bool tern_net_write(int64_t fd, const Str_t *data, int line) {
     tern_net_check(fd, line);
     return tern_net_write_raw((int)fd, data->data, data->len);
+}
+// net.write_within: all of data, or false once ms pass without room for the rest
+static bool tern_net_write_ms(int64_t fd, const Str_t *data, int64_t ms, int line) {
+    tern_net_check(fd, line);
+    return tern_net_write_until((int)fd, data->data, data->len, ms > 0 ? ms : 1);
 }
 static void tern_net_close(int64_t fd) {
     if (fd < 0) return;
@@ -719,6 +744,23 @@ static bool tern_net_starttls(int64_t fd, const Str_t *host, bool verify) {
     return false;
 #endif
 }
+// net.starttls_within: the same, the handshake within ms milliseconds
+static bool tern_net_starttls_ms(int64_t fd, const Str_t *host, bool verify, int64_t ms) {
+#ifdef TERN_STD_TLS
+    return tern_tls_client(fd, host, verify, ms > 0 ? ms : 1);
+#else
+    (void)ms;
+    return tern_net_starttls(fd, host, verify);
+#endif
+}
+// net.tls_linked: did the program import tls (so https and starttls work)?
+static bool tern_net_tls_linked(void) {
+#ifdef TERN_STD_TLS
+    return true;
+#else
+    return false;
+#endif
+}
 // net.connect_within: connect, all of it (resolving included) within ms milliseconds
 static int64_t tern_net_connect_ms(const Str_t *host, int64_t port, int64_t ms) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -738,6 +780,9 @@ static bool tern_net_readable(int64_t fd, int64_t ms) {
     if (fd < 0) return false;
     tern_fd *st = tern_fdst((int)fd);
     if (st->blen > st->boff) return true;
+#ifdef TERN_STD_TLS
+    if (TERN_IS_TLS((int)fd) && tern_tls_pending((int)fd)) return true;     // (decrypted already)
+#endif
     return tern_net_sock_ready((int)fd, ms);
 }
 // net.dns_query: one question (qtype: 15 MX, 16 TXT, 1 A, ...) over UDP to TERN_DNS_SERVERS,
@@ -822,7 +867,16 @@ static bool tern_net_pending(int64_t fd) {
 // net.refill(c, &buf, from, max): a buffered reader's step. buf[..from] is dropped (moved
 // down in place), then up to max bytes are read onto buf's end, without a string of their
 // own. -> the bytes read (0: the end, or an error; see net.error()). Only the task waits.
+static int64_t tern_net_refill_until(int64_t fd, Str_t **p, int64_t from, int64_t max, int64_t deadline, int line);
 static int64_t tern_net_refill(int64_t fd, Str_t **p, int64_t from, int64_t max, int line) {
+    int64_t r = tern_net_refill_until(fd, p, from, max, -1, line);
+    return r < 0 ? 0 : r;
+}
+// net.refill_within: the same, waiting at most ms for the bytes; -1 when none came in time
+static int64_t tern_net_refill_ms(int64_t fd, Str_t **p, int64_t from, int64_t max, int64_t ms, int line) {
+    return tern_net_refill_until(fd, p, from, max, tern_net_now_ms() + (ms > 0 ? ms : 0), line);
+}
+static int64_t tern_net_refill_until(int64_t fd, Str_t **p, int64_t from, int64_t max, int64_t deadline, int line) {
     tern_net_check(fd, line);
     Str_t *s = *p;
     if (from > (int64_t)s->len) from = s->len;
@@ -846,7 +900,8 @@ static int64_t tern_net_refill(int64_t fd, Str_t **p, int64_t from, int64_t max,
         return n;
     }
     s = str_reserve(p, max);
-    ssize_t r = tern_net_read_some((int)fd, s->data + s->len, (size_t)max);
+    ssize_t r = tern_net_read_until((int)fd, s->data + s->len, (size_t)max, deadline);
+    if (r == -2) return -1;
     if (r <= 0) return 0;
     s->len += (uint32_t)r;
     return r;

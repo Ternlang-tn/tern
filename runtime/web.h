@@ -2459,7 +2459,7 @@ static web_sres web_static(const Str_t *dir, const Str_t *rel, const Str_t *head
 }
 
 // ---------------------------------------------------------------- HTTP client
-// web.fetch: HTTP/1.1, over TLS for https:// (programs that import tls). Idle keep-alive
+// http.fetch (library/std/http/client.tn): HTTP/1.1, over TLS for https:// (programs that import tls). Idle keep-alive
 // connections are pooled per scheme, host and port, and reused by any task; a task takes one
 // its worker's poller already watches if there is one (the most recently used first), so
 // the reply wakes it without a hand-off from another thread (see tern_poll_register).
@@ -2469,7 +2469,6 @@ static web_sres web_static(const Str_t *dir, const Str_t *rel, const Str_t *head
 // a fetch API) keeps a bounded number of sockets and entries. One host keeps at most
 // TERN_HTTP_POOL_PER_HOST (default 256): a client that sends rounds of N requests at once to one
 // server (range reads from object storage) reuses all N connections next round, for N up to it.
-typedef struct { int64_t status; Str_t *ct, *headers, *body; } web_cres;
 #define WEB_POOL_BUCKETS 1024
 #define WEB_POOL_SWEEP 64              // closed outside the lock, at most this many a call
 typedef struct web_pool { char key[256]; int nfd, cap; int *fds; int64_t *at; struct web_pool *next; } web_pool;
@@ -2568,12 +2567,6 @@ static void web_pool_put(const char *key, int fd) {
     for (int i = 0; i < nd; i++) tern_net_close(drop[i]);
     if (fd >= 0) tern_net_close(fd);
 }
-static web_cres web_cerr(const char *fmt, const char *arg) {
-    char m[300];
-    snprintf(m, sizeof m, fmt, arg);
-    web_cres r = { 0, TERN_EMPTY_STR, TERN_EMPTY_STR, str_from(m, (int64_t)strlen(m)) };
-    return r;
-}
 // read until `need` more bytes are buffered (or the deadline); -1 timeout, 0 eof, 1 ok
 static int web_cfill(int fd, char **buf, size_t *len, size_t *cap, size_t need, int64_t deadline) {
     while (*len < need) {
@@ -2597,185 +2590,22 @@ static int web_cfill(int fd, char **buf, size_t *len, size_t *cap, size_t need, 
     }
     return 1;
 }
-// max_body > 0: fail once the response body would pass max_body bytes (before reading it,
-// when Content-Length says so), so a client fetching untrusted URLs keeps its memory bounded.
-// A request that says "Connection: close" never leaves its connection in the pool.
-static web_cres web_fetch(const Str_t *method, const Str_t *url, const Str_t *hdrs, const Str_t *body, int64_t timeout_ms, int64_t max_body) {
+// http.fetch's pool (the request and its response are Tern: library/std/http/client.tn): an
+// idle connection for key ("tls:host:port" or "host:port"), or -1; and one given back
+static int web_pool_take_s(const Str_t *key) {
+    char k[256];
+    size_t n = key->len < sizeof k - 1 ? key->len : sizeof k - 1;
+    memcpy(k, key->data, n);
+    k[n] = 0;
     if (TERN_UNLIKELY(!__atomic_load_n(&tern_async_on, __ATOMIC_ACQUIRE))) tern_async_start();
-    if (timeout_ms <= 0) timeout_ms = 30000;
-    int64_t deadline = web_mono_ms() + timeout_ms;
-    const char *u = url->data, *ue = u + url->len;
-    bool tls = url->len >= 8 && web_ieqn(u, "https://", 8);
-#ifndef TERN_STD_TLS
-    if (tls) return web_cerr("https:// needs `import tls` (TLS is linked only into programs that import it)%s", "");
-#endif
-    if (!tls && (url->len < 7 || !web_ieqn(u, "http://", 7))) return web_cerr("not an http:// or https:// url%s", "");
-    const char *hs = u + (tls ? 8 : 7), *pe = hs;
-    while (pe < ue && *pe != '/' && *pe != '?' && *pe != '#') pe++;
-    const char *colon = NULL;
-    for (const char *q = hs; q < pe; q++) if (*q == ':') colon = q;
-    if (pe - hs > 200 || pe == hs) return web_cerr("bad host in url%s", "");
-    char host[256], key[300];
-    size_t hl = (size_t)((colon ? colon : pe) - hs);
-    memcpy(host, hs, hl);
-    host[hl] = 0;
-    int64_t port = tls ? 443 : 80;
-    if (colon) { port = 0; for (const char *q = colon + 1; q < pe; q++) port = port * 10 + (*q - '0'); }
-    snprintf(key, sizeof key, "%s%s:%lld", tls ? "tls:" : "", host, (long long)port);
-    const char *path = pe < ue ? pe : "/";
-    size_t pathn = pe < ue ? (size_t)(ue - pe) : 1;
-    for (size_t i = 0; i < pathn; i++) if (path[i] == '#') { pathn = i; break; }
-    // the request
-    Str_t *req = TERN_EMPTY_STR;
-    str_append(&req, method);
-    str_append_raw(&req, " ", 1);
-    if (path[0] == '?') str_append_raw(&req, "/", 1);
-    str_append_raw(&req, path, (int64_t)pathn);
-    str_append_raw(&req, " HTTP/1.1\r\nHost: ", 17);
-    str_append_raw(&req, hs, pe - hs);
-    str_append_raw(&req, "\r\n", 2);
-    if (hdrs->len) {
-        str_append(&req, hdrs);
-        if (hdrs->data[hdrs->len - 1] != '\n') str_append_raw(&req, "\r\n", 2);
-    }
-    bool is_head = method->len == 4 && memcmp(method->data, "HEAD", 4) == 0;
-    bool req_close = false;
-    for (const char *p = hdrs->data, *e = p + hdrs->len; p < e;) {
-        const char *nl = (const char *)memchr(p, '\n', (size_t)(e - p));
-        const char *le = nl ? nl : e;
-        const char *cl = (const char *)memchr(p, ':', (size_t)(le - p));
-        if (cl && web_ieq(p, (size_t)(cl - p), "connection")) {
-            const char *v = cl + 1, *ve = le;
-            while (v < ve && *v == ' ') v++;
-            while (ve > v && (ve[-1] == '\r' || ve[-1] == ' ')) ve--;
-            if (web_ieq(v, (size_t)(ve - v), "close")) req_close = true;
-        }
-        p = le + 1;
-    }
-    size_t limit = max_body > 0 ? (size_t)max_body : (size_t)1 << 31;
-    if (body->len || !(method->len == 3 && memcmp(method->data, "GET", 3) == 0) && !is_head) {
-        str_append_raw(&req, "Content-Length: ", 16);
-        str_append_int(&req, body->len);
-        str_append_raw(&req, "\r\n", 2);
-    }
-    str_append_raw(&req, "\r\n", 2);
-    web_cres res = { 0, TERN_EMPTY_STR, TERN_EMPTY_STR, TERN_EMPTY_STR };
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        int fd = attempt == 0 ? web_pool_take(key) : -1;
-        bool reused = fd >= 0;
-        if (fd < 0) {
-            Str_t *h = str_from(host, (int64_t)hl);
-            fd = (int)tern_net_connect_until(h, port, deadline);
-#ifdef TERN_STD_TLS
-            if (fd >= 0 && tls && !tern_tls_client(fd, h, true, deadline - web_mono_ms() > 0 ? deadline - web_mono_ms() : 1)) {
-                tern_net_close(fd);
-                fd = -1;
-            }
-#endif
-            rl_s(h);
-            if (fd < 0) { rl_s(req); free(buf); return web_cerr("%s", tern_net_err); }
-        }
-        struct iovec v[2] = { { req->data, req->len }, { (void *)body->data, body->len } };
-        if (!web_writev_all(fd, v, body->len ? 2 : 1, timeout_ms)) {
-            tern_net_close(fd);
-            if (reused) continue;
-            rl_s(req); free(buf);
-            return web_cerr("write failed%s", "");
-        }
-        len = 0;
-        // the head
-        const char *end = NULL;
-        int st = 1;
-        for (;;) {
-            if (len) end = (const char *)memmem(buf, len, "\r\n\r\n", 4);
-            if (end) break;
-            if (len > 65536) { st = -2; break; }
-            st = web_cfill(fd, &buf, &len, &cap, len + 1, deadline);
-            if (st <= 0) break;
-        }
-        if (!end) {
-            tern_net_close(fd);
-            if (st == 0 && len == 0 && reused) continue;      // a pooled connection the server had closed
-            rl_s(req); free(buf);
-            return web_cerr(st < 0 ? "timed out waiting for the response%s" : "connection closed before a response%s", "");
-        }
-        size_t head = (size_t)(end - buf) + 4;
-        if (len < 12 || memcmp(buf, "HTTP/1.", 7) != 0) { tern_net_close(fd); rl_s(req); free(buf); return web_cerr("not an HTTP response%s", ""); }
-        int64_t status = (buf[9] - '0') * 100 + (buf[10] - '0') * 10 + (buf[11] - '0');
-        bool keep = buf[7] == '1';
-        const char *hp = (const char *)memchr(buf, '\n', head) + 1;
-        size_t clen = 0;
-        bool has_clen = false, chunked = false;
-        Str_t *ct = TERN_EMPTY_STR, *hd = TERN_EMPTY_STR;
-        for (const char *p = hp; p < end;) {
-            const char *e = (const char *)memchr(p, '\r', (size_t)(end + 1 - p));
-            size_t ln = (size_t)(e - p);
-            const char *cl = (const char *)memchr(p, ':', ln);
-            if (cl) {
-                const char *v = cl + 1;
-                while (v < e && *v == ' ') v++;
-                size_t kn = (size_t)(cl - p), vn = (size_t)(e - v);
-                if (web_ieq(p, kn, "content-length")) { clen = (size_t)strtoull(v, NULL, 10); has_clen = true; }
-                else if (web_ieq(p, kn, "transfer-encoding") && vn >= 7 && web_ieqn(e - 7, "chunked", 7)) chunked = true;
-                else if (web_ieq(p, kn, "connection")) { if (web_ieq(v, vn, "close")) keep = false; else if (web_ieq(v, vn, "keep-alive")) keep = true; }
-                if (web_ieq(p, kn, "content-type")) { rl_s(ct); ct = str_from(v, (int64_t)vn); }
-                else str_append_raw(&hd, p, (int64_t)ln + 2);
-            }
-            p = e + 2;
-        }
-        if (req_close) keep = false;
-        if (has_clen && clen > limit && !is_head && status != 204 && status != 304 && status >= 200) {
-            tern_net_close(fd);
-            rl_s(ct); rl_s(hd); rl_s(req); free(buf);
-            return web_cerr("the response body is larger than the limit%s", "");
-        }
-        Str_t *b = TERN_EMPTY_STR;
-        bool ok = true, big = false;
-        size_t consumed = head;
-        if (is_head || status == 204 || status == 304 || status < 200) {
-            consumed = head;
-        } else if (chunked) {
-            for (;;) {
-                size_t used = 0;
-                int dst = web_dechunk(buf + head, len - head, limit, &b, &used);
-                if (dst == 1) { consumed = head + used; break; }
-                if (dst < 0) { ok = false; big = dst == -2; break; }
-                if (len - head > limit + 65536) { ok = false; big = true; break; }
-                int fst = web_cfill(fd, &buf, &len, &cap, len + 1, deadline);
-                if (fst <= 0) { ok = false; break; }
-            }
-        } else if (has_clen) {
-            if (web_cfill(fd, &buf, &len, &cap, head + clen, deadline) <= 0) ok = false;
-            else { b = str_from(buf + head, (int64_t)clen); consumed = head + clen; }
-        } else {
-            keep = false;                           // the body runs until the connection closes
-            for (;;) {
-                int fst = web_cfill(fd, &buf, &len, &cap, len + 1, deadline);
-                if (fst < 0) { ok = false; break; }
-                if (fst == 0) break;
-                if (len - head > limit) { ok = false; big = true; break; }
-            }
-            if (ok) { b = str_from(buf + head, (int64_t)(len - head)); consumed = len; }
-        }
-        if (!ok) {
-            tern_net_close(fd);
-            rl_s(ct); rl_s(hd); rl_s(b); rl_s(req); free(buf);
-            return web_cerr(big ? "the response body is larger than the limit%s" : "the response ended early or timed out%s", "");
-        }
-        if (keep && len == consumed) {
-            web_pool_put(key, fd);
-        } else {
-            tern_net_close(fd);
-        }
-        res.status = status; res.ct = ct; res.headers = hd; res.body = b;
-        break;
-    }
-    rl_s(req);
-    free(buf);
-    if (res.status == 0 && res.body->len == 0) return web_cerr("connection failed%s", "");
-    return res;
+    return web_pool_take(k);
+}
+static void web_pool_put_s(const Str_t *key, int64_t fd) {
+    char k[256];
+    size_t n = key->len < sizeof k - 1 ? key->len : sizeof k - 1;
+    memcpy(k, key->data, n);
+    k[n] = 0;
+    web_pool_put(k, (int)fd);
 }
 
 // ---- WebSocket client: connect and handshake; (fd, gen), fd -1 on failure (see web.error)

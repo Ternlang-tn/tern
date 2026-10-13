@@ -313,10 +313,6 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "http.forward":
         return ["let", "let"]
-    if name == "http._fetch":
-        return ["let", "let", "let", "let", "let"]
-    if name == "http._fetch_max":
-        return ["let", "let", "let", "let", "let", "let"]
     if name == "http._gzip":
         return ["let"]
     if name == "http._log":
@@ -635,6 +631,8 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "net._refill":
         return ["let", "inout", "let", "let"]
+    if name == "net._refill_ms":
+        return ["let", "inout", "let", "let", "let"]
     if name == "task._id":
         return []
     if name == "task._wid":
@@ -643,6 +641,16 @@ fn builtin_modes(name: str) [str]:
         return []
     if name == "net._starttls":
         return ["let", "let", "let"]
+    if name == "net._starttls_ms":
+        return ["let", "let", "let", "let"]
+    if name == "net._write_ms":
+        return ["let", "let", "let"]
+    if name == "net._tls_linked":
+        return []
+    if name == "http._pool_take":
+        return ["let"]
+    if name == "http._pool_put":
+        return ["let", "let"]
     if name == "os.load_avg":
         return []
     if name == "os.eprint":
@@ -1015,8 +1023,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "http.forward":
         return true
-    if name == "http._fetch" or name == "http._fetch_max":
-        return true
     if name == "http._gzip":
         return true
     if name == "http._log":
@@ -1335,6 +1341,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "net._refill":
         return true
+    if name == "net._refill_ms":
+        return true
     if name == "task._id":
         return true
     if name == "task._wid":
@@ -1342,6 +1350,10 @@ fn is_builtin(name: str) bool:
     if name == "task._workers":
         return true
     if name == "net._starttls":
+        return true
+    if name == "net._starttls_ms" or name == "net._write_ms" or name == "net._tls_linked":
+        return true
+    if name == "http._pool_take" or name == "http._pool_put":
         return true
     if name == "os.load_avg":
         return true
@@ -1586,10 +1598,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int"], "bool")]
     if name == "http.forward":
         return [Spec(["http.Stream", "chan[str]"], "bool")]
-    if name == "http._fetch":
-        return [Spec(["str", "str", "str", "str", "int"], "http.Response")]
-    if name == "http._fetch_max":
-        return [Spec(["str", "str", "str", "str", "int", "int"], "http.Response")]
     if name == "http._gzip":
         return [Spec(["str"], "str")]
     if name == "http._log":
@@ -1906,6 +1914,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "bool"], "str")]
     if name == "net._refill":
         return [Spec(["int", "str", "int", "int"], "int")]
+    if name == "net._refill_ms":
+        return [Spec(["int", "str", "int", "int", "int"], "int")]
     if name == "task._id":
         return [Spec([], "int")]
     if name == "task._wid":
@@ -1914,6 +1924,16 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "int")]
     if name == "net._starttls":
         return [Spec(["int", "str", "bool"], "bool")]
+    if name == "net._starttls_ms":
+        return [Spec(["int", "str", "bool", "int"], "bool")]
+    if name == "net._write_ms":
+        return [Spec(["int", "str", "int"], "bool")]
+    if name == "net._tls_linked":
+        return [Spec([], "bool")]
+    if name == "http._pool_take":
+        return [Spec(["str"], "int")]
+    if name == "http._pool_put":
+        return [Spec(["str", "int"], "void")]
     if name == "os.load_avg":
         return [Spec([], "float")]
     if name == "os.eprint":
@@ -2225,10 +2245,6 @@ fn std_template(name: str) str:
         return "web_sse_flush({0}, {1})"
     if name == "http.forward":                # a builtin, so only programs that call it declare chan[str] (and turn on tasks)
         return "({{ Shttp__Stream_t _s = {0}; web_sse_forward(_s.fd, _s.gen, {1}, {line}); }})"
-    if name == "http._fetch":
-        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}, 0); (Shttp__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
-    if name == "http._fetch_max":
-        return "({{ web_cres _c = web_fetch({0}, {1}, {2}, {3}, {4}, {5}); (Shttp__Response_t){{ .status = _c.status, .content_type = tern_enc(_c.ct), .body = tern_enc(_c.body), .headers = tern_enc(_c.headers), .upgrade = 0 }}; }})"
     if name == "http._gzip":
         return "web_gzip({0})"
     if name == "http._log":
@@ -2479,6 +2495,16 @@ fn std_template(name: str) str:
         return "(int64_t)tern_nworkers"
     if name == "net._starttls":
         return "tern_net_starttls({0}, {1}, {2})"
+    if name == "net._starttls_ms":
+        return "tern_net_starttls_ms({0}, {1}, {2}, {3})"
+    if name == "net._write_ms":
+        return "tern_net_write_ms({0}, {1}, {2}, {line})"
+    if name == "net._tls_linked":
+        return "tern_net_tls_linked()"
+    if name == "http._pool_take":
+        return "web_pool_take_s({0})"
+    if name == "http._pool_put":
+        return "web_pool_put_s({0}, {1})"
     if name == "os.load_avg":
         return "tern_os_load_avg()"
     if name == "os.eprint":
