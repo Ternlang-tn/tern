@@ -1,0 +1,35 @@
+# a loop that only appends to a `mut str` parameter and returns from inside: the caller sees
+# every append (the builder's length goes back into the string before the return, and before `?`)
+fn upto(out: mut str, s: str, stop: int) int:
+    i = 0
+    while true:
+        if i == len(s):
+            return -1
+        if s.byte(i) == stop:
+            return i
+        out += s[i..i + 1]
+        i += 1
+    return 0
+
+fn digit(c: int) Option[int]:
+    if c >= 48 and c <= 57:
+        return Some(c - 48)
+    return None
+
+fn digits(out: mut str, s: str) Option[int]:
+    n = 0
+    for i in 0..len(s):
+        d = digit(s.byte(i))?
+        out += chr(48 + d)
+        n += 1
+    return Some(n)
+
+fn main():
+    a = "["
+    print(upto(&a, "hello;world", 59), a)
+    b = ""
+    print(upto(&b, "abc", 59), b)
+    c = "#"
+    print(digits(&c, "12x45"), c)
+    d = ""
+    print(digits(&d, "2026"), d)
