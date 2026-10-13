@@ -12520,6 +12520,8 @@ fn get_int(m: SharedMap, k: str) int:
 #                               read before. Ctrl-C returns "\x03"
 
 import os
+import simd
+import task
 
 fn is_tty() bool:
     return _isatty(1)
@@ -12529,6 +12531,15 @@ fn stderr_is_tty() bool:
 
 fn stdin_is_tty() bool:
     return _isatty(0)
+
+# rows << 16 | columns of the terminal on stdout (else stderr, else stdin), or -1
+fn _size() int:
+    s = _winsize(1)
+    if s < 0:
+        s = _winsize(2)
+    if s < 0:
+        s = _winsize(0)
+    return s
 
 fn width() int:
     s = _size()
@@ -12542,11 +12553,28 @@ fn height() int:
         return s >> 16
     return max(os.env("LINES", "").to_int(24), 1)
 
+# -1 until decided: once, on first use (a terminal, NO_COLOR unset, TERM not "dumb";
+# FORCE_COLOR wins), or by set_color
+const _COLOR = task.atomic(-1)
+
 fn color() bool:
-    return _color_on()
+    c = _COLOR.load()
+    if c < 0:
+        force = os.env("FORCE_COLOR", "")
+        if force != "" and force != "0":
+            c = 1
+        elif os.env("NO_COLOR", "") != "" or os.env("TERM", "") == "dumb" or not _isatty(1):
+            c = 0
+        else:
+            c = 1
+        _COLOR.store(c)
+    return c == 1
+
+fn set_color(on: bool):
+    _COLOR.store(1 if on else 0)
 
 fn _paint(s: str, code: str) str:
-    if not _color_on():
+    if not color():
         return s
     return "\x1b[" + code + "m" + s + "\x1b[0m"
 
@@ -12586,14 +12614,86 @@ fn underline(s: str) str:
 fn clear_line() str:
     return "\r\x1b[2K"
 
+# bit k set when s[base + k] is ESC (16 bits)
+fn _escs(s: str, base: int) int:
+    return simd.bits(simd.eq(simd.load_upto(s, base), simd.splat(0x1b)))
+
+# where the escape sequence at i ends (its last byte, or len(s)): CSI "ESC [ ... final byte",
+# OSC "ESC ] ... BEL or ESC \\", and two-byte ones (ESC c, ESC 7, ...)
+fn _esc_end(s: str, at: int) int:
+    n = len(s)
+    i = at
+    if i + 1 < n and s.byte(i + 1) == 0x5b:
+        i += 2
+        while i < n and (s.byte(i) < 0x40 or s.byte(i) > 0x7e):
+            i += 1
+    elif i + 1 < n and s.byte(i + 1) == 0x5d:
+        i += 2
+        while i < n and s.byte(i) != 7 and not (s.byte(i) == 0x1b and i + 1 < n and s.byte(i + 1) == 0x5c):
+            i += 1
+        if i < n and s.byte(i) == 0x1b:
+            i += 1
+    elif i + 1 < n:
+        i += 1
+    return i
+
+# s without ANSI escape sequences. The ESCs are found 16 bytes at a time, as a bit mask.
+fn strip_ansi(s: str) str:
+    n = len(s)
+    base = 0
+    m = _escs(s, 0)
+    if m == 0:
+        if n <= 16:
+            return s
+        first = s.find_from("\x1b", 16)
+        if first < 0:
+            return s
+        base = first & -16
+        m = _escs(s, base) & (-1 << (first - base))
+    out = ""
+    out.reserve(n)
+    lo = 0
+    while lo < n:
+        if m == 0:
+            base += 16
+            if base >= n:
+                break
+            m = _escs(s, base)
+            continue
+        i = base + simd.first(m)
+        out += s[lo..i]
+        lo = min(_esc_end(s, i) + 1, n)
+        if lo < n:
+            if lo >= base + 16:
+                base = lo & -16
+                m = _escs(s, base)
+            m = m & (-1 << (lo - base))
+    out += s[lo..]
+    return out
+
+# characters (bytes that don't continue one) in s[lo..hi]
+fn _chars(s: str, lo: int, hi: int) int:
+    c = 0
+    for i in lo..hi:
+        if s.byte(i) & 0xc0 != 0x80:
+            c += 1
+    return c
+
 # columns: escape sequences take none, and each character (not byte) one
 fn display_width(s: str) int:
-    t = strip_ansi(s)
-    n = 0
-    for i in 0..len(t):
-        if t.byte(i) & 0xc0 != 0x80:
-            n += 1
-    return n
+    n = len(s)
+    i = s.find("\x1b")
+    if i < 0:
+        return _chars(s, 0, n)
+    w = _chars(s, 0, i)
+    while i < n:
+        c = s.byte(i)
+        if c == 0x1b:
+            i = _esc_end(s, i)
+        elif c & 0xc0 != 0x80:
+            w += 1
+        i += 1
+    return w
 
 fn pad(s: str, width: int) str:
     w = display_width(s)
@@ -12637,11 +12737,205 @@ fn progress(done: int, total: int, label: str):
         line += "\n"
     _ewrite(line)
 
+# prompt on stderr, then a line from stdin with echo off (if stdin is a terminal), without its
+# line end; "" at the end of input
 fn secret(prompt: str) str:
-    return _secret(prompt)
+    _ewrite(prompt)
+    quiet = _mode(1)
+    line = os.read_line()
+    if quiet:
+        _mode(0)
+        _ewrite("\n")
+    return line.strip_suffix("\n").strip_suffix("\r")
 
 fn read_line(prompt: str) str:
-    return _read_line(prompt)
+    os.flush()
+    if _isatty(0) and _isatty(2) and _mode(2):
+        return _edit(prompt)
+    _ewrite(prompt)
+    return os.read_line()
+
+# the lines read_line returned, oldest first (kept for the process)
+struct _Hist:
+    lines: [str]
+
+const _HIST = task.shared(_Hist([]))
+
+fn _remember(h: mut _Hist, line: str) int:
+    if len(h.lines) == 0 or h.lines[len(h.lines) - 1] != line:
+        h.lines.push(line)
+    return 0
+
+fn _cont(c: int) bool:
+    return c & 0xc0 == 0x80
+
+fn _prev(b: str, i: int) int:
+    j = i
+    while j > 0:
+        j -= 1
+        if not _cont(b.byte(j)):
+            return j
+    return j
+
+fn _next(b: str, i: int) int:
+    j = i
+    if j < len(b):
+        j += 1
+    while j < len(b) and _cont(b.byte(j)):
+        j += 1
+    return j
+
+# columns: characters, not bytes; CSI escapes take none
+fn _cols(p: str) int:
+    c = 0
+    n = len(p)
+    i = 0
+    while i < n:
+        if p.byte(i) == 0x1b and i + 1 < n and p.byte(i + 1) == 0x5b:
+            i += 2
+            while i < n and (p.byte(i) < 0x40 or p.byte(i) > 0x7e):
+                i += 1
+        elif not _cont(p.byte(i)):
+            c += 1
+        i += 1
+    return c
+
+# The line is redrawn whole after each key; when it is wider than the terminal, the part
+# around the cursor is shown.
+fn _draw(prompt: str, b: str, pos: int):
+    w = _winsize(2)
+    width = w & 0xffff if w > 0 else 80
+    pc = _cols(prompt)
+    room = width - pc - 1 if width > pc + 1 else 1
+    start = 0
+    while _cols(b[start..pos]) >= room:
+        start = _next(b, start)
+    end = start
+    shown = 0
+    while end < len(b) and shown < room:
+        end = _next(b, end)
+        shown += 1
+    at = pc + _cols(b[start..pos])
+    out = "\r" + prompt + b[start..end] + "\x1b[K\r"
+    if at > 0:
+        out += f"\x1b[{at}C"
+    _ewrite(out)
+
+# the editor, with stdin in raw mode; puts the mode back before it returns
+fn _edit(prompt: str) str:
+    b = ""
+    pos = 0
+    at = len(_HIST.get().lines)        # at == len(lines): the line being typed
+    draft = ""                         # what was typed before Up was pressed
+    done = 0                           # 1 a line, 2 the end of input, 3 Ctrl-C
+    _draw(prompt, b, pos)
+    while done == 0:
+        c = _key()
+        to = at                        # a history move: the entry to show
+        if c == -1:
+            done = 2
+        elif c == 13 or c == 10:
+            done = 1
+        elif c == 3:
+            done = 3
+        elif c == 4:                   # Ctrl-D: the end of input, or delete
+            if len(b) == 0:
+                done = 2
+            elif pos < len(b):
+                b = b[..pos] + b[_next(b, pos)..]
+        elif c == 1:
+            pos = 0
+        elif c == 5:
+            pos = len(b)
+        elif c == 2:
+            pos = _prev(b, pos)
+        elif c == 6:
+            pos = _next(b, pos)
+        elif c == 11:
+            b = b[..pos]
+        elif c == 21:
+            b = b[pos..]
+            pos = 0
+        elif c == 23:                  # Ctrl-W: the word before the cursor
+            i = pos
+            while i > 0 and b.byte(i - 1) == 32:
+                i -= 1
+            while i > 0 and b.byte(i - 1) != 32:
+                i -= 1
+            b = b[..i] + b[pos..]
+            pos = i
+        elif c == 12:
+            _ewrite("\x1b[H\x1b[2J")
+        elif c == 16:
+            to = at - 1
+        elif c == 14:
+            to = at + 1
+        elif c == 127 or c == 8:
+            if pos > 0:
+                p = _prev(b, pos)
+                b = b[..p] + b[pos..]
+                pos = p
+        elif c == 9:
+            b = b[..pos] + "    " + b[pos..]
+            pos += 4
+        elif c == 27:                  # ESC [ A, ESC [ 3 ~, ESC O H ...
+            a = _key()
+            k = -1
+            if a == 0x5b or a == 0x4f:
+                k = _key()
+            if k >= 0x30 and k <= 0x39:
+                d = _key()
+                while d >= 0x30 and d <= 0x39:
+                    d = _key()
+                if d == 0x3b:          # ESC [ 1 ; 5 C
+                    d = _key()
+                    d = _key()
+                if d == 0x7e and k == 0x33 and pos < len(b):
+                    b = b[..pos] + b[_next(b, pos)..]
+                if d == 0x7e and (k == 0x31 or k == 0x37):
+                    pos = 0
+                if d == 0x7e and (k == 0x34 or k == 0x38):
+                    pos = len(b)
+                if d == 0x43:
+                    pos = _next(b, pos)
+                if d == 0x44:
+                    pos = _prev(b, pos)
+            elif k == 0x41:
+                to = at - 1
+            elif k == 0x42:
+                to = at + 1
+            elif k == 0x43:
+                pos = _next(b, pos)
+            elif k == 0x44:
+                pos = _prev(b, pos)
+            elif k == 0x48:
+                pos = 0
+            elif k == 0x46:
+                pos = len(b)
+        elif c >= 32:
+            b = b[..pos] + chr(c) + b[pos..]
+            pos += 1
+        if to != at:
+            lines = _HIST.get().lines
+            if to >= 0 and to <= len(lines):
+                if at == len(lines):
+                    draft = b
+                b = draft if to == len(lines) else lines[to]
+                pos = len(b)
+                at = to
+        if done == 0:
+            _draw(prompt, b, pos)
+    _draw(prompt, b, len(b))
+    _mode(0)
+    if done == 3:
+        _ewrite("^C\r\n")
+        return "\x03"
+    _ewrite("\r\n")
+    if done == 2:
+        return ""
+    if len(b) > 0:
+        _HIST.update(fn(h) _remember(&h, b))
+    return b + "\n"
 ```
 
 ## library/std/testing.tn
