@@ -313,8 +313,6 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "http.forward":
         return ["let", "let"]
-    if name == "http._gzip":
-        return ["let"]
     if name == "http._log":
         return ["let"]
     if name == "http._request_id":
@@ -1017,8 +1015,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "http.forward":
         return true
-    if name == "http._gzip":
-        return true
     if name == "http._log":
         return true
     if name == "http._request_id":
@@ -1586,8 +1582,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int"], "bool")]
     if name == "http.forward":
         return [Spec(["http.Stream", "chan[str]"], "bool")]
-    if name == "http._gzip":
-        return [Spec(["str"], "str")]
     if name == "http._log":
         return [Spec(["str"], "void")]
     if name == "http._request_id":
@@ -2221,8 +2215,6 @@ fn std_template(name: str) str:
         return "web_sse_flush({0}, {1})"
     if name == "http.forward":                # a builtin, so only programs that call it declare chan[str] (and turn on tasks)
         return "({{ Shttp__Stream_t _s = {0}; web_sse_forward(_s.fd, _s.gen, {1}, {line}); }})"
-    if name == "http._gzip":
-        return "web_gzip({0})"
     if name == "http._log":
         return "web_log({0})"
     if name == "http._request_id":

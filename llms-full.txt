@@ -5295,6 +5295,228 @@ fn _ws_connect(url: str, hdrs: str) Socket:
     return Socket(c.fd, _ws_begin(c.fd, buf[end + 4..]))
 ```
 
+## library/std/http/gzip.tn
+
+```tern
+# http: http.gzip, a small deflate encoder (LZ77 with hash chains, fixed Huffman codes) in a
+# gzip member: no zlib, every target. Its output is about 20% larger than zlib level 6 on text
+# and JSON; it is meant for response bodies, compressed as they go out (roost.gzip()).
+
+import binary
+import simd
+
+fn _gz_rev(c: int, n: int) int:
+    r = 0
+    v = c
+    for k in 0..n:
+        r = r << 1 | (v & 1)
+        v >>= 1
+    return r
+
+# fixed literal/length codes 0..287, bit-reversed (deflate sends them LSB first) | length << 32
+fn _gz_lit_codes() [int]:
+    t: [int] = []
+    for x in 0..288:
+        c = 0
+        n = 0
+        if x < 144:
+            c = 0x30 + x
+            n = 8
+        elif x < 256:
+            c = 0x190 + x - 144
+            n = 9
+        elif x < 280:
+            c = x - 256
+            n = 7
+        else:
+            c = 0xC0 + x - 280
+            n = 8
+        t.push(_gz_rev(c, n) | n << 32)
+    return t
+
+const _GZ_LIT = _gz_lit_codes()
+const _GZ_LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const _GZ_LEXT = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+const _GZ_DBASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+const _GZ_DEXT = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+# a match length 3..258 as its bits (code, then extra bits) | their count << 32
+fn _gz_len_codes() [int]:
+    t = [0] * 259
+    for l in 3..259:
+        i = 28
+        while _GZ_LBASE[i] > l:
+            i -= 1
+        c = _GZ_LIT[257 + i]
+        n = c >> 32
+        t[l] = (c & 0xffffffff) | (l - _GZ_LBASE[i]) << n | (n + _GZ_LEXT[i]) << 32
+    return t
+
+const _GZ_LEN = _gz_len_codes()
+
+# a distance's code, bit-reversed | its extra bits << 8 | its base << 16: [d - 1] for d <= 256,
+# [256 + (d - 1) >> 7] above (zlib's dist_code)
+fn _gz_dist_codes() [int]:
+    t = [0] * 512
+    for k in 0..512:
+        d = k + 1 if k < 256 else ((k - 256) << 7) + 1
+        i = 29
+        while _GZ_DBASE[i] > d:
+            i -= 1
+        t[k] = _gz_rev(i, 5) | _GZ_DEXT[i] << 8 | _GZ_DBASE[i] << 16
+    return t
+
+const _GZ_DIST = _gz_dist_codes()
+
+fn _gz_crc_tables() [int]:
+    t = [0] * 2048
+    for i in 0..256:
+        c = i
+        for k in 0..8:
+            c = 0xEDB88320 ^ (c >> 1) if c & 1 == 1 else c >> 1
+        t[i] = c
+    for i in 0..256:
+        for s in 1..8:
+            p = t[(s - 1) * 256 + i]
+            t[s * 256 + i] = (p >> 8) ^ t[p & 255]
+    return t
+
+const _GZ_CRC = _gz_crc_tables()
+
+fn _gz_crc32(s: str) int:
+    c = 0xFFFFFFFF
+    n = len(s)
+    i = 0
+    while i + 8 <= n:
+        v = binary.u64le(s, i) ^ c
+        c = _GZ_CRC[1792 + (v & 255)] ^ _GZ_CRC[1536 + ((v >> 8) & 255)] ^ _GZ_CRC[1280 + ((v >> 16) & 255)] ^ _GZ_CRC[1024 + ((v >> 24) & 255)] ^ _GZ_CRC[768 + ((v >> 32) & 255)] ^ _GZ_CRC[512 + ((v >> 40) & 255)] ^ _GZ_CRC[256 + ((v >> 48) & 255)] ^ _GZ_CRC[(v >> 56) & 255]
+        i += 8
+    while i < n:
+        c = _GZ_CRC[(c ^ s.byte(i)) & 255] ^ (c >> 8)
+        i += 1
+    return c ^ 0xFFFFFFFF
+
+fn _gz_hash(s: str, k: int) int:
+    v = 0
+    if k + 4 <= len(s):
+        v = binary.u32be(s, k) >> 8
+    else:
+        v = s.byte(k) << 16 | s.byte(k + 1) << 8 | s.byte(k + 2)
+    return ((v * 2654435761) & 0xffffffff) >> 17
+
+# how many bytes from a and b match, up to max
+fn _gz_match(s: str, a: int, b: int, max: int) int:
+    l = 0
+    while l + 8 <= max:
+        x = binary.u64le(s, a + l) ^ binary.u64le(s, b + l)
+        if x != 0:
+            return l + (simd.first(x) >> 3)
+        l += 8
+    while l < max and s.byte(a + l) == s.byte(b + l):
+        l += 1
+    return l
+
+# head[h] (the last position with hash h, or -1) := pos; returns what it was. A big input
+# indexes the 32768 heads directly; a small one keeps (h + 1) << 32 | (pos + 1) in an
+# open-addressed table of about 2n slots, so it doesn't fill 32768 of them first.
+fn _gz_swap(t: mut [int], small: bool, mask: int, h: int, pos: int) int:
+    if not small:
+        old = t[h]
+        t[h] = pos
+        return old
+    s = h & mask
+    while true:
+        e = t[s]
+        if e == 0:
+            t[s] = (h + 1) << 32 | (pos + 1)
+            return -1
+        if e >> 32 == h + 1:
+            t[s] = (h + 1) << 32 | (pos + 1)
+            return (e & 0xffffffff) - 1
+        s = (s + 1) & mask
+    return -1
+
+# data as one gzip member: the header, one fixed-Huffman block, its CRC-32 and size
+fn _gzip(data: str) str:
+    n = len(data)
+    out = "\x00" * (n + (n >> 3) + 64)
+    binary.set_u32le(&out, 0, 0x00088b1f)          # 1f 8b, deflate, no flags
+    binary.set_u16le(&out, 8, 0x0300)               # no extra flags, OS unix
+    pos = 10
+    bits = 3                                        # BFINAL, BTYPE 01 (fixed Huffman)
+    nb = 3
+    small = n < 8192
+    mask = 32767
+    if small:
+        mask = 63
+        while mask < 2 * n:
+            mask = mask * 2 + 1
+    head = [0] * (mask + 1) if small else [-1] * 32768
+    prev = [0] * min(max(n, 1), 32768)              # (indexed by i & 32767: below n when n <= 32768)
+    i = 0
+    while i < n:
+        best = 0
+        bdist = 0
+        if i + 3 <= n:
+            h = _gz_hash(data, i)
+            cand = _gz_swap(&head, small, mask, h, i)
+            prev[i & 32767] = cand
+            maxl = min(n - i, 258)
+            chain = 0
+            while chain < 32 and cand >= 0 and i - cand <= 32767:
+                if data.byte(cand + best) == data.byte(i + best):
+                    l = _gz_match(data, cand, i, maxl)
+                    if l > best:
+                        best = l
+                        bdist = i - cand
+                        if l == maxl:
+                            break
+                nx = prev[cand & 32767]
+                if nx >= cand:
+                    break
+                cand = nx
+                chain += 1
+        code = 0
+        if best >= 3:
+            lc = _GZ_LEN[best]
+            d = bdist - 1
+            dp = _GZ_DIST[d if d < 256 else 256 + (d >> 7)]
+            dc = (dp & 31) | (bdist - (dp >> 16)) << 5
+            dn = 5 + ((dp >> 8) & 255)
+            bits |= (lc & 0xffffffff) << nb
+            nb += lc >> 32
+            bits |= dc << nb
+            nb += dn
+            e = i + best
+            k = i + 1
+            while k < e and k + 3 <= n:
+                hk = _gz_hash(data, k)
+                prev[k & 32767] = _gz_swap(&head, small, mask, hk, k)
+                k += 1
+            i = e
+        else:
+            c = _GZ_LIT[data.byte(i)]
+            bits |= (c & 0xffffffff) << nb
+            nb += c >> 32
+            i += 1
+        if nb >= 32:
+            binary.set_u32le(&out, pos, bits)
+            pos += 4
+            bits = (bits >> 32) & 0xffffffff
+            nb -= 32
+    c = _GZ_LIT[256]
+    bits |= (c & 0xffffffff) << nb
+    nb += c >> 32
+    while nb > 0:
+        binary.set_u8(&out, pos, bits)
+        pos += 1
+        bits >>= 8
+        nb -= 8
+    binary.set_u32le(&out, pos, _gz_crc32(data))
+    binary.set_u32le(&out, pos + 4, n)
+    return out[..pos + 8]
+```
+
 ## library/std/http/http.tn
 
 ```tern
