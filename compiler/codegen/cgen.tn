@@ -587,7 +587,7 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
                 t = expr_ty(es[0])
                 code = own_expr(&g, &cx, es[0], t)
                 cx.pre.push(f"{ctype(t)} _r = {code};")
-            rel: [str] = []
+            rel = builders_at_return(&g)
             release_from(g, 0, &rel)
             for x in rel:
                 cx.post.push(x)
@@ -2082,7 +2082,8 @@ fn piece_appends(g: mut Gen, rest: [Expr], cx: mut StmtCtx, sb: str) [str]:
 # literal, chr(n), t[i] or a string variable or field: piece_kind) keeps the string's write
 # position and the end of its room in C locals (a tern_sb) while it runs: an append is a
 # compare and a copy, with no load of the length the last append stored, and the length goes
-# back into the string after the loop (a return from inside it just releases the string).
+# back into the string after the loop (a return from inside it releases a local string, and gives a `mut` parameter its length:
+# builders_at_return).
 
 fn open_builders(g: mut Gen, s: Stmt, lines: mut [str], ind: int) [str]:
     out: [str] = []
@@ -2092,6 +2093,18 @@ fn open_builders(g: mut Gen, s: Stmt, lines: mut [str], ind: int) [str]:
         lines.push(pad(ind) + f"tern_sb {b} = tern_sb_open(&{var_of(&g, n).lv});")
         g.fxs[k].builders[n] = b
         out.push(n)
+    return out
+
+# a return (or `?`) inside such a loop: a string the function doesn't own (a `mut` parameter)
+# gets its length back first; the caller sees it (a local one is just released)
+fn builders_at_return(g: mut Gen) [str]:
+    out: [str] = []
+    k = cur(g)
+    for n in keys(g.fxs[k].builders).sorted():
+        b = g.fxs[k].builders[n]
+        v = var_of(&g, n)
+        if not v.owned:
+            out.push(f"tern_sb_close(&{b}, &{v.lv});")
     return out
 
 fn close_builders(g: mut Gen, names: [str], lines: mut [str], ind: int):
@@ -2627,6 +2640,8 @@ fn try_expr(g: mut Gen, line: int, t: str, x: Expr, cx: mut StmtCtx) CE:
     cx.pre.push(f"{ctype(st)} {v} = {code};")
     rel: [str] = []
     for r in cx.post:
+        rel.push(r)
+    for r in builders_at_return(&g):
         rel.push(r)
     release_from(g, 0, &rel)
     ret = g.cur_ret
