@@ -291,7 +291,7 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "http._server_stop":
         return ["let"]
-    if name == "http._ws_accept":
+    if name == "http._set_error":
         return ["let"]
     if name == "http._ws_recv":
         return ["let", "let"]
@@ -303,7 +303,7 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let", "let", "let"]
     if name == "http._ws_close":
         return ["let", "let"]
-    if name == "http._ws_connect":
+    if name == "http._ws_begin":
         return ["let", "let"]
     if name == "http._sse_send":
         return ["let", "let", "let", "let", "let"]
@@ -995,7 +995,7 @@ fn is_builtin(name: str) bool:
         return true
     if name == "http._server_stop":
         return true
-    if name == "http._ws_accept":
+    if name == "http._set_error":
         return true
     if name == "http._ws_recv":
         return true
@@ -1007,7 +1007,7 @@ fn is_builtin(name: str) bool:
         return true
     if name == "http._ws_close":
         return true
-    if name == "http._ws_connect":
+    if name == "http._ws_begin":
         return true
     if name == "http._sse_send":
         return true
@@ -1564,8 +1564,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "void")]
     if name == "http._server_stop":
         return [Spec(["int"], "void")]
-    if name == "http._ws_accept":
-        return [Spec(["str"], "str")]
+    if name == "http._set_error":
+        return [Spec(["str"], "void")]
     if name == "http._ws_recv":
         return [Spec(["int", "int"], "str")]
     if name == "http._ws_closed":
@@ -1576,8 +1576,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int", "str", "int"], "bool")]
     if name == "http._ws_close":
         return [Spec(["int", "int"], "void")]
-    if name == "http._ws_connect":
-        return [Spec(["str", "str"], "http.Socket")]
+    if name == "http._ws_begin":
+        return [Spec(["int", "str"], "int")]
     if name == "http._sse_send":
         return [Spec(["int", "int", "str", "str", "bool"], "bool")]
     if name == "http._sse_queue":
@@ -2199,8 +2199,8 @@ fn std_template(name: str) str:
         return "web_server_wait({0}, {line})"
     if name == "http._server_stop":
         return "web_server_stop({0}, {line})"
-    if name == "http._ws_accept":
-        return "web_ws_accept({0})"
+    if name == "http._set_error":
+        return "web_set_error({0})"
     if name == "http._ws_recv":
         return "web_ws_recv({0}, {1})"
     if name == "http._ws_closed":
@@ -2211,8 +2211,8 @@ fn std_template(name: str) str:
         return "web_ws_send({0}, {1}, {2}, {3})"
     if name == "http._ws_close":
         return "web_ws_close_any({0}, {1})"
-    if name == "http._ws_connect":
-        return "({{ int64_t _g; int64_t _fd = web_ws_connect({0}, {1}, &_g); (Shttp__Socket_t){{ .fd = _fd, .gen = _g }}; }})"
+    if name == "http._ws_begin":
+        return "web_ws_begin({0}, {1})"
     if name == "http._sse_send":
         return "web_sse_send({0}, {1}, {2}, {3}, {4})"
     if name == "http._sse_queue":

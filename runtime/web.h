@@ -74,68 +74,7 @@ static int64_t web_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTON
 static int64_t web_now_ms = 0;              // coarse clock, advanced by the sweepers
 static uint32_t web_hash(const char *s, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 16777619u; return h; }
 
-// ---- SHA-1 and base64 (the WebSocket handshake)
-static void web_sha1_block(uint32_t h[5], const uint8_t *p) {
-    uint32_t w[80];
-    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
-    for (int i = 16; i < 80; i++) { uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = x << 1 | x >> 31; }
-    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k;
-        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
-        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
-        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
-        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
-        uint32_t t = (a << 5 | a >> 27) + f + e + k + w[i];
-        e = d; d = c; c = b << 30 | b >> 2; b = a; a = t;
-    }
-    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
-}
-static void web_sha1(const uint8_t *data, size_t n, uint8_t out[20]) {
-    uint32_t h[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
-    size_t i = 0;
-    for (; i + 64 <= n; i += 64) web_sha1_block(h, data + i);
-    uint8_t tail[128] = { 0 };
-    size_t r = n - i;
-    memcpy(tail, data + i, r);
-    tail[r] = 0x80;
-    size_t tl = r + 9 <= 64 ? 64 : 128;
-    uint64_t bits = (uint64_t)n * 8;
-    for (int k = 0; k < 8; k++) tail[tl - 1 - k] = (uint8_t)(bits >> (8 * k));
-    web_sha1_block(h, tail);
-    if (tl == 128) web_sha1_block(h, tail + 64);
-    for (int k = 0; k < 5; k++) { out[4 * k] = (uint8_t)(h[k] >> 24); out[4 * k + 1] = (uint8_t)(h[k] >> 16); out[4 * k + 2] = (uint8_t)(h[k] >> 8); out[4 * k + 3] = (uint8_t)h[k]; }
-}
-static size_t web_b64(const uint8_t *in, size_t n, char *out) {
-    static const char tb[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t o = 0, i = 0;
-    for (; i + 3 <= n; i += 3) {
-        uint32_t v = (uint32_t)in[i] << 16 | (uint32_t)in[i + 1] << 8 | in[i + 2];
-        out[o++] = tb[v >> 18]; out[o++] = tb[(v >> 12) & 63]; out[o++] = tb[(v >> 6) & 63]; out[o++] = tb[v & 63];
-    }
-    if (n - i == 1) { uint32_t v = (uint32_t)in[i] << 16; out[o++] = tb[v >> 18]; out[o++] = tb[(v >> 12) & 63]; out[o++] = '='; out[o++] = '='; }
-    else if (n - i == 2) { uint32_t v = (uint32_t)in[i] << 16 | (uint32_t)in[i + 1] << 8; out[o++] = tb[v >> 18]; out[o++] = tb[(v >> 12) & 63]; out[o++] = tb[(v >> 6) & 63]; out[o++] = '='; }
-    return o;
-}
-// Sec-WebSocket-Accept for a Sec-WebSocket-Key
-static void web_ws_accept_raw(const char *key, size_t kn, char out[29]) {
-    char buf[128];
-    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    if (kn > 64) kn = 64;
-    memcpy(buf, key, kn);
-    memcpy(buf + kn, guid, 36);
-    uint8_t d[20];
-    web_sha1((const uint8_t *)buf, kn + 36, d);
-    web_b64(d, 20, out);
-    out[28] = 0;
-}
-static Str_t *web_ws_accept(const Str_t *key) {
-    char out[29];
-    web_ws_accept_raw(key->data, key->len, out);
-    return str_from(out, 28);
-}
-
-// ---- small per-thread random numbers (request ids, WebSocket masks and keys)
+// ---- small per-thread random numbers (request ids, WebSocket masks)
 TERN_TLS(uint64_t web_rng;)
 static uint64_t web_rand(void) {
     if (TERN_UNLIKELY(!web_rng)) web_rng = (uint64_t)web_now_us() * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uintptr_t)&web_rng ^ (uint64_t)getpid() << 32;
@@ -2608,84 +2547,9 @@ static void web_pool_put_s(const Str_t *key, int64_t fd) {
     web_pool_put(k, (int)fd);
 }
 
-// ---- WebSocket client: connect and handshake; (fd, gen), fd -1 on failure (see web.error)
-static int64_t web_ws_connect(const Str_t *url, const Str_t *hdrs, int64_t *gen) {
-    if (TERN_UNLIKELY(!__atomic_load_n(&tern_async_on, __ATOMIC_ACQUIRE))) tern_async_start();
-    *gen = 0;
-    const char *u = url->data, *ue = u + url->len;
-    bool tls = url->len > 6 && web_ieqn(u, "wss://", 6);
-#ifndef TERN_STD_TLS
-    if (tls) { snprintf(web_err, sizeof web_err, "wss:// needs `import tls` (TLS is linked only into programs that import it)"); return -1; }
-#endif
-    if (!tls && !(url->len > 5 && web_ieqn(u, "ws://", 5))) { snprintf(web_err, sizeof web_err, "not a ws:// or wss:// url"); return -1; }
-    const char *hs = u + (tls ? 6 : 5), *pe = hs;
-    while (pe < ue && *pe != '/' && *pe != '?' && *pe != '#') pe++;
-    const char *colon = NULL;
-    for (const char *q = hs; q < pe; q++) if (*q == ':') colon = q;
-    char host[256];
-    size_t hl = (size_t)((colon ? colon : pe) - hs);
-    if (hl == 0 || hl > 200) { snprintf(web_err, sizeof web_err, "bad host in url"); return -1; }
-    memcpy(host, hs, hl);
-    host[hl] = 0;
-    int64_t port = tls ? 443 : 80;
-    if (colon) { port = 0; for (const char *q = colon + 1; q < pe; q++) port = port * 10 + (*q - '0'); }
-    Str_t *h = str_from(host, (int64_t)hl);
-    int64_t deadline = web_mono_ms() + 30000;
-    int fd = (int)tern_net_connect_until(h, port, deadline);
-#ifdef TERN_STD_TLS
-    if (fd >= 0 && tls && !tern_tls_client(fd, h, true, deadline - web_mono_ms() > 0 ? deadline - web_mono_ms() : 1)) {
-        tern_net_close(fd);
-        fd = -1;
-    }
-#endif
-    rl_s(h);
-    if (fd < 0) { snprintf(web_err, sizeof web_err, "%s", tern_net_err); return -1; }
-    uint8_t kb[16];
-    for (int i = 0; i < 16; i++) kb[i] = (uint8_t)web_rand();
-    char key[25];
-    web_b64(kb, 16, key);
-    key[24] = 0;
-    Str_t *req = TERN_EMPTY_STR;
-    str_append_raw(&req, "GET ", 4);
-    size_t pathn = pe < ue ? (size_t)(ue - pe) : 0;
-    for (size_t i = 0; i < pathn; i++) if (pe[i] == '#') { pathn = i; break; }
-    if (pathn == 0 || pe[0] == '?') str_append_raw(&req, "/", 1);
-    str_append_raw(&req, pe, (int64_t)pathn);
-    str_append_raw(&req, " HTTP/1.1\r\nHost: ", 17);
-    str_append_raw(&req, hs, pe - hs);
-    str_append_raw(&req, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ", 88);
-    str_append_raw(&req, key, 24);
-    str_append_raw(&req, "\r\n", 2);
-    if (hdrs->len) { str_append(&req, hdrs); if (hdrs->data[hdrs->len - 1] != '\n') str_append_raw(&req, "\r\n", 2); }
-    str_append_raw(&req, "\r\n", 2);
-    bool ok = web_write_all(fd, req->data, req->len, 30000);
-    rl_s(req);
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
-    const char *end = NULL;
-    while (ok && !end) {
-        if (web_cfill(fd, &buf, &len, &cap, len + 1, deadline) <= 0 || len > 65536) { ok = false; break; }
-        end = (const char *)memmem(buf, len, "\r\n\r\n", 4);
-    }
-    if (!ok || len < 12 || memcmp(buf + 9, "101", 3) != 0) {
-        snprintf(web_err, sizeof web_err, "websocket handshake failed%s%.*s", len >= 12 ? ": HTTP " : "", len >= 12 ? 3 : 0, buf ? buf + 9 : "");
-        free(buf);
-        tern_net_close(fd);
-        return -1;
-    }
-    char want[29];
-    web_ws_accept_raw(key, 24, want);
-    Str_t *hv = str_from(buf, (int64_t)(end + 2 - buf));
-    Str_t *nm = str_literal("sec-websocket-accept", 20);
-    Str_t *got = web_header_get(hv, nm);
-    bool good = got->len == 28 && memcmp(got->data, want, 28) == 0;
-    rl_s(got); rl_s(hv);
-    if (!good) { snprintf(web_err, sizeof web_err, "websocket handshake: bad Sec-WebSocket-Accept"); free(buf); tern_net_close(fd); return -1; }
-    size_t head = (size_t)(end - buf) + 4;
-    *gen = web_session_begin(fd, WEB_K_WS_CLIENT, buf + head, len - head);
-    free(buf);
-    return fd;
-}
+// ---- WebSocket client (the handshake is Tern: library/std/http/client.tn): a client session on
+// a connected fd whose read buffer starts with pre; its generation
+static int64_t web_ws_begin(int64_t fd, const Str_t *pre) { return web_session_begin((int)fd, WEB_K_WS_CLIENT, pre->data, pre->len); }
 // a client socket's end: send close (if not yet), then close the connection
 static void web_ws_disconnect(int64_t fd, int64_t gen) {
     web_fdx *x = web_sock(fd, gen);
@@ -2697,6 +2561,11 @@ static void web_ws_disconnect(int64_t fd, int64_t gen) {
     tern_net_close(fd);
 }
 static Str_t *web_error(void) { return str_from(web_err, (int64_t)strlen(web_err)); }
+static void web_set_error(const Str_t *msg) {
+    size_t n = msg->len < sizeof web_err - 1 ? msg->len : sizeof web_err - 1;
+    memcpy(web_err, msg->data, n);
+    web_err[n] = 0;
+}
 static void web_ws_close_any(int64_t fd, int64_t gen) {
     web_fdx *x = web_sock(fd, gen);
     if (!x) return;

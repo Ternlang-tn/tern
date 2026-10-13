@@ -1,7 +1,10 @@
 # http: the client's request and response (http.fetch): HTTP/1.1, over TLS for https://
 # (programs that import tls). Idle keep-alive connections wait in the engine's pool, per
 # scheme, host and port (_pool_take / _pool_put; see runtime/web.h), for any task to reuse.
+# Also the WebSocket handshakes (http.ws_connect, and the server's Sec-WebSocket-Accept);
+# the frames are the engine's (runtime/web.h).
 
+import crypto
 import net
 import time
 
@@ -308,3 +311,75 @@ fn _fetch(method: str, url: str, hdrs: str, body: str, timeout: int, max_body: i
             return _cerr("connection failed")
         return Response(status, ct, b, hd, 0)
     return _cerr("connection failed")
+
+# ---------------------------------------------------------------- WebSocket handshakes
+
+# Sec-WebSocket-Accept for a Sec-WebSocket-Key (of at most 64 bytes)
+fn _ws_accept(key: str) str:
+    return crypto.base64(crypto.sha1(key[..min(len(key), 64)] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+
+fn _ws_fail(msg: str) Socket:
+    _set_error(msg)
+    return Socket(-1, 0)
+
+# connect, send the upgrade request, check the answer; the socket's frames are the engine's
+fn _ws_connect(url: str, hdrs: str) Socket:
+    deadline = time.mono_ms() + 30000
+    n = len(url)
+    tls = n > 6 and _ieq(url, 0, 6, "wss://")
+    if tls and not net.tls_linked():
+        return _ws_fail("wss:// needs `import tls` (TLS is linked only into programs that import it)")
+    if not tls and (n <= 5 or not _ieq(url, 0, 5, "ws://")):
+        return _ws_fail("not a ws:// or wss:// url")
+    hs = 6 if tls else 5
+    pe = hs
+    while pe < n and url.byte(pe) != 47 and url.byte(pe) != 63 and url.byte(pe) != 35:
+        pe += 1
+    colon = -1
+    for q in hs..pe:
+        if url.byte(q) == 58:
+            colon = q
+    he = colon if colon >= 0 else pe
+    if he == hs or he - hs > 200:
+        return _ws_fail("bad host in url")
+    host = url[hs..he]
+    port = 443 if tls else 80
+    if colon >= 0:
+        port = 0
+        for q in colon + 1..pe:
+            port = port * 10 + (url.byte(q) - 48)
+    c = net.connect_within(host, port, deadline - time.mono_ms())
+    if c.ok() and tls and not net.starttls_within(c, host, true, max(deadline - time.mono_ms(), 1)):
+        c.close()
+        return _ws_fail(net.error())
+    if not c.ok():
+        return _ws_fail(net.error())
+    key = crypto.base64(crypto.random_bytes(16))
+    path = url[pe..]
+    hash = path.find("#")
+    if hash >= 0:
+        path = path[..hash]
+    req = "GET "
+    if len(path) == 0 or path.byte(0) == 63:
+        req += "/"
+    req += path + " HTTP/1.1\r\nHost: " + url[hs..pe] + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\n"
+    if len(hdrs) > 0:
+        req += hdrs
+        if hdrs.byte(len(hdrs) - 1) != 10:
+            req += "\r\n"
+    req += "\r\n"
+    ok = net.write_within(c, req, 30000)
+    buf = ""
+    end = -1
+    while ok and end < 0:
+        if _cfill(c, &buf, len(buf) + 1, 16384, deadline) <= 0 or len(buf) > 65536:
+            ok = false
+        else:
+            end = buf.find("\r\n\r\n")
+    if not ok or len(buf) < 12 or buf[9..12] != "101":
+        c.close()
+        return _ws_fail("websocket handshake failed" + (": HTTP " + buf[9..12] if len(buf) >= 12 else ""))
+    if _header(buf[..end + 2], "sec-websocket-accept") != _ws_accept(key):
+        c.close()
+        return _ws_fail("websocket handshake: bad Sec-WebSocket-Accept")
+    return Socket(c.fd, _ws_begin(c.fd, buf[end + 4..]))
