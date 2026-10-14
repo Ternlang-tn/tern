@@ -1,0 +1,38 @@
+# A driver that has its values in hand fills the first row of a struct without building the
+# rows format: sql.row_field once per column, then set_int / set_float / set_text / set_null.
+import sql
+
+enum State:
+    Open
+    Done
+
+struct Job:
+    id: int
+    name: str
+    score: float
+    note: Option[str]
+    done: bool
+    state: State
+
+struct Other:
+    id: int
+
+fn main():
+    j = Job(7, "old", 1.5, Some("keep"), false, State.Open)
+    print(sql.row_field(&j, "id"), sql.row_field(&j, "name"), sql.row_field(&j, "nope"), sql.row_field(&j, "state"))
+    print(sql.row_id(&j) == sql.row_id(&j), sql.row_id(&j) != 0)
+    o = Other(0)
+    print(sql.row_id(&o) != sql.row_id(&j))
+    ok = sql.set_int(&j, sql.row_field(&j, "id"), 42)
+    ok = ok and sql.set_text(&j, sql.row_field(&j, "name"), "Ada")
+    ok = ok and sql.set_float(&j, sql.row_field(&j, "score"), 2.25)
+    ok = ok and sql.set_int(&j, sql.row_field(&j, "done"), 1)
+    ok = ok and sql.set_text(&j, sql.row_field(&j, "state"), "done")
+    print(ok, j)
+    print(sql.set_null(&j, sql.row_field(&j, "note")), sql.set_text(&j, sql.row_field(&j, "note"), "hi"), j.note)
+    print(sql.set_null(&j, sql.row_field(&j, "name")), j.name == "")
+    print(sql.set_text(&j, sql.row_field(&j, "id"), "seven"), sql.decode_error())
+    print(sql.set_text(&j, sql.row_field(&j, "id"), "12"), j.id)
+    print(sql.set_text(&j, sql.row_field(&j, "state"), "bogus"), sql.decode_error())
+    rows: [Job] = []
+    print(sql.row_id(&rows))

@@ -11,7 +11,6 @@ TERN_TLS(char tern_net_err[160];)
 TERN_TLS(char *tern_net_rbuf;)          // plain reads land here, then become a str (malloc'd
                                                // per thread on first use: static TLS stays small)
 
-static void *tern_db_task(void) { return tern_cur(); }      // (runtime/db.h: whose transaction)
 
 static void tern_net_seterr(const char *what, int e) {
     snprintf(tern_net_err, sizeof tern_net_err, "%s: %s", what, strerror(e));

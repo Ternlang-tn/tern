@@ -1,4 +1,4 @@
-# sqlite: SQLite databases (the system SQLite; linked only when you import sqlite).
+# sqlite: SQLite databases, through the system's SQLite library (libsqlite3).
 #
 #   import sqlite
 #
@@ -8,48 +8,918 @@
 #   rows = d.query("SELECT id, title FROM todos WHERE id = ?", [str(id)])   # [{str: str}]
 #
 # Parameters are passed as strings and bound safely (no SQL injection); SQLite converts
-# them by column type. A Db can be shared read-only by every server thread: each thread
-# gets its own connection and prepared-statement cache, so queries run in parallel. A single
-# INSERT / UPDATE / DELETE from a task shares its commit with the thread's other writes at that
-# moment (it returns once committed; a write per web request stays fast). SQL errors are
-# runtime errors (inside a web request they become a 500).
+# them by column type. A Db can be used by every task and thread at once: each takes a
+# connection of its own from the database's pool for the length of a statement (or of a
+# transaction it opened), with its own prepared statements, so queries run in parallel. A
+# single INSERT / UPDATE / DELETE from a task shares its commit with the other tasks' writes
+# at that moment (it returns once committed; a write per web request stays fast). SQL errors
+# are runtime errors (inside a web request they become a 500).
 #   sqlite.open(path str) Db                 opens (creating) the database file
 #   d.exec(sql str, params [str]) int        runs one statement; the new row id for an INSERT
+#   d.exec_count(sql, params) int            runs one statement; the rows it changed
 #   d.query(sql str, params [str]) [{str: str}]   one map per row, column name -> text
 #   d.query_into(sql, params, &out) int      rows read into a struct or [struct] (below)
 #   d.run_script(sql) Result[int, str]   every statement in sql, errors returned (migrations)
-#   d.exec_later(sql, params)            queue a write and return at once: a background thread commits
-#                                        the queue in order every 50 ms (TERN_DB_LATER_MS) and at exit.
-#                                        For writes a crash may lose (clicks, view counts); errors go to
-#                                        stderr. The fastest way to write on a hot path.
+#   d.exec_later(sql, params)            queue a write and return at once: a background task commits
+#                                        the queue in order every 50 ms, and at exit. For writes a
+#                                        crash may lose (clicks, view counts); errors go to stderr.
+#                                        The fastest way to write on a hot path.
 #   d.flush()                            commit what exec_later queued, now (before a read that must
 #                                        see it)
 #   d.describe(sql) Result[Statement, str]   its parameters and columns, without running it
 #   sqlite.NULL                              a parameter that is NULL (["x", sqlite.NULL])
-#
-# This was the standard library's `db` module; `import db` still works for now (with a
-# warning) and means `import sqlite`.
 
-import json
+from sql import decode_rows, decode_error, rows, rows_from, row_id, row_field, set_int, set_float, set_text, set_null
+import task
+import os
+import time
+
+extern "sqlite3.h" link "sqlite3":
+    fn _tern_panic(line: int, msg: str) = "tern_panic"
+    fn _sq_open(path: str, db: mut ptr, flags: int, vfs: ptr) int = "sqlite3_open_v2"
+    fn _sq_close(db: ptr) int = "sqlite3_close_v2"
+    fn _sq_errmsg(db: ptr) str = "sqlite3_errmsg"
+    fn _sq_extended_errcode(db: ptr) int = "sqlite3_extended_errcode"
+    fn _sq_prepare(db: ptr, sql: [byte], n: int, flags: int, st: mut ptr, tail: ptr) int = "sqlite3_prepare_v3"
+    fn _sq_sql(st: ptr) str = "sqlite3_sql"
+    fn _sq_finalize(st: ptr) int = "sqlite3_finalize"
+    fn _sq_reset(st: ptr) int = "sqlite3_reset"
+    fn _sq_clear_bindings(st: ptr) int = "sqlite3_clear_bindings"
+    fn _sq_step(st: ptr) int = "sqlite3_step"
+    fn _sq_readonly(st: ptr) bool = "sqlite3_stmt_readonly"
+    fn _sq_bind_int64(st: ptr, i: int, v: int) int = "sqlite3_bind_int64"
+    fn _sq_bind_text(st: ptr, i: int, v: [byte], n: int, keep: ptr) int = "sqlite3_bind_text"
+    fn _sq_bind_null(st: ptr, i: int) int = "sqlite3_bind_null"
+    fn _sq_param_count(st: ptr) int = "sqlite3_bind_parameter_count"
+    fn _sq_param_name(st: ptr, i: int) str = "sqlite3_bind_parameter_name"
+    fn _sq_column_count(st: ptr) int = "sqlite3_column_count"
+    fn _sq_column_name(st: ptr, i: int) str = "sqlite3_column_name"
+    fn _sq_column_type(st: ptr, i: int) int = "sqlite3_column_type"
+    fn _sq_column_int64(st: ptr, i: int) int = "sqlite3_column_int64"
+    fn _sq_column_double(st: ptr, i: int) float = "sqlite3_column_double"
+    fn _sq_column_text(st: ptr, i: int) ptr = "sqlite3_column_text"
+    fn _sq_column_bytes(st: ptr, i: int) int = "sqlite3_column_bytes"
+    fn _sq_column_decltype(st: ptr, i: int) str = "sqlite3_column_decltype"
+    fn _sq_column_table(st: ptr, i: int) str = "sqlite3_column_table_name"
+    fn _sq_column_origin(st: ptr, i: int) str = "sqlite3_column_origin_name"
+    fn _sq_changes(db: ptr) int = "sqlite3_changes64"
+    fn _sq_total_changes(db: ptr) int = "sqlite3_total_changes64"
+    fn _sq_rowid(db: ptr) int = "sqlite3_last_insert_rowid"
+    fn _sq_autocommit(db: ptr) bool = "sqlite3_get_autocommit"
+    fn _req_active() bool = "tern_req_active"
+    fn _req_snap_add(db: ptr) bool = "tern_req_snap_add"
+    fn _req_snap_del(db: ptr) = "tern_req_snap_del"
+    fn _req_snap_pop() ptr = "tern_req_snap_pop"
+    fn _req_snaps() int = "tern_req_snaps"
+    fn _req_tid() int = "tern_req_tid"
+
+const _ROW = 100
+const _DONE = 101
+const _BUSY = 5
+const _OPEN_FLAGS = 0x8046                 # READWRITE | CREATE | NOMUTEX | URI
+
+# A parameter that is SQL NULL: pass sqlite.NULL in params (["x", sqlite.NULL]). It is the one-byte
+# string "\x00" (so that exact string can't be passed as text).
+const NULL = "\x00"
+
+# ---------------------------------------------------------------- connections
+
+# A prepared statement and what follows its first statement in the SQL ("": nothing)
+struct _Stmt:
+    st: ptr
+    rest: str
+    ncols: int                  # its result columns
+    head: str                   # the header of its rows in std sql's format ("" until query_into wants it)
+    map: [int]                  # for each result column, the field of the struct query_into last filled
+    mapid: int                  # ... and which struct that was (sql.row_id)
+
+const _NO_STMT = _Stmt(null, "", 0, "", [], 0)
+
+# A connection and its prepared statements (by their SQL; all are finalized past 64).
+struct _Conn:
+    db: ptr
+    stmts: {str: _Stmt}
+    snap: int                   # the thread whose request's read snapshot it holds (see _snapshot); 0: none
+
+# Connection settings run with exec ("PRAGMA foreign_keys = ON"): every connection opened
+# afterwards runs them too.
+struct _Settings:
+    pragmas: [str]
+
+struct _Later:
+    items: [_Item]              # writes that didn't commit (put back ahead of what's in d._lq)
+    c: _Conn                    # the connection they commit on (opened by the first commit)
+    failing: bool               # the last commit failed (reported once, until one works)
+
+struct _Item:
+    sql: str
+    params: [str]
+
+struct _Write:                  # a single write, for the writer (group commit)
+    sql: str
+    params: [str]
+    done: chan[_Wrote]
+
+struct _Wrote:
+    rowid: int
+    changes: int
+    err: str
 
 struct Db:
-    handle: int
+    path: str
+    _solo: bool                 # in memory: each connection is its own database (no sharing)
+    _free: [chan[_Conn]]        # the connections not in use, by thread (_req_tid): a channel is a spin lock and no more
+    _snaps: [chan[_Conn]]       # the connections parked inside a request's snapshot, by thread
+    _owned: shared[{int: _Conn}]      # connections with a transaction open, by owner
+    _nowned: task.Atomic
+    _settings: shared[_Settings]
+    _writes: chan[_Write]
+    _writer: task.Atomic        # 1 once the writer task runs
+    _later: shared[_Later]
+    _run: task.Atomic           # 1 while a commit of exec_later's writes runs (one at a time: they stay in order)
+    _bg: shared[[task[int]]]    # the background tasks (the writer, the exec_later loop), joined at exit
+    _stop: task.Atomic          # 1 once the program is ending: the background tasks stop
+    _hook: task.Atomic          # 1 once os.at_exit has been given _shutdown
+    _lq: chan[_Item]            # exec_later's queue (a channel, not a shared value: the threads
+                                #   that call exec_later never wait for a task that holds a lock)
+    _lrun: task.Atomic          # 1 once the exec_later task runs
+    _lnext: task.Atomic         # when (ms) a caller of exec_later commits next, if the task hasn't
+    _lowner: task.Atomic        # the thread (_req_tid) that commits for exec_later's callers
+    _lfail: task.Atomic         # 1 while the last commit failed (callers leave the retrying to the task)
+
+fn open(path: str) Db:
+    solo = path == "" or path == ":memory:" or path.contains("mode=memory")
+    free: [chan[_Conn]] = []
+    snaps: [chan[_Conn]] = []
+    for i in 0..task.workers() + 2:
+        free.push(task.channel(0))
+        snaps.push(task.channel(0))
+    owned: {int: _Conn} = {}
+    bg: [task[int]] = []
+    d = Db(path, solo, free, snaps, task.shared(owned), task.atomic(0), task.shared(_Settings([])), task.channel(0), task.atomic(0), task.shared(_Later([], _Conn(null, {}, 0), false)), task.atomic(0), task.shared(bg), task.atomic(0), task.atomic(0), task.channel(0), task.atomic(0), task.atomic(0), task.atomic(0), task.atomic(0))
+    probe: ptr = null                       # fail early if it can't be opened
+    if _sq_open(path, &probe, 6, null) != 0:
+        _sq_close(probe)
+        _raise("sqlite.open: can't open database " + path)
+    _script(probe, "PRAGMA journal_mode=WAL;")
+    _sq_close(probe)
+    return d
+
+# who owns an open transaction: the task, or outside tasks the thread
+fn _me() int:
+    id = task.id()
+    return id if id != 0 else -1 - _req_tid()
+
+# A runtime error that names SQLite's message, not this file: "runtime error: sqlite: ..."
+# (the message is the user's, whichever of the package's functions found it).
+fn _raise(msg: str):
+    _tern_panic(0, msg)
+
+# A new connection, or why not: _Conn.db is null and err says why.
+struct _Opened:
+    c: _Conn
+    err: str
+
+fn _connect(d: Db) _Conn:
+    o = _try_connect(d)
+    if o.err != "":
+        _raise("sqlite: " + o.err)
+    return o.c
+
+fn _try_connect(d: Db) _Opened:
+    db: ptr = null
+    if _sq_open(d.path, &db, _OPEN_FLAGS, null) != 0:
+        why = _sq_errmsg(db)
+        _sq_close(db)
+        return _Opened(_Conn(null, {}, 0), "can't open database " + d.path + ": " + why)
+    # memory-mapped reads skip the page cache and pread(): much faster lookups
+    _script(db, "PRAGMA synchronous=NORMAL; PRAGMA mmap_size=1073741824;")
+    for p in d._settings.get().pragmas:
+        _script(db, p)
+    return _Opened(_Conn(db, {}, 0), "")
+
+# the connection a statement runs on: the caller's own (its transaction is open, or the
+# snapshot of its request), else a free one from this thread's list, else a new one
+fn _take(d: Db) _Conn:
+    if d._nowned.load() > 0:
+        me = _me()
+        fn mine(m: mut {int: _Conn}) _Conn:
+            if me in m:
+                c = m[me]
+                m.remove(me)
+                return c
+            return _Conn(null, {}, 0)
+        c = d._owned.update(mine)
+        if not c.db.is_null():
+            d._nowned.add(-1)
+            return c
+    tid = _req_tid()
+    slot = tid % len(d._free)
+    c = _Conn(null, {}, 0)
+    if _req_active() and d._snaps[slot].try_recv(&c):
+        if _sq_autocommit(c.db):             # (its request ended: a plain connection again)
+            c.snap = 0
+            return c
+        if c.snap == tid:
+            return c
+        d._snaps[slot].send(c)               # (another thread's)
+    if d._free[slot].try_recv(&c):
+        return c
+    return _connect(d)
+
+# after a statement: back to this thread's free list, or kept for the caller if it left a
+# transaction open
+fn _give(d: Db, c: _Conn):
+    if not _sq_autocommit(c.db):
+        if c.snap != 0:                      # a request's snapshot stays with its thread
+            d._snaps[c.snap % len(d._free)].send(c)
+            return
+        me = _me()
+        fn keep(m: mut {int: _Conn}) int:
+            m[me] = c
+            return 0
+        d._owned.update(keep)
+        d._nowned.add(1)
+        return
+    d._free[_req_tid() % len(d._free)].send(c)
+
+# ---------------------------------------------------------------- request snapshots
+# Inside a web request (http.serve's handler), the reads of a thread share one read transaction
+# per database, committed when the response is ready (_request_end, called by the generated
+# glue): one lock round-trip per request instead of one per query, and every read in the
+# request sees the same data. A write, a script, flush or a transaction of the caller's own
+# ends the snapshot first, so they behave as without it.
+
+# before a read: begins the request's snapshot on this connection if it has none
+fn _snapshot(c: mut _Conn, st: ptr):
+    if c.snap != 0 or not _req_active() or not _sq_readonly(st) or not _sq_autocommit(c.db):
+        return
+    if _script(c.db, "BEGIN") != "":
+        return
+    if _req_snap_add(c.db):
+        c.snap = _req_tid()
+    else:
+        _script(c.db, "COMMIT")
+
+fn _end_snap(c: mut _Conn):
+    if c.snap != 0:
+        c.snap = 0
+        _req_snap_del(c.db)
+        _script(c.db, "COMMIT")
+
+# ends this thread's snapshot of d, if it has one (before anything that must see or order
+# with writes)
+fn _drop_snap(d: Db):
+    if not _req_active() or _req_snaps() == 0:
+        return
+    tid = _req_tid()
+    c = _Conn(null, {}, 0)
+    if d._snaps[tid % len(d._free)].try_recv(&c):
+        if c.snap == tid:
+            _end_snap(&c)
+        _give(d, c)
+
+# at the end of a request: commits every snapshot it began
+fn _request_end():
+    p = _req_snap_pop()
+    while not p.is_null():
+        _script(p, "COMMIT")
+        p = _req_snap_pop()
+
+# the prepared statement for q on c, from its cache (st is null if it can't be prepared: rest says why). rest: the
+# statements after the first ("" if none)
+fn _prepare(c: mut _Conn, q: str) _Stmt:
+    x = c.stmts.get(q, _NO_STMT)
+    if not x.st.is_null():
+        return x
+    st: ptr = null
+    b = q.to_bytes()
+    if _sq_prepare(c.db, b, len(b), 1, &st, null) != 0:      # 1: SQLITE_PREPARE_PERSISTENT
+        return _Stmt(null, _sq_errmsg(c.db), 0, "", [], 0)
+    if st.is_null():
+        return _Stmt(null, "no SQL statement", 0, "", [], 0)
+    if len(c.stmts) >= 64:                   # (a full cache starts over)
+        for q0, x in c.stmts:
+            _sq_finalize(x.st)
+        c.stmts = {}
+    rest = _rest_of(q, _sq_sql(st))
+    ncols = _sq_column_count(st)
+    x = _Stmt(st, rest, ncols, "", [], 0)
+    c.stmts[q] = x
+    return x
+
+# the names of a statement's result columns
+fn _names(st: ptr) [str]:
+    names: [str] = []
+    for i in 0.._sq_column_count(st):
+        names.push(_sq_column_name(st, i))
+    return names
+
+# what follows the first statement (first: its text as SQLite kept it): "" if only blanks and ;
+fn _rest_of(q: str, first: str) str:
+    i = len(first)
+    while i < len(q):
+        b = q.byte(i)
+        if not (b == 59 or b == 32 or b == 10 or b == 9 or b == 13):
+            return q[i..]
+        i += 1
+    return ""
+
+# Binds params ("\x00" is NULL; a canonical integer, "42" not "007", an integer so key lookups
+# stay fast; the rest is text, bound as the string's own bytes: params outlives the statement's
+# use, and so do they).
+fn _bind(st: ptr, params: [str]):
+    for i, v in params:
+        if v == NULL:
+            _sq_bind_null(st, i + 1)
+        else:
+            n = _canonical(v)
+            if n != _NOT_INT:
+                _sq_bind_int64(st, i + 1, n)
+            else:
+                b = v.to_bytes()
+                _sq_bind_text(st, i + 1, b, len(b), null)       # (null: SQLITE_STATIC)
+
+const _NOT_INT = -9223372036854775807 - 1
+
+# the value of v if it is a canonical integer ("42", "-7"; not "007", "-0", "+1", or 19 digits), else _NOT_INT
+fn _canonical(v: str) int:
+    n = len(v)
+    if n == 0 or n > 18:
+        return _NOT_INT
+    i = 1 if v.byte(0) == 45 else 0
+    if i == n or (v.byte(i) == 48 and n > i + 1) or (i == 1 and v.byte(1) == 48):
+        return _NOT_INT
+    x = 0
+    while i < n:
+        b = v.byte(i)
+        if b < 48 or b > 57:
+            return _NOT_INT
+        x = x * 10 + b - 48
+        i += 1
+    return -x if v.byte(0) == 45 else x
+
+# A step, waiting out another connection's lock: in a task only the task waits. Up to 5 s.
+fn _step(db: ptr, st: ptr) int:
+    return _step_for(db, st, 5000)
+
+fn _step_for(db: ptr, st: ptr, limit: int) int:
+    waited = 0
+    while true:
+        rc = _sq_step(st)
+        if rc != _BUSY or waited >= limit or _sq_extended_errcode(db) != _BUSY:
+            return rc
+        ms = 1 if waited < 10 else 5
+        task.sleep(ms)
+        waited += ms
+    return 0
+
+fn _in_transaction(d: Db) bool:             # does the caller have one open?
+    return d._nowned.load() > 0 and _me() in d._owned.get()
+
+# Every statement in q, in order, each waiting out locks like _step: "" or SQLite's error.
+# (sqlite3_exec would fail at once on a lock, or block the whole thread with a timeout.)
+fn _script(db: ptr, q: str) str:
+    return _script_for(db, q, 5000)
+
+fn _script_for(db: ptr, q: str, limit: int) str:
+    b = q.to_bytes()
+    at = 0
+    while at < len(b):
+        st: ptr = null
+        rest = b[at..]
+        if _sq_prepare(db, rest, len(rest), 0, &st, null) != 0:
+            return _sq_errmsg(db)
+        if st.is_null():
+            return ""                           # (only blanks and comments were left)
+        used = len(_sq_sql(st))
+        rc = _step_for(db, st, limit)
+        while rc == _ROW:
+            rc = _step_for(db, st, limit)
+        why = _sq_errmsg(db) if rc != _DONE else ""
+        _sq_finalize(st)
+        if why != "":
+            return why
+        if used <= 0:
+            return ""
+        at += used
+    return ""
+
+fn _done(st: ptr):
+    _sq_reset(st)
+    _sq_clear_bindings(st)
+
+# the statement failed: the connection goes back, then a runtime error with SQLite's message
+fn _fail(d: Db, c: _Conn, st: ptr, why: str):
+    if not st.is_null():
+        _done(st)
+    _give(d, c)
+    _raise("sqlite: " + why)
+
+fn _first_word(q: str) str:
+    i = 0
+    while i < len(q) and (q.byte(i) == 32 or q.byte(i) == 10 or q.byte(i) == 9 or q.byte(i) == 13):
+        i += 1
+    j = i
+    while j < len(q) and j < i + 8 and ((q.byte(j) >= 65 and q.byte(j) <= 90) or (q.byte(j) >= 97 and q.byte(j) <= 122)):
+        j += 1
+    return q[i..j].upper()
+
+fn _row_write(q: str) bool:
+    w = _first_word(q)
+    return w == "INSERT" or w == "UPDATE" or w == "DELETE" or w == "REPLACE" or w == "WITH"
+
+# ---------------------------------------------------------------- statements
+
+fn exec(d: Db, sql: str, params: [str]) int:
+    return _exec(d, sql, params).rowid
+
+# The rows it changed (an UPDATE's or DELETE's matches; an INSERT's 1), instead of the row id.
+fn exec_count(d: Db, sql: str, params: [str]) int:
+    return _exec(d, sql, params).changes
+
+fn _exec(d: Db, q: str, params: [str]) _Wrote:
+    _drop_snap(d)
+    if task.id() != 0 and not d._solo and _row_write(q) and not _in_transaction(d):
+        w = _group(d, q, params)                 # (a single write: committed with others)
+        if w.err == "":
+            return w
+        if w.err != "-":
+            _raise("sqlite: " + w.err)
+    return _exec_here(d, q, params)
+
+# (apart from _exec so that a task waiting for its group commit keeps a small frame)
+fn _exec_here(d: Db, q: str, params: [str]) _Wrote:
+    c = _take(d)
+    p = _prepare(&c, q)
+    if p.st.is_null():
+        _fail(d, c, null, p.rest)
+    if p.rest != "" and len(params) > 0:
+        _fail(d, c, p.st, "exec: with ? parameters, run one SQL statement per call")
+    _bind(p.st, params)
+    rc = _step(c.db, p.st)
+    while rc == _ROW:
+        rc = _step(c.db, p.st)
+    if rc != _DONE:
+        _fail(d, c, p.st, _sq_errmsg(c.db))
+    _done(p.st)
+    out = _Wrote(_sq_rowid(c.db), _sq_changes(c.db), "")
+    if p.rest != "":
+        why = _script(c.db, p.rest)
+        if why != "":
+            _fail(d, c, null, why)
+        out = _Wrote(_sq_rowid(c.db), _sq_changes(c.db), "")
+    if len(params) == 0:
+        _remember(d, q)
+    _give(d, c)
+    return out
+
+# "PRAGMA name = value" (not journal_mode, which is the database's): for new connections too
+fn _remember(d: Db, q: str):
+    if _first_word(q) != "PRAGMA" or not q.contains("=") or q.lower().contains("journal_mode"):
+        return
+    fn add(s: mut _Settings) int:
+        s.pragmas.push(q)
+        return 0
+    d._settings.update(add)
+
+fn query(d: Db, sql: str, params: [str]) [{str: str}]:
+    c = _take(d)
+    p = _prepare(&c, sql)
+    if p.st.is_null():
+        _fail(d, c, null, p.rest)
+    if p.rest != "":
+        _fail(d, c, p.st, "sqlite.query runs one SQL statement; run the others with sqlite.exec")
+    _snapshot(&c, p.st)
+    _bind(p.st, params)
+    n = _sq_column_count(p.st)
+    names = _names(p.st)
+    out: [{str: str}] = []
+    rc = _step(c.db, p.st)
+    while rc == _ROW:
+        row: {str: str} = {}
+        for i in 0..n:
+            row[names[i]] = string_at(_sq_column_text(p.st, i), _sq_column_bytes(p.st, i))
+        out.push(row)
+        rc = _step(c.db, p.st)
+    if rc != _DONE:
+        _fail(d, c, p.st, _sq_errmsg(c.db))
+    _done(p.st)
+    _give(d, c)
+    return out
 
 # Typed queries read rows straight into your structs (columns matched to fields by name;
-# fields may be int, float, bool, or str). Returns the number of rows.
+# fields may be int, float, bool, str, a payload-free enum read from its label, an array or
+# any type json.decode reads from JSON text, or an Option of one). Returns the number of rows.
 #   worlds: [World] = []
 #   n = d.query_into("SELECT id, randomNumber FROM world", [], &worlds)
 #   w = World(0, 0)
 #   found = d.query_into("SELECT id, randomNumber FROM world WHERE id = ?", [str(id)], &w) > 0
+fn query_into[T](d: Db, sql: str, params: [str], out: mut T) int:
+    tid = row_id(&out)
+    if tid != 0:                             # (into one struct: straight from the statement)
+        return _fill(d, sql, params, &out, tid)
+    n = decode_rows(_rows(d, sql, params), &out)
+    if n < 0:
+        why = decode_error()
+        _raise("sqlite: " + (why if why != "" else "the rows don't fit"))
+    return n
+
+# query_into a struct: the first row's columns go into its fields as they are read (std sql's
+# set_int ...), no rows string in between; the other rows are counted
+fn _fill[T](d: Db, q: str, params: [str], out: mut T, tid: int) int:
+    c = _take(d)
+    p = _prepare(&c, q)
+    if p.st.is_null():
+        _fail(d, c, null, p.rest)
+    if p.rest != "":
+        _fail(d, c, p.st, "sqlite.query runs one SQL statement; run the others with sqlite.exec")
+    st = p.st
+    _snapshot(&c, st)
+    _bind(st, params)
+    n = p.ncols
+    map = p.map
+    if p.mapid != tid:                       # (the same statement into another struct: map again)
+        map = []
+        for name in _names(st):
+            map.push(row_field(&out, name))
+        c.stmts[q] = _Stmt(st, p.rest, p.ncols, p.head, map, tid)
+    row = out
+    seen = 0
+    ok = true
+    rc = _step(c.db, st)
+    while rc == _ROW:
+        if seen == 0:
+            for i in 0..n:
+                f = map[i]
+                if f < 0:
+                    continue
+                t = _sq_column_type(st, i)
+                if t == 1:
+                    ok = set_int(&row, f, _sq_column_int64(st, i))
+                elif t == 2:
+                    ok = set_float(&row, f, _sq_column_double(st, i))
+                elif t == 5:
+                    ok = set_null(&row, f)
+                else:
+                    ok = set_text(&row, f, string_at(_sq_column_text(st, i), _sq_column_bytes(st, i)))
+                if not ok:
+                    break
+        seen += 1
+        if not ok:
+            break
+        rc = _step(c.db, st)
+    if ok and rc != _DONE:
+        _fail(d, c, st, _sq_errmsg(c.db))
+    _done(st)
+    _give(d, c)
+    if not ok:
+        why = decode_error()
+        _raise("sqlite: " + (why if why != "" else "the rows don't fit"))
+    out = row
+    return seen
+
+# the rows of q, in std sql's format (each value as SQLite has it: integer, float, text, NULL)
+fn _rows(d: Db, q: str, params: [str]) str:
+    c = _take(d)
+    p = _prepare(&c, q)
+    if p.st.is_null():
+        _fail(d, c, null, p.rest)
+    if p.rest != "":
+        _fail(d, c, p.st, "sqlite.query runs one SQL statement; run the others with sqlite.exec")
+    _snapshot(&c, p.st)
+    _bind(p.st, params)
+    n = p.ncols
+    head = p.head
+    if head == "":                           # (the header is the same every time: kept with the statement)
+        hb = rows(_names(p.st))
+        head = hb.head()
+        c.stmts[q] = _Stmt(p.st, p.rest, p.ncols, head, p.map, p.mapid)
+    b = rows_from(head)
+    rc = _step(c.db, p.st)
+    while rc == _ROW:
+        b.row(n)
+        for i in 0..n:
+            t = _sq_column_type(p.st, i)
+            if t == 1:
+                b.put_int(_sq_column_int64(p.st, i))
+            elif t == 2:
+                b.put_float(_sq_column_double(p.st, i))
+            elif t == 5:
+                b.put_null()
+            else:
+                b.put_text(string_at(_sq_column_text(p.st, i), _sq_column_bytes(p.st, i)))
+        rc = _step(c.db, p.st)
+    if rc != _DONE:
+        _fail(d, c, p.st, _sq_errmsg(c.db))
+    _done(p.st)
+    _give(d, c)
+    return b.bytes()
 
 # Every statement in sql, in order, with the error returned instead of being a runtime error
 # (a migration, a schema file). The rows inserted, updated or deleted. No ? parameters.
 #   d.run_script("CREATE TABLE a (x INT); CREATE INDEX a_x ON a (x);")?
 fn run_script(d: Db, sql: str) Result[int, str]:
-    e = _script(d, sql)
-    if e != "":
-        return Err("sqlite: script failed: " + e)
-    return Ok(_script_rows())
+    _drop_snap(d)
+    c = _take(d)
+    before = _sq_total_changes(c.db)
+    why = _script(c.db, sql)
+    changed = _sq_total_changes(c.db) - before
+    _give(d, c)
+    if why != "":
+        return Err("sqlite: script failed: " + why)
+    return Ok(changed)
+
+# ---------------------------------------------------------------- group commit
+# A single INSERT / UPDATE / DELETE from a task, outside a transaction, goes to the database's
+# writer task, which runs every write waiting at that moment in one transaction and commits
+# once for all of them; each caller then gets its own row id and count (or its own error: a
+# failing statement fails alone, and if the commit fails, all of them do). SQLite writes one
+# transaction at a time anyway; this way they don't queue at its file lock.
+
+fn _group(d: Db, q: str, params: [str]) _Wrote:
+    if d._stop.load() != 0:
+        return _Wrote(0, 0, "-")                 # (the program is ending: the caller runs it)
+    done: chan[_Wrote] = task.channel(1)
+    d._writes.send(_Write(q, params, done))
+    # (started after the write is queued: a writer that dies empties the queue, and the next
+    # write finds none running and starts another, so no write is left waiting for nobody)
+    if d._writer.load() == 0 and d._writer.cas(0, 1):
+        _start(d)
+        _spawn(d, fn() _writer(d))
+    return done.recv()
+
+fn _spawn(d: Db, f: fn() int):
+    h = task.spawn(f)
+    fn add(l: mut [task[int]]) int:
+        live: [task[int]] = []
+        for x in l:
+            if not x.done():                 # (writers that died are dropped)
+                live.push(x)
+        live.push(h)
+        l = live
+        return 0
+    d._bg.update(add)
+
+# The writer can't open its connection: every write waiting gets the reason (it is raised in
+# its caller, as for any failing write), and the next write starts a new writer, which tries
+# again.
+fn _writer_failed(d: Db, why: str):
+    d._writer.store(0)
+    w = _Write("", [], task.channel(1))
+    while d._writes.try_recv(&w):
+        w.done.send(_Wrote(0, 0, why))
+
+fn _writer(d: Db) int:
+    o = _try_connect(d)
+    if o.err != "":
+        _writer_failed(d, o.err)
+        return 0
+    c = o.c
+    w = _Write("", [], task.channel(1))
+    while d._writes.next(&w):
+        batch = [w]
+        task.yield_now()                     # (the other ready tasks add theirs)
+        while d._writes.try_recv(&w):
+            batch.push(w)
+        why = _script(c.db, "BEGIN IMMEDIATE")
+        if why != "":
+            for x in batch:
+                x.done.send(_Wrote(0, 0, why))
+            continue
+        results: [_Wrote] = []
+        dead = ""
+        for x in batch:
+            if dead != "":
+                results.push(_Wrote(0, 0, dead))
+                continue
+            p = _prepare(&c, x.sql)
+            if p.st.is_null():
+                results.push(_Wrote(0, 0, p.rest))
+                continue
+            if p.rest != "":
+                results.push(_Wrote(0, 0, "-"))     # (several statements: the caller runs them)
+                continue
+            _bind(p.st, x.params)
+            rc = _sq_step(p.st)
+            while rc == _ROW:
+                rc = _sq_step(p.st)
+            if rc != _DONE:
+                results.push(_Wrote(0, 0, _sq_errmsg(c.db)))
+                _done(p.st)
+                if _sq_autocommit(c.db):             # the error undid the whole transaction
+                    dead = _sq_errmsg(c.db)
+                    for k in 0..len(results):
+                        if results[k].err == "":
+                            results[k] = _Wrote(0, 0, dead)
+                continue
+            _done(p.st)
+            results.push(_Wrote(_sq_rowid(c.db), _sq_changes(c.db), ""))
+        if dead == "":
+            dead = _script(c.db, "COMMIT")
+        if dead != "":
+            _script(c.db, "ROLLBACK")
+            for k in 0..len(results):
+                if results[k].err == "":
+                    results[k] = _Wrote(0, 0, dead)
+        for k, x in batch:
+            x.done.send(results[k])
+    _close(c)
+    return 0
+
+# ---------------------------------------------------------------- exec_later
+
+fn exec_later(d: Db, sql: str, params: [str]):
+    d._lq.send(_Item(sql, params))
+    if d._lrun.load() == 0 and d._lrun.cas(0, 1):
+        _start(d)
+        _spawn(d, fn() _later_loop(d))
+    # (The task below commits every 50 ms, but a server busy with requests may not give it a
+    # turn for as long as it stays busy: then the callers do it, one of them each 50 ms.)
+    now = time.mono_ns() / 1000000
+    due = d._lnext.load()
+    full = len(d._lq) >= _LATER_MAX
+    if (now >= due or full) and d._lfail.load() == 0:
+        # one thread does it while it keeps calling (a heap keeps what it frees: every thread
+        # that committed would hold on to a batch of other threads' blocks); any, when it doesn't.
+        # A full queue is committed at once by that thread: what waits is memory.
+        me = _req_tid()
+        if full and me == d._lowner.load():
+            d._lnext.store(now + _LATER_EVERY)
+            _commit_later(d, false)
+        elif (me == d._lowner.load() or now >= due + 2 * _LATER_EVERY) and d._lnext.cas(due, now + _LATER_EVERY):
+            d._lowner.store(me)
+            _commit_later(d, false)
+
+fn _later_loop(d: Db) int:
+    while d._stop.load() == 0:
+        for i in 0..10:                      # (let a batch gather; look up often to stop soon)
+            if d._stop.load() == 0:
+                task.sleep(5)
+        _commit_later(d, true)
+    return 0
+
+# The first background task of a Db asks os.at_exit for _shutdown. Tern's leak accounting (and
+# a clean exit) want no task left running, holding the Db.
+fn _start(d: Db):
+    if d._hook.cas(0, 1):
+        os.at_exit(fn() _shutdown(d))
+
+# At the end of the program: stop the writer and the exec_later task, wait for them (they
+# finish what they were doing), then commit what is still queued.
+fn _shutdown(d: Db):
+    d._stop.store(1)
+    d._writes.close()
+    fn grab(l: mut [task[int]]) [task[int]]:
+        hs = l
+        l = []
+        return hs
+    for h in d._bg.update(grab):
+        waited = 0
+        # (outside a task, when the program ends on a runtime error or os.exit, the scheduler
+        # may be gone: don't wait)
+        while task.id() != 0 and not h.done() and waited < 2000:
+            task.sleep(1)
+            waited += 1
+    left = 1
+    for i in 0..5:                           # (the last chance for what's still queued)
+        left = _commit_later(d, true)
+        if left == 0:
+            break
+    if left > 0:
+        os.eprint(f"sqlite: {left} writes from exec_later couldn't be committed before the program ended (writes lost)")
+    c = d._later.get().c
+    _close(c)
+    fn forget(l: mut _Later) int:
+        l.c = _Conn(null, {}, 0)         # (a later flush opens a new one)
+        return 0
+    d._later.update(forget)
+
+# Finalizes a connection's statements and closes it.
+fn _close(c: _Conn):
+    if c.db.is_null():
+        return
+    for q, x in c.stmts:
+        _sq_finalize(x.st)
+    _sq_close(c.db)
+
+# Commits what's queued; if the database stays locked it keeps trying (for up to a minute),
+# and what still can't be written stays queued for the background task.
+fn flush(d: Db):
+    _drop_snap(d)
+    for i in 0..30:
+        if _commit_later(d, true) == 0:
+            return
+
+const _LATER_WAIT = 2000        # ms a try at the write lock waits
+const _LATER_EVERY = 50        # ms between commits
+const _LATER_MAX = 1024         # writes waiting that make a commit now
+
+# Puts a batch back at the front of the queue, ahead of what was queued meanwhile. why: what
+# went wrong with the database ("": nothing, a statement of the batch failed alone).
+fn _requeue(d: Db, items: [_Item], why: str):
+    if len(items) == 0:
+        return
+    fn put(l: mut _Later) int:
+        all = items
+        for x in l.items:
+            all.push(x)
+        l.items = all
+        if why != "" and not l.failing:
+            l.failing = true
+            os.eprint(f"sqlite: writes from exec_later wait: {why} ({len(items)} queued; trying again)")
+        return 0
+    d._later.update(put)
+    if why != "":
+        d._lfail.store(1)
+
+fn _ok_again(l: mut _Later) int:
+    l.failing = false
+    return 0
+
+# Commits what's queued, in order, in one transaction (one commit at a time: d._run), and
+# returns how many writes are still queued. A write that fails (bad SQL, a constraint) is
+# reported on stderr and the others still commit, as in the C code before. A batch that
+# can't start or commit (the database is locked, say) is rolled back and stays queued, in
+# order and ahead of newer writes, for the next try; the background task tries every 50 ms.
+fn _commit_later(d: Db, wait: bool) int:
+    if not d._run.cas(0, 1):
+        if not wait:
+            return -1                            # (another is committing: that one takes what's queued)
+        while not d._run.cas(0, 1):
+            task.sleep(1)
+    _commit_batch(d)
+    d._run.store(0)
+    return len(d._later.get().items) + len(d._lq)
+
+# the items but the ones at the (ascending) indexes in failed
+fn _without(items: [_Item], failed: [int]) [_Item]:
+    out: [_Item] = []
+    f = 0
+    for k, it in items:
+        if f < len(failed) and failed[f] == k:
+            f += 1
+        else:
+            out.push(it)
+    return out
+
+fn _commit_batch(d: Db):
+    fn drain(l: mut _Later) [_Item]:      # the writes put back, then what was queued since
+        all = l.items
+        l.items = []
+        x = _Item("", [])
+        while d._lq.try_recv(&x):
+            all.push(x)
+        return all
+    items = d._later.update(drain)
+    if len(items) == 0:
+        return
+    c = d._later.get().c
+    if c.db.is_null():
+        o = _try_connect(d)
+        if o.err != "":
+            _requeue(d, items, o.err)
+            task.sleep(_LATER_WAIT)
+            return
+        c = o.c
+    fn keep_conn(l: mut _Later) int:
+        l.c = c
+        return 0
+    why = _script_for(c.db, "BEGIN IMMEDIATE", _LATER_WAIT)
+    if why != "":
+        d._later.update(keep_conn)
+        _requeue(d, items, why)
+        return
+    failed: [int] = []                     # the writes that failed alone (not queued again)
+    for k, it in items:
+        p = _prepare(&c, it.sql)
+        if p.st.is_null():
+            os.eprint(f"sqlite: a write from exec_later failed: {p.rest} ({it.sql})")
+            failed.push(k)
+            continue
+        _bind(p.st, it.params)
+        rc = _sq_step(p.st)
+        while rc == _ROW:
+            rc = _sq_step(p.st)
+        if rc != _DONE:
+            os.eprint(f"sqlite: a write from exec_later failed: {_sq_errmsg(c.db)} ({it.sql})")
+            failed.push(k)
+            if _sq_autocommit(c.db):             # (the error undid the transaction: the
+                _done(p.st)                      # rest, and what was done, go round again)
+                d._later.update(keep_conn)
+                _requeue(d, _without(items, failed), "")
+                return
+        _done(p.st)
+    why = _script_for(c.db, "COMMIT", _LATER_WAIT)
+    d._later.update(keep_conn)
+    if why != "":
+        _script(c.db, "ROLLBACK")
+        _requeue(d, _without(items, failed), why)
+        return
+    d._later.update(_ok_again)
+    d._lfail.store(0)
+
+# ---------------------------------------------------------------- describe
 
 # A statement's parameters and result columns, without running it (what sqlgen reads).
 #   s = d.describe("SELECT id, email FROM users WHERE id = @id")?
@@ -66,29 +936,38 @@ struct Statement:
     params: [str]               # "@id", ":name", "$x", "?1"; "" for a plain ?
     columns: [Column]
 
-struct _Described:
-    error: str
-    params: [str]
-    columns: [_RawColumn]
-
-struct _RawColumn:
+struct _Info:
     name: str
-    decl: str
-    table: str
-    column: str
-    not_null: bool
+    notnull: int
+    pk: int
+    type: str
 
 fn describe(d: Db, sql: str) Result[Statement, str]:
-    raw = _Described("", [], [])
-    if not json.decode(_describe(d, sql), &raw):
-        return Err("sqlite: describe failed: unexpected reply")
-    if raw.error != "":
-        return Err("sqlite: describe failed: " + raw.error)
-    out = Statement(raw.params, [])
-    for c in raw.columns:
-        out.columns.push(Column(c.name, c.decl, c.table, c.column, c.not_null))
+    c = _take(d)
+    st: ptr = null
+    b = sql.to_bytes()
+    if _sq_prepare(c.db, b, len(b), 0, &st, null) != 0 or st.is_null():
+        why = _sq_errmsg(c.db) if not st.is_null() or _sq_extended_errcode(c.db) != 0 else "no SQL statement"
+        _give(d, c)
+        return Err("sqlite: describe failed: " + why)
+    out = Statement([], [])
+    for i in 1.._sq_param_count(st) + 1:
+        out.params.push(_sq_param_name(st, i))
+    for i in 0.._sq_column_count(st):
+        out.columns.push(Column(_sq_column_name(st, i), _sq_column_decltype(st, i), _sq_column_table(st, i), _sq_column_origin(st, i), false))
+    _sq_finalize(st)
+    _give(d, c)
+    tables: {str: [_Info]} = {}
+    for k in 0..len(out.columns):
+        col = out.columns[k]
+        if col.table == "" or col.column == "":
+            continue
+        if not (col.table in tables):
+            infos: [_Info] = []
+            decode_rows(_rows(d, "SELECT name, \"notnull\", pk, type FROM pragma_table_info(?)", [col.table]), &infos)
+            tables[col.table] = infos
+        for info in tables[col.table]:
+            if info.name.lower() == col.column.lower():
+                # the rowid (an INTEGER PRIMARY KEY) is never NULL
+                out.columns[k].not_null = info.notnull != 0 or (info.pk != 0 and info.type.upper() == "INTEGER")
     return Ok(out)
-
-# A parameter that is SQL NULL: pass sqlite.NULL in params (["x", sqlite.NULL]). It is the one-byte
-# string "\x00" (so that exact string can't be passed as text).
-const NULL = "\x00"

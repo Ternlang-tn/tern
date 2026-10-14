@@ -3,6 +3,24 @@
 // format library/std/sql.tn describes: a header naming the columns and how their values are
 // written, then the rows, each field length-prefixed. These read one field into a struct
 // field's type.
+// Does text (a database label) name the enum variant `name`? Exactly, or
+// ignoring case and _ - and spaces: "in_progress", "IN-PROGRESS", "in progress" all name
+// InProgress. (The generated tern_ev_<enum> tries every variant exactly before any loosely; the json
+// module has its own, json._loose.)
+static bool tern_name_loose(const char *s, int64_t n, const char *name) {
+    const char *e = s + n;
+    for (;;) {
+        while (s < e && (*s == '_' || *s == '-' || *s == ' ')) s++;
+        while (*name == '_') name++;
+        if (s == e || !*name) return s == e && !*name;
+        char a = *s >= 'A' && *s <= 'Z' ? (char)(*s + 32) : *s, b = *name >= 'A' && *name <= 'Z' ? (char)(*name + 32) : *name;
+        if (a != b) return false;
+        s++; name++;
+    }
+}
+static inline bool tern_name_exact(const char *s, int64_t n, const char *name) {
+    return (int64_t)strlen(name) == n && memcmp(s, name, (size_t)n) == 0;
+}
 
 // why a decoder refused a row (tern_sqld_misfit): per thread, read right away by the driver
 TERN_TLS(char tern_sql_err[512];)

@@ -44,6 +44,8 @@
 #                                           reported. (For error trackers like Sentry.)
 #   os.last_error_report() ErrorReport      the most recent report (message "" if none); recording
 #                                           starts with the first on_error or last_error_report call
+#   os.at_exit(f fn())                      call f when the program ends (main returns, os.exit, or a
+#                                           runtime error; not a signal), the last one added first
 # Reading stdin or waiting for a subprocess or a signal parks only the task (in a task).
 #
 #   r = os.run("git", ["rev-parse", "HEAD"])
@@ -129,6 +131,12 @@ struct ErrorReport:
     thread_id: int
     time: int              # nanoseconds since the Unix epoch
     locals: {str: str}     # the failing task's task-locals (task.local_set), up to about 4KB
+
+# f runs when the program ends: main returns, os.exit, or a runtime error ends it (a signal
+# like SIGKILL doesn't run it). The last one added runs first; a runtime error in one is
+# printed and the others still run. For final writes: a queue to commit, a buffer to send.
+fn at_exit(f: fn()):
+    _at_exit(f)
 
 fn on_error(f: fn(ErrorReport)):
     _on_error(fn(s: str) f(_decode_report(s)))

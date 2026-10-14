@@ -148,3 +148,9 @@ through untouched).
 | `sql.TAGGED` | 5 | one byte giving the value's own format (0 to 4), then the value |
 
 `sql.rows` writes every column as `TAGGED`.
+
+A driver that runs the same statement over and over keeps the header: `h = sql.rows(columns).head()` once, then `sql.rows_from(h)` starts each result without writing the names again.
+
+### Filling a struct from values in hand
+
+A driver that reads values one at a time (sqlite does, with its column functions) can skip the rows format for the common case, the first row into one struct: `sql.row_field(&out, name)` is the number of the field a column is for (`-1`: none), worked out once per statement; `sql.row_id(&out)` is a number for the struct's type (`0` when `out` is an array, which only `decode_rows` fills); then `sql.set_int(&out, field, v)`, `set_float`, `set_text` and `set_null` put a column's value in, converted as `decode_rows` would (NULL zeroes the field, or makes an `Option` `None`). Each returns `false` when the value doesn't fit the field, and `sql.decode_error()` says which.

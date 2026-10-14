@@ -1,0 +1,10 @@
+0 1 -1 5
+true true
+true
+true Job{id: 42, name: "Ada", score: 2.25, note: Some("keep"), done: true, state: State.Done}
+true true Some("hi")
+true true
+false the value "seven" doesn't fit id: int
+true 12
+false the value "bogus" doesn't fit state: State
+0

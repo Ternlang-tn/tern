@@ -21,7 +21,7 @@ struct Target:
     name: str
     kind: str                  # native | mac-x86 | linux | wasm | ios | android
     portable: bool
-    features: [str]            # sqlite, http, threads, async
+    features: [str]            # http, threads, async
     exe_ext: str
     platform: str              # linux: the Docker platform
     dockerfile: str            # linux: tests/<dockerfile>
@@ -31,7 +31,7 @@ struct Target:
     threads: bool              # wasm-threads
 
 fn all_features() [str]:
-    return ["sqlite", "http", "threads", "async"]
+    return ["http", "threads", "async"]
 
 fn target_names() [str]:
     return ["native", "macos-x86_64", "linux", "linux-arm64", "linux-x86_64", "linux-static",
@@ -184,7 +184,7 @@ fn target_cflags(t: Target, kind: str) [str]:
         return out
     return flags
 
-fn target_libs(t: Target, uses_sqlite: bool, kind: str) [str]:
+fn target_libs(t: Target, kind: str) [str]:
     if t.kind == "wasm":
         out = ["-lm"]
         if kind != "exe":
@@ -193,15 +193,10 @@ fn target_libs(t: Target, uses_sqlite: bool, kind: str) [str]:
             out.push("-lpthread")
         return out
     if t.kind == "ios":
-        if uses_sqlite:
-            return ["-lm", "-lsqlite3"]
         return ["-lm"]
     if t.kind == "android":
         return ["-lm"]
-    out = ["-lm", "-lpthread"]
-    if uses_sqlite:
-        out.push("-lsqlite3")
-    return out
+    return ["-lm", "-lpthread"]
 
 fn target_ar(t: Target, root: str) [str]:
     if t.kind == "linux":

@@ -1,0 +1,22 @@
+# os.at_exit functions run while the scheduler still does: they can start tasks and wait for
+# them, and what they and their closures hold is freed before the leak report.
+import os
+import task
+
+fn background(stop: task.Atomic) int:
+    while stop.load() == 0:
+        task.sleep(1)
+    return 7
+
+fn finish(stop: task.Atomic, h: task[int]):
+    stop.store(1)
+    print("background task returned", h.join())
+    w = task.spawn(fn() 5)
+    print("a task started at exit:", w.join())
+
+fn main():
+    stop = task.atomic(0)
+    h = task.spawn(fn() background(stop))
+    os.at_exit(fn() print("first added, runs last"))
+    os.at_exit(fn() finish(stop, h))
+    print("main is done")

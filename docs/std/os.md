@@ -248,6 +248,33 @@ fn main():
 `roost.serve` handles SIGINT and SIGTERM itself: it stops accepting connections, lets the
 requests in progress finish (up to `TERN_WEB_DRAIN_SEC` seconds, default 10), and returns.
 
+## at_exit
+
+```text
+fn at_exit(f: fn())
+```
+
+`f` runs when the program ends: `main` returns, `os.exit` is called, or a runtime error ends
+it. Functions added later run first. A runtime error in one is printed and the others still
+run. A signal that kills the process (`SIGKILL`, or `SIGTERM` without a handler) runs none
+of them. It is for final writes: the [sqlite](../packages/sqlite.md) package commits what
+`exec_later` queued this way.
+
+```tern
+import os
+
+fn main():
+    os.at_exit(fn() print("closed the log"))
+    os.at_exit(fn() print("flushed the queue"))         # added last: runs first
+    print("main is done")
+```
+
+```output
+main is done
+flushed the queue
+closed the log
+```
+
 ## on_error, last_error_report
 
 ```text

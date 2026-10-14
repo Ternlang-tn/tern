@@ -6,4 +6,4 @@ pg git@github.com:Ternlang-tn/pg.git v0.1.0 b54d3f3eccd23626432b21aefee6a97f130f
 queue git@github.com:Ternlang-tn/queue.git v0.1.0 5e7e204651770f8a7fd86f73126076be5bd4956c h1:c67a5d37d4fd18e5befeb8884ef9ffbe0afe8ab79a414b665615c55bf9196e49 caps=net
 roost git@github.com:Ternlang-tn/roost.git v0.1.0 ef192ea03b1e1d255e13f8fa0c9a1b377dd59190 h1:3fb3258fb7b2821c6fb61cdb1e831025691394ad142989289af302422d3c2afe caps=net
 sentry git@github.com:Ternlang-tn/sentry.git v0.1.0 aec328befd5718170f6a89194b10ab9609bbbe6c h1:98a7419587ab3b6dcc05ce85b5e12f6ff02d5606dc34749e932c1ff7dbdfcffb caps=fs,net,os
-sqlgen git@github.com:Ternlang-tn/sqlgen.git v0.2.0 94ac340a62e9ca568d204108e5ab53cced140165 h1:9bd90b641cae0479af1e886e6187c34633bc25c3ce2dde3ef44b651a5736d24f caps=db,dep:migrate,fs,net,os
+sqlgen git@github.com:Ternlang-tn/sqlgen.git v0.3.0 ca50f8ab4a5319957224625331ff9af76a0874d2 h1:f1db3453524fdfc62585485bd2dd649a84d1c55e4d821394340238ef514fb4f1 caps=db,dep:migrate,fs,net,os

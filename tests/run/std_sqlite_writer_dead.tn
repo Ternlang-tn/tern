@@ -1,0 +1,58 @@
+# The group-commit writer can't open its connection (the database's directory is gone): the
+# writes waiting get the error instead of waiting forever, the server keeps answering, and
+# once the directory is back the next write starts a new writer.
+import fs
+import http
+import roost
+import sqlite
+import task
+
+fn add(d: sqlite.Db, k: int) roost.Response:
+    d.exec("INSERT INTO t (k) VALUES (?)", [str(k)])
+    return roost.text("ok")
+
+fn post(url: str) int:
+    return http.fetch(http.request("POST", url)).status
+
+fn burst(base: str, first: int, n: int) [int]:
+    ps: [task[int]] = []
+    for k in first..first + n:
+        u = base + str(k)
+        ps.push(task.spawn(fn() post(u)))
+    out: [int] = []
+    for p in ps:
+        out.push(p.join())
+    return out
+
+fn count(codes: [int], status: int) int:
+    n = 0
+    for c in codes:
+        if c == status:
+            n += 1
+    return n
+
+fn main():
+    dir = "/tmp/tern_std_sqlite_writer_dead"
+    away = dir + ".away"
+    for p in [dir, away]:
+        for f in ["/db", "/db-wal", "/db-shm"]:
+            fs.remove(p + f)
+        fs.remove(p)
+    fs.mkdir(dir)
+    d = sqlite.open(dir + "/db")
+    d.exec("CREATE TABLE t (k INTEGER)", [])
+    r = roost.router()
+    r.post("/add/{k}", fn(req) add(d, req.param_int("k", 0)))
+    srv = roost.start(r, 0)
+    base = f"http://127.0.0.1:{srv.port}/add/"
+
+    fs.rename(dir, away)
+    gone = burst(base, 100, 20)
+    print("directory gone:", count(gone, 500), "failed,", count(gone, 200), "ok")
+    gone2 = burst(base, 200, 5)                  # (a new writer tried, and failed the same way)
+    print("still gone:", count(gone2, 500), "failed,", count(gone2, 200), "ok")
+    fs.rename(away, dir)
+    back = burst(base, 300, 20)
+    print("directory back:", count(back, 200), "ok,", count(back, 500), "failed")
+    srv.stop()
+    print("rows:", d.query("SELECT count(*) AS n FROM t", [])[0]["n"])

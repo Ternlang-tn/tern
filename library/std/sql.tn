@@ -23,6 +23,8 @@
 #       -1: a value doesn't fit its field (sql.decode_error() says which), or raw is malformed
 #       (decode_error() is "").
 #   sql.decode_error() str           why the last decode_rows on this thread returned -1
+#   sql.rows_from(head str) Rows     rows(columns) again from b.head() (the header alone, taken
+#                                    before the first row): no names to write
 #   sql.rows(columns [str]) Rows     builds raw rows: r.row(n), then n values, each one of
 #                                    r.put_int(v) put_float put_bool put_text put_null;
 #                                    r.bytes() str. Any column may hold any kind of value.
@@ -62,6 +64,42 @@ fn rows(columns: [str]) Rows:
         r.w.put_u32le(len(c))
         r.w.put_bytes(c)
     return r
+
+# For a driver that already has the values in hand (no rows string to build and read back):
+# the first row of a result into a struct. row_field gives the number of the field a column
+# is for (-1: the struct has none), once per statement and struct (row_id says which struct,
+# a number for its type; 0 when out is an array: use decode_rows). Then per column set_int,
+# set_float, set_text or set_null (NULL zeroes the field, or makes an Option None) read the
+# value the way decode_rows reads it: true, or false when it doesn't fit the field
+# (decode_error() says which).
+fn row_id[T](out: mut T) int:
+    return _tid(&out)
+
+fn row_field[T](out: mut T, name: str) int:
+    return _field(&out, name)
+
+fn set_int[T](out: mut T, field: int, v: int) bool:
+    return _put(&out, field, 0, v, 0.0, "")
+
+fn set_float[T](out: mut T, field: int, v: float) bool:
+    return _put(&out, field, 1, 0, v, "")
+
+fn set_text[T](out: mut T, field: int, s: str) bool:
+    return _put(&out, field, 2, 0, 0.0, s)
+
+fn set_null[T](out: mut T, field: int) bool:
+    return _put(&out, field, 3, 0, 0.0, "")
+
+# The same, from the header bytes of an earlier one (head: r.head() of a Rows made by rows(columns)
+# with no row yet): a driver that runs the same statement again skips writing the names.
+fn rows_from(head: str) Rows:
+    r = Rows(binary.writer(), -1)
+    r.w.put_bytes(head)
+    return r
+
+# The header written so far (the bytes rows(columns) wrote: call before the first row)
+fn head(r: mut Rows) str:
+    return r.w.bytes()
 
 fn _end_row(r: mut Rows):
     if r._at >= 0:

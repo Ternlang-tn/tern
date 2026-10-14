@@ -31,8 +31,7 @@ fn list_users(conn: sqlite.Db) [User]:
     return _rows
 
 fn set_email(conn: sqlite.Db, email: Option[str], id: int) int:
-    conn.exec("UPDATE users SET email = ?1 WHERE id = ?2", [_text_or_null_str(email), str(id)])
-    return conn.query("SELECT changes() AS n", [])[0]["n"].to_int(0)
+    return conn.exec_count("UPDATE users SET email = ?1 WHERE id = ?2", [_text_or_null_str(email), str(id)])
 
 fn _text_or_null_str(x: Option[str]) str:
     if x is Some(v):

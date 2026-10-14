@@ -95,7 +95,9 @@ fn dce_expr(g: Gen, e0: Expr, live: mut {str: bool}, todo: mut [str]):
         match e:
             Call(l, t, fname, args, kw, lc, md):
                 dce_mark(g, fname, &live, &todo)
-                if fname == "sql.decode_rows":     # (its C glue decodes JSON columns with json._dec[T])
+                if fname == "http.serve":          # (its glue ends sqlite's request snapshot)
+                    dce_mark(g, "sqlite._request_end", &live, &todo)
+                if fname == "sql.decode_rows" or fname == "sql._put":     # (its C glue decodes JSON columns with json._dec[T])
                     for f in g.fns:
                         if f.name.starts_with("json._dec["):
                             dce_mark(g, f.name, &live, &todo)
@@ -129,3 +131,81 @@ fn drop_dead_fns(g: mut Gen):
     g.fix = {}
     for i in 0..len(keep):
         g.fix[keep[i].name] = i
+
+# Is the nested function `name` used only as the function of shared.update(...) in ss (so its
+# closure block can live on the stack for the length of the call)?
+fn only_updates(name: str, ss: [Stmt]) bool:
+    for s in ss:
+        if not only_updates_stmt(name, s):
+            return false
+    return true
+
+fn only_updates_stmt(name: str, s: Stmt) bool:
+    match s:
+        Decl(l, n, annot, e, ty):
+            return only_updates_expr(name, e)
+        Assign(l, target, e):
+            return only_updates_expr(name, target) and only_updates_expr(name, e)
+        ExprStmt(l, e):
+            return only_updates_expr(name, e)
+        Return(l, es):
+            for e in es:
+                if not only_updates_expr(name, e):
+                    return false
+            return true
+        If(l, c, th, el):
+            return only_updates_expr(name, c) and only_updates(name, th) and only_updates(name, el)
+        While(l, c, b):
+            return only_updates_expr(name, c) and only_updates(name, b)
+        For(l, v, lo, hi, b):
+            return only_updates_expr(name, lo) and only_updates_expr(name, hi) and only_updates(name, b)
+        Foreach(l, v, v2, it, b, ts):
+            return only_updates_expr(name, it) and only_updates(name, b)
+        Do(l, b):
+            return only_updates(name, b)
+        Match(l, subj, arms, ex):
+            if not only_updates_expr(name, subj):
+                return false
+            for a in arms:
+                if not only_updates(name, a.body):
+                    return false
+            return true
+        FnDecl(l, f, caps, ty):
+            for c in caps:
+                if c.name == name:
+                    return false
+            return true
+        Unpack(l, targets, e, nw):
+            return only_updates_expr(name, e)
+        Parallel(l, tasks, h):
+            return false
+        _:
+            return true
+
+fn only_updates_expr(name: str, e0: Expr) bool:
+    stack = [e0]
+    while len(stack) > 0:
+        e = stack.pop()
+        match e:
+            Call(l, t, fname, args, kw, lc, md):
+                if fname == "task.update" and len(args) == 2:
+                    stack.push(args[0])
+                    match args[1]:
+                        Name(nl, nt, nn, nq):
+                            if nn != name:
+                                stack.push(args[1])
+                        _:
+                            stack.push(args[1])
+                    continue
+            Name(l, t, n, q):
+                if n == name:
+                    return false
+            Lambda(l, t, ps, body, caps, r):
+                for c in caps:
+                    if c.name == name:
+                        return false
+            _:
+                pass
+        for x in order_children(e):
+            stack.push(x)
+    return true

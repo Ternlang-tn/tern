@@ -1,1 +1,2 @@
 runtime error: sqlite: the value "grumpy" doesn't fit mood: Mood
+  in sqlite.query_into[[Row]] <- main

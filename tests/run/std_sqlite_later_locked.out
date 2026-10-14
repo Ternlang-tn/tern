@@ -1,0 +1,3 @@
+short lock: ["a1", "a2", "a3"]
+lock past the first try: ["a1", "a2", "a3", "b1", "b2", "b3"]
+next batch: 7 rows

@@ -269,3 +269,74 @@ static Str_t *tern_os_last_report(void) {
 static void tern_os_on_error(tern_fnv *f) { (void)f; }
 static Str_t *tern_os_last_report(void) { return TERN_EMPTY_STR; }
 #endif
+
+// ---------------------------------------------------------------- os.at_exit
+// Tern functions run when the program ends through exit() (main returning, os.exit, a
+// runtime error), the last added first; a runtime error in one is printed and the others
+// still run. They run on a thread with a Tern stack slot of its own (the exiting thread may
+// have none), which exit waits for.
+static tern_fnv **tern_exit_fns;
+static int tern_exit_n, tern_exit_cap, tern_exit_lock;
+static bool tern_exit_hooked;
+static void *tern_exit_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        tern_spin_lock(&tern_exit_lock);
+        tern_fnv *f = tern_exit_n ? tern_exit_fns[--tern_exit_n] : NULL;
+        tern_spin_unlock(&tern_exit_lock);
+        if (!f) return NULL;
+#ifndef TERN_NO_SJLJ
+        tern_jmp_buf jb;
+        tern_jmp_buf *outer = tern_catch;
+        tern_catch = &jb;
+        if (!_setjmp(jb)) ((void (*)(tern_fnv *))f->code)(f);
+        else { fflush(stdout); fprintf(stderr, "%s (in a function os.at_exit runs)\n", tern_panic_msg); }
+        tern_catch = outer;
+#else
+        ((void (*)(tern_fnv *))f->code)(f);
+#endif
+        rl_fn(f);                                    // (the reference os.at_exit took; counted as a leak otherwise)
+    }
+}
+// From a task (the end of main, while the scheduler still runs): the functions run right on
+// the task, so they can use tasks (wait for a background task to stop) like any other code.
+static void tern_os_run_at_exit_here(void) {
+    if (tern_exit_n) tern_exit_thread(NULL);
+}
+static void tern_os_run_at_exit(void) {
+    if (!tern_exit_n) return;                      // (also called by tern_finish, before exit's atexit)
+#if defined(TERN_NO_THREADS) || defined(__wasm__)
+    tern_exit_thread(NULL);
+#else
+    pthread_attr_t attr;
+#ifdef TERN_PORTABLE
+    tern_stack_attr(&attr);
+#else
+    size_t sz = TERN_STACK;                          // (a slot of its own, as for on_error's thread)
+    char *p = (char *)mmap(NULL, 2 * sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return;
+    char *a = (char *)(((uintptr_t)p + sz - 1) & ~(uintptr_t)(sz - 1));
+    mprotect(a + TERN_STACK_GUARD - (size_t)getpagesize(), (size_t)getpagesize(), PROT_NONE);
+    pthread_attr_init(&attr);
+    pthread_attr_setstack(&attr, a + TERN_STACK_GUARD, TERN_STACK - TERN_STACK_GUARD);
+#endif
+    pthread_t th;
+    int rc = tern_thread_create(&th, &attr, tern_exit_thread, NULL);
+    pthread_attr_destroy(&attr);
+    if (!rc) pthread_join(th, NULL);
+#endif
+}
+static void tern_os_at_exit(tern_fnv *f) {
+    rt_fn(f);
+    tern_spin_lock(&tern_exit_lock);
+    if (tern_exit_n == tern_exit_cap) {
+        tern_exit_cap = tern_exit_cap ? tern_exit_cap * 2 : 8;
+        tern_exit_fns = (tern_fnv **)realloc(tern_exit_fns, sizeof(tern_fnv *) * (size_t)tern_exit_cap);
+        if (!tern_exit_fns) tern_oom();
+    }
+    tern_exit_fns[tern_exit_n++] = f;
+    bool first = !tern_exit_hooked;
+    tern_exit_hooked = true;
+    tern_spin_unlock(&tern_exit_lock);
+    if (first) atexit(tern_os_run_at_exit);
+}

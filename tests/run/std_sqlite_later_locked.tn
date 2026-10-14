@@ -1,0 +1,51 @@
+# exec_later while another connection holds the write lock loses nothing: a batch that can't
+# start is rolled back and stays queued, in order and ahead of newer writes, and the background
+# task keeps trying until the lock is free. (A write that errors itself is reported and dropped;
+# std_sqlite_later covers that.)
+import fs
+import sqlite
+import task
+
+# holds the write lock for ms milliseconds
+fn hold(d: sqlite.Db, began: task.Atomic, ms: int) int:
+    d.exec("BEGIN IMMEDIATE", [])
+    began.store(1)
+    task.sleep(ms)
+    d.exec("COMMIT", [])
+    return 0
+
+fn values(d: sqlite.Db) [str]:
+    out: [str] = []
+    for r in d.query("SELECT n FROM t ORDER BY rowid", []):
+        out.push(r["n"])
+    return out
+
+# lock held for ms; the writes are queued before it and (after a pause) during it
+fn locked_for(d: sqlite.Db, ms: int, pause: int, tag: str):
+    began = task.atomic(0)
+    h = task.spawn(fn() hold(d, began, ms))
+    while began.load() == 0:
+        task.sleep(1)
+    d.exec_later("INSERT INTO t VALUES (?)", [tag + "1"])
+    d.exec_later("INSERT INTO t VALUES (?)", [tag + "2"])
+    task.sleep(pause)
+    d.exec_later("INSERT INTO t VALUES (?)", [tag + "3"])
+    d.flush()
+    h.join()
+
+fn main():
+    path = "/tmp/tern_std_sqlite_later_locked.db"
+    for suffix in ["", "-wal", "-shm"]:
+        fs.remove(path + suffix)
+    d = sqlite.open(path)
+    d.exec("CREATE TABLE t (n TEXT)", [])
+
+    locked_for(d, 300, 0, "a")          # released within the first try
+    print("short lock:", values(d))
+    locked_for(d, 5500, 2300, "b")      # the first tries fail (2 s each); "b3" is queued meanwhile
+    print("lock past the first try:", values(d))
+    d.exec_later("INSERT INTO t VALUES ('c')", [])
+    d.flush()
+    print("next batch:", len(values(d)), "rows")
+    for suffix in ["", "-wal", "-shm"]:
+        fs.remove(path + suffix)

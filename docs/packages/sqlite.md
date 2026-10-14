@@ -1,10 +1,11 @@
 # sqlite
 
 The `sqlite` package uses SQLite, the embedded SQL database, through the system's SQLite
-library. You open a database file, run statements with `exec`, and read rows either as
-maps of strings with `query` or straight into your own structs with `query_into`. This page
-covers the four functions, how parameters are bound, what happens on errors, and how
-connections work across threads and web requests.
+library (`libsqlite3`, which it binds with an `extern` block; everything else is Tern). You
+open a database file, run statements with `exec`, and read rows either as maps of strings
+with `query` or straight into your own structs with `query_into`. This page covers those
+functions, how parameters are bound, what happens on errors, and how connections work
+across tasks and threads.
 
 ```tern
 import sqlite
@@ -28,22 +29,16 @@ fn main():
 ```
 
 SQLite is linked only into programs that `import sqlite`. It is available on macOS, Linux, and
-iOS, but not on Android (the NDK doesn't ship it) or WebAssembly; importing `sqlite` there is
-a compile error.
+iOS, but not on Android (the NDK doesn't ship it) or WebAssembly.
 
 ## The Db type
 
-```text
-struct Db:
-    handle: int
-```
+A `sqlite.Db` names an open database: its path, and the pool of connections the program
+keeps to it. It is a handle, so copying it is free and every copy refers to the same
+database. That is also why a read-only parameter `d: sqlite.Db` can still run `INSERT`s:
+the database lives outside the program's values, and "read-only" is about Tern values only.
 
-A `sqlite.Db` names an open database. It is a small handle, so copying it is free and every
-copy refers to the same database. That is also why a read-only parameter `d: sqlite.Db` can
-still run `INSERT`s: the database lives outside the program's values, and "read-only" is
-about Tern values only.
-
-All four functions can be called with method syntax: `d.exec(...)` is `sqlite.exec(d, ...)`.
+All the functions can be called with method syntax: `d.exec(...)` is `sqlite.exec(d, ...)`.
 
 ## open
 
@@ -57,13 +52,12 @@ opened (for example, the directory doesn't exist), the program stops with a runt
 - File databases are switched to SQLite's WAL mode, which lets readers and a writer work at
   the same time. SQLite then keeps two helper files next to the database, `name-wal` and
   `name-shm`; leave them alone.
-- `":memory:"` opens a temporary in-memory database. **Each thread gets its own, separate
-  in-memory database** (see [Threads](#threads-and-connections) below), so use a file
-  whenever `parallel` code or a web server needs to see the same data.
-- Connections wait up to 5 seconds for a lock held by another connection before failing
-  with "database is locked".
-- A program can call `open` at most 64 times. Open each database once, at start-up, and
-  pass the `Db` around.
+- `":memory:"` opens a temporary in-memory database. **Each connection to it is its own,
+  separate database** (see [Connections](#threads-and-connections) below), so use a file
+  whenever tasks, `parallel` code or a web server need to see the same data.
+- A statement waits up to 5 seconds for a lock held by another connection before failing
+  with "database is locked". In a task, only that task waits.
+- Open each database once, at start-up, and pass the `Db` around.
 
 ## exec
 
@@ -95,8 +89,12 @@ fn main():
 [{"name": "users_name"}] [{"name": "ada"}]
 ```
 
-To find out how many rows an `UPDATE` or `DELETE` changed, follow it with
-`d.query("SELECT changes() AS n", [])`.
+To find out how many rows an `UPDATE` or `DELETE` changed, run it with `exec_count`, which
+returns that number instead of the row id:
+
+```text
+fn exec_count(d: Db, sql: str, params: [str]) int
+```
 
 ```tern
 import sqlite
@@ -106,8 +104,7 @@ fn main():
     d.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE, visits INTEGER DEFAULT 0)", [])
     a = d.exec("INSERT INTO users (email) VALUES (?)", ["ada@example.com"])
     b = d.exec("INSERT INTO users (email) VALUES (?)", ["bob@example.com"])
-    d.exec("UPDATE users SET visits = visits + 1 WHERE id = ?", [str(b)])
-    changed = d.query("SELECT changes() AS n", [])[0]["n"]
+    changed = d.exec_count("UPDATE users SET visits = visits + 1 WHERE id = ?", [str(b)])
     print(a, b, changed)
     d.exec("BEGIN", [])
     for i in 0..3:
@@ -169,13 +166,16 @@ no string conversion) and gives you typed values.
 fn query_into(d: Db, sql: str, params: [str], out: mut T) int
 ```
 
-Runs a query and reads the rows straight into structs. `out` is a struct, or an array of
-structs, whose fields are all `int`, `float`, `bool`, `str`, or an enum without payloads, or
-an `Option` of one; pass it with `&`. An enum field reads a text column by variant name,
-loosely (`in_progress` fills `InProgress`); text naming no variant is a runtime error. Columns are matched to fields **by name** (use `AS` to rename), columns with no
-matching field are ignored, and a field with no matching column is left alone. `NULL` reads
-as `0`, `0.0`, `false`, or `""`, and as `None` in an `Option` field. Returns the number of
-rows the query produced.
+Runs a query and reads the rows straight into structs, with the standard library's
+[sql](../std/sql.md) decoder (code the compiler writes for your struct type). `out` is a
+struct, or an array of structs; pass it with `&`. Fields may be `int`, `float`, `bool`,
+`str`, an enum without payloads, an array or any other type `json.decode` reads (from JSON
+text in the column), or an `Option` of one. An enum field reads a text column by variant
+name, loosely (`in_progress` fills `InProgress`). A value that doesn't fit its field (text
+naming no variant, `"seven"` for an `int`) is a runtime error. Columns are matched to fields
+**by name** (use `AS` to rename), columns with no matching field are ignored, and a field
+with no matching column is left alone. `NULL` reads as `0`, `0.0`, `false`, or `""`, and as
+`None` in an `Option` field. Returns the number of rows the query produced.
 
 - **Into an array** (`&todos`): the array is replaced by one element per row. Fields with
   no matching column are zero (`0`, `""`, ...).
@@ -213,10 +213,11 @@ found Book{id: 2, title: "Emma", price: 0.0, in_stock: false}
 0 (none)
 ```
 
-Fields of other types (arrays, maps, nested structs, enums) are a compile error; store
-such data in its own table, or as JSON text in a `str` column (see [json](../std/json.md)):
+A field that holds a list or a nested value reads it from JSON text, so store it as JSON
+(see [json](../std/json.md)):
 
-```tern error
+```tern
+import json
 import sqlite
 
 struct Post:
@@ -225,39 +226,25 @@ struct Post:
 
 fn main():
     d = sqlite.open(":memory:")
+    d.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY, tags TEXT)", [])
+    d.exec("INSERT INTO posts (tags) VALUES (?)", [json.encode(["tern", "sql"])])
     posts: [Post] = []
-    d.query_into("SELECT id FROM posts", [], &posts)
+    d.query_into("SELECT id, tags FROM posts", [], &posts)
+    print(posts)
 ```
 
-```error
-10: error: query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not [Post]
+```output
+[Post{id: 1, tags: ["tern", "sql"]}]
 ```
-
-## Parameters
-
-Every function takes the statement's parameters as a `[str]`, one string per `?` in the
-SQL, in order. Parameters are always bound by SQLite, never pasted into the SQL text, so
-user input can't change the statement (no SQL injection). Build the SQL from constant text
-only, and pass every value as a parameter.
-
-- Convert other values with `str(...)`: `[str(id), str(price)]`, and `"1"` / `"0"` for
-  booleans.
-- A string that is a plain whole number (`"42"`, `"-7"`; not `"007"` or `"4.0"`) is bound
-  as an integer, other strings as text. SQLite then converts by the column's type: `"9.99"`
-  stored in a `REAL` column is a number, and `"42"` stored in a `TEXT` column is text.
-  Because of this, `"007"` in a `TEXT` column keeps its leading zeros.
-- `sqlite.NULL` passes `NULL`: `d.exec("INSERT INTO t VALUES (?, ?)", ["x", sqlite.NULL])`. (It is
-  the one-byte string `"\x00"`, so that exact string can't be passed as text.)
-- Missing parameters are `NULL`; extra ones are ignored.
 
 ## Errors
 
 A statement that SQLite rejects (a syntax error, a missing table, a violated `UNIQUE` or
-`NOT NULL` constraint, a locked database) is a runtime error: the program prints
-`runtime error: sqlite: <SQLite's message>` to standard error and exits with status 2.
+`NOT NULL` constraint, a locked database) is a runtime error: the program prints SQLite's
+message, after `sqlite: `, to standard error and exits with status 2.
 
 ```text
-runtime error: sqlite: UNIQUE constraint failed: users.email
+runtime error in sqlite._exec (sqlite/sqlite.tn:N): sqlite: UNIQUE constraint failed: users.email
 ```
 
 Inside a web request, the same error ends only that request, which gets a
@@ -338,50 +325,69 @@ n   false
 
 ## Threads and connections
 
-A `Db` can be used from any thread: each thread lazily opens its own connection to the
-database file and keeps its own cache of prepared statements (up to 64), so `parallel`
-tasks and server threads run queries at the same time without locks in Tern. SQLite
-itself lets many readers work at once, and one writer at a time.
+A `Db` can be used from any task and any thread at once. Each statement runs on a
+connection of the database's pool, taken for that statement and given back afterwards; the
+pool keeps connections per thread, each with its own cache of prepared statements (up to
+64), so tasks and server threads run queries at the same time without meeting at a lock.
+SQLite itself lets many readers work at once, and one writer at a time.
 
-Two consequences:
+- A transaction (`BEGIN` ... `COMMIT`) belongs to the task that began it (or, outside tasks,
+  to the thread): its connection stays with it until the transaction ends, even while the
+  task waits (a sleep, a channel, a socket) or moves to another thread. Other tasks use other
+  connections and don't see its uncommitted rows. End every transaction in the task that
+  began it: if that task ends (or fails) with the transaction still open, nothing rolls it
+  back, so its connection and the write lock stay held until the program ends and other
+  writers get "database is locked" after waiting five seconds. (Inside a `roost` handler, make
+  an error after `BEGIN` roll back first: `ROLLBACK` before returning or raising.)
+- Connections are closed when the program ends; there is no `close`, so open a `Db` once and
+  share it rather than opening one per request.
+- `":memory:"` databases are per connection, so tasks may each see their own empty
+  database. Use a file for anything shared.
 
-- Transactions (`BEGIN` ... `COMMIT`) belong to one thread's connection. Start and finish
-  a transaction in the same function, not across a `parallel` block.
-- `":memory:"` databases are per connection, so each thread sees its own empty database.
-
-Inside a web request, reads share one read transaction that ends when the response is
-sent, so all the reads in a request see the same data (and cost one lock instead of one
-per query). A statement that writes ends that snapshot first, so writes behave exactly as
-without it. Set the environment variable `TERN_DB_SNAPSHOT=0` to turn this off.
+Inside an `http.serve` handler, a thread's reads of a database share one read transaction
+that ends when the response is sent, so all the reads in a request see the same data (and
+cost one lock instead of one per query). A write, `run_script`, `flush` or a transaction of
+your own ends that snapshot first, so they behave exactly as without it. (Handlers of a task
+server such as `roost` run their reads one by one.)
 
 ### Many writers at once
 
 SQLite commits one write transaction at a time, and each commit costs far more than the
 statement itself. So a single `INSERT`, `UPDATE`, or `DELETE` run from a task (every web
-request is one), outside an explicit transaction, joins its thread's *write batch*: the
-first such write opens a transaction, the thread's other tasks that are ready to run add
-their writes to it, and it commits once for all of them. Threads' batches take turns in
-memory, not by polling SQLite's lock. Each statement still returns only after its batch has
-committed, so it behaves exactly like its own transaction: its rows are saved when it
-returns, a constraint error fails only that statement, and if the commit itself fails,
-every statement in the batch fails with that error.
+request is one), outside a transaction of its own, goes to the database's writer: one task
+that runs every such write waiting at that moment in one transaction and commits once for
+all of them. Each statement still returns only after its batch has committed, so it behaves
+exactly like its own transaction: its rows are saved when it returns, a constraint error
+fails only that statement, and if the commit itself fails, every statement in the batch
+fails with that error. `exec` returns the statement's own row id and `exec_count` its own
+count of changed rows. If the writer can't open its connection (the database file's
+directory is gone, say), the statements waiting fail with that error, and the next write
+starts a new writer, which tries again.
 
 For a server doing a write per request this is several times the throughput of a commit
-per statement, with much shorter tails (see `bench/agent_app/results.md`). Explicit
-transactions, statements run with `sqlite.run_script` or several at once in `exec`,
-`PRAGMA` and schema statements, and code outside tasks work as before. Set
-`TERN_DB_GROUP=0` to turn batching off.
+per statement, with much shorter tails (see `bench/agent_app/results.md`). Statements in a
+transaction of their own, statements run with `run_script` or several at once in `exec`,
+`PRAGMA` and schema statements, and code outside tasks run on the caller's connection as
+usual. (In SQL, `changes()` and `last_insert_rowid()` report the connection a statement ran
+on, which for a batched write isn't the caller's: use what `exec` and `exec_count` return.)
 
 ### Writes that may wait: `exec_later` and `flush`
 
 Some writes don't need to be saved before the response: a click count, a view counter, a
 "last seen" time. `d.exec_later(sql, params)` queues such a write and returns at once; a
-background thread commits everything queued, in order and in one transaction, every 50
-milliseconds (`TERN_DB_LATER_MS` changes that), and once more when the program exits. The
+background task commits everything queued, in order and in one transaction, every 50
+milliseconds (a server too busy to give the task a turn has the callers of `exec_later` do
+it, one of them each 50 ms), and once more when the program exits (through `os.at_exit`). The
 request doesn't wait for SQLite at all, which makes it the fastest way to write on a hot
 path. The price: if the process crashes (or is killed with `SIGKILL`), the writes of the last
 few milliseconds are lost. A queued write that fails (a constraint, say) is reported on
 stderr, since there's no caller left to return the error to, and the others still commit.
+If the commit can't get the write lock (another process holds it for a few seconds), the
+batch is rolled back and stays queued, in order and ahead of newer writes, and the
+background task tries again every tick until it works (one line on stderr says it is
+waiting). `flush` keeps trying for up to a minute. Only a write that itself errors is
+dropped, and the last commit at exit, if it still can't get the lock after several tries,
+reports how many writes were lost.
 
 `d.flush()` commits what's queued right away, so a read that must see those writes can:
 
@@ -409,9 +415,7 @@ Use `exec` for anything that must be saved before you answer (a signup, an order
 payment), and `exec_later` for the rest.
 
 Connection settings run with `exec` (`d.exec("PRAGMA foreign_keys = ON", [])`) apply to
-every connection opened afterwards, on any thread. In SQL, `changes()` and
-`last_insert_rowid()` report the calling task's own last write, whichever connection it
-ran on.
+every connection opened afterwards, on any thread.
 
 ## A complete example
 

@@ -392,18 +392,16 @@ A read-only `d: sqlite.Db` parameter can still run `INSERT`s: the data lives in 
 file, not in a Tern value, and "read-only" is about Tern values. So the usual shape is a
 read-only app, with requests running in parallel and SQLite coordinating the writes.
 
-What the runtime does for you:
+What the sqlite package does for you:
 
-- Each server thread opens its own connection with its own prepared-statement cache, so
-  queries run in parallel. The file is put in WAL mode, which lets readers and a writer
-  work at the same time. A writer waits up to 5 seconds for the write lock.
-- **Request snapshots.** Inside one request, all read queries share one read transaction,
-  committed when the response is sent. Every read in a request sees the same consistent
-  data, and a request makes one lock round-trip instead of one per query. A statement that
-  writes ends the snapshot first, so writes behave exactly as they would without it. Set
-  `TERN_DB_SNAPSHOT=0` to turn snapshots off.
-- **Use a file, not `:memory:`.** Because each thread has its own connection, an
-  in-memory database would be a different, empty database on every server thread.
+- Each statement runs on a pooled connection with its own prepared-statement cache, so
+  requests query in parallel. The file is put in WAL mode, which lets readers and a writer
+  work at the same time. A statement waits up to 5 seconds for a lock (only its task waits).
+- **Group commit.** A single write per request joins the writes other requests make at the
+  same moment: one transaction, one commit, and each write still returns only once it is
+  saved.
+- **Use a file, not `:memory:`.** Each connection to `:memory:` is a different, empty
+  database, so a server's requests wouldn't see each other's data.
 
 ## A complete API
 

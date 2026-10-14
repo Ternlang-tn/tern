@@ -1,4 +1,4 @@
-# Single writes from many tasks at once share transactions (group commit, runtime/db_writer.h):
+# Single writes from many tasks at once share transactions (group commit: the package's writer task):
 # every write lands exactly once, a failing one fails alone, explicit transactions still work
 # alongside, and connection settings (PRAGMA foreign_keys) hold on every thread's connection.
 import fs
@@ -29,13 +29,11 @@ fn counter(d: sqlite.Db, n: int) int:
         d.exec("COMMIT", [])
     return n
 
-# changes() and last_insert_rowid() report this task's own write, though it shared a batch
+# exec_count and exec's row id are this task's own write's, though it shared a batch
 fn own_counts(d: sqlite.Db, k: int) bool:
-    d.exec("UPDATE pick SET n = n + 1 WHERE k = ?", [str(k)])                # matches 1 row if k is even
-    changed = d.query("SELECT changes() AS c", [])[0]["c"].to_int(-1)
-    d.exec("INSERT INTO seen (k) VALUES (?)", [str(k)])
-    id = d.query("SELECT last_insert_rowid() AS id", [])[0]["id"]
-    return changed == (1 if k % 2 == 0 else 0) and d.query("SELECT k FROM seen WHERE rowid = ?", [id])[0]["k"] == str(k)
+    changed = d.exec_count("UPDATE pick SET n = n + 1 WHERE k = ?", [str(k)])     # 1 row if k is even
+    id = d.exec("INSERT INTO seen (k) VALUES (?)", [str(k)])
+    return changed == (1 if k % 2 == 0 else 0) and d.query("SELECT k FROM seen WHERE rowid = ?", [str(id)])[0]["k"] == str(k)
 
 fn drop_parent(d: sqlite.Db, id: int) int:
     d.exec("DELETE FROM parent WHERE id = ?", [str(id)])
@@ -94,7 +92,7 @@ fn main():
     for c in cs:
         if c.join():
             right += 1
-    print("changes() and last_insert_rowid() right in", right, "of 100 tasks")
+    print("exec_count and the row id right in", right, "of 100 tasks")
 
     for i in 1..21:
         d.exec("INSERT INTO parent (id) VALUES (?)", [str(i)])

@@ -143,8 +143,6 @@ fn builtin_modes(name: str) [str]:
         return ["inout", "let", "let", "let", "let"]
     if name == "flag._layout":
         return ["let"]
-    if name == "sqlite.query_into":
-        return ["let", "let", "let", "inout"]
     if name == "task.spawn":
         return ["let"]
     if name == "task.channel":
@@ -237,22 +235,6 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "random.float":
         return []
-    if name == "sqlite.open":
-        return ["let"]
-    if name == "sqlite.exec":
-        return ["let", "let", "let"]
-    if name == "sqlite.query":
-        return ["let", "let", "let"]
-    if name == "sqlite._script":
-        return ["let", "let"]
-    if name == "sqlite._script_rows":
-        return []
-    if name == "sqlite._describe":
-        return ["let", "let"]
-    if name == "sqlite.exec_later":
-        return ["let", "let", "let"]
-    if name == "sqlite.flush":
-        return ["let"]
     if name == "net.listen":
         return ["let"]
     if name == "net.listen_on":
@@ -397,6 +379,12 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "sql.decode_rows":
         return ["let", "inout"]
+    if name == "sql._put":
+        return ["inout", "let", "let", "let", "let", "let"]
+    if name == "sql._field":
+        return ["inout", "let"]
+    if name == "sql._tid":
+        return ["inout"]
     if name == "sql.decode_error":
         return []
     if name == "simd.first":
@@ -482,6 +470,8 @@ fn builtin_modes(name: str) [str]:
     if name == "os.cpu_count":
         return []
     if name == "os._on_error":
+        return ["let"]
+    if name == "os._at_exit":
         return ["let"]
     if name == "os._last_report":
         return []
@@ -811,8 +801,6 @@ fn is_builtin(name: str) bool:
         return true
     if name == "flag._layout":
         return true
-    if name == "sqlite.query_into":
-        return true
     if name == "task.spawn":
         return true
     if name == "task.channel":
@@ -904,22 +892,6 @@ fn is_builtin(name: str) bool:
     if name == "random.int":
         return true
     if name == "random.float":
-        return true
-    if name == "sqlite.open":
-        return true
-    if name == "sqlite.exec":
-        return true
-    if name == "sqlite.query":
-        return true
-    if name == "sqlite._script":
-        return true
-    if name == "sqlite._script_rows":
-        return true
-    if name == "sqlite._describe":
-        return true
-    if name == "sqlite.exec_later":
-        return true
-    if name == "sqlite.flush":
         return true
     if name == "net.listen":
         return true
@@ -1065,6 +1037,12 @@ fn is_builtin(name: str) bool:
         return true
     if name == "sql.decode_rows":
         return true
+    if name == "sql._put":
+        return true
+    if name == "sql._field":
+        return true
+    if name == "sql._tid":
+        return true
     if name == "sql.decode_error":
         return true
     if name == "simd.first":
@@ -1150,6 +1128,8 @@ fn is_builtin(name: str) bool:
     if name == "os.cpu_count":
         return true
     if name == "os._on_error":
+        return true
+    if name == "os._at_exit":
         return true
     if name == "os._last_report":
         return true
@@ -1438,22 +1418,6 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int", "int"], "int")]
     if name == "random.float":
         return [Spec([], "float")]
-    if name == "sqlite.open":
-        return [Spec(["str"], "sqlite.Db")]
-    if name == "sqlite.exec":
-        return [Spec(["sqlite.Db", "str", "[str]"], "int")]
-    if name == "sqlite.query":
-        return [Spec(["sqlite.Db", "str", "[str]"], "[{str:str}]")]
-    if name == "sqlite._script":
-        return [Spec(["sqlite.Db", "str"], "str")]
-    if name == "sqlite._script_rows":
-        return [Spec([], "int")]
-    if name == "sqlite._describe":
-        return [Spec(["sqlite.Db", "str"], "str")]
-    if name == "sqlite.exec_later":
-        return [Spec(["sqlite.Db", "str", "[str]"], "void")]
-    if name == "sqlite.flush":
-        return [Spec(["sqlite.Db"], "void")]
     if name == "net.listen":
         return [Spec(["int"], "net.Listener")]
     if name == "net.listen_on":
@@ -1680,6 +1644,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "int")]
     if name == "os._on_error":
         return [Spec(["fn(str)"], "void")]
+    if name == "os._at_exit":
+        return [Spec(["fn()"], "void")]
     if name == "os._last_report":
         return [Spec([], "str")]
     if name == "task._local_set":
@@ -2037,22 +2003,6 @@ fn std_template(name: str) str:
         return "tern_rand_int({0}, {1})"
     if name == "random.float":
         return "tern_rand_float()"
-    if name == "sqlite.open":
-        return "((Ssqlite__Db_t){{ .handle = tern_db_open({0}) }})"
-    if name == "sqlite.exec":
-        return "tern_db_exec(({0}).handle, {1}, (StrArr_t*){2})"
-    if name == "sqlite.query":
-        return "tern_db_query(({0}).handle, {1}, (StrArr_t*){2})"
-    if name == "sqlite._script":
-        return "tern_db_script(({0}).handle, {1})"
-    if name == "sqlite._script_rows":
-        return "tern_db_script_rows()"
-    if name == "sqlite._describe":
-        return "tern_db_describe(({0}).handle, {1})"
-    if name == "sqlite.exec_later":
-        return "tern_db_exec_later(({0}).handle, {1}, (StrArr_t*){2})"
-    if name == "sqlite.flush":
-        return "tern_db_flush(({0}).handle)"
     if name == "net.listen":
         return "((Snet__Listener_t){{ .fd = tern_net_listen(NULL, {0}, {line}) }})"
     if name == "net.listen_on":
@@ -2279,6 +2229,8 @@ fn std_template(name: str) str:
         return "tern_os_cpu_count()"
     if name == "os._on_error":
         return "tern_os_on_error({0})"
+    if name == "os._at_exit":
+        return "tern_os_at_exit({0})"
     if name == "os._last_report":
         return "tern_os_last_report()"
     if name == "task._local_set":
