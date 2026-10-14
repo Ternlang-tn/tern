@@ -25,6 +25,7 @@ static void tern_init(void) {
 }
 
 static void tern_finish(void) {
+    tern_os_run_at_exit();                         // (before the report: what they free isn't a leak)
     fflush(stdout);
     if (tern_report_drain) tern_report_drain(true);
     if (tern_stats_on) tern_tl_count_kept();       // (strings still in task-locals aren't leaks)
@@ -41,6 +42,8 @@ static void tern_finish(void) {
 // to count leaks. (Only the outermost main: a program may call main() itself.)
 static int tern_main_depth;
 static void tern_quick_exit(void) {
+    tern_os_run_at_exit_here();     // (os.at_exit, while main's task still runs: tasks work, and
+                                    // what the functions free is counted before the report)
 #ifndef TERN_WITH_STATS
     tern_finish();
     exit(0);

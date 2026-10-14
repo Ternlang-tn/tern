@@ -1,0 +1,4 @@
+directory gone: 20 failed, 0 ok
+still gone: 5 failed, 0 ok
+directory back: 20 ok, 0 failed
+rows: 20

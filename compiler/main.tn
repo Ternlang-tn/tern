@@ -739,7 +739,7 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         ldflags.push("-l" + l)
     if o.profile_gen:
         ldflags.push("-fprofile-instr-generate")
-    for l in target_libs(t, g.uses_sqlite, o.kind):
+    for l in target_libs(t, o.kind):
         ldflags.push(l)
     if o.strip:                         # (the name tables are left out by the code generator)
         if is_wasm(t):
@@ -1179,9 +1179,9 @@ fn compile_program(root: str, o: Options, path: str, stop: str, tmp: str, out: s
 # What the program uses that the target doesn't have.
 fn missing_features(g: Gen, t: Target) [str]:
     out: [str] = []
-    uses = [g.uses_sqlite, g.uses_http, g.uses_async]
-    names = ["`import sqlite`", "`http.serve` (the web server)", "`import task` / `import net` / `import roost` (tasks and sockets)"]
-    for i, f in ["sqlite", "http", "async"]:
+    uses = [g.uses_http, g.uses_async]
+    names = ["`http.serve` (the web server)", "`import task` / `import net` / `import roost` (tasks and sockets)"]
+    for i, f in ["http", "async"]:
         if uses[i] and not (f in t.features):
             out.push(f"{names[i]} is not available on {t.name}")
     return out

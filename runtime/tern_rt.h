@@ -8,8 +8,7 @@
 #include "fn.h"
 #include "std.h"
 #include "proc.h"                        // os.spawn, os.cwd / chdir / setenv, fs.temp_dir / copy / remove_all
-#include "db.h"
-#include "db_later.h"                    // import sqlite: exec_later / flush (write-behind)
+#include "request.h"                   // inside a web request: sqlite shares one read transaction
 #include "random.h"
 #include "panic.h"
 #include "ops.h"
@@ -25,9 +24,6 @@
 #define TERN_SCOPE_ENTER() ((void)0)     // (with tasks: code inside `parallel:` waits like a thread)
 #define TERN_SCOPE_EXIT() ((void)0)
 static inline uint64_t tern_cur_task_id(void) { return 0; }   // task.id() outside tasks
-#endif
-#ifdef TERN_WITH_SQLITE
-#include "db_writer.h"                   // import sqlite: write batches and group commit (after async.h)
 #endif
 #include "cells.h"                       // task.atomic, task.shared_map
 #include "locals.h"                      // task.local_set / local_get

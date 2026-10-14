@@ -1,0 +1,6 @@
+/peek 0 0
+/peek 1 1
+/mine 2 3
+/mine 3 4
+/peek 4 4
+outside a request: 5 rows

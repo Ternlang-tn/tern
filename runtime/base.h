@@ -43,9 +43,6 @@ void funlockfile(FILE *);
 #include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
-#ifdef TERN_WITH_SQLITE
-#include <sqlite3.h>
-#endif
 #ifndef __wasm__
 #include <sys/mman.h>
 #endif
@@ -290,17 +287,16 @@ typedef jmp_buf tern_jmp_buf;
 #else
 #define TERN_SLOT_TLS 1
 #define TERN_TLS(...)
-struct tern_aw; struct tern_tl; struct tern_db_conn;
+struct tern_aw; struct tern_tl;
 struct tern_tb {
     struct tern_aw *w;                  // tern_w (async.h)
     tern_jmp_buf *catch_;               // tern_catch
     int scope_depth;                    // tern_scope_depth (async.h)
     int wid; uint32_t rng;              // tern_wid, tern_rng (sched.h)
-    bool in_request, db_want_rest;      // db.h
+    bool in_request; int nsnaps, tid;   // request.h
+    void *snaps[4];
     uint32_t sel_rot, uuid_seq;         // channel select's rotation (async.h); uuid7 (crypto.h)
     uint64_t uuid_last_ms;
-    const char *db_rest;
-    struct tern_db_conn *db_local, *db_cur;
     char *net_rbuf;                     // net.h
     void *ld_comp, *ld_decomp;          // compress.h: this thread's libdeflate (de)compressor
     int ld_level;                       //   and the level ld_comp was made for
@@ -311,7 +307,6 @@ struct tern_tb {
     char time_err[200], os_err[300], net_err[160], crypto_err[160], compress_err[160];
     char fs_err[300], sql_err[512], web_err[200];    // std.h, sql.h, web.h
     uint64_t web_rng; int64_t web_date_sec; char web_date_buf[40];
-    int64_t db_script_changed;          // db.h
 };
 #define TERN_TB_AT ((size_t)8 << 10)     // (the heap is below it, the unwinding flag at 12KB)
 #define TERN_TB() ((struct tern_tb *)(((uintptr_t)__builtin_frame_address(0) & ~(uintptr_t)(TERN_STACK - 1)) + TERN_TB_AT))
@@ -323,14 +318,13 @@ _Static_assert(sizeof(struct tern_tb) <= ((size_t)4 << 10), "thread block must f
 #define tern_scope_depth (TERN_TB()->scope_depth)
 #define tern_wid (TERN_TB()->wid)
 #define tern_rng (TERN_TB()->rng)
+#define tern_in_request (TERN_TB()->in_request)
+#define tern_nsnaps (TERN_TB()->nsnaps)
+#define tern_tid (TERN_TB()->tid)
+#define tern_snaps (TERN_TB()->snaps)
 #define tern_sel_rot (TERN_TB()->sel_rot)
 #define tern_uuid_seq (TERN_TB()->uuid_seq)
 #define tern_uuid_last_ms (TERN_TB()->uuid_last_ms)
-#define tern_in_request (TERN_TB()->in_request)
-#define tern_db_want_rest (TERN_TB()->db_want_rest)
-#define tern_db_rest (TERN_TB()->db_rest)
-#define tern_db_local_ (TERN_TB()->db_local)
-#define tern_db_cur (TERN_TB()->db_cur)
 #define tern_net_rbuf (TERN_TB()->net_rbuf)
 #define tern_tl_thread (TERN_TB()->tl_thread)
 #define tern_panic_fn (TERN_TB()->panic_fn)
@@ -351,7 +345,6 @@ _Static_assert(sizeof(struct tern_tb) <= ((size_t)4 << 10), "thread block must f
 #define web_rng (TERN_TB()->web_rng)
 #define web_date_sec (*(time_t *)&TERN_TB()->web_date_sec)
 #define web_date_buf (TERN_TB()->web_date_buf)
-#define tern_db_script_changed (TERN_TB()->db_script_changed)
 #endif
 TERN_TLS(tern_jmp_buf *tern_catch;)                // set while a web request (or an exported call) runs
 TERN_TLS(char tern_panic_msg[256];)

@@ -573,8 +573,14 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             ps: [LParam] = []
             for q in f.params:
                 ps.push(LParam(q.line, q.name, q.mode, q.ty))
+            top = len(g.bpos) - 1
+            g.stack_clo = only_updates(f.name, g.blocks[top][g.bpos[top] + 1..])
             ce = closure(&g, l, caps, ty, ps, f.ret, f.body, &cx, f.name)
+            g.stack_clo = false
             code_name = g.last_code
+            if g.stack_decl != "":
+                lines.push(p + g.stack_decl)
+                g.stack_decl = ""
             lines.push(p + f"tern_fnv* {cname}{local_init(g, ty)};")
             emit(&lines, ind, cx, [f"{cname} = {ce.code};"])
             r = declare(&g, f.name, ty, cname, true)
@@ -3243,10 +3249,6 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         g.std_mods[f.split(".")[0]] = true
         if web_call(f):
             g.web_calls = true
-        if f.starts_with("sqlite."):
-            g.uses_sqlite = true
-        if f == "sqlite.query":
-            g.uses_db_query = true
         if f.starts_with("net.") or f.starts_with("tls."):
             g.uses_async = true
         modes = builtin_modes(f)
@@ -3272,27 +3274,6 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
                 cx.pre.push(w)
             return CE(t, is_rc(g, ret))
         return CE(c, is_rc(g, ret))
-    if f == "sqlite.query_into":
-        g.uses_sqlite = true
-        a = borrow_all(&g, args[..3], &cx)
-        place = ref_place(args[3])
-        t = place_ty(&g, place)
-        g.db_rows[t] = true
-        db_fields = g.types[g.tix[elem(t) if is_arr(t) else t]].fields
-        for fl in db_fields:               # enum fields read labels (tern_ev_<m>)
-            ft = option_inner(fl.ty) if is_json_option(g, fl.ty) else fl.ty
-            if is_enum(g, ft):
-                g.enum_names[ft] = true
-        lv = place_lv(&g, place, &cx)
-        n = tmp(&g, "_n")
-        if compressed(&g, place):
-            slot = tmp(&g, "_s")
-            cr = tmp(&g, "_c")
-            cx.pre.push(f"tern_ref* {slot} = &{lv}; {ctype(t)} {cr} = {dec("*" + slot, t)};")
-            cx.pre.push(f"int64_t {n} = tern_dbq_{mangle(t)}(({a[0]}).handle, {a[1]}, (StrArr_t*){a[2]}, &{cr}); *{slot} = tern_enc({cr});")
-        else:
-            cx.pre.push(f"int64_t {n} = tern_dbq_{mangle(t)}(({a[0]}).handle, {a[1]}, (StrArr_t*){a[2]}, &{lv});")
-        return CE(n, false)
     if f == "sql.decode_rows":
         g.std_mods["sql"] = true
         raw = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
@@ -3314,6 +3295,35 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         else:
             cx.pre.push(f"int64_t {n} = tern_sqld_{mangle(t)}({raw}, &{lv});")
         return CE(n, false)
+    if f == "sql._put" or f == "sql._field" or f == "sql._tid":
+        g.std_mods["sql"] = true
+        place = ref_place(args[0])
+        t = place_ty(&g, place)
+        if is_arr(t):                              # (a [T] is read by sql.decode_rows: never reached)
+            return CE("INT64_C(0)" if f != "sql._put" else "false", false)
+        row_fields = g.types[g.tix[t]].fields
+        for fl in row_fields:
+            inner = option_inner(fl.ty) if is_json_option(g, fl.ty) else fl.ty
+            if is_enum(g, inner) and unit_only(g, inner):
+                g.enum_names[inner] = true
+        g.sql_puts[t] = true
+        if f == "sql._tid":
+            h = 5381
+            for k in 0..len(t):
+                h = (h * 33 + t.byte(k)) % 1000003
+            return CE(f"INT64_C({h})", false)
+        if f == "sql._field":
+            nm = borrow(&g, &cx, expr(&g, args[1], &cx), "str")
+            return CE(f"tern_sqlp_field_{mangle(t)}({nm})", false)
+        lv = place_lv(&g, place, &cx)
+        a = borrow_all(&g, args[1..], &cx)
+        if compressed(&g, place):
+            slot = tmp(&g, "_s")
+            cr = tmp(&g, "_c")
+            ok = tmp(&g, "_ok")
+            cx.pre.push(f"tern_ref* {slot} = &{lv}; {ctype(t)} {cr} = {dec("*" + slot, t)}; bool {ok} = tern_sqlp_{mangle(t)}(&{cr}, {a[0]}, {a[1]}, {a[2]}, {a[3]}, {a[4]}); *{slot} = tern_enc({cr});")
+            return CE(ok, false)
+        return CE(f"tern_sqlp_{mangle(t)}(&{lv}, {a[0]}, {a[1]}, {a[2]}, {a[3]}, {a[4]})", false)
     if f == "flag._layout":                   # (the argument only gives the type: not evaluated)
         return CE(lit_name(&g, flag_layout(g, expr_ty(args[0]))), false)
     if f == "flag._set":
@@ -3454,6 +3464,8 @@ fn slice_search(g: mut Gen, f: str, line: int, obj: Expr, lo: [Expr], hi: [Expr]
 # captured; its body becomes a C function `tn_lamN(self, params...)` reading captures from
 # the block. Emits the lifted function and returns C code creating the closure.
 fn closure(g: mut Gen, line: int, caps: [Capture], node_ty: str, params: [LParam], ret: str, body: [Stmt], cx: mut StmtCtx, self_name: str) CE:
+    on_stack = g.stack_clo                  # (only for this closure, not the ones inside it)
+    g.stack_clo = false
     g.n_closures += 1                       # (numbered within the function: see qname)
     n = g.n_closures
     env = f"tern_clo_{g.fn_q}_{n}"
@@ -3513,6 +3525,16 @@ fn closure(g: mut Gen, line: int, caps: [Capture], node_ty: str, params: [LParam
     g.fxs.pop()
     # creation: copy each capture into the block (a retain for heap values)
     t = tmp(&g, "_f")
+    if on_stack:                             # (only shared.update calls it: no heap block, see tern_fn_on_stack)
+        sb = tmp(&g, "_fs")
+        g.stack_decl = f"{env} {sb};"
+        cx.pre.push(f"{sb}._Hdr.rc = 1; {sb}._Hdr.len = TERN_FN_STACK; {sb}._Hdr.code = (void*){code}; {sb}._Hdr.drop = {drop}; {env}* {t} = &{sb};")
+        for c in caps:
+            lv = var_of(&g, c.name).lv
+            o = own(&g, &cx, CE(lv, false), c.ty)
+            cx.pre.push(f"{t}->{cf(c.name)} = {o};")
+        g.last_code = code
+        return CE(f"((tern_fnv*){t})", true)
     cx.pre.push(f"{env}* {t} = ({env}*)tern_fn_new(sizeof({env}), (void*){code}, {drop});")
     for c in caps:
         lv = var_of(&g, c.name).lv
@@ -3822,11 +3844,15 @@ fn gen_serve(g: mut Gen, args: [Expr], cx: mut StmtCtx) CE:
     t.push("    jmp_buf jb;")
     t.push("    volatile int locked = 0;")
     t.push(f"    {rs} res;")
+    end_req = ""                       # ends the snapshot sqlite's reads share in a request
+    if "sqlite._request_end" in g.fix:
+        end_req = cfn("sqlite._request_end") + "();"
     t.push("    tern_catch = &jb;")
     t.push("    tern_in_request = true;")
     t.push("    if (_setjmp(jb)) {")
     t.push("        tern_catch = NULL;")
-    t.push("        tern_db_end_request();")
+    t.push("        tern_in_request = false;")
+    t.push(f"        {end_req}")
     t.push(f"        {unlock_on_error}")
     t.push("        fprintf(stderr, \"tern: %.*s %.*s failed: %s\\n\", (int)r->method.n, r->method.p, (int)r->path.n, r->path.p, tern_panic_msg);")
     t.push("        tern_http_begin(c, 500);")
@@ -3845,7 +3871,8 @@ fn gen_serve(g: mut Gen, args: [Expr], cx: mut StmtCtx) CE:
     t.push(f"    res = {cfn(h.name)}({req_a}{state_arg});")
     t.push(f"    {unlock_line}")
     t.push("    tern_catch = NULL;")
-    t.push("    tern_db_end_request();")
+    t.push("    tern_in_request = false;")
+    t.push(f"    {end_req}")
     t.push("    tern_http_begin(c, res.status);")
     t.push("    Str_t* ct = (Str_t*)tern_dec(res.content_type);")
     t.push("    if (ct->len) tern_http_header(c, \"Content-Type\", 12, ct->data, ct->len);")
@@ -4065,10 +4092,6 @@ fn program(g: mut Gen) str:
         out.push("#define TERN_WITH_STATS 1")
     else:
         out.push("")
-    if g.uses_sqlite:
-        out.push("#define TERN_WITH_SQLITE 1")
-    else:
-        out.push("")
     if g.uses_http:
         out.push("#define TERN_WITH_HTTP 1")
     else:
@@ -4143,12 +4166,6 @@ fn program(g: mut Gen) str:
         out.push(x)
     for x in gen_glue(g):
         out.push(x)
-    if g.uses_db_query:
-        out.push(db_query_glue(g))
-    else:
-        out.push("")
-    for t in sorted_keys(g.db_rows):
-        out.push(db_rows_glue(g, t))
     rows_done: {str: bool} = {}            # sql.decode_rows: per row type, into [T] and/or T
     for t in sorted_keys(g.sql_rows):
         r = elem(t) if is_arr(t) else t

@@ -8,4 +8,4 @@ pg = git@github.com:Ternlang-tn/pg.git@v0.1.0
 queue = git@github.com:Ternlang-tn/queue.git@v0.1.0
 roost = git@github.com:Ternlang-tn/roost.git@v0.1.0
 sentry = git@github.com:Ternlang-tn/sentry.git@v0.1.0
-sqlgen = git@github.com:Ternlang-tn/sqlgen.git@v0.2.0
+sqlgen = git@github.com:Ternlang-tn/sqlgen.git@v0.3.0

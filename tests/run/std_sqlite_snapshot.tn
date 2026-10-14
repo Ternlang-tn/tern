@@ -1,0 +1,53 @@
+# Inside an http.serve handler a thread's reads share one read transaction (a snapshot): they
+# see the same data even if another connection commits meanwhile, and the next request sees the
+# new data. A write ends the snapshot first, so the request's own later reads see it. Outside
+# a request every read is its own. (The program serves itself in a child process.)
+import fs
+import http
+import os
+import sqlite
+import time
+
+const PATH = "/tmp/tern_std_sqlite_snapshot.db"
+const PORT = 38917
+
+fn count(d: sqlite.Db) int:
+    return d.query("SELECT count(*) AS n FROM t", [])[0]["n"].to_int(0)
+
+struct App:
+    d: sqlite.Db
+    other: sqlite.Db
+
+fn handle(req: http.Request, app: App) http.Response:
+    a = count(app.d)
+    if req.path == "/peek":                     # another connection commits in between
+        app.other.exec("INSERT INTO t (k) VALUES (1)", [])
+    elif req.path == "/mine":                   # this one does
+        app.d.exec("INSERT INTO t (k) VALUES (1)", [])
+    b = count(app.d)
+    return http.text(f"{a} {b}")
+
+fn clean():
+    for suffix in ["", "-wal", "-shm"]:
+        fs.remove(PATH + suffix)
+
+fn main():
+    if len(os.args()) > 1 and os.args()[1] == "serve":
+        http.serve(PORT, handle, App(sqlite.open(PATH), sqlite.open(PATH)))
+        return
+    clean()
+    d = sqlite.open(PATH)
+    d.exec("CREATE TABLE t (k INTEGER)", [])
+    srv = os.spawn(os.args()[0], ["serve"])
+    base = f"http://127.0.0.1:{PORT}"
+    for i in 0..200:                            # (until it answers)
+        if http.get(base + "/peek").status == 200:
+            break
+        time.sleep(20)
+    d.exec("DELETE FROM t", [])
+    for p in ["/peek", "/peek", "/mine", "/mine", "/peek"]:
+        print(p, http.get(base + p).body)
+    srv.kill(15)
+    srv.wait()
+    print("outside a request:", count(d), "rows")
+    clean()

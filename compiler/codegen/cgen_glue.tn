@@ -113,6 +113,8 @@ fn gen_glue(g: Gen) [str]:
     out: [str] = []
     for t in sorted_keys(g.enum_names):
         out.push(enum_index_fn(g, t))
+    for t in sorted_keys(g.sql_puts):
+        out.push(sql_put_glue(g, t))
     for t in sorted_keys(g.fsets):
         out.push("static bool tern_fs_" + mangle(t) + "(" + ctype(t) + "* o, int64_t f, int64_t i, double x, Str_t* s) { " + fset_body(g, t) + " }")
     return out
@@ -215,95 +217,6 @@ fn fset_field(g: Gen, lv: str, t: str) str:
         return f"if (first || {lv}.tag != {si}) {{ {fset_new_arr(inner, v, "n")} {some} }} else {{ {ctype(inner)} a = {dec(val, inner)}; {m}_push(&a, {v}); {val} = tern_enc(a); }}"
     return ""
 
-# ---------------------------------------------------------------- SQLite rows
-
-# sqlite.query returns [{str: str}]: one map per row, column name -> text
-fn db_query_glue(g: Gen) str:
-    am = mangle("[{str:str}]")
-    mm = mangle("{str:str}")
-    lines = [
-        "static " + am + "_t* tern_db_query(int64_t h, const Str_t* sql, const StrArr_t* params) {",
-        "    sqlite3_stmt* st = tern_db_prepare(h, sql, params);",
-        "    " + am + "_t* rows = " + am + "_new(0);",
-        "    int rc, ncol = sqlite3_column_count(st);",
-        "    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {",
-        "        " + mm + "_t* row = " + mm + "_new((uint32_t)ncol);",
-        "        for (int i = 0; i < ncol; i++) {",
-        "            const char* name = sqlite3_column_name(st, i);",
-        "            const unsigned char* v = sqlite3_column_text(st, i);",
-        "            " + mm + "_put(&row, str_from(name, (int64_t)strlen(name)),",
-        "                     v ? str_from((const char*)v, sqlite3_column_bytes(st, i)) : TERN_EMPTY_STR);",
-        "        }",
-        "        " + am + "_push(&rows, row);",
-        "    }",
-        "    if (rc != SQLITE_DONE) { rl_" + am + "(rows); tern_db_error(h, st); }",
-        "    tern_db_done(st);",
-        "    return " + am + "_fit(rows);",
-        "}"]
-    return "\n".join(lines)
-
-fn replace_once(s: str, old: str, new: str) str:
-    i = s.find(old)
-    if i < 0:
-        return s
-    return s[..i] + new + s[i + len(old)..]
-
-# sqlite.query_into: read rows straight into structs (columns matched to fields by name)
-fn db_rows_glue(g: Gen, t: str) str:
-    row = t
-    if is_arr(t):
-        row = elem(t)
-    fields = g.types[g.tix[row]].fields
-    sm = mangle(row)
-    ct = ctype(row)
-    matches: [str] = []
-    reads: [str] = []
-    single: [str] = []
-    fresh: [str] = []                     # a new row's Option fields start as None
-    for i in 0..len(fields):
-        f = fields[i]
-        matches.push(f"if (!strcmp(nm, \"{f.name}\")) col[{i}] = c;")
-        opt = is_json_option(g, f.ty)
-        ft = option_inner(f.ty) if opt else f.ty
-        get_ = f"sqlite3_column_int64(st, col[{i}])"
-        if ft == "float":
-            get_ = f"sqlite3_column_double(st, col[{i}])"
-        elif ft == "bool":
-            get_ = f"sqlite3_column_int64(st, col[{i}]) != 0"
-        elif ft == "str":
-            get_ = f"tern_enc(str_from((const char*)sqlite3_column_text(st, col[{i}]), sqlite3_column_bytes(st, col[{i}])))"
-        elif is_enum(g, ft):               # a label naming a variant (else a runtime error)
-            shown = c_lit(f.name + ": " + ft.replace("prelude.", ""))
-            get_ = f"({{ const char* et = (const char*)sqlite3_column_text(st, col[{i}]); int en = sqlite3_column_bytes(st, col[{i}]); int ek = tern_ev_{mangle(ft)}(et ? et : \"\", en, true); if (ek < 0) tern_db_misfit(st, {shown}, et, en); ({ctype(ft)}){{ .tag = ek }}; }})"
-        fld = "v." + cf(f.name)
-        r = f"if (col[{i}] >= 0) {fld} = {get_};"
-        if opt:                           # NULL -> None, else Some(the value)
-            si = variant_index(g.types[g.tix[f.ty]], "Some")
-            set_ = f"{{ {ctype(f.ty)} o = {{0}}; o.tag = {si}; o.u.{cf("Some")}.{cf("value")} = {get_}; {fld} = o; }}"
-            r = f"if (col[{i}] >= 0) {{ if (sqlite3_column_type(st, col[{i}]) == SQLITE_NULL) {{ {option_none(g, f.ty, fld)} }} else {{ {option_none(g, f.ty, fld)} {set_} }} }}"
-            fresh.push(option_none(g, f.ty, fld).replace(f"rl_{mangle(f.ty)}({fld}); ", ""))
-        # filling an existing struct: a replaced string field releases its old value
-        reads.push(copy(r))
-        if ft == "str" and not opt:
-            single.push(replace_once(r, "v.", "{ rl_s((Str_t*)tern_dec(v." + cf(f.name) + ")); v.") + " }")
-        else:
-            single.push(r)
-    ncols = len(fields)
-    if ncols < 1:
-        ncols = 1
-    head = "static int64_t tern_dbq_" + mangle(t) + "(int64_t h, const Str_t* sql, const StrArr_t* params, " + ctype(t) + "* out) {\n" + "    sqlite3_stmt* st = tern_db_prepare(h, sql, params);\n" + f"    int col[{ncols}], ncol = sqlite3_column_count(st);\n" + f"    for (int i = 0; i < {len(fields)}; i++) col[i] = -1;\n" + "    for (int c = 0; c < ncol; c++) { const char* nm = sqlite3_column_name(st, c); " + " ".join(matches) + " }\n" + "    int rc; int64_t n = 0;"
-    if is_arr(t):
-        am = mangle(t)
-        body = "\n    " + am + "_t* a = " + am + "_new(0);\n" + "    while ((rc = sqlite3_step(st)) == SQLITE_ROW) { " + ct + " v = {0}; " + " ".join(fresh) + " " + " ".join(reads) + " " + am + "_push(&a, v); n++; }\n" + "    if (rc != SQLITE_DONE) { rl_" + am + "(a); tern_db_error(h, st); }\n" + "    tern_db_done(st);\n" + "    rl_" + am + "(*out); *out = " + am + "_fit(a);\n" + "    return n;\n}"
-        return head + body
-    rel = ""
-    keep = ""
-    if is_rc(g, row):
-        rel = "rl_" + sm + "(*out);"
-        keep = "rt_" + sm + "(v);"
-    body = "\n    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {\n" + "        if (n++ == 0) { " + ct + " v = *out; " + keep + " " + " ".join(single) + " " + rel + " *out = v; }\n" + "    }\n" + "    if (rc != SQLITE_DONE) tern_db_error(h, st);\n" + "    tern_db_done(st);\n" + "    return n;\n}"
-    return head + body
-
 # ---------------------------------------------------------------- rows into structs (std sql)
 
 # sql.decode_rows(raw, &out): a database driver's rows (the format in library/std/sql.tn,
@@ -346,6 +259,59 @@ fn json_field(g: Gen, t: str, x: str, drop: str) str:
     pt = ctype("json._P")
     fill = f"jp.{cf("s")} = {enc("str_from(p, len)", "str")}; jp.{cf("kbuf")} = {enc("TERN_EMPTY_STR", "str")};"
     return f"{{ {pt} jp = {{0}}; {fill} bool jok = {cfn("json._dec[" + t + "]")}(&jp, &{x}); rl_{mangle("json._P")}(jp); if (!jok) {{ {drop}goto bad; }} }}"
+
+# sql._put(&out, field, kind, i, x, s): a driver sets one field of the row struct t from a value
+# it already holds (kind 0: the int i, 1: the float x, 2: the text s, 3: NULL), the way
+# sql.decode_rows would read it from the rows format: same conversions, same errors
+# (false, and sql.decode_error() says which). A NULL leaves the field at zero / None.
+# sql._field(&out, name) is the field's number (-1: none of that name).
+fn sql_put_glue(g: Gen, row: str) str:
+    rm = mangle(row)
+    rct = ctype(row)
+    fields = g.types[g.tix[row]].fields
+    arms: [str] = []
+    finds: [str] = []
+    fast_int: [str] = []         # the plain int / float / str fields take their value as it is
+    fast_float: [str] = []
+    fast_text: [str] = []
+    for i, f in fields:
+        if f.ty == "int":
+            fast_int.push(f"case {i}: v->{cf(f.name)} = i; return true;")
+        elif f.ty == "float":
+            fast_float.push(f"case {i}: v->{cf(f.name)} = x; return true;")
+        elif f.ty == "str":
+            fast_text.push(f"case {i}: {{ Str_t* o = (Str_t*)tern_dec(v->{cf(f.name)}); rt_s(s); v->{cf(f.name)} = tern_enc(s); rl_s(o); return true; }}")
+        finds.push(f"if (n->len == {len(f.name)} && !memcmp(n->data, {c_lit(f.name)}, {len(f.name)})) return {i};")
+        fld = "v->" + cf(f.name)
+        if is_json_option(g, f.ty):
+            inner = option_inner(f.ty)
+            si = variant_index(g.types[g.tix[f.ty]], "Some")
+            some = f"{ctype(f.ty)} o = {{0}}; o.tag = {si}; o.u.{cf("Some")}.{cf("value")} = {enc("x", inner)}; {fld} = o;"
+            none = option_none(g, f.ty, fld)
+            arms.push(f"case {i}: if (len >= 0) {{ {sqld_value(g, inner, "x")} {none} {some} }} else {{ {none} }} break;")
+        else:
+            old = f"rl_{mangle(f.ty)}({dec(fld, f.ty)}); " if is_rc(g, f.ty) else ""
+            arms.push(f"case {i}: if (len >= 0) {{ {sqld_value(g, f.ty, "x")} {old}{fld} = {enc("x", f.ty)}; }} else {{ {old}{fld} = {enc(zero(g, f.ty), f.ty)}; }} break;")
+    shown = fields.map(fn(f) c_lit(f.name + ": " + f.ty.replace("prelude.", "")))
+    lines = [
+        f"static const char* const tern_sqlp_f_{rm}[] = {{ " + ", ".join(shown) + (", 0" if len(shown) == 0 else "") + " };",
+        f"static int64_t tern_sqlp_field_{rm}(const Str_t* n) {{ " + " ".join(finds) + " return -1; }",
+        f"static bool tern_sqlp_{rm}({rct}* v, int64_t f, int64_t kind, int64_t i, double x, Str_t* s) {{",
+        "    if (kind == 0) { switch (f) { " + " ".join(fast_int) + " default: break; } }",
+        "    else if (kind == 1) { switch (f) { " + " ".join(fast_float) + " default: break; } }",
+        "    else if (kind == 2) { switch (f) { " + " ".join(fast_text) + " default: break; } }",
+        "    uint8_t buf[8]; const char* p = (const char*)buf; int32_t len = 8; int fmt = TERN_SQL_INT;",
+        "    if (kind == 0) { uint64_t u = (uint64_t)i; for (int k = 0; k < 8; k++) buf[k] = (uint8_t)(u >> (56 - 8 * k)); }",
+        "    else if (kind == 1) { uint64_t u; memcpy(&u, &x, 8); for (int k = 0; k < 8; k++) buf[k] = (uint8_t)(u >> (56 - 8 * k)); fmt = TERN_SQL_FLOAT; }",
+        "    else if (kind == 2) { p = s->data; len = (int32_t)s->len; fmt = TERN_SQL_TEXT; }",
+        "    else { len = -1; fmt = TERN_SQL_TEXT; }",
+        "    switch (f) { " + " ".join(arms) + " default: break; }",
+        "    return true;",
+        "  bad:",
+        f"    tern_sqld_misfit_f(tern_sqlp_f_{rm}[f], p, len, fmt);",
+        "    return false;",
+        "}"]
+    return "\n".join(lines)
 
 # The decoders for row type `row`: into a [row] (arr), into one row (one), or both.
 fn sql_rows_glue(g: Gen, row: str, arr: bool, one: bool) str:
@@ -757,7 +723,7 @@ fn c_build_inputs(g: Gen) BuildInputs:
 # builtins that can end in a runtime error (others can't, short of running out of memory
 # or passing 4 billion elements, which end the process in any case)
 fn panicky(name: str) bool:
-    return name in ["pop", "byte", "random.int", "http.serve", "sqlite.open", "sqlite.exec", "sqlite.query", "sqlite.query_into"]
+    return name in ["pop", "byte", "random.int", "http.serve"]
 
 fn fails_exprs(g: mut Gen, xs: [Expr], visiting: [str]) bool:
     for x in xs:

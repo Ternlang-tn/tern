@@ -149,8 +149,7 @@ fn count_active(conn: sqlite.Db, active: bool) Option[int]:
     return Some(_rows[0].n)
 
 fn rename_user(conn: sqlite.Db, name: str, id: int) int:
-    conn.exec("UPDATE users SET name = ?1 WHERE id = ?2", [name, str(id)])
-    return conn.query("SELECT changes() AS n", [])[0]["n"].to_int(0)
+    return conn.exec_count("UPDATE users SET name = ?1 WHERE id = ?2", [name, str(id)])
 
 ```
 

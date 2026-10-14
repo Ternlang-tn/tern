@@ -39,8 +39,7 @@ fn create_user(conn: sqlite.Db, name: str, email: str) Option[int]:
     return Some(_rows[0].id)
 
 fn rename_user(conn: sqlite.Db, name: str, id: int) int:
-    conn.exec("UPDATE users SET name = ?1 WHERE id = ?2", [name, str(id)])
-    return conn.query("SELECT changes() AS n", [])[0]["n"].to_int(0)
+    return conn.exec_count("UPDATE users SET name = ?1 WHERE id = ?2", [name, str(id)])
 
 struct _CountUsersRow:
     n: int
@@ -63,8 +62,7 @@ fn user_posts(conn: sqlite.Db, arg1: int) [UserPostsRow]:
     return _rows
 
 fn add_post(conn: sqlite.Db, user_id: int, title: str) int:
-    conn.exec("INSERT INTO posts (user_id, title) VALUES (?1, ?2)", [str(user_id), title])
-    return conn.query("SELECT changes() AS n", [])[0]["n"].to_int(0)
+    return conn.exec_count("INSERT INTO posts (user_id, title) VALUES (?1, ?2)", [str(user_id), title])
 
 struct _ScoresRow:
     score: Option[float]
@@ -76,8 +74,7 @@ fn scores(conn: sqlite.Db, min: float) [Option[float]]:
 
 # None clears it.
 fn set_email(conn: sqlite.Db, email: Option[str], id: int) int:
-    conn.exec("UPDATE users SET email = ?1 WHERE id = ?2", [_text_or_null_str(email), str(id)])
-    return conn.query("SELECT changes() AS n", [])[0]["n"].to_int(0)
+    return conn.exec_count("UPDATE users SET email = ?1 WHERE id = ?2", [_text_or_null_str(email), str(id)])
 
 fn all_users(conn: sqlite.Db) [User]:
     _rows: [User] = []

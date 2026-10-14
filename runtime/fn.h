@@ -13,10 +13,11 @@ typedef struct tern_fnv {
 } tern_fnv;
 
 static inline void rt_fn(tern_fnv *f) { if (f && f->rc >= 0) tern_retain(&f->rc); }
+#define TERN_FN_STACK 0xFFFFFFFFu             // len of a closure block that lives in a stack frame (not freed)
 static inline void rl_fn(tern_fnv *f) {
     if (f && tern_release(&f->rc)) {
         if (f->drop) f->drop(f);
-        tern_block_free(f);
+        if (f->len != TERN_FN_STACK) tern_block_free(f);
     }
 }
 static inline tern_fnv *tern_fn_new(size_t bytes, void *code, void (*drop)(tern_fnv *)) {

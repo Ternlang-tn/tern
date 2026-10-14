@@ -5796,91 +5796,6 @@ fn main():
 true Pair{n: 2, s: "b"}
 ```
 
-### query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not TYPE
-
-Each row becomes one struct, with columns matched to fields by name.
-
-```tern error
-import sqlite
-
-fn main():
-    d = sqlite.open(":memory:")
-    rows: [[str]] = []
-    d.query_into("SELECT 1 AS id", [], &rows)
-```
-
-```error
-6: error: query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not [[str]]
-```
-
-```tern
-import sqlite
-
-struct Row:
-    id: int
-
-fn main():
-    d = sqlite.open(":memory:")
-    rows: [Row] = []
-    n = d.query_into("SELECT 1 AS id", [], &rows)
-    print(n, rows)
-```
-
-```output
-1 [Row{id: 1}]
-```
-
-### d.query_into(sql, params, &out): sql is a str, params a [str]
-
-SQL parameters are always strings, and are bound safely. Convert numbers with `str()`. (An
-argument error is reported on the same line.)
-
-```tern error
-import sqlite
-
-struct Row:
-    id: int
-
-fn main():
-    d = sqlite.open(":memory:")
-    rows: [Row] = []
-    d.query_into("SELECT ? AS id", [7], &rows)
-```
-
-```error
-9: error: argument 3 of `sqlite.query_into` should be [str], not [int]
-9: error: d.query_into(sql, params, &out): sql is a str, params a [str]
-```
-
-```tern
-import sqlite
-
-struct Row:
-    id: int
-
-fn main():
-    d = sqlite.open(":memory:")
-    rows: [Row] = []
-    d.query_into("SELECT ? AS id", [str(7)], &rows)
-    print(rows)
-```
-
-```output
-[Row{id: 7}]
-```
-
-## Runtime errors
-
-A program that compiles can still fail while it runs. A runtime error prints
-`runtime error in FUNCTION (FILE:LINE): MESSAGE` to stderr and ends the program with exit
-status 2, e.g. `runtime error in util.average (util.tn:5): division by zero`. When the
-function was called from others, a second line shows the way it came:
-`  called from report <- main`. (Errors raised inside a library call, like `sqlite`'s, say
-`runtime error: MESSAGE`.)
-There are no exceptions to catch; check before the operation instead, as in the fixes
-below. Inside a web request handler, a runtime error becomes a `500` response and the
-server keeps running (it logs `tern: METHOD PATH failed: ...`).
-
 ### runtime error in F (FILE:N): index N out of bounds (length N)
 
 An array or string index is negative or not less than the length. There are no negative
@@ -6055,19 +5970,6 @@ fn main():
 true
 ```
 
-### runtime error: sqlite: MESSAGE
-
-A SQL statement failed (a syntax error, a missing table, a constraint). The message comes
-from SQLite, and has no `runtime error` prefix; the program ends with status 2, or the
-request gets a `500`. For example, `d.exec("SELEC 1", [])` stops with:
-
-```text
-runtime error: sqlite: near "SELEC": syntax error
-```
-
-`sqlite.open` on a path that can't be opened stops with
-`runtime error: sqlite.open: can't open database`.
-
 ### runtime error: stack overflow (recursion too deep)
 
 A function recursed so deeply that the thread's stack (64MB) ran out, on the main thread,
@@ -6119,4 +6021,3 @@ These are rare:
 | `array too large (over 4 billion elements)` | an array outgrew the size limit |
 | `string too long (over 4GB)` | a string outgrew the size limit |
 | `called a function value that was never set` | a function value was called before any function was stored in it |
-| `sqlite.open: too many databases` | too many databases open at once |

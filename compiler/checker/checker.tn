@@ -2458,10 +2458,14 @@ fn call(c: mut Checker, e: Expr, expected: str) Expr:
                 specs = std_spec(fname)
                 if len(specs) == 0:
                     specs = str_spec(fname)
-                if len(specs) == 0 and fname == "sqlite.query_into":
-                    specs = [Spec(["sqlite.Db", "str", "[str]", "?"], "int")]
                 if len(specs) == 0 and fname == "flag._set":
                     specs = [Spec(["?", "int", "int", "float", "str"], "bool")]
+                if len(specs) == 0 and fname == "sql._put":
+                    specs = [Spec(["?", "int", "int", "int", "float", "str"], "bool")]
+                if len(specs) == 0 and fname == "sql._field":
+                    specs = [Spec(["?", "str"], "int")]
+                if len(specs) == 0 and fname == "sql._tid":
+                    specs = [Spec(["?"], "int")]
                 if len(specs) == 0 and fname == "flag._layout":
                     specs = [Spec(["?"], "str")]
                 if len(specs) > 0 and len(specs[0].params) == len(args):
@@ -2805,25 +2809,6 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if sp.ret != "void":
             note_type(&c, sp.ret, line)
         return sp.ret
-    if f == "sqlite.query_into":
-        t = at[3]
-        row = t
-        if is_arr(t):
-            row = elem(t)
-        if not compat(at[0], "sqlite.Db") or not compat(at[1], "str") or not compat(at[2], "[str]"):
-            err(&c, line, "d.query_into(sql, params, &out): sql is a str, params a [str]")
-        if row != "?":
-            bad = not (row in c.tix)
-            if not bad:
-                for fl in c.types[c.tix[row]].fields:
-                    ft = fl.ty
-                    if ft.starts_with("prelude.Option["):         # NULL is None
-                        ft = ft[15..len(ft) - 1]
-                    if not (ft == "int" or ft == "float" or ft == "bool" or ft == "str" or label_enum(c, ft)):
-                        bad = true
-            if bad:
-                err(&c, line, f"query_into fills a struct (or array of structs) whose fields are int, float, bool, str, or an enum without payloads (or an Option of one); not {t}")
-        return "int"
     if f == "sql.decode_rows":                # (a database driver's rows, straight into structs)
         row = elem(at[1]) if is_arr(at[1]) else at[1]
         if not compat(at[0], "str"):
@@ -2845,6 +2830,19 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if not compat(at[1], "int") or not compat(at[2], "int") or not compat(at[3], "float") or not compat(at[4], "str"):
             err(&c, line, "flag._set(&out, field, i, x, s): field and i are ints, x a float, s a str")
         return "bool"
+    if f == "sql._put" or f == "sql._field" or f == "sql._tid":     # sql._put(&out, field, kind, i, x, s): see cgen_glue sql_put_glue
+        row = elem(at[0]) if is_arr(at[0]) else at[0]
+        if at[0] != "?" and row != "?" and not (row in c.tix and c.types[c.tix[row]].kind != "enum" and json_ok(c, row, [])):
+            err(&c, line, f"{f} fills a struct whose fields json.decode can fill; not {at[0]}")
+        elif row in c.tix and "json._dec" in c.fix:
+            pcols: [str] = []
+            for fl in c.types[c.tix[row]].fields:
+                ft = json_option_inner(c, fl.ty) if json_option_inner(c, fl.ty) != "" else fl.ty
+                if not (ft == "int" or ft == "float" or ft == "bool" or ft == "str") and not label_enum(c, ft):
+                    pcols.push(ft)
+            for ft in pcols:
+                instantiate_fn(&c, "json._dec", [ft], line)
+        return "bool" if f == "sql._put" else "int"
     if f == "flag._layout":                   # flag._layout(v): the table of v's fields (cgen_glue flag_layout)
         return "str"
     if f == "str":
