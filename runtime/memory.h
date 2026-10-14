@@ -1,7 +1,7 @@
 // Tern runtime: the heap region, compressed references, and the per-thread allocator.
 // ---------------------------------------------------------------- memory
 // Small blocks (<= 512 bytes, in 8-byte size classes): each thread keeps a LIFO free
-// list per class (the fast path: a pop or a push, no locks, no atomics). Every 64KB of
+// list per class (the fast path: a pop or a push, no locks, no atomics). Every 16KB of
 // frees, the list is sealed into a batch; batches stack up per thread, and once a
 // thread holds more than TERN_LOCAL_BYTES of them, each class hands its older half to a
 // global pool in O(1) chunks. So memory one thread frees is reused by any other thread,
@@ -37,8 +37,12 @@ static int64_t tern_n_alloc, tern_n_free, tern_n_cow, tern_n_immortal;
 static inline size_t tern_class_bytes(uint32_t c) { return (size_t)c * TERN_GRAN; }
 #define TERN_SLAB ((size_t)64 << 10)
 #define TERN_CARVE ((size_t)4 << 10)             // a slab is carved this much at a time (tern_alloc_slow)
-#define TERN_BATCH ((uint32_t)64 << 10)           // bytes per batch (rounded up to whole blocks)
-#define TERN_LOCAL_BYTES ((size_t)1 << 20)       // free batches a thread keeps, all classes
+// Small batches and a small local limit: when one thread frees what others allocate (a
+// queue's consumer, sqlite's exec_later committer), what it holds and what each producer
+// holds of a batch it took is memory nobody uses; 64KB batches and a 1MB limit kept 2-3MB of
+// an 8-thread server's heap that way (256KB and 16KB: 1.2MB), at the same speed.
+#define TERN_BATCH ((uint32_t)16 << 10)           // bytes per batch (rounded up to whole blocks)
+#define TERN_LOCAL_BYTES ((size_t)256 << 10)     // free batches a thread keeps, all classes
 typedef struct tern_block {
     struct tern_block *next;                       // next free block
     struct tern_block *batch;                      // (first block of a batch) next batch
