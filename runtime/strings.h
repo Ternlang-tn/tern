@@ -635,6 +635,27 @@ static inline __attribute__((always_inline)) void tern_sb_pieces(tern_sb *b, Str
     }
     for (int i = 0; i < k; i++) { tern_cpy(b->w, ps[i].p, (size_t)ps[i].n); b->w += ps[i].n; }
 }
+// room for n more bytes at the end of *p (n > 0), counted in its length: the caller writes them
+// (codegen's s += pieces whose lengths are all known)
+static inline __attribute__((always_inline)) char *str_room(Str_t **p, int64_t n) {
+    Str_t *s = *p;
+    if (TERN_UNLIKELY(!(tern_is_unique(&s->rc) && str_cap(s) - (int64_t)s->len >= n))) s = str_reserve(p, n);
+    char *w = s->data + s->len;
+    s->len += (uint32_t)n;
+    return w;
+}
+// ... in a string builder
+static inline __attribute__((always_inline)) char *tern_sb_room(tern_sb *b, Str_t **p, int64_t n) {
+    if (TERN_UNLIKELY(b->e - b->w < n)) {
+        Str_t *s = tern_sb_grow(*p, b->w, n, false);
+        *p = s;
+        b->w = s->data + s->len;
+        b->e = s->data + str_cap(s);
+    }
+    char *w = b->w;
+    b->w += n;
+    return w;
+}
 static inline void tern_sb_reserve(tern_sb *b, Str_t **p, int64_t n) {
     if (n > 0 && b->e - b->w < n) {
         Str_t *s = tern_sb_grow(*p, b->w, n, true);
@@ -883,34 +904,7 @@ static void str_append_json(Str_t **o, const Str_t *s) {
 }
 static Str_t *str_json_quote(const Str_t *s) {       // "...", escaped for JSON
     Str_t *out = str_new(s->len + 2);
-    str_append_raw(&out, "\"", 1);
-    uint32_t start = 0;
-    for (uint32_t i = 0; i < s->len; i++) {
-        unsigned char c = (unsigned char)s->data[i];
-        if (c >= 0x80) {                    // valid UTF-8 as is; a stray byte becomes U+FFFD
-            uint32_t k = tern_utf8_seq((const unsigned char *)s->data + i, s->len - i);
-            if (k) { i += k - 1; continue; }
-            str_append_raw(&out, s->data + start, i - start);
-            str_append_raw(&out, "\xEF\xBF\xBD", 3);
-            start = i + 1;
-            continue;
-        }
-        if (c >= 0x20 && c != '"' && c != '\\') continue;
-        str_append_raw(&out, s->data + start, i - start);
-        char esc[8]; int n;
-        switch (c) {
-        case '"': n = 2; memcpy(esc, "\\\"", 2); break;
-        case '\\': n = 2; memcpy(esc, "\\\\", 2); break;
-        case '\n': n = 2; memcpy(esc, "\\n", 2); break;
-        case '\r': n = 2; memcpy(esc, "\\r", 2); break;
-        case '\t': n = 2; memcpy(esc, "\\t", 2); break;
-        default: n = snprintf(esc, sizeof esc, "\\u%04x", c);
-        }
-        str_append_raw(&out, esc, n);
-        start = i + 1;
-    }
-    str_append_raw(&out, s->data + start, s->len - start);
-    str_append_raw(&out, "\"", 1);
+    str_append_json(&out, s);
     return out;
 }
 

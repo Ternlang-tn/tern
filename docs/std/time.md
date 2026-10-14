@@ -118,8 +118,12 @@ RFC 3339 is the timestamp format of JSON APIs and logs. `parse_rfc3339` accepts 
 space between date and time, any fraction of a second, and `Z` or a `+hh:mm` offset (an
 offset is required: a time without one is ambiguous). Layouts are C's strftime / strptime
 ones (`%Y %m %d %H %M %S %j %A %B %Z`, ...) plus `%L` for milliseconds and `%f` for
-microseconds. A parse that fails returns `0.0` and `time.error()` says why; after a
-success `time.error()` is `""`.
+microseconds, with English names on every system. `parse` reads the same directives: the
+whole input must match the whole layout (`"Mar 18"` doesn't match `"%b %d %Y"`), numbers
+may have spaces before them, `%z` (`+0200`, `+02:00` or `Z`), `%Z` (`UTC` or `GMT`) and `%s`
+set the time, and weekday names and `%j` are read but don't. Fields the layout doesn't
+have are 1900-01-01 00:00:00. A parse that fails returns `0.0` and `time.error()` says why;
+after a success `time.error()` is `""`.
 
 ```tern
 import time

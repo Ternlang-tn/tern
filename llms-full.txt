@@ -7818,7 +7818,9 @@ fn _loose(s: str, name: str) bool:
 #   log.recent(n int) [Record]        the newest n, oldest first (Record: time, level, msg, fields)
 #   log.keep(name str) bool           keep records from this level up instead ("info", "off", ...)
 
-import json
+import os
+import task
+import time
 
 struct Record:
     time: float                 # seconds since 1970
@@ -7826,19 +7828,130 @@ struct Record:
     msg: str
     fields: {str: str}
 
+const _NAMES = ["debug", "info", "warn", "error"]
+const _LEVEL = task.atomic(-1)          # -1 until read from the environment (TERN_LOG_LEVEL)
+const _FORMAT = task.atomic(0)          # 0 logfmt, 1 json, 2 text
+const _KEEP = task.atomic(2)            # log.recent keeps records from this level up (warn)
+const _RING = task.shared(_Ring([], 0))
+
+struct _Ring:
+    recs: [Record]              # up to _RING_N, the oldest at next once it's full
+    next: int
+
+const _RING_N = 100
+
+fn _level_of(s: str) int:
+    l = s.lower()
+    for i, nm in _NAMES:
+        if l == nm:
+            return i
+    if l == "warning":
+        return 2
+    if l == "off" or l == "none":
+        return 4
+    return -1
+
+fn _init():
+    if _LEVEL.load() >= 0:
+        return
+    f = os.env("TERN_LOG_FORMAT", "").lower()
+    _FORMAT.store(1 if f == "json" else 2 if f == "text" else 0)
+    lv = _level_of(os.env("TERN_LOG_LEVEL", ""))
+    _LEVEL.store(lv if lv >= 0 else 1)
+
+# "debug", "info" (default), "warn", "error", "off"; false (and no change) for another name
+fn set_level(name: str) bool:
+    lv = _level_of(name)
+    _init()
+    if lv < 0:
+        return false
+    _LEVEL.store(lv)
+    return true
+
+# "logfmt" (default), "json", "text"; false (and no change) for another name
+fn set_format(name: str) bool:
+    f = 0 if name == "logfmt" else 1 if name == "json" else 2 if name == "text" else -1
+    _init()
+    if f < 0:
+        return false
+    _FORMAT.store(f)
+    return true
+
+# log.recent keeps records from this level up instead ("off": none); false for another name
+fn keep(name: str) bool:
+    lv = _level_of(name)
+    if lv < 0:
+        return false
+    _KEEP.store(lv)
+    return true
+
 fn recent(n: int) [Record]:
-    out: [Record] = []
-    json.decode(_recent(n), &out)
-    return out
+    fn newest(r: mut _Ring) [Record]:
+        out: [Record] = []
+        k = len(r.recs)
+        m = min(n, k)
+        for i in 0..m:
+            out.push(r.recs[(r.next - m + i + k) % k])
+        return out
+    return _RING.update(newest)
+
+fn _remember(level: int, msg: str, fields: {str: str}):
+    rec = Record(time.now(), _NAMES[level], msg, fields)
+    fn add(r: mut _Ring) int:
+        if len(r.recs) < _RING_N:
+            r.recs.push(rec)
+            r.next = len(r.recs) % _RING_N
+        else:
+            r.recs[r.next] = rec
+            r.next = (r.next + 1) % _RING_N
+        return 0
+    _RING.update(add)
+
+# logfmt's value: as it is, or quoted (JSON's escapes) if it's empty or has a space, a quote,
+# =, \, a control character or a non-ASCII one
+fn _logfmt_val(o: mut str, v: str):
+    quote = len(v) == 0
+    for i in 0..len(v):
+        b = v.byte(i)
+        if b <= 32 or b == 34 or b == 61 or b == 92 or b >= 128:
+            quote = true
+            break
+    if quote:
+        o += json_quote(v)
+    else:
+        o += v
 
 fn _log(level: int, msg: str, fields: {str: str}):
-    if not _enabled(level):
+    _init()
+    keep = _KEEP.load()
+    if level >= keep and keep < 4:
+        _remember(level, msg, fields)
+    if level < _LEVEL.load():
         return
-    kv: [str] = []
-    for k, v in fields:
-        kv.push(k)
-        kv.push(v)
-    _write(level, msg, kv)
+    now = time.now()
+    lv = _NAMES[level]
+    f = _FORMAT.load()
+    o = ""
+    o.reserve(64 + len(msg) + len(fields) * 24)
+    if f == 1:
+        o += "{\"time\":\"" + time.format(now, "%Y-%m-%dT%H:%M:%S.%LZ") + "\",\"level\":\"" + lv + "\",\"msg\":" + json_quote(msg)
+        for k, v in fields:
+            o += "," + json_quote(k) + ":" + json_quote(v)
+        o += "}\n"
+    elif f == 2:
+        o += time.format(now, "%Y-%m-%d %H:%M:%S.%L") + " " + ["DEBUG", "INFO ", "WARN ", "ERROR"][level] + " " + msg
+        for k, v in fields:
+            o += " " + k + "="
+            _logfmt_val(&o, v)
+        o += "\n"
+    else:
+        o += "time=" + time.format(now, "%Y-%m-%dT%H:%M:%S.%LZ") + " level=" + lv + " msg="
+        _logfmt_val(&o, msg)
+        for k, v in fields:
+            o += " " + k + "="
+            _logfmt_val(&o, v)
+        o += "\n"
+    _out(o)
 
 fn debug(msg: str):
     _log(0, msg, {})
@@ -13591,6 +13704,19 @@ fn includes(s: str, sub: str):
 #   work()
 #   print("took", time.duration(float(time.mono_ns() - start) / 1e9))
 #   d = time.utc(time.parse_rfc3339("2026-02-28T23:30:00-05:00"))    # d.day == 1, d.month == 3
+#
+# Layouts (format and parse): %Y year, %m month, %d day (%e space-padded), %H hour (%k
+# space-padded), %I %l 12-hour, %p AM/PM, %M minute, %S second, %L milliseconds, %f
+# microseconds, %y two-digit year, %C century, %j day of the year, %a %A weekday, %b %h %B
+# month, %z offset (+0000), %Z zone name, %s seconds since 1970, %u %w weekday number, %U %W
+# %V week number, %G %g ISO year, %F %T %D %R %r %c %x %X %+ the usual combinations, %n %t
+# %% (E and O modifiers are ignored). Names are English (the C locale).
+# Parsing reads the same directives, and the whole input must match the whole layout;
+# numbers may have spaces before them; %z (+hhmm, +hh:mm or Z), %Z (UTC, GMT) and %s set
+# the time; weekday names and %j are read but don't. Missing fields are 1900-01-01 00:00:00.
+
+import binary
+import math
 
 struct Date:
     year: int
@@ -13604,11 +13730,24 @@ struct Date:
     yday: int                   # 1..366
     offset: int                 # seconds east of UTC (0 for utc())
 
+const _DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const _POW10 = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0]
+const _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
 fn utc(t: float) Date:
-    return _fields(t, false)
+    sn = _split(t)
+    return _civil(sn.0, sn.1)
 
 fn local(t: float) Date:
     return _fields(t, true)
+
+# the local zone's offset from UTC at t, in seconds
+fn offset(t: float) int:
+    return _fields(t, true).offset
+
+# A UTC time from fields; months and days out of range carry over, like timegm
+fn date(year: int, month: int, day: int, hour: int, minute: int, second: int) float:
+    return _utc_from(year, month, day, hour, minute, float(second))
 
 # with Result: t = time.try_parse_rfc3339(s)?   (Err: "time: not an RFC 3339 time: ...")
 fn try_parse_rfc3339(s: str) Result[float, str]:
@@ -13628,6 +13767,815 @@ fn try_parse_duration(s: str) Result[float, str]:
     if error() != "":
         return Err("time: " + error())
     return Ok(d)
+
+# ---------------------------------------------------------------- calendar arithmetic
+
+# t as whole seconds (rounded toward -infinity) and nanoseconds (rounded to nearest)
+fn _split(t: float) (int, int):
+    f = math.floor(t)
+    s = int(f)
+    ns = int((t - f) * 1e9 + 0.5)
+    if ns >= 1000000000:
+        s += 1
+        ns -= 1000000000
+    return (s, ns)
+
+fn _leap(y: int) bool:
+    return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+
+# the UTC fields of s seconds since 1970
+fn _civil(s: int, ns: int) Date:
+    days = s / 86400
+    sod = s % 86400
+    if sod < 0:
+        sod += 86400
+        days -= 1
+    # C. Neri and L. Schneider, "Euclidean affine functions and their application to calendar
+    # algorithms" (2022): three divisions. The day number is shifted by 730000000 eras of 400
+    # years so that everything is positive for any day a 64-bit time can name.
+    n = days + 106650810719468                      # 719468 + 146097 * 730000000
+    n1 = 4 * n + 3
+    c = n1 / 146097
+    n2 = (n1 % 146097) | 3                          # 4 * (day in the century) + 3
+    p2 = 2939745 * n2
+    ny = (p2 & 4294967295) / 11758980               # day of the year from March 1 (2939745 * 4)
+    n3 = 2141 * ny + 197913
+    m = n3 >> 16
+    d = (n3 & 65535) / 2141 + 1
+    y = 100 * c + (p2 >> 32) - 292000000000         # 400 * 730000000
+    yday = 0
+    if ny >= 306:                                   # January, February: next year's
+        y += 1
+        m -= 12
+        yday = ny - 305
+    else:
+        yday = ny + 60 + (1 if _leap(y) else 0)
+    wday = (days % 7 + 11) % 7
+    return Date(y, m, d, sod / 3600, sod / 60 % 60, sod % 60, ns, wday, yday, 0)
+
+fn _days_from_civil(y0: int, m: int, d: int) int:
+    y = y0 - (1 if m <= 2 else 0)
+    era = (y if y >= 0 else y - 399) / 400
+    yoe = y - era * 400
+    doy = (153 * (m + (-3 if m > 2 else 9)) + 2) / 5 + d - 1
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+
+fn _utc_from(y: int, mo: int, d: int, h: int, mi: int, s: float) float:
+    m0 = mo - 1
+    yy = y + (m0 / 12 if m0 >= 0 else -((11 - m0) / 12))
+    m0 = ((m0 % 12) + 12) % 12
+    return float(_days_from_civil(yy, m0 + 1, 1) + d - 1) * 86400.0 + float(h * 3600 + mi * 60) + s
+
+# ---------------------------------------------------------------- formatting
+
+fn format(t: float, layout: str) str:
+    sn = _split(t)
+    return _format(_civil(sn.0, sn.1), sn.0, t, false, layout)
+
+fn format_local(t: float, layout: str) str:
+    return _format(_fields(t, true), _split(t).0, t, true, layout)
+
+fn rfc3339(t: float) str:
+    return _rfc(t, false)
+
+fn rfc3339_local(t: float) str:
+    return _rfc(t, true)
+
+fn _rfc(t: float, local: bool) str:
+    sn = _split(t)
+    d = _fields(t, true) if local else _civil(sn.0, sn.1)
+    y = d.year
+    msv = d.nano / 1000000
+    if y >= 0 and y <= 9999 and d.offset == 0:      # (one string, written once)
+        o = ""
+        o.reserve(32)
+        if msv == 0:
+            o += chr(48 + y / 1000) + chr(48 + y / 100 % 10) + chr(48 + y / 10 % 10) + chr(48 + y % 10) + "-" + chr(48 + d.month / 10) + chr(48 + d.month % 10) + "-" + chr(48 + d.day / 10) + chr(48 + d.day % 10) + "T" + chr(48 + d.hour / 10) + chr(48 + d.hour % 10) + ":" + chr(48 + d.minute / 10) + chr(48 + d.minute % 10) + ":" + chr(48 + d.second / 10) + chr(48 + d.second % 10) + "Z"
+            return o
+        o += chr(48 + y / 1000) + chr(48 + y / 100 % 10) + chr(48 + y / 10 % 10) + chr(48 + y % 10) + "-" + chr(48 + d.month / 10) + chr(48 + d.month % 10) + "-" + chr(48 + d.day / 10) + chr(48 + d.day % 10) + "T" + chr(48 + d.hour / 10) + chr(48 + d.hour % 10) + ":" + chr(48 + d.minute / 10) + chr(48 + d.minute % 10) + ":" + chr(48 + d.second / 10) + chr(48 + d.second % 10) + "." + chr(48 + msv / 100) + chr(48 + msv / 10 % 10) + chr(48 + msv % 10) + "Z"
+        return o
+    o = ""
+    o.reserve(32)
+    _num(&o, y, 4, "0")
+    o += "-" + chr(48 + d.month / 10) + chr(48 + d.month % 10) + "-" + chr(48 + d.day / 10) + chr(48 + d.day % 10)
+    o += "T" + chr(48 + d.hour / 10) + chr(48 + d.hour % 10) + ":" + chr(48 + d.minute / 10) + chr(48 + d.minute % 10)
+    o += ":" + chr(48 + d.second / 10) + chr(48 + d.second % 10)
+    if msv != 0:
+        o += "." + chr(48 + msv / 100) + chr(48 + msv / 10 % 10) + chr(48 + msv % 10)
+    if d.offset == 0:
+        o += "Z"
+    else:
+        a = abs(d.offset)
+        o += ("-" if d.offset < 0 else "+") + chr(48 + a / 36000) + chr(48 + a / 3600 % 10) + ":" + chr(48 + a % 3600 / 600) + chr(48 + a % 3600 / 60 % 10)
+    return o
+
+# v in at least width digits, padded with pad (the sign counts toward the width, like printf)
+fn _num(o: mut str, v: int, width: int, pad: str):
+    if v >= 0 and v < 100 and width == 2:
+        if v < 10:
+            o += pad + chr(48 + v)
+        else:
+            o += chr(48 + v / 10) + chr(48 + v % 10)
+        return
+    t = str(v if v >= 0 else -v)
+    w = width
+    if v < 0:
+        o += "-"
+        w -= 1
+    if len(t) < w:
+        o += pad * (w - len(t))
+    o += t
+
+# ISO 8601 week-based year and week number
+fn _iso_week(d: Date) (int, int):
+    yd = d.yday - 1
+    wd = (d.weekday + 6) % 7                        # 0 Monday
+    w = (yd - wd + 10) / 7
+    y = d.year
+    if w < 1:
+        y -= 1
+        w = (yd + (366 if _leap(y) else 365) - wd + 10) / 7
+    elif w == 53:
+        if yd - wd + 3 >= (366 if _leap(y) else 365):      # this week's Thursday is in next year
+            w = 1
+            y += 1
+    return (y, w)
+
+# "+0200"
+fn _zone_num(off: int) str:
+    a = abs(off)
+    return ("-" if off < 0 else "+") + chr(48 + a / 36000) + chr(48 + a / 3600 % 10) + chr(48 + a % 3600 / 600) + chr(48 + a % 3600 / 60 % 10)
+
+# v in at least width digits, padded with pad (the sign counts toward the width, like printf)
+fn _numstr(v: int, width: int, pad: str) str:
+    o = ""
+    _num(&o, v, width, pad)
+    return o
+
+# (every append in the loop is of pieces, so it runs as a string builder)
+fn _format(d: Date, epoch: int, t: float, local: bool, lay: str) str:
+    o = ""
+    o.reserve(len(lay) * 3 + 16)
+    i = 0
+    n = len(lay)
+    while i < n:
+        c = lay.byte(i)
+        if c != 37:
+            j = i + 1
+            while j < n and lay.byte(j) != 37:
+                j += 1
+            if j == i + 1:
+                o += chr(c)
+            else:
+                o += lay[i..j]
+            i = j
+            continue
+        i += 1
+        if i >= n:
+            o += "%"
+            break
+        c = lay.byte(i)
+        i += 1
+        if c == 69 or c == 79:                      # E, O (the C locale: the same as without)
+            if i < n:
+                c = lay.byte(i)
+                i += 1
+        match c:
+            89:                                     # Y
+                y = d.year
+                if y >= 1000 and y < 10000:
+                    o += chr(48 + y / 1000) + chr(48 + y / 100 % 10) + chr(48 + y / 10 % 10) + chr(48 + y % 10)
+                else:
+                    x = _numstr(y, 4, "0")
+                    o += x
+            109:                                    # m
+                o += chr(48 + d.month / 10) + chr(48 + d.month % 10)
+            100:                                    # d
+                o += chr(48 + d.day / 10) + chr(48 + d.day % 10)
+            72:                                     # H
+                o += chr(48 + d.hour / 10) + chr(48 + d.hour % 10)
+            77:                                     # M
+                o += chr(48 + d.minute / 10) + chr(48 + d.minute % 10)
+            83:                                     # S
+                o += chr(48 + d.second / 10) + chr(48 + d.second % 10)
+            76:                                     # L
+                v = d.nano / 1000000
+                o += chr(48 + v / 100) + chr(48 + v / 10 % 10) + chr(48 + v % 10)
+            102:                                    # f
+                v = d.nano / 1000
+                o += chr(48 + v / 100000) + chr(48 + v / 10000 % 10) + chr(48 + v / 1000 % 10) + chr(48 + v / 100 % 10) + chr(48 + v / 10 % 10) + chr(48 + v % 10)
+            70:                                     # F
+                y = d.year
+                if y >= 1000 and y < 10000:
+                    o += chr(48 + y / 1000) + chr(48 + y / 100 % 10) + chr(48 + y / 10 % 10) + chr(48 + y % 10)
+                else:
+                    x = _numstr(y, 4, "0")
+                    o += x
+                o += "-" + chr(48 + d.month / 10) + chr(48 + d.month % 10) + "-" + chr(48 + d.day / 10) + chr(48 + d.day % 10)
+            84 | 88:                                # T X
+                o += chr(48 + d.hour / 10) + chr(48 + d.hour % 10) + ":" + chr(48 + d.minute / 10) + chr(48 + d.minute % 10) + ":" + chr(48 + d.second / 10) + chr(48 + d.second % 10)
+            101 | 107:                              # e k
+                v = d.day if c == 101 else d.hour
+                if v < 10:
+                    o += " " + chr(48 + v)
+                else:
+                    o += chr(48 + v / 10) + chr(48 + v % 10)
+            73 | 108:                               # I l
+                h = d.hour % 12
+                v = 12 if h == 0 else h
+                if v >= 10:
+                    o += "1" + chr(48 + v % 10)
+                elif c == 73:
+                    o += "0" + chr(48 + v)
+                else:
+                    o += " " + chr(48 + v)
+            106:                                    # j
+                o += chr(48 + d.yday / 100) + chr(48 + d.yday / 10 % 10) + chr(48 + d.yday % 10)
+            121:                                    # y
+                v = abs(d.year % 100)
+                o += chr(48 + v / 10) + chr(48 + v % 10)
+            67:                                     # C
+                if d.year < 0 and d.year > -100:
+                    o += "-0"
+                else:
+                    x = _numstr(d.year / 100, 2, "0")
+                    o += x
+            97:                                     # a
+                o += _DAYS[d.weekday][..3]
+            65:                                     # A
+                x = _DAYS[d.weekday]
+                o += x
+            98 | 104:                               # b h
+                o += _MONTHS[d.month - 1][..3]
+            66:                                     # B
+                x = _MONTHS[d.month - 1]
+                o += x
+            112:                                    # p
+                if d.hour < 12:
+                    o += "AM"
+                else:
+                    o += "PM"
+            117:                                    # u
+                o += chr(48 + (7 if d.weekday == 0 else d.weekday))
+            119:                                    # w
+                o += chr(48 + d.weekday)
+            85:                                     # U
+                v = (d.yday - 1 + 7 - d.weekday) / 7
+                o += chr(48 + v / 10) + chr(48 + v % 10)
+            87:                                     # W
+                v = (d.yday - 1 + 7 - (d.weekday + 6) % 7) / 7
+                o += chr(48 + v / 10) + chr(48 + v % 10)
+            86 | 71 | 103:                          # V G g
+                yw = _iso_week(d)
+                if c == 86:
+                    o += chr(48 + yw.1 / 10) + chr(48 + yw.1 % 10)
+                elif c == 71:
+                    x = _numstr(yw.0, 4, "0")
+                    o += x
+                else:
+                    v = abs(yw.0 % 100)
+                    o += chr(48 + v / 10) + chr(48 + v % 10)
+            115:                                    # s
+                x = str(epoch)
+                o += x
+            122:                                    # z
+                x = _zone_num(d.offset)
+                o += x
+            90:                                     # Z
+                if local:
+                    x = _zone(t)
+                    o += x
+                else:
+                    o += "UTC"
+            110:                                    # n
+                o += "\n"
+            116:                                    # t
+                o += "\t"
+            37:
+                o += "%"
+            82:                                     # R
+                x = _format(d, epoch, t, local, "%H:%M")
+                o += x
+            114:                                    # r
+                x = _format(d, epoch, t, local, "%I:%M:%S %p")
+                o += x
+            68 | 120:                               # D x
+                x = _format(d, epoch, t, local, "%m/%d/%y")
+                o += x
+            99:                                     # c
+                x = _format(d, epoch, t, local, "%a %b %e %H:%M:%S %Y")
+                o += x
+            43:                                     # +
+                x = _format(d, epoch, t, local, "%a %b %e %H:%M:%S %Z %Y")
+                o += x
+            _:
+                o += chr(c)
+    return o
+
+# ---------------------------------------------------------------- durations
+
+# the float's bits
+fn _bits(x: float) int:
+    b = "\x00" * 8
+    binary.set_f64le(&b, 0, x)
+    return binary.u64le(b, 0)
+
+# printf's %.<d>f for 0 <= x < 2^53 / 10^d, d <= 4: the exact binary value, rounded half to even
+fn _fixed(x: float, d: int) str:
+    pow = 1
+    for k in 0..d:
+        pow *= 10
+    bits = _bits(x)
+    e = (bits >> 52) & 2047
+    m = bits & 0xFFFFFFFFFFFFF
+    if e == 0:
+        e = 1
+    else:
+        m = m | (1 << 52)
+    sh = 1075 - e                                   # x = m / 2^sh
+    v = 0                                           # x * 10^d, truncated
+    up = false
+    if sh <= 0:
+        v = (m << (-sh)) * pow
+    else:
+        sticky = false
+        if sh > 60:
+            cut = sh - 60
+            if cut >= 63:
+                sticky = m != 0
+                m = 0
+            else:
+                sticky = m & ((1 << cut) - 1) != 0
+                m = m >> cut
+            sh = 60
+        mask = (1 << sh) - 1
+        v = m >> sh
+        r = m & mask
+        for k in 0..d:
+            r *= 10
+            v = v * 10 + (r >> sh)
+            r = r & mask
+        half = 1 << (sh - 1)
+        up = r > half or (r == half and (sticky or v % 2 == 1))
+    if up:
+        v += 1
+    ip = str(v / pow)
+    if d == 0:
+        return ip
+    f = str(v % pow)
+    return ip + "." + "0" * (d - len(f)) + f
+
+# without trailing zeros after the point (and the point if nothing is left after it)
+fn _trim0(s: str) str:
+    if not s.contains("."):
+        return s
+    e = len(s)
+    while e > 0 and s.byte(e - 1) == 48:
+        e -= 1
+    if e > 0 and s.byte(e - 1) == 46:
+        e -= 1
+    return s[..e]
+
+# printf's %.4g for 1 <= x < 1000
+fn _g4(x: float) str:
+    d = 3 if x < 10.0 else 2 if x < 100.0 else 1
+    s = _fixed(x, d)
+    if len(s) - d - 1 > 4 - d:                      # rounded up to the next power of ten
+        s = _fixed(x, max(d - 1, 0))
+    return _trim0(s)
+
+# "1h2m3.5s", "250ms", "12us", "0s" (Go's style)
+fn duration(secs: float) str:
+    o = ""
+    x = secs
+    if x < 0.0:
+        o += "-"
+        x = -x
+    if x == 0.0:
+        return o + "0s"
+    if x < 1e-6:
+        return o + _fixed(x * 1e9, 0) + "ns"
+    if x < 1e-3:
+        return o + _g4(x * 1e6) + "us"
+    if x < 1.0:
+        return o + _g4(x * 1e3) + "ms"
+    whole = int(x)
+    h = whole / 3600
+    m = whole % 3600 / 60
+    s = x - float(h * 3600 + m * 60)
+    if h != 0:
+        o += str(h) + "h"
+    if h != 0 or m != 0:
+        o += str(m) + "m"
+    return o + _trim0(_fixed(s, 3)) + "s"
+
+# (the longest number at s[a..b], which holds only digits and dots)
+fn _strtod(s: str, a: int, b: int) float:
+    e = a
+    while e < b and s.byte(e) >= 48 and s.byte(e) <= 57:
+        e += 1
+    if e < b and s.byte(e) == 46:
+        f = e + 1
+        while f < b and s.byte(f) >= 48 and s.byte(f) <= 57:
+            f += 1
+        if f > e + 1 or e > a:
+            e = f
+    if e == a:
+        return 0.0
+    # digits and at most 15 of them: m / 10^k is exact in both parts, so the one division
+    # rounds correctly (strtod's answer); otherwise strtod itself
+    m = 0
+    k = -1
+    nd = 0
+    for i in a..e:
+        c = s.byte(i)
+        if c == 46:
+            k = 0
+        else:
+            m = m * 10 + c - 48
+            nd += 1
+            if k >= 0:
+                k += 1
+    if nd > 15:
+        return s[a..e].to_float(0.0)
+    if k <= 0:
+        return float(m)
+    return float(m) / _POW10[k]
+
+fn _digit_or_dot(c: int) bool:
+    return (c >= 48 and c <= 57) or c == 46
+
+# "1h30m", "2.5s", "300ms", "-1m", "7d", "2w" -> seconds; 0.0 and time.error() set if s isn't one
+fn parse_duration(s: str) float:
+    n = len(s)
+    p = 0
+    sign = 1.0
+    if p < n and (s.byte(p) == 45 or s.byte(p) == 43):
+        sign = -1.0 if s.byte(p) == 45 else 1.0
+        p += 1
+    if p == n:
+        return _bad_duration(s)
+    if n - p == 1 and s.byte(p) == 48:
+        _set_error("")
+        return 0.0
+    total = 0.0
+    while p < n:
+        num = p
+        while p < n and _digit_or_dot(s.byte(p)):
+            p += 1
+        if p == num:
+            return _bad_duration(s)
+        v = _strtod(s, num, p)
+        u = p
+        while p < n and not _digit_or_dot(s.byte(p)):
+            p += 1
+        k = p - u
+        if k == 0:
+            return _bad_duration(s)
+        c = s.byte(u)
+        if k == 1 and c == 119:                     # w
+            total += v * 604800.0
+        elif k == 1 and c == 100:                   # d
+            total += v * 86400.0
+        elif k == 1 and c == 104:                   # h
+            total += v * 3600.0
+        elif k == 1 and c == 109:                   # m
+            total += v * 60.0
+        elif k == 1 and c == 115:                   # s
+            total += v
+        elif k == 2 and s.byte(u + 1) == 115 and c == 109:      # ms (divide for the small
+            total += v / 1e3                                    # units: 45us is exactly 45/1e6)
+        elif (k == 2 and s.byte(u + 1) == 115 and c == 117) or (k == 3 and s[u..p] == "\xc2\xb5s"):
+            total += v / 1e6
+        elif k == 2 and s.byte(u + 1) == 115 and c == 110:      # ns
+            total += v / 1e9
+        else:
+            return _bad_duration(s)
+    _set_error("")
+    return sign * total
+
+fn _bad_duration(s: str) float:
+    _set_error("not a duration: \"" + _clip(s, 40) + "\" (write e.g. \"1h30m\", \"7d\", \"2.5s\", \"300ms\")")
+    return 0.0
+
+# ---------------------------------------------------------------- parsing
+
+# s's first n bytes, up to a NUL (as the error messages quote their input)
+fn _clip(s: str, n: int) str:
+    z = s.find("\x00")
+    e = z if z >= 0 and z < n else min(len(s), n)
+    return s[..e]
+
+# n digits at p, or -1
+fn _digits(s: str, p: int, n: int) int:
+    if p + n > len(s):
+        return -1
+    v = 0
+    for k in 0..n:
+        c = s.byte(p + k)
+        if c < 48 or c > 57:
+            return -1
+        v = v * 10 + c - 48
+    return v
+
+# RFC 3339 / ISO 8601: "2026-09-28T06:45:12Z", "...12.345+02:00", "2026-09-28 06:45:12Z";
+# 0.0 and time.error() set if s isn't one
+fn parse_rfc3339(s: str) float:
+    y = _digits(s, 0, 4)
+    if y < 0 or len(s) < 19 or s.byte(4) != 45:
+        return _bad_rfc(s)
+    mo = _digits(s, 5, 2)
+    if mo < 0 or s.byte(7) != 45:
+        return _bad_rfc(s)
+    d = _digits(s, 8, 2)
+    t = s.byte(10)
+    if d < 0 or (t != 84 and t != 116 and t != 32):
+        return _bad_rfc(s)
+    h = _digits(s, 11, 2)
+    if h < 0 or s.byte(13) != 58:
+        return _bad_rfc(s)
+    mi = _digits(s, 14, 2)
+    if mi < 0 or s.byte(16) != 58:
+        return _bad_rfc(s)
+    sec = _digits(s, 17, 2)
+    if sec < 0 or mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sec > 60:
+        return _bad_rfc(s)
+    p = 19
+    n = len(s)
+    frac = 0.0
+    scale = 0.1
+    if p < n and (s.byte(p) == 46 or s.byte(p) == 44):
+        p += 1
+        if p >= n or s.byte(p) < 48 or s.byte(p) > 57:
+            return _bad(0.0, "not an RFC 3339 time: bad fraction")
+        while p < n and s.byte(p) >= 48 and s.byte(p) <= 57:
+            frac += float(s.byte(p) - 48) * scale
+            scale /= 10.0
+            p += 1
+    off = 0
+    if p < n and (s.byte(p) == 90 or s.byte(p) == 122):
+        p += 1
+    elif p < n and (s.byte(p) == 43 or s.byte(p) == 45):
+        sign = -1 if s.byte(p) == 45 else 1
+        p += 1
+        oh = _digits(s, p, 2)
+        om = _digits(s, p + 3, 2) if p + 2 < n and s.byte(p + 2) == 58 else -1
+        if oh < 0 or om < 0:
+            return _bad(0.0, "not an RFC 3339 time: bad offset")
+        off = sign * (oh * 3600 + om * 60)
+        p += 5
+    else:
+        return _bad(0.0, "not an RFC 3339 time: no time zone (Z or +hh:mm)")
+    if p != n:
+        return _bad(0.0, "not an RFC 3339 time: extra text")
+    _set_error("")
+    return _utc_from(y, mo, d, h, mi, float(sec) + frac) - float(off)
+
+fn _bad_rfc(s: str) float:
+    return _bad(0.0, "not an RFC 3339 time: " + _clip(s, 60))
+
+fn _bad(v: float, why: str) float:
+    _set_error(why)
+    return v
+
+# strptime-style parsing (the C locale)
+struct _P:
+    s: str
+    p: int
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+    frac: float
+    pm: int                     # -1 none, 0 AM, 1 PM
+    h12: bool
+    off: int                    # %z, in seconds east of UTC
+    has_off: bool
+    epoch: int                  # %s
+    has_epoch: bool
+
+fn _space(c: int) bool:
+    return c == 32 or (c >= 9 and c <= 13)
+
+# up to max digits (at least one, after any white space); -1 if none
+fn _pnum(st: mut _P, max: int) int:
+    while st.p < len(st.s) and _space(st.s.byte(st.p)):
+        st.p += 1
+    v = 0
+    k = 0
+    while k < max and st.p < len(st.s) and st.s.byte(st.p) >= 48 and st.s.byte(st.p) <= 57:
+        v = v * 10 + st.s.byte(st.p) - 48
+        st.p += 1
+        k += 1
+    return v if k > 0 else -1
+
+# a name from names (in full or its first 3 letters, ASCII case ignored): its index or -1
+fn _pname(st: mut _P, names: [str]) int:
+    for i, nm in names:
+        for l in [len(nm), 3]:
+            if st.p + l <= len(st.s) and st.s[st.p..st.p + l].lower() == nm[..l].lower():
+                st.p += l
+                return i
+    return -1
+
+fn _pfield(st: mut _P, c: int) bool:
+    if c == 89:                                     # Y
+        v = _pnum(&st, 4)
+        if v < 0:
+            return false
+        st.year = v
+    elif c == 109:                                  # m
+        v = _pnum(&st, 2)
+        if v < 1 or v > 12:
+            return false
+        st.month = v
+    elif c == 100 or c == 101:                      # d e
+        v = _pnum(&st, 2)
+        if v < 1 or v > 31:
+            return false
+        st.day = v
+    elif c == 72 or c == 107:                       # H k
+        v = _pnum(&st, 2)
+        if v < 0 or v > 23:
+            return false
+        st.hour = v
+        st.h12 = false
+    elif c == 73 or c == 108:                       # I l
+        v = _pnum(&st, 2)
+        if v < 1 or v > 12:
+            return false
+        st.hour = v
+        st.h12 = true
+    elif c == 77:                                   # M
+        v = _pnum(&st, 2)
+        if v < 0 or v > 59:
+            return false
+        st.minute = v
+    elif c == 83:                                   # S
+        v = _pnum(&st, 2)
+        if v < 0 or v > 61:
+            return false
+        st.second = v
+    elif c == 76 or c == 102:                       # L f: a fraction of a second
+        at = st.p
+        v = _pnum(&st, 3 if c == 76 else 9)
+        if v < 0:
+            return false
+        st.frac = float(v) / math.pow(10.0, float(st.p - at))
+    elif c == 121:                                  # y
+        v = _pnum(&st, 2)
+        if v < 0:
+            return false
+        st.year = v + (2000 if v < 69 else 1900)
+    elif c == 67:                                   # C
+        v = _pnum(&st, 2)
+        if v < 0:
+            return false
+        st.year = v * 100 + st.year % 100
+    elif c == 98 or c == 66 or c == 104:            # b B h
+        v = _pname(&st, _MONTHS)
+        if v < 0:
+            return false
+        st.month = v + 1
+    elif c == 97 or c == 65:                        # a A
+        if _pname(&st, _DAYS) < 0:
+            return false
+    elif c == 112:                                  # p
+        if st.p + 2 > len(st.s):
+            return false
+        ap = st.s[st.p..st.p + 2].lower()
+        if ap == "am":
+            st.pm = 0
+        elif ap == "pm":
+            st.pm = 1
+        else:
+            return false
+        st.p += 2
+    elif c == 106:                                  # j (read, not applied)
+        v = _pnum(&st, 3)
+        if v < 1 or v > 366:
+            return false
+    elif c == 117 or c == 119:                      # u w (read, not applied)
+        v = _pnum(&st, 1)
+        if v < 0 or v > 7:
+            return false
+    elif c == 115:                                  # s
+        neg = st.p < len(st.s) and st.s.byte(st.p) == 45
+        if neg:
+            st.p += 1
+        v = _pnum(&st, 18)
+        if v < 0:
+            return false
+        st.epoch = -v if neg else v
+        st.has_epoch = true
+    elif c == 122:                                  # z: Z, +hh, +hhmm, +hh:mm
+        if st.p < len(st.s) and (st.s.byte(st.p) == 90 or st.s.byte(st.p) == 122):
+            st.p += 1
+            st.has_off = true
+            st.off = 0
+            return true
+        if st.p >= len(st.s) or (st.s.byte(st.p) != 43 and st.s.byte(st.p) != 45):
+            return false
+        sign = -1 if st.s.byte(st.p) == 45 else 1
+        st.p += 1
+        h = _digits(st.s, st.p, 2)
+        if h < 0:
+            return false
+        st.p += 2
+        m = 0
+        if st.p < len(st.s) and st.s.byte(st.p) == 58:
+            st.p += 1
+            m = _digits(st.s, st.p, 2)
+            if m < 0:
+                return false
+            st.p += 2
+        elif _digits(st.s, st.p, 2) >= 0:
+            m = _digits(st.s, st.p, 2)
+            st.p += 2
+        if h > 23 or m > 59:
+            return false
+        st.off = sign * (h * 3600 + m * 60)
+        st.has_off = true
+    elif c == 90:                                   # Z: UTC or GMT
+        if st.p + 3 <= len(st.s) and (st.s[st.p..st.p + 3] == "UTC" or st.s[st.p..st.p + 3] == "GMT"):
+            st.p += 3
+            st.off = 0
+            st.has_off = true
+        else:
+            return false
+    elif c == 110 or c == 116:                      # n t: any white space
+        while st.p < len(st.s) and _space(st.s.byte(st.p)):
+            st.p += 1
+    elif c == 37:
+        if st.p >= len(st.s) or st.s.byte(st.p) != 37:
+            return false
+        st.p += 1
+    elif c == 68 or c == 120:                       # D x
+        return _players(&st, "%m/%d/%y")
+    elif c == 84 or c == 88:                        # T X
+        return _players(&st, "%H:%M:%S")
+    elif c == 82:                                   # R
+        return _players(&st, "%H:%M")
+    elif c == 114:                                  # r
+        return _players(&st, "%I:%M:%S %p")
+    elif c == 70:                                   # F
+        return _players(&st, "%Y-%m-%d")
+    elif c == 99:                                   # c
+        return _players(&st, "%a %b %e %H:%M:%S %Y")
+    else:
+        return false
+    return true
+
+fn _players(st: mut _P, lay: str) bool:
+    i = 0
+    n = len(lay)
+    while i < n:
+        c = lay.byte(i)
+        if c == 37 and i + 1 < n:
+            d = lay.byte(i + 1)
+            i += 2
+            if (d == 69 or d == 79) and i < n:
+                d = lay.byte(i)
+                i += 1
+            if not _pfield(&st, d):
+                return false
+        elif _space(c):
+            while st.p < len(st.s) and _space(st.s.byte(st.p)):
+                st.p += 1
+            i += 1
+        else:
+            if st.p >= len(st.s) or st.s.byte(st.p) != c:
+                return false
+            st.p += 1
+            i += 1
+    return true
+
+fn parse(s: str, layout: str) float:
+    return _parse(s, layout, false)
+
+fn parse_local(s: str, layout: str) float:
+    return _parse(s, layout, true)
+
+fn _parse(s: str, lay: str, local: bool) float:
+    st = _P(s, 0, 1900, 1, 1, 0, 0, 0, 0.0, -1, false, 0, false, 0, false)
+    if not _players(&st, lay) or st.p != len(s):
+        return _bad(0.0, "\"" + _clip(s, 60) + "\" doesn't match the layout \"" + _clip(lay, 60) + "\"")
+    _set_error("")
+    if st.has_epoch:
+        return float(st.epoch) + st.frac
+    h = st.hour
+    if st.pm >= 0 and st.h12:
+        h = h % 12 + (12 if st.pm == 1 else 0)
+    elif st.pm == 1 and h < 12:
+        h += 12
+    if st.has_off:
+        return _utc_from(st.year, st.month, st.day, h, st.minute, float(st.second) + st.frac) - float(st.off)
+    if local:
+        return _mktime(st.year, st.month, st.day, h, st.minute, st.second) + st.frac
+    return _utc_from(st.year, st.month, st.day, h, st.minute, float(st.second) + st.frac)
 ```
 
 ## library/std/tls.tn
