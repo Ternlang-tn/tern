@@ -463,44 +463,18 @@ fn builtin_modes(name: str) [str]:
         return []
     if name == "time.mono_ms":
         return []
-    if name == "time.format":
-        return ["let", "let"]
-    if name == "time.format_local":
-        return ["let", "let"]
-    if name == "time.rfc3339":
-        return ["let"]
-    if name == "time.rfc3339_local":
-        return ["let"]
-    if name == "time.parse_rfc3339":
-        return ["let"]
-    if name == "time.parse":
-        return ["let", "let"]
-    if name == "time.parse_local":
-        return ["let", "let"]
-    if name == "time.offset":
-        return ["let"]
-    if name == "time.date":
-        return ["let", "let", "let", "let", "let", "let"]
     if name == "time._fields":
         return ["let", "let"]
-    if name == "time.duration":
+    if name == "time._zone":
         return ["let"]
-    if name == "time.parse_duration":
+    if name == "time._mktime":
+        return ["let", "let", "let", "let", "let", "let"]
+    if name == "time._set_error":
+        return ["let"]
+    if name == "log._out":
         return ["let"]
     if name == "time.error":
         return []
-    if name == "log._enabled":
-        return ["let"]
-    if name == "log._write":
-        return ["let", "let", "let"]
-    if name == "log.set_level":
-        return ["let"]
-    if name == "log.set_format":
-        return ["let"]
-    if name == "log._recent":
-        return ["let"]
-    if name == "log.keep":
-        return ["let"]
     if name == "os.wait_signal":
         return []
     if name == "os.flush":
@@ -1157,43 +1131,17 @@ fn is_builtin(name: str) bool:
         return true
     if name == "time.mono_ms":
         return true
-    if name == "time.format":
-        return true
-    if name == "time.format_local":
-        return true
-    if name == "time.rfc3339":
-        return true
-    if name == "time.rfc3339_local":
-        return true
-    if name == "time.parse_rfc3339":
-        return true
-    if name == "time.parse":
-        return true
-    if name == "time.parse_local":
-        return true
-    if name == "time.offset":
-        return true
-    if name == "time.date":
-        return true
     if name == "time._fields":
         return true
-    if name == "time.duration":
+    if name == "time._zone":
         return true
-    if name == "time.parse_duration":
+    if name == "time._mktime":
+        return true
+    if name == "time._set_error":
+        return true
+    if name == "log._out":
         return true
     if name == "time.error":
-        return true
-    if name == "log._enabled":
-        return true
-    if name == "log._write":
-        return true
-    if name == "log.set_level":
-        return true
-    if name == "log.set_format":
-        return true
-    if name == "log._recent":
-        return true
-    if name == "log.keep":
         return true
     if name == "os.wait_signal":
         return true
@@ -1712,44 +1660,18 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "int")]
     if name == "time.mono_ms":
         return [Spec([], "int")]
-    if name == "time.format":
-        return [Spec(["float", "str"], "str")]
-    if name == "time.format_local":
-        return [Spec(["float", "str"], "str")]
-    if name == "time.rfc3339":
-        return [Spec(["float"], "str")]
-    if name == "time.rfc3339_local":
-        return [Spec(["float"], "str")]
-    if name == "time.parse_rfc3339":
-        return [Spec(["str"], "float")]
-    if name == "time.parse":
-        return [Spec(["str", "str"], "float")]
-    if name == "time.parse_local":
-        return [Spec(["str", "str"], "float")]
-    if name == "time.offset":
-        return [Spec(["float"], "int")]
-    if name == "time.date":
-        return [Spec(["int", "int", "int", "int", "int", "int"], "float")]
     if name == "time._fields":
         return [Spec(["float", "bool"], "time.Date")]
-    if name == "time.duration":
+    if name == "time._zone":
         return [Spec(["float"], "str")]
-    if name == "time.parse_duration":
-        return [Spec(["str"], "float")]
+    if name == "time._mktime":
+        return [Spec(["int", "int", "int", "int", "int", "int"], "float")]
+    if name == "time._set_error":
+        return [Spec(["str"], "void")]
+    if name == "log._out":
+        return [Spec(["str"], "void")]
     if name == "time.error":
         return [Spec([], "str")]
-    if name == "log._enabled":
-        return [Spec(["int"], "bool")]
-    if name == "log._write":
-        return [Spec(["int", "str", "[str]"], "void")]
-    if name == "log.set_level":
-        return [Spec(["str"], "bool")]
-    if name == "log.set_format":
-        return [Spec(["str"], "bool")]
-    if name == "log._recent":
-        return [Spec(["int"], "str")]
-    if name == "log.keep":
-        return [Spec(["str"], "bool")]
     if name == "os.wait_signal":
         return [Spec([], "str")]
     if name == "os.flush":
@@ -2337,44 +2259,18 @@ fn std_template(name: str) str:
         return "tern_mono_now_ns()"
     if name == "time.mono_ms":
         return "(tern_mono_now_ns() / 1000000)"
-    if name == "time.format":
-        return "tern_time_format({0}, {1}, false)"
-    if name == "time.format_local":
-        return "tern_time_format({0}, {1}, true)"
-    if name == "time.rfc3339":
-        return "tern_time_rfc3339({0}, false)"
-    if name == "time.rfc3339_local":
-        return "tern_time_rfc3339({0}, true)"
-    if name == "time.parse_rfc3339":
-        return "tern_time_parse_rfc3339({0})"
-    if name == "time.parse":
-        return "tern_time_parse({0}, {1}, false)"
-    if name == "time.parse_local":
-        return "tern_time_parse({0}, {1}, true)"
-    if name == "time.offset":
-        return "tern_time_offset({0})"
-    if name == "time.date":
-        return "tern_time_date({0}, {1}, {2}, {3}, {4}, {5})"
     if name == "time._fields":
         return "({{ tern_date _d = tern_time_fields({0}, {1}); (Stime__Date_t){{ .year = _d.year, .month = _d.month, .day = _d.day, .hour = _d.hour, .minute = _d.minute, .second = _d.second, .nano = _d.nano, .weekday = _d.weekday, .yday = _d.yday, .offset = _d.offset }}; }})"
-    if name == "time.duration":
-        return "tern_duration_str({0})"
-    if name == "time.parse_duration":
-        return "tern_duration_parse({0})"
+    if name == "time._zone":
+        return "tern_time_zone({0})"
+    if name == "time._mktime":
+        return "tern_time_mktime({0}, {1}, {2}, {3}, {4}, {5})"
+    if name == "time._set_error":
+        return "tern_time_set_error({0})"
+    if name == "log._out":
+        return "tern_log_out({0})"
     if name == "time.error":
         return "tern_time_error()"
-    if name == "log._enabled":
-        return "tern_log_enabled({0})"
-    if name == "log._write":
-        return "tern_log_write({0}, {1}, (StrArr_t*){2})"
-    if name == "log.set_level":
-        return "tern_log_set_level({0})"
-    if name == "log.set_format":
-        return "tern_log_set_format({0})"
-    if name == "log._recent":
-        return "tern_log_recent({0})"
-    if name == "log.keep":
-        return "tern_log_keep({0})"
     if name == "os.wait_signal":
         return "tern_os_wait_signal()"
     if name == "os.flush":

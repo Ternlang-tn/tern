@@ -10,6 +10,10 @@ time.Date{year: 2026, month: 3, day: 1, hour: 4, minute: 30, second: 0, nano: 25
 1790577900.0 true
 0.0 "28/09/2026" doesn't match the layout "%Y-%m-%d"
 true
+1790577912.5 true
+0.0 "Mar 18" doesn't match the layout "%b %d %Y"
+1790577912 +0000 UTC
+true
 1709208000.0 29
 -1.0 time.Date{year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 58, nano: 500000000, weekday: 3, yday: 365, offset: 0}
 1h2m3.5s

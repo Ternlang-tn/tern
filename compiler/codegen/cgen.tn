@@ -2021,6 +2021,9 @@ fn str_appends(g: mut Gen, r: Expr, cx: mut StmtCtx) [str]:
             if f == "chr" and len(args) == 1 and is_builtin(f):      # one byte, stored
                 c = expr(&g, args[0], &cx).code
                 return [f"str_append_chr(&{d}, {c}, {src_line(g, l)});"]
+            if f == "json_quote" and len(args) == 1 and is_builtin(f):      # quoted in place
+                c = borrow(&g, &cx, expr(&g, args[0], &cx), "str")
+                return [f"str_append_json(&{d}, {c});"]
             if f == "str" and len(args) == 1 and is_builtin(f):      # s += str(n): the digits written in place
                 at = expr_ty(args[0])
                 fa = ""
@@ -2059,6 +2062,9 @@ fn piece_appends(g: mut Gen, rest: [Expr], cx: mut StmtCtx, sb: str) [str]:
     for r in rest:
         if not piece_kind(r):
             return []
+    fixed = fixed_pieces(&g, rest, &cx, sb)
+    if fixed != "":
+        return [fixed]
     arr = tmp(&g, "_pcs")
     out = f"{{ tern_piece {arr}[{len(rest)}]; "
     for i, r in rest:
@@ -2081,6 +2087,44 @@ fn piece_appends(g: mut Gen, rest: [Expr], cx: mut StmtCtx, sb: str) [str]:
     else:
         out += f"str_append_pieces(&{chr(1)}, {arr}, {len(rest)}); }}"
     return [out]
+
+# s += pieces that are all literals and chr(n): their total length is known, so one room
+# check and then a store per byte (a literal is a fixed-size copy): no piece table to walk.
+# "" when some piece's length isn't known here.
+fn fixed_pieces(g: mut Gen, rest: [Expr], cx: mut StmtCtx, sb: str) str:
+    tot = 0
+    for r in rest:
+        match r:
+            Lit(l, t, kind, text):
+                tot += byte_len(text)
+            Call(l, t, f, args, kw, lc, md):
+                tot += 1
+            _:
+                return ""
+    if tot == 0:
+        return ""
+    out = "{ "
+    stores: [str] = []
+    w = tmp(&g, "_w")
+    at = 0
+    for r in rest:
+        match r:
+            Lit(l, t, kind, text):
+                if byte_len(text) > 0:
+                    stores.push(f"memcpy({w} + {at}, {c_lit(text)}, {byte_len(text)});")
+                    at += byte_len(text)
+            Call(l, t, f, args, kw, lc, md):
+                b = tmp(&g, "_pc")
+                out += f"char {b} = (char)tern_chr_byte({expr(&g, args[0], &cx).code}, {src_line(g, l)}); "
+                stores.push(f"{w}[{at}] = {b};")
+                at += 1
+            _:
+                pass
+    if sb != "":
+        out += f"char* {w} = tern_sb_room(&{sb}, &{chr(1)}, {tot}); "
+    else:
+        out += f"char* {w} = str_room(&{chr(1)}, {tot}); "
+    return out + " ".join(stores) + " }"
 
 # ---------------------------------------------------------------- string builders
 #

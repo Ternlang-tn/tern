@@ -27,7 +27,9 @@
 #   log.recent(n int) [Record]        the newest n, oldest first (Record: time, level, msg, fields)
 #   log.keep(name str) bool           keep records from this level up instead ("info", "off", ...)
 
-import json
+import os
+import task
+import time
 
 struct Record:
     time: float                 # seconds since 1970
@@ -35,19 +37,130 @@ struct Record:
     msg: str
     fields: {str: str}
 
+const _NAMES = ["debug", "info", "warn", "error"]
+const _LEVEL = task.atomic(-1)          # -1 until read from the environment (TERN_LOG_LEVEL)
+const _FORMAT = task.atomic(0)          # 0 logfmt, 1 json, 2 text
+const _KEEP = task.atomic(2)            # log.recent keeps records from this level up (warn)
+const _RING = task.shared(_Ring([], 0))
+
+struct _Ring:
+    recs: [Record]              # up to _RING_N, the oldest at next once it's full
+    next: int
+
+const _RING_N = 100
+
+fn _level_of(s: str) int:
+    l = s.lower()
+    for i, nm in _NAMES:
+        if l == nm:
+            return i
+    if l == "warning":
+        return 2
+    if l == "off" or l == "none":
+        return 4
+    return -1
+
+fn _init():
+    if _LEVEL.load() >= 0:
+        return
+    f = os.env("TERN_LOG_FORMAT", "").lower()
+    _FORMAT.store(1 if f == "json" else 2 if f == "text" else 0)
+    lv = _level_of(os.env("TERN_LOG_LEVEL", ""))
+    _LEVEL.store(lv if lv >= 0 else 1)
+
+# "debug", "info" (default), "warn", "error", "off"; false (and no change) for another name
+fn set_level(name: str) bool:
+    lv = _level_of(name)
+    _init()
+    if lv < 0:
+        return false
+    _LEVEL.store(lv)
+    return true
+
+# "logfmt" (default), "json", "text"; false (and no change) for another name
+fn set_format(name: str) bool:
+    f = 0 if name == "logfmt" else 1 if name == "json" else 2 if name == "text" else -1
+    _init()
+    if f < 0:
+        return false
+    _FORMAT.store(f)
+    return true
+
+# log.recent keeps records from this level up instead ("off": none); false for another name
+fn keep(name: str) bool:
+    lv = _level_of(name)
+    if lv < 0:
+        return false
+    _KEEP.store(lv)
+    return true
+
 fn recent(n: int) [Record]:
-    out: [Record] = []
-    json.decode(_recent(n), &out)
-    return out
+    fn newest(r: mut _Ring) [Record]:
+        out: [Record] = []
+        k = len(r.recs)
+        m = min(n, k)
+        for i in 0..m:
+            out.push(r.recs[(r.next - m + i + k) % k])
+        return out
+    return _RING.update(newest)
+
+fn _remember(level: int, msg: str, fields: {str: str}):
+    rec = Record(time.now(), _NAMES[level], msg, fields)
+    fn add(r: mut _Ring) int:
+        if len(r.recs) < _RING_N:
+            r.recs.push(rec)
+            r.next = len(r.recs) % _RING_N
+        else:
+            r.recs[r.next] = rec
+            r.next = (r.next + 1) % _RING_N
+        return 0
+    _RING.update(add)
+
+# logfmt's value: as it is, or quoted (JSON's escapes) if it's empty or has a space, a quote,
+# =, \, a control character or a non-ASCII one
+fn _logfmt_val(o: mut str, v: str):
+    quote = len(v) == 0
+    for i in 0..len(v):
+        b = v.byte(i)
+        if b <= 32 or b == 34 or b == 61 or b == 92 or b >= 128:
+            quote = true
+            break
+    if quote:
+        o += json_quote(v)
+    else:
+        o += v
 
 fn _log(level: int, msg: str, fields: {str: str}):
-    if not _enabled(level):
+    _init()
+    keep = _KEEP.load()
+    if level >= keep and keep < 4:
+        _remember(level, msg, fields)
+    if level < _LEVEL.load():
         return
-    kv: [str] = []
-    for k, v in fields:
-        kv.push(k)
-        kv.push(v)
-    _write(level, msg, kv)
+    now = time.now()
+    lv = _NAMES[level]
+    f = _FORMAT.load()
+    o = ""
+    o.reserve(64 + len(msg) + len(fields) * 24)
+    if f == 1:
+        o += "{\"time\":\"" + time.format(now, "%Y-%m-%dT%H:%M:%S.%LZ") + "\",\"level\":\"" + lv + "\",\"msg\":" + json_quote(msg)
+        for k, v in fields:
+            o += "," + json_quote(k) + ":" + json_quote(v)
+        o += "}\n"
+    elif f == 2:
+        o += time.format(now, "%Y-%m-%d %H:%M:%S.%L") + " " + ["DEBUG", "INFO ", "WARN ", "ERROR"][level] + " " + msg
+        for k, v in fields:
+            o += " " + k + "="
+            _logfmt_val(&o, v)
+        o += "\n"
+    else:
+        o += "time=" + time.format(now, "%Y-%m-%dT%H:%M:%S.%LZ") + " level=" + lv + " msg="
+        _logfmt_val(&o, msg)
+        for k, v in fields:
+            o += " " + k + "="
+            _logfmt_val(&o, v)
+        o += "\n"
+    _out(o)
 
 fn debug(msg: str):
     _log(0, msg, {})
