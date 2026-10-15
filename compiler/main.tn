@@ -855,11 +855,13 @@ fn lto_cache_dir(t: Target, dir: str) str:
 
 # the link flags that keep ThinLTO code in that directory: ld64's, or (Linux) the LLVM gold
 # plugin's, which clang loads for the system linker when the link says -flto (a build that
-# isn't LTO links its runtime parts' bitcode too), and tells to use every core
+# isn't LTO links its runtime parts' bitcode too), and tells to use every core. Entries unused
+# for 2 days go, and the whole is capped (the linker's default cap is 75% of free disk: it grew
+# to 130k files, 4 GB)
 fn lto_cache_flags(d: str) [str]:
     if is_mac():
-        return ["-Wl,-cache_path_lto," + d]
-    return ["-flto=thin", "-Wl,-plugin-opt,cache-dir=" + d, "-Wl,-plugin-opt,jobs=" + str(os.cpu_count())]
+        return ["-Wl,-cache_path_lto," + d, "-Wl,-prune_after_lto,172800", "-Wl,-max_relative_cache_size_lto,5"]
+    return ["-flto=thin", "-Wl,-plugin-opt,cache-dir=" + d, "-Wl,-plugin-opt,cache-policy=prune_after=48h:cache_size_bytes=2g", "-Wl,-plugin-opt,jobs=" + str(os.cpu_count())]
 
 # dev: a `tern run` / `tern test` build, which links its units without ThinLTO (the link would
 # otherwise redo most units' code generation after any edit, cache or not)
