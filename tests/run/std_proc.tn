@@ -1,4 +1,4 @@
-# native only: os.spawn (pipes, env, dir, kill, wait_ms), os.cwd / chdir / setenv, fs.walk / copy / remove_all / temp_dir
+# native only: os.spawn (pipes, env, dir, kill, wait_ms), os.cwd / chdir / setenv, os.getpid / executable, fs.walk / copy / remove_all / temp_dir
 import fs
 import os
 
@@ -26,3 +26,6 @@ fn main():
     print(os.chdir("/tmp"), os.cwd().ends_with("tmp"), os.chdir(here))
     os.setenv("TERN_X", "1")
     print(os.env("TERN_X", "none"))
+    child = os.spawn("sh", ["-c", "echo $PPID"])
+    print(os.getpid() > 1, child.out_all().trim() == str(os.getpid()), child.wait())
+    print(os.executable().starts_with("/"), fs.exists(os.executable()))

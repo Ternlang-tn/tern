@@ -10,3 +10,5 @@ false os.spawn: can't run no-such-program-xyz: No such file or directory
 true false
 true true true
 1
+true true 0
+true true
