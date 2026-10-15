@@ -6,6 +6,8 @@
 #                                           stdout isn't a terminal)
 #   os.cpu_count() int                      the cores this process may use (Linux: its affinity mask)
 #   os.load_avg() float                     the 1-minute load average (-1.0 where there's none)
+#   os.getpid() int                         this process's id
+#   os.executable() str                     the running program's absolute path ("" if unknown)
 #   os.read_line() str                      the next line of stdin, with its "\n" ("" at the end)
 #   os.read_all() str                       the rest of stdin
 #   os.run(cmd str, args [str]) Output      run a program (PATH is searched) and wait for it

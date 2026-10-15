@@ -744,3 +744,30 @@ static double tern_os_load_avg(void) {
     return getloadavg(l, 1) == 1 ? l[0] : -1.0;
 #endif
 }
+// os.getpid(): this process's id; os.executable(): the running program's absolute path,
+// symlinks resolved ("" where the system can't say)
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+static int64_t tern_os_getpid(void) {
+#ifdef __wasm__
+    return 0;
+#else
+    return (int64_t)getpid();
+#endif
+}
+static Str_t *tern_os_executable(void) {
+#if defined(__APPLE__)
+    char buf[PATH_MAX], real[PATH_MAX];
+    uint32_t n = sizeof buf;
+    if (_NSGetExecutablePath(buf, &n) != 0) return TERN_EMPTY_STR;
+    const char *p = realpath(buf, real) ? real : buf;
+    return str_from(p, (int64_t)strlen(p));
+#elif defined(__linux__)
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    return n > 0 ? str_from(buf, (int64_t)n) : TERN_EMPTY_STR;
+#else
+    return TERN_EMPTY_STR;
+#endif
+}
