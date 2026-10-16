@@ -263,14 +263,15 @@ fn ndk_bin(t: Target, prog: str) str:
 
 # Desktop / server Linux, built and run in a Docker container (a Mac has no Linux
 # toolchain): arm64 natively, x86-64 through Docker's emulation. The container sees the
-# same paths as the host (Docker Desktop shares /Users, /private, /var/folders).
+# same paths as the host (docker_mounts). The images' Dockerfiles are
+# compiler/targets/docker/<name>/ (shipped in the release: tools/release/package.sh).
 fn docker_image(t: Target, root: str) str:
     tag = "tern-" + t.dockerfile + "-" + t.platform.split("/")[1]
     if which("docker") == "":
         target_error(f"the {t.name} target builds in Docker; install Docker Desktop")
     if os.run("docker", ["image", "inspect", tag]).status != 0:
         eprint(f"ternc: building the {tag} image (once)...")
-        r = os.run("docker", ["build", "--platform", t.platform, "-t", tag, root + "/tests/" + t.dockerfile])
+        r = os.run("docker", ["build", "--platform", t.platform, "-t", tag, root + "/compiler/targets/docker/" + t.dockerfile])
         if r.status != 0:
             e = r.err
             if len(e) > 800:
@@ -282,13 +283,56 @@ fn docker_image(t: Target, root: str) str:
 # (as a shell expansion, so the result must be run by a shell).
 fn docker(t: Target, root: str, pass_env: bool) [str]:
     out = ["docker", "run", "--rm", "-i", "--platform", t.platform, "-w", os.env("PWD", ".")]
-    for m in ["/Users", "/private", "/var/folders", "/tmp"]:
-        if is_dir(m):
-            out.push("-v")
-            out.push(m + ":" + m)
+    for m in docker_mounts(root):
+        out.push("-v")
+        out.push(m + ":" + m)
     if pass_env:
         out.push("$(env | grep -o '^TERN_[A-Za-z0-9_]*\\|^DBPATH' | sed 's/^/-e /')")
     out.push(docker_image(t, root))
+    return out
+
+# The host directories a container's build and run read and write, each mounted at its own
+# path so every path ternc hands clang means the same file inside: Tern's root (the
+# runtime's sources), the build cache (aws-lc), the temp directory (the generated C), the
+# working directory (the program, deps/, the output), and on a Mac the places Docker Desktop
+# shares (/Users, /private, /var/folders). Only directories that exist (Docker would make a
+# missing one, owned by root: the cache is made first); never /, and none inside another one
+# already mounted.
+fn docker_mounts(root: str) [str]:
+    want: [str] = []
+    if host_is_mac():
+        want = ["/Users", "/private", "/var/folders"]
+    cache = os.env("TERN_CACHE", "")
+    if cache == "0" or cache == "off":
+        cache = ""
+    elif cache == "":
+        base = os.env("XDG_CACHE_HOME", "")
+        if base == "":
+            base = home() + "/.cache"
+        cache = base + "/tern"
+    # (made now: the mounts are worked out once a build, before anything is cached)
+    if cache != "" and not is_dir(cache):
+        shell("mkdir -p " + sh_quote(cache) + " 2>/dev/null")
+    for p in [root, cache, os.env("TMPDIR", "/tmp"), "/tmp", os.env("PWD", "")]:
+        want.push(p)
+    out: [str] = []
+    for p0 in want:
+        p = p0
+        while len(p) > 1 and p.ends_with("/"):
+            p = p[..len(p) - 1]
+        if p == "" or p == "/" or not p.starts_with("/") or not is_dir(p):
+            continue
+        inside = false
+        for m in out:
+            inside = inside or p == m or p.starts_with(m + "/")
+        if not inside:
+            # (one already mounted inside this one: this one replaces it)
+            kept: [str] = []
+            for m in out:
+                if not m.starts_with(p + "/"):
+                    kept.push(m)
+            kept.push(p)
+            out = kept
     return out
 
 # ---------------------------------------------------------------- running
