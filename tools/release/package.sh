@@ -52,7 +52,7 @@ for p in $platforms; do
     TERN_ROOT="$ROOT" "$TERN" build "$ROOT/compiler/main.tn" --target "$t" -o "$stage/bin/tern"
     # the source tree the compiler reads at build time (git-tracked files only: no scratch)
     git -C "$ROOT" ls-files -z runtime library tools templates docs index llms.txt llms-full.txt \
-            README.md LICENSE-APACHE LICENSE-MIT compiler/targets/awslc.txt |
+            README.md LICENSE-APACHE LICENSE-MIT compiler/targets/awslc.txt compiler/targets/docker |
         tr '\0' '\n' | grep -v -e '^tools/site/' -e '^docs/_home/' -e '^docs/_site/' -e '\.orig$' |
         while IFS= read -r f; do
             mkdir -p "$stage/$(dirname "$f")"
