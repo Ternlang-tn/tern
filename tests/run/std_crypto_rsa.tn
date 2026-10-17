@@ -1,0 +1,17 @@
+# RSA PKCS#1 v1.5 / SHA-256 verification: a key and signature made by OpenSSL, tampering, wrong
+# keys and exponents, bad lengths
+import crypto
+
+fn main():
+    n = crypto.unhex("bee8b5ceb1acb2c295c928215efc10a3dbab432dafe9fbd932705a9f1c4e57fc9cb9bca2bb64e6b6d0485f949bd5a30a0f5628708db745e799c77570757ca0fe7bf1256af537b8660bf1782654586bcbd44cc7b55396d0375365918eed866b0bf63889de74aaa9e856833e808d1c155b87157f91d9f5b4637b2d9bbd2b24dceb83bb3991081729b0edeeb690af1a3df1542498f947d7577af676b768b0e09b6d5a309a685ed72d4ffb64ade508279b5d8ce5ee649a5a188ce21ca5a0eda9c11851474bbe5d7c045815a0f6d5e21d195f930b63a1aa57c164a1d7a32e51c549cf77eb977a06402a332302e1dd7d15c541b445d8a2203b1bb9a0bdd2115f13cb37")
+    e = crypto.unhex("010001")
+    msg = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiI3In0"
+    sig = crypto.unhex("8a421f83c08c7afca0406e0fad19ecd56a06c4a85631342c8f71ce5ac7186ac38c7bc78aaa112bba1cc6c7c5a64b100d347a627d8a63df89cfd0dbfc887c3468f9ec6952b9496544dd19010f9b6179724010f507d5f6b59cec32337baa3005c1e352bc8fdf1f370d0a614f81198a29a5d1ef40afad4a32d9dcaa5e4567557f5e3c5b8de93595886a7cf8a9c1c1c4218df95c6524335189accb5ea0364f5eee47e51e0b4313d0ea7e73569627a530ad40a44a7048ee05bf32a67d2f55f9f84e1843cbdbc553277c0b0732054d7100f4a1c46e7342691fe377962281fa5accded531cdea18fd15ca2987a54a0be40c84c08b8a7f1ae837909911f30b38cb2f1bd8")
+    print(crypto.rsa_verify_sha256(n, e, msg, sig))
+    print(crypto.rsa_verify_sha256(n, e, msg + ".", sig), crypto.rsa_verify_sha256(n, crypto.unhex("03"), msg, sig))
+    flipped = sig[..100] + chr((sig.byte(100) + 1) % 256) + sig[101..]
+    print(crypto.rsa_verify_sha256(n, e, msg, flipped), crypto.rsa_verify_sha256(n, e, msg, sig[1..]), crypto.rsa_verify_sha256(n, e, msg, chr(0) + sig))
+    other = n[..200] + chr((n.byte(200) + 2) % 256) + n[201..]
+    print(crypto.rsa_verify_sha256(other, e, msg, sig), crypto.rsa_verify_sha256(n[..64], e, msg, sig[..64]), crypto.rsa_verify_sha256(n, "", msg, sig))
+    # a signature equal to n (or above it) is never valid
+    print(crypto.rsa_verify_sha256(n, e, msg, n))

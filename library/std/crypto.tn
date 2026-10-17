@@ -36,6 +36,12 @@
 #   crypto.chacha20_poly1305(key, nonce, aad, plaintext) str        the raw AEAD: you choose the
 #   crypto.chacha20_poly1305_open(key, nonce, aad, sealed) str      12-byte nonce (never reuse one
 #                                        with the same key) and extra authenticated data
+# Signatures (checking them; written in Tern, so nothing more is linked):
+#   crypto.rsa_verify_sha256(n str, e str, msg str, sig str) bool
+#                                        RSASSA-PKCS1-v1_5 with SHA-256, JWT's RS256: n and e are the
+#                                        public key's big-endian bytes (a JWK's "n" and "e" after
+#                                        base64url_decode); 1024- to 8192-bit keys, e up to 8 bytes.
+#                                        The expected block is built and compared whole.
 # Comparing secrets:
 #   crypto.equal(a str, b str) bool     takes the same time wherever a and b differ
 # Encodings:
@@ -88,3 +94,146 @@ fn try_unseal(key: str, sealed: str) Result[str, str]:
     if error() != "":
         return Err(_err())
     return Ok(out)
+
+# ---- RSA signature verification (RSASSA-PKCS1-v1_5 with SHA-256, as JWT's RS256) ----
+# Numbers are little-endian arrays of 24-bit limbs, so a product of two fits in 48 bits and a
+# column of up to 2^15 of them in an int without carrying.
+
+const _LIMB = 24
+const _MASK = 16777215                  # 2^24 - 1
+
+fn _from_bytes(be: str) [int]:
+    out: [int] = []
+    acc = 0
+    bits = 0
+    i = len(be) - 1
+    while i >= 0:
+        acc = acc | (be.byte(i) << bits)
+        bits += 8
+        if bits >= _LIMB:
+            out.push(acc & _MASK)
+            acc = acc >> _LIMB
+            bits -= _LIMB
+        i -= 1
+    if bits > 0:
+        out.push(acc)
+    return _trim(out)
+
+fn _trim(a: [int]) [int]:
+    n = len(a)
+    while n > 0 and a[n - 1] == 0:
+        n -= 1
+    return a[..n]
+
+# The low `size` bytes, big-endian.
+fn _to_bytes(a: [int], size: int) str:
+    out = ""
+    for i in 0..size:
+        k = size - 1 - i                # byte k from the bottom
+        bit = k * 8
+        limb = bit / _LIMB
+        v = 0
+        if limb < len(a):
+            v = a[limb] >> (bit % _LIMB)
+            if bit % _LIMB > _LIMB - 8 and limb + 1 < len(a):
+                v = v | (a[limb + 1] << (_LIMB - bit % _LIMB))
+        out += chr(v & 255)
+    return out
+
+fn _cmp(a: [int], b: [int]) int:
+    x = _trim(a)
+    y = _trim(b)
+    if len(x) != len(y):
+        return len(x) - len(y)
+    i = len(x) - 1
+    while i >= 0:
+        if x[i] != y[i]:
+            return x[i] - y[i]
+        i -= 1
+    return 0
+
+fn _mul(a: [int], b: [int]) [int]:
+    out: [int] = []
+    for i in 0..len(a) + len(b) + 1:
+        out.push(0)
+    for i, x in a:
+        if x == 0:
+            continue
+        for j, y in b:
+            out[i + j] += x * y
+        # carry this row before the columns can overflow
+        c = 0
+        for k in i..len(out):
+            v = out[k] + c
+            out[k] = v & _MASK
+            c = v >> _LIMB
+            if c == 0 and k >= i + len(b):
+                break
+    return _trim(out)
+
+# a mod n, one bit at a time from the top (r stays below 2n, so one subtraction a step).
+fn _mod(a: [int], n: [int]) [int]:
+    if _cmp(a, n) < 0:
+        return a
+    r: [int] = []
+    for i in 0..len(n) + 1:
+        r.push(0)
+    bit = len(a) * _LIMB - 1
+    while bit >= 0:
+        # r = 2r + the next bit of a
+        c = (a[bit / _LIMB] >> (bit % _LIMB)) & 1
+        for k in 0..len(r):
+            v = (r[k] << 1) | c
+            r[k] = v & _MASK
+            c = v >> _LIMB
+        if _cmp(r, n) >= 0:
+            borrow = 0
+            for k in 0..len(r):
+                m = 0
+                if k < len(n):
+                    m = n[k]
+                v = r[k] - m - borrow
+                if v < 0:
+                    v += _MASK + 1
+                    borrow = 1
+                else:
+                    borrow = 0
+                r[k] = v
+        bit -= 1
+    return _trim(r)
+
+fn _powmod(s: [int], e: str, n: [int]) [int]:
+    acc: [int] = [1]
+    started = false
+    for i in 0..len(e):
+        b = e.byte(i)
+        for j in 0..8:
+            if started:
+                acc = _mod(_mul(acc, acc), n)
+            if (b >> (7 - j)) & 1 == 1:
+                acc = _mod(_mul(acc, s), n)
+                started = true
+    return acc
+
+# DER of DigestInfo { sha256, NULL } before the 32-byte hash (RFC 8017, 9.2 note 1).
+const _SHA256_INFO = "3031300d060960864801650304020105000420"
+
+# Whether sig is msg signed with the RSA key (n, e: big-endian bytes, as a JWK's "n" and "e"
+# after base64url_decode), PKCS#1 v1.5 with SHA-256 (JWT's RS256). The expected block is built
+# and compared whole, never parsed out of the signature.
+fn rsa_verify_sha256(n: str, e: str, msg: str, sig: str) bool:
+    nn = _from_bytes(n)
+    k = (len(nn) * _LIMB + 7) / 8
+    while k > 0 and _to_bytes(nn, k).byte(0) == 0:
+        k -= 1
+    if k < 128 or k > 1024 or len(sig) != k or len(e) == 0 or len(e) > 8:
+        return false                    # 1024 to 8192-bit keys; small public exponents
+    s = _from_bytes(sig)
+    if _cmp(s, nn) >= 0:
+        return false
+    t = unhex(_SHA256_INFO) + sha256(msg)
+    em = chr(0) + chr(1)
+    for i in 0..k - 3 - len(t):
+        em += chr(255)
+    em += chr(0) + t
+    return equal(_to_bytes(_powmod(s, e, nn), k), em)
