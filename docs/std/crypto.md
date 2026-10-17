@@ -231,6 +231,29 @@ counter works; `seal`'s random nonces are safe for billions of messages per key)
 additional data that is authenticated but not encrypted (a record id, so a sealed value
 can't be moved to another record).
 
+## Signatures
+
+`rsa_verify_sha256` checks an RSA signature made with PKCS#1 v1.5 and SHA-256: JWT's `RS256`,
+what Google, Apple and most OpenID Connect providers sign ID tokens with. The key is the
+modulus and exponent as big-endian bytes, which is what a JWK's `"n"` and `"e"` are after
+`base64url_decode`. It builds the block the signature must decode to and compares the whole
+of it, rather than parsing the signature's padding.
+
+```text
+fn rsa_verify_sha256(n: str, e: str, msg: str, sig: str) bool     1024- to 8192-bit keys, e up to 8 bytes
+```
+
+A JWT's signature covers `header.payload` (the first two parts as sent, dots included):
+
+```text
+parts = token.split(".")
+ok = crypto.rsa_verify_sha256(crypto.base64url_decode(jwk_n), crypto.base64url_decode(jwk_e),
+    parts[0] + "." + parts[1], crypto.base64url_decode(parts[2]))
+```
+
+It's written in Tern (about 12 ms for a 2048-bit key), so importing crypto links nothing more.
+It only verifies: there's no RSA signing or encryption.
+
 ## Comparing secrets
 
 ```text
