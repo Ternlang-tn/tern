@@ -1,0 +1,15 @@
+# reserve on a [bool] (a bitset): room ahead, then pushes past a word and a block keep every bit
+fn main():
+    xs: [bool] = []
+    xs.reserve(100)
+    for i in 0..100:
+        xs.push(i % 3 == 0)
+    ys = xs
+    ys.reserve(1000)
+    for i in 0..200:
+        ys.push(i % 5 == 0)
+    trues = 0
+    for b in ys:
+        if b:
+            trues += 1
+    print(f"{len(xs)} {len(ys)} {trues} {xs[99]} {ys[100]} {ys[299]}")
