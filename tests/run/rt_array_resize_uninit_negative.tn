@@ -1,0 +1,5 @@
+# xs.resize_uninit(n) to a negative length is a runtime error
+fn main():
+    xs = [1, 2, 3]
+    xs.resize_uninit(0 - len(xs))
+    print(len(xs))

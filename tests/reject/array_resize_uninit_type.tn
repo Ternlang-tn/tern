@@ -1,0 +1,12 @@
+struct P:
+    a: int
+
+fn main():
+    names: [str] = []
+    names.resize_uninit(3)
+    flags = [true]
+    flags.resize_uninit(4)
+    ps: [P] = []
+    ps.resize_uninit(2)
+    xs = [1]
+    xs.resize_uninit("2")

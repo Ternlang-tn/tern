@@ -48,6 +48,7 @@ reference, §7).
 print len push pop chr copy float int sqrt abs sum min max str join split find contains
 starts_with ends_with replace trim upper lower to_int to_float byte repeat get remove
 keys values is_null map filter sort_by reversed url_decode json_quote to_bytes to_str reserve
+resize_uninit
 ```
 
 A function of your own may have one of these names. A call goes to yours when its first
@@ -399,6 +400,41 @@ fn main():
 ```
 
 Compile errors: `reserve() makes room in a str or an array (s.reserve(n)), not int`.
+
+### resize_uninit
+
+```text
+fn resize_uninit(xs: mut [int], n: int)      # also [float], [f32], [byte]
+```
+
+Makes `xs` exactly `n` elements long without writing the new ones; write `xs.resize_uninit(n)`.
+Growing keeps the elements already there; shrinking drops the end. **The new elements'
+contents are undefined until written**: they hold whatever the memory held, which may be
+another array's old data, so write every one before reading it. It is for big arrays that are
+filled completely right after (by a loop, or by C code), where `[0] * n` would first clear
+the memory: one pass over it less, and pages not touched before they're needed. Only arrays
+of plain numbers: arrays of strings, structs, or other arrays must start with values.
+
+```tern
+fn squares(n: int) [int]:
+    out: [int] = []
+    out.resize_uninit(n)            # n elements, not cleared
+    for i in 0..n:
+        out[i] = i * i              # every one written before it is read
+    return out
+
+fn main():
+    xs = squares(1000)
+    print(len(xs), xs[999])
+```
+
+```output
+1000 998001
+```
+
+Compile errors: `resize_uninit() works on an array of plain numbers ([int], [float], [f32] or
+[byte]), not [str]: ...`. Runtime errors: `resize_uninit() to a negative length`, `array too
+large (over 4 billion elements)`.
 
 ### map
 

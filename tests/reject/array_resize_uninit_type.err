@@ -1,0 +1,5 @@
+6: error: resize_uninit() works on an array of plain numbers ([int], [float], [f32] or [byte]), not [str]: other arrays start with values, e.g. `[0] * n` or `[""] * n`
+8: error: resize_uninit() works on an array of plain numbers ([int], [float], [f32] or [byte]), not [bool]: other arrays start with values, e.g. `[0] * n` or `[""] * n`
+10: error: resize_uninit() works on an array of plain numbers ([int], [float], [f32] or [byte]), not [P]: other arrays start with values, e.g. `[0] * n` or `[""] * n`
+12: error: resize_uninit(n) takes the new length (an int), not str
+4 error(s); not compiled.

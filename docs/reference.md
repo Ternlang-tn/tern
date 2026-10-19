@@ -635,6 +635,11 @@ fn main():
 - `xs.reserve(n)` makes room for `n` more elements in one block, so pushing that many doesn't
   grow and copy the array on the way (like Go's `make([]T, 0, n)` or Rust's
   `Vec::with_capacity`). It changes nothing else.
+- `xs.resize_uninit(n)` makes an `[int]`, `[float]`, `[f32]` or `[byte]` exactly `n` long
+  without writing the new elements: their contents are undefined (whatever the memory held,
+  possibly another array's old data) until you write them. It is for big arrays that are about
+  to be filled completely, e.g. by C code, where `[0] * n` would cost a pass over the memory
+  first. Other element types start with values (`[""] * n`).
 - Slices clamp to the length (`[1, 2, 3][1..10]` is `[2, 3]`), for strings too.
 - Indexes start at 0. Out-of-range indexes are runtime errors. There are no negative
   indexes: the last element is `xs[len(xs) - 1]`.
@@ -1545,7 +1550,7 @@ These are the builtin functions:
 print len push pop chr copy float int sqrt abs sum min max str join split find contains
 starts_with ends_with replace trim upper lower to_int to_float byte repeat get remove
 keys values is_null string_at map filter sort_by reversed url_decode json_quote panic assert
-to_bytes to_str reserve
+to_bytes to_str reserve resize_uninit
 ```
 
 A function of your own, in the program or in a module, may have one of these names. A call

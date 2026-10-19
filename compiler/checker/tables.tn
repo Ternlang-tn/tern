@@ -61,6 +61,8 @@ fn builtin_modes(name: str) [str]:
         return ["inout", "let"]
     if name == "reserve":
         return ["inout", "let"]
+    if name == "resize_uninit":
+        return ["inout", "let"]
     if name == "pop":
         return ["inout"]
     if name == "chr":
@@ -718,6 +720,8 @@ fn is_builtin(name: str) bool:
     if name == "push":
         return true
     if name == "reserve":
+        return true
+    if name == "resize_uninit":
         return true
     if name == "pop":
         return true

@@ -3109,6 +3109,18 @@ fn builtin(g: mut Gen, line: int, ety: str, f: str, args: [Expr], cx: mut StmtCt
         m = borrow(&g, &sub, expr(&g, args[1], &sub), "str")
         cx.pre.push(f"if (TERN_UNLIKELY(!({cc}))) {{ " + " ".join(sub.pre) + f" tern_panic_s({m}, {src_line(g, line)}); }}")
         return CE("((void)0)", false)
+    if f == "resize_uninit":                # length n, new elements not written (numbers only: the checker)
+        pl = ref_place(args[0])
+        p = place_lv(&g, pl, &cx)
+        n = expr(&g, args[1], &cx).code
+        t = expr_ty(args[0])
+        if compressed(&g, pl):
+            sv = tmp(&g, "_s")
+            cv = tmp(&g, "_c")
+            cx.pre.push(f"{{ tern_ref* {sv} = &{p}; {ctype(t)} {cv} = {dec("*" + sv, t)}; {mangle(t)}_resize_uninit(&{cv}, {n}, {src_line(g, line)}); *{sv} = tern_enc({cv}); }}")
+        else:
+            cx.pre.push(f"{mangle(t)}_resize_uninit(&{p}, {n}, {src_line(g, line)});")
+        return CE("((void)0)", false)
     if f == "reserve":                      # room for n more bytes (runtime/strings.h) or elements
         pl = ref_place(args[0])
         p = place_lv(&g, pl, &cx)

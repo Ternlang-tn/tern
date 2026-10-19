@@ -2934,6 +2934,12 @@ fn builtin_type(c: mut Checker, line: int, f: str, args: [Expr], at: [str], expe
         if len(at) > 1 and at[1] != "?" and not compat(at[1], "int"):
             err(&c, line, f"reserve(n) takes a number (bytes of a str, elements of an array), not {at[1]}")
         return "void"
+    if f == "resize_uninit":
+        if at[0] != "?" and at[0] != "[int]" and at[0] != "[float]" and at[0] != "[f32]" and at[0] != "[byte]":
+            err(&c, line, f"resize_uninit() works on an array of plain numbers ([int], [float], [f32] or [byte]), not {at[0]}: other arrays start with values, e.g. `[0] * n` or `[\"\"] * n`")
+        if len(at) > 1 and at[1] != "?" and not compat(at[1], "int"):
+            err(&c, line, f"resize_uninit(n) takes the new length (an int), not {at[1]}")
+        return "void"
     if f == "push":
         if at[0] != "?" and not is_arr(at[0]):     # (the element type was checked with the call)
             err(&c, line, f"push() needs an array, not {at[0]}")

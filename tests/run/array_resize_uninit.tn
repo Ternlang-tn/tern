@@ -1,0 +1,49 @@
+# xs.resize_uninit(n): exactly n elements, the new ones unwritten; growing keeps the old ones,
+# shrinking drops the end, a shared array is copied first; ints, floats, f32s and bytes
+
+struct H:
+    xs: [int]
+
+fn fill(n: int) [int]:
+    out: [int] = []
+    out.resize_uninit(n)
+    for i in 0..n:
+        out[i] = i * 3
+    return out
+
+fn main():
+    a = fill(5)
+    print(a)
+    big = fill(3000000)                    # a big block: fresh memory
+    print(len(big), big[2999999])
+    big = fill(2000000)                    # ... and one taken back from the freed ones
+    print(len(big), big[1999999])
+    a.resize_uninit(8)                     # growing keeps what was there
+    for i in 5..8:
+        a[i] = -i
+    print(a)
+    b = a
+    b.resize_uninit(2)                     # shrinking a shared array: `a` doesn't change
+    print(a, b)
+    b.resize_uninit(0)
+    b.resize_uninit(0)
+    print(len(b), b)
+    h = H([1])
+    h.xs.resize_uninit(3)
+    h.xs[1] = 2
+    h.xs[2] = 3
+    print(h.xs)
+    fs: [float] = []
+    fs.resize_uninit(2)
+    fs[0] = 0.5
+    fs[1] = 1.5
+    gs: [f32] = [f32(1)]
+    gs.resize_uninit(2)
+    gs[1] = 2.5
+    bs: [byte] = []
+    bs.resize_uninit(3)
+    for i in 0..3:
+        bs[i] = byte(65 + i)
+    print(fs, gs, bs.to_str())
+    bs.push(68)
+    print(bs.to_str(), len(bs))
