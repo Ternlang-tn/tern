@@ -33,6 +33,7 @@ struct Link:                     # a previous/next page
 
 struct Page:
     title: str
+    desc: str                    # the meta description: the page's first paragraph, as plain text
     body: str
     toc: [TocEntry]
     prev: Link
@@ -128,6 +129,12 @@ fn page_html(page: str, p: Page, nav: [NavItem]) str:
         "<meta charset=\"utf-8\">",
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
         f"<title>{escape(p.title, true)}{suffix}</title>",
+        f"<meta name=\"description\" content=\"{escape(p.desc, true)}\">",
+        f"<meta property=\"og:title\" content=\"{escape(p.title, true)}{suffix}\">",
+        f"<meta property=\"og:description\" content=\"{escape(p.desc, true)}\">",
+        f"<meta property=\"og:url\" content=\"{SITE}docs/{escape(out_path(page), true)}\">",
+        "<meta property=\"og:image\" content=\"https://ternlang.dev/og.png\">",
+        "<meta property=\"og:site_name\" content=\"Tern\">",
         f"<link rel=\"canonical\" href=\"{SITE}docs/{escape(out_path(page), true)}\">",
         f"<link rel=\"stylesheet\" href=\"{up}style.css\">",
         f"<link rel=\"icon\" href=\"{up}../favicon.svg\" type=\"image/svg+xml\">",
@@ -215,6 +222,53 @@ fn page_title(md: str, fallback: str) str:            # re.match(r'#\s+(.*)', md
     if e < 0:
         e = len(md)
     return md[k..e].replace("`", "")
+
+# The first prose paragraph after the title, with the markdown taken out, cut at a word
+# boundary near 160 characters (what search results show). Falls back to the title.
+fn description(md: str, title: str) str:
+    para: [str] = []
+    in_code = false
+    for line in md.split("\n"):
+        t = strip(line)
+        if t.starts_with("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if t == "" or t.starts_with("#") or t.starts_with("|") or t.starts_with("- ") or t.starts_with("* ") or t.starts_with(">") or t.starts_with("<"):
+            if len(para) > 0:
+                break
+            continue
+        para.push(t)
+    s = plain(" ".join(para))
+    if s == "":
+        return f"{title}: Tern documentation."
+    if len(s) <= 160:
+        return s
+    cut = 157
+    while cut > 100 and s.byte(cut) != 32:
+        cut -= 1
+    head = strip(s[..cut])
+    while len(head) > 0 and (head.byte(len(head) - 1) == 44 or head.byte(len(head) - 1) == 58 or head.byte(len(head) - 1) == 59):
+        head = head[..len(head) - 1]
+    return head + "…"
+
+fn plain(s: str) str:                                 # [text](url) -> text; drop ` * _
+    out = ""
+    i = 0
+    while i < len(s):
+        b = s.byte(i)
+        if b == 93 and i + 1 < len(s) and s.byte(i + 1) == 40:        # ](url)
+            e = find_from(s, ")", i + 2)
+            if e > 0:
+                i = e + 1
+                continue
+        if b == 91 or b == 93 or b == 96 or b == 42:
+            i += 1
+            continue
+        out += s[i]
+        i += 1
+    return out
 
 fn anchors_of(body: str) {str: bool}:                 # re.findall(r' id="([^"]+)"', body)
     out: {str: bool} = {}
@@ -381,7 +435,7 @@ fn build(root: str, out_dir: str, check: bool, no_docs: bool) int:
             prev = Link(true, live[k - 1].title, live[k - 1].path)
         if k + 1 < len(live):
             next = Link(true, live[k + 1].title, live[k + 1].path)
-        rendered[it.path] = Page(full_title, r.html, r.toc, prev, next)
+        rendered[it.path] = Page(full_title, description(md, full_title), r.html, r.toc, prev, next)
         search_entries(it.path, full_title, md, &index)
     bad: [str] = []
     for pr in ctx.problems:
