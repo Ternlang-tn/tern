@@ -281,6 +281,16 @@ fn new_cx() StmtCtx:
 fn gen_fn(g: mut Gen, f: Func, u: bool) str:
     if f.cname == "=lazy":
         return gen_lazy(g, f)
+    if f.name.starts_with("prelude.extend[") and not g.gen_o and len(f.params) == 2:
+        # (arrays of plain numbers and bools: one copy, cgen_types.tn M_extend / Ab_extend)
+        at = f.params[0].ty
+        et = elem(at) if is_arr(at) else ""
+        if et == "int" or et == "float" or et == "f32" or et == "byte" or et == "bool":
+            ys = f.params[1].name + "_p"
+            if by_ref(g, f, f.params[1]):
+                ys = "(*" + ys + ")"
+            mark0 = line_mark(g, f.line)
+            return (mark0 + "\n" if mark0 != "" else "") + fn_sig(g, f, u) + " {\n    " + mangle(at) + "_extend(" + f.params[0].name + "_p, " + ys + ");\n}\n"
     g.tmp_n = 0                             # (names restart in each function: see qname)
     g.n_closures = 0
     g.fn_q = cfn(f.name) + ("_u" if u else "") + ("_o" if g.gen_o else "")
