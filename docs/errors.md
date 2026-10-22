@@ -58,7 +58,6 @@ tern check --json prog.tn
 - [Modules](#modules)
 - [C interop and `export`](#c-interop-and-export)
 - [Web, database, and JSON](#web-database-and-json)
-- [Runtime errors](#runtime-errors)
 
 ## Syntax
 

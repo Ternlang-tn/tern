@@ -132,10 +132,10 @@ fn page_html(page: str, p: Page, nav: [NavItem]) str:
         f"<meta name=\"description\" content=\"{escape(p.desc, true)}\">",
         f"<meta property=\"og:title\" content=\"{escape(p.title, true)}{suffix}\">",
         f"<meta property=\"og:description\" content=\"{escape(p.desc, true)}\">",
-        f"<meta property=\"og:url\" content=\"{SITE}docs/{escape(out_path(page), true)}\">",
+        f"<meta property=\"og:url\" content=\"{SITE}docs/{escape(served(out_path(page)), true)}\">",
         "<meta property=\"og:image\" content=\"https://ternlang.dev/og.png\">",
         "<meta property=\"og:site_name\" content=\"Tern\">",
-        f"<link rel=\"canonical\" href=\"{SITE}docs/{escape(out_path(page), true)}\">",
+        f"<link rel=\"canonical\" href=\"{SITE}docs/{escape(served(out_path(page)), true)}\">",
         f"<link rel=\"stylesheet\" href=\"{up}style.css\">",
         f"<link rel=\"icon\" href=\"{up}../favicon.svg\" type=\"image/svg+xml\">",
         "<script>try{var t=localStorage.getItem('tern-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>",
@@ -385,6 +385,14 @@ fn package_card(root: str, name: str, desc: str, url: str, use: str, note: str) 
     tag = f" <small>{escape(note, false)}</small>" if note != "" else ""
     return f"<div class=\"card pkg\" id=\"{escape(name, true)}\"><h3>{title}</h3><p>{escape(desc, false)}</p><div><code>{escape(use, false)}</code>{tag}</div></div>\n"
 
+# the path a built file is served at: a directory's index.html is the directory
+fn served(p: str) str:
+    if p == "index.html":
+        return ""
+    if p.ends_with("/index.html"):
+        return p[..len(p) - 10]
+    return p
+
 # sitemap.xml: every page in the built site (not 404.html or the docs' copied sources), as the
 # URL it's served at (a directory's index.html as the directory)
 fn sitemap(out_dir: str) str:
@@ -393,11 +401,7 @@ fn sitemap(out_dir: str) str:
         p = relpath(f, out_dir)
         if not p.ends_with(".html") or p == "404.html" or p.starts_with("docs/src/"):
             continue
-        if p == "index.html":
-            p = ""
-        elif p.ends_with("/index.html"):
-            p = p[..len(p) - 10]
-        urls += f"  <url><loc>{SITE}{escape(p, true)}</loc></url>\n"
+        urls += f"  <url><loc>{SITE}{escape(served(p), true)}</loc></url>\n"
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n" + urls + "</urlset>\n"
 
 fn nav_index(nav: [NavItem], it: NavItem) int:
