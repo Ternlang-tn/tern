@@ -1428,7 +1428,12 @@ fn run_test_file(root: str, o: Options, path: str) [int]:     # [passed, failed]
     t_file = time.now_ms()
     for n in names:
         t0 = time.now_ms()
-        st = c_system(f"{quote(binary)} {n} > {quote(tmp + "/out")} 2>&1")
+        # (each test's $TMPDIR is a directory of this run's, removed when the test ends: what it
+        # makes with fs.temp_dir and forgets doesn't pile up, test run after test run)
+        td = tmp + "/tmp-" + n
+        fs.mkdir(td)
+        st = c_system(f"TMPDIR={quote(td + "/")} {quote(binary)} {n} > {quote(tmp + "/out")} 2>&1")
+        sh("rm -rf " + quote(td))
         dt = time.now_ms() - t0
         out = fs.read(tmp + "/out")
         if st == 0:
