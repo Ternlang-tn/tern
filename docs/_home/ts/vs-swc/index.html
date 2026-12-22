@@ -74,7 +74,7 @@
   <p>ternTS lowers every target from ES2015 up exactly as <code>tsc</code> does. If you still ship to browsers without ES2015, use swc or <code>tsc</code>.</p>
 
   <h3>You&rsquo;re bundling a frontend: esbuild (or Vite)</h3>
-  <p>esbuild is a bundler first. If you don&rsquo;t need decorator metadata, it&rsquo;s a fine way to strip types while you bundle. If you do, the ternTS Vite plugin (<code>@ternlang/ternts/vite</code>) compiles TypeScript the way <code>tsc</code> does before Vite bundles it.</p>
+  <p>esbuild is a bundler first. If you don&rsquo;t need decorator metadata, it&rsquo;s a fine way to strip types while you bundle. If you do, the ternTS Vite plugin (<code>@ternlang/ternts/vite</code>) compiles TypeScript the way <code>tsc</code> does before Vite bundles it. For the dev server itself, there&rsquo;s <a href="../serve/">ternts serve</a>, which runs React apps without Node.</p>
 </section>
 
 <section class="wrap">
@@ -90,7 +90,7 @@
 
 <footer class="foot wrap">
   <div><img src="../../tern.svg" alt="" width="33" height="24"> ternTS is MIT or Apache-2.0.</div>
-  <div class="links"><a href="../">ternTS</a><a href="../nestjs/">NestJS</a><a href="../jest/">Jest</a><a href="https://github.com/Ternlang-tn/ternts">GitHub</a><a href="https://www.npmjs.com/package/@ternlang/ternts">npm</a></div>
+  <div class="links"><a href="../">ternTS</a><a href="../serve/">Dev server</a><a href="../nestjs/">NestJS</a><a href="../jest/">Jest</a><a href="https://github.com/Ternlang-tn/ternts">GitHub</a><a href="https://www.npmjs.com/package/@ternlang/ternts">npm</a></div>
 </footer>
 <script src="../../home.js"></script>
 </body>
