@@ -32,6 +32,7 @@ struct Loader:
     root: str                   # the Tern installation (std/ lives here)
     project: str                # the main program's directory
     main_stem: str              # its file's name without .tn
+    os: str                     # the system it's built for (os_files)
     order: [str]                # modules in the order they finished loading
     modules: {str: Module}
     loading: [str]
@@ -79,6 +80,10 @@ fn find_module(l: Loader, name: str, line: int, path: str) [str]:
     if len(files) > 0:
         return files
     root = pkg_root(l.project)
+    for base in [join_path(l.root, "library"), l.project, join_path(root, "deps")]:
+        others = fs.list(join_path(base, name)).filter(fn(x) x.ends_with(".tn") and not x.ends_with("_test.tn"))
+        if len(others) > 0:
+            fail(path, line, f"module `{name}` has no file for this target (it has {", ".join(others.sorted())}); {name}_other.tn would be for the systems without one")
     if root != "":
         fail(path, line, f"can't find module `{name}` (looked in the standard library, {l.project}, and {root}/deps; add it to tern.mod and run `tern get`)")
     fail(path, line, f"can't find module `{name}` (looked in the standard library and {l.project})")
@@ -106,12 +111,29 @@ fn locate_module(l: Loader, name: str) [str]:
         d = join_path(base, name)
         entries = fs.list(d)
         files: [str] = []
-        for x in sort_by(entries, fn(x) x):
+        for x in sort_by(os_files(entries, l.os), fn(x) x):
             if x.ends_with(".tn") and not x.ends_with("_test.tn"):     # a package's tests aren't part of it
                 files.push(join_path(d, x))
         if len(files) > 0:
             return files
     return program
+
+# The files of a directory that are for this system. NAME_macos.tn, NAME_linux.tn and
+# NAME_windows.tn are only for theirs; NAME_other.tn is for the systems NAME has no file for.
+fn os_files(names: [str], system: str) [str]:
+    for_this: {str: bool} = {}         # the NAMEs with a file for this system
+    for x in names:
+        if x.ends_with("_" + system + ".tn"):
+            for_this[x[..len(x) - len(system) - 4]] = true
+    return names.filter(fn(x) wanted(x, system, for_this))
+
+fn wanted(x: str, system: str, for_this: {str: bool}) bool:
+    for o in ["macos", "linux", "windows"]:
+        if x.ends_with("_" + o + ".tn"):
+            return o == system
+    if x.ends_with("_other.tn"):
+        return system == "other" or not (x[..len(x) - 9] in for_this)
+    return true
 
 fn has_main(f: str) bool:
     for line in fs.read(f).split("\n"):
@@ -1087,7 +1109,7 @@ fn resolve_aliases(l: Loader, types: {str: TypeDecl}, fnset: {str: bool}, cvals:
 # `fn main`, like the top of a package's repository) is part of that package, as in Go: it
 # sees the package's names without importing it. A test that imports one of its neighbours
 # by name (`import greet` beside greet.tn) keeps treating them as separate modules.
-fn package_siblings(main_path: str) [str]:
+fn package_siblings(main_path: str, system: str) [str]:
     d = dirname(main_path)
     parts = main_path.split("/")
     test = parts[len(parts) - 1]
@@ -1097,7 +1119,7 @@ fn package_siblings(main_path: str) [str]:
         return []
     files: [str] = []
     stems: {str: bool} = {}
-    for x in sort_by(fs.list(d), fn(x) x):
+    for x in sort_by(os_files(fs.list(d), system), fn(x) x):
         if x.ends_with(".tn") and not x.ends_with("_test.tn") and not x.starts_with("."):
             f = join_path(d, x)
             if len(fs.list(f)) > 0:                 # a directory named x.tn
@@ -1113,12 +1135,13 @@ fn package_siblings(main_path: str) [str]:
             return []
     return files
 
-fn load_program(root: str, main_path: str) Program:
+# system: macos, linux, windows or other (targets.tn target_os)
+fn load_program(root: str, main_path: str, system: str) Program:
     parts = main_path.split("/")
     base = parts[len(parts) - 1]
-    l = Loader(root, dirname(main_path), base[..len(base) - 3] if base.ends_with(".tn") else base, [], {}, [])
+    l = Loader(root, dirname(main_path), base[..len(base) - 3] if base.ends_with(".tn") else base, system, [], {}, [])
     files = [main_path]
-    for f in package_siblings(main_path):
+    for f in package_siblings(main_path, system):
         files.push(f)
     load(&l, "", files)
     prelude = join_path(l.root, "library/std/prelude.tn")

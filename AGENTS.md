@@ -105,6 +105,14 @@ tern run bench/guard.tn -- check       # when touching codegen/runtime: instruct
 `tern x` runs `tools/x.tn`; the suites themselves are `tests/runner/` (`tern run
 tests/runner/main.tn -- SUITE` also works).
 
+Several agents often share one machine, so leave room for the others:
+
+- One heavy job at a time (a compiler build, a suite, Docker, a benchmark); check free memory first.
+- Stop the servers, watchers and containers you started, by exact PID, and delete your own scratch
+  files, clones and worktrees when you're done. Ask before deleting anything you didn't make.
+- Don't point `TERN_CACHE` at a new directory for each task: each becomes a cache of its own. The
+  shared one keeps itself under 512 MB.
+
 - `tests/run/NAME.tn` + `NAME.out`: a program and its exact stdout. `tests/reject/NAME.tn` +
   `NAME.err`: a program that must fail with exactly those errors (and hints).
   `tern x test run --update` rewrites the `.out`/`.err` files; review the diff.

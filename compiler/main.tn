@@ -15,7 +15,7 @@ from diag import Diag, eprint, find_root, jstr, make_tmp_dir, report, report_wit
 from format import fmt_command
 from lsp import lsp_serve
 from resolve import load_program
-from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, split_c, split_runtime, split_units, shared_ext, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_run, write_loader
+from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, split_c, split_runtime, split_units, shared_ext, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_os, target_run, write_loader
 
 extern "stdlib.h":
     fn c_system(cmd: str) int = "system"
@@ -558,6 +558,7 @@ fn vendor_object(t: Target, o: Options, root: str, cc: str, tmp: str, name: str,
             kf.push(f)
         obj = dir + "/" + cache_key("", kf, [src], [], []) + ".o"
         if fs.exists(obj):
+            sh(f"touch -c {quote(obj)}")       # (pruning takes what was used longest ago)
             return obj
         sh(f"mkdir -p {quote(dir)}")
     tparts = tmp.split("/")
@@ -660,7 +661,61 @@ fn cache_store(dir: str, key: str, out: str):
     # shared one made one of them print a failed mv into the program's output)
     tmp = quote(dir + "/" + key) + ".$$.tmp"          # ($$: the shell's pid)
     sh(f"mkdir -p {quote(dir)} && cp -p {quote(out)} {tmp} && mv -f {tmp} {quote(dir + "/" + key)} 2>/dev/null")
-    sh(f"cd {quote(dir)} && ls -tp | grep -v '[./]' | tail -n +1001 | xargs rm -f")
+    prune_cache(dir)
+
+# The cache holds CACHE_BYTES at most, whatever is built: past that, what was used longest ago
+# goes, whichever part it's in (builds and objects, the linker's lto/, the shared heads in pch/).
+# What a build running now may be about to read stays: anything used within PRUNE_KEEP. (One
+# that loses a piece anyway compiles it again.) aws-lc's libraries, ~8 MB a target, stay too.
+const CACHE_BYTES = 512_000_000
+const CACHE_DAYS = 14              # and nothing unused for this long is kept
+const PRUNE_KEEP = 600.0           # seconds
+const PRUNE_EVERY = 60.0
+
+struct Cached:
+    used: float
+    size: int
+    files: [str]
+
+fn prune_cache(dir: str):
+    now = float(time.now_ms()) / 1000.0
+    mark = dir + "/.pruned"
+    last = fs.stat(mark)
+    if last.exists and now - last.modified < PRUNE_EVERY:
+        return
+    match fs.try_write(mark, ""):
+        Ok(_):
+            pass
+        Err(_):
+            return
+    all: [Cached] = []
+    total = 0
+    for sub in ["", "/lto", "/pch"]:
+        for n in fs.list(dir + sub):
+            f = dir + sub + "/" + n
+            st = fs.stat(f)
+            if n.starts_with(".") or st.is_dir or not st.exists or (sub == "/pch" and n.ends_with(".h")):
+                continue
+            c = Cached(st.modified, st.size, [f])
+            if n.ends_with(".pch"):        # (goes with the header it was made from)
+                h = f[..len(f) - 4] + ".h"
+                c.files.push(h)
+                c.size += fs.stat(h).size
+            total += c.size
+            all.push(c)
+    for c in all.sort_by(fn(c) c.used):
+        if now - c.used < PRUNE_KEEP or (total <= CACHE_BYTES and now - c.used < float(CACHE_DAYS) * 86400.0):
+            break
+        for f in c.files:
+            fs.remove(f)
+        total -= c.size
+    # aws-lc's sources, once its libraries are built (another target downloads them again: 8 MB)
+    for n in fs.list(dir):
+        if n.starts_with("aws-lc-"):
+            for old in [f"{dir}/{n}/src.tar.gz", f"{dir}/{n}/{n}"]:
+                st = fs.stat(old)
+                if st.exists and now - st.modified > 86400.0:
+                    sh(f"rm -rf {quote(old)}")
 
 # Repeat each #line directive before every C line of its statement (a statement can be
 # several C lines, and each would otherwise count as the next .tn line), and point the
@@ -861,7 +916,7 @@ fn lto_cache_dir(t: Target, dir: str) str:
 fn lto_cache_flags(d: str) [str]:
     if is_mac():
         return ["-Wl,-cache_path_lto," + d, "-Wl,-prune_after_lto,172800", "-Wl,-max_relative_cache_size_lto,5"]
-    return ["-flto=thin", "-Wl,-plugin-opt,cache-dir=" + d, "-Wl,-plugin-opt,cache-policy=prune_after=48h:cache_size_bytes=2g", "-Wl,-plugin-opt,jobs=" + str(os.cpu_count())]
+    return ["-flto=thin", "-Wl,-plugin-opt,cache-dir=" + d, "-Wl,-plugin-opt,cache-policy=prune_after=48h:cache_size_bytes=512m", "-Wl,-plugin-opt,jobs=" + str(os.cpu_count())]
 
 # dev: a `tern run` / `tern test` build, which links its units without ThinLTO (the link would
 # otherwise redo most units' code generation after any edit, cache or not)
@@ -1035,7 +1090,7 @@ fn cached_parts(dir: str, key: str) [str]:
 # The units' shared head as a precompiled header (clang): parsed once, not once per unit (half
 # a small unit's compile time). It lives in the cache's pch/ directory beside the header it
 # was made from (clang needs that file to stay where it was), named by the head's key, the
-# newest few kept. Returns the flags that make a unit read it, or "" (each unit then starts
+# pruned with the rest (prune_cache). Returns the flags that make a unit read it, or "" (each unit then starts
 # with the head's text).
 fn shared_pch(head: str, hkey: str, dir: str, tmp: str, cc: str) str:
     base = tmp
@@ -1053,11 +1108,6 @@ fn shared_pch(head: str, hkey: str, dir: str, tmp: str, cc: str) str:
         sh(f"mv -f {quote(tmp + "/head.h")} {quote(h)}")
     if not sh(f"{{ {cc} -x c-header {quote(h)} -o {quote(p)}.$$ && mv -f {quote(p)}.$$ {quote(p)}; }} 2>/dev/null"):
         return ""
-    # the newest 8 (a few programs, a few versions each), and any used within the hour: builds
-    # run at once (a test suite, other sessions) may each be using one, and a pruned PCH (or its
-    # .h) fails the build reading it; every use touches the .pch, so an in-use one is recent
-    if dir != "":
-        sh(f"cd {quote(base)} && ls -t *.pch | tail -n +9 | sed 's/\\.pch$//' | while read k; do [ -n \"$(find \"$k.pch\" -mmin +60 2>/dev/null)\" ] && rm -f \"$k.pch\" \"$k.h\"; done")
     return flag
 
 # shell commands run as many at a time as there are cores (all at once when they're no more);
@@ -1130,7 +1180,7 @@ fn compile_program(root: str, o: Options, path: str, stop: str, tmp: str, out: s
         mode = "json"
     setenv("TERN_DIAG", mode)
     setenv("TERN_DIAG_MAIN", path)
-    prog = load_program(root, path)
+    prog = load_program(root, path, target_os(get_target(o.target)))
     c = new_checker(root, prog)
     c.lib = o.kind != "exe" or (stop == "check" and path.ends_with("_test.tn"))    # (tests have no main)
     errors = check(&c)

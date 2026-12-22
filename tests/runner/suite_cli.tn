@@ -43,6 +43,55 @@ fn hygiene(c: Ctx, k: mut Check):
     r = run(c, ["check", c.tmp + "/missing.tn"])
     check(&k, "missing file", r.status == 66 and r.err.contains("can't open"), r.err)
 
+# NAME_macos.tn, NAME_linux.tn, NAME_windows.tn and NAME_other.tn in a module's directory.
+fn per_os(c: Ctx, k: mut Check):
+    d = c.tmp + "/per_os"
+    fs.mkdir(d)
+    fs.mkdir(d + "/sys")
+    fs.mkdir(d + "/only")
+    fs.write(d + "/main.tn", "import sys\n\nfn main():\n    print(sys.both())\n")
+    fs.write(d + "/sys/sys.tn", "fn both() str:\n    return name() + \" \" + extra()\n")
+    # each has the name of its system; `extra` has a file for linux and one for the rest
+    for o in ["macos", "linux", "windows", "other"]:
+        fs.write(d + f"/sys/name_{o}.tn", f"fn name() str:\n    return \"is-{o}\"\n")
+    fs.write(d + "/sys/extra_linux.tn", "extern:\n    fn inotify_init1(flags: int) int\n\nfn extra() str:\n    return \"extra-linux\" if inotify_init1(0) > 0 else \"no inotify\"\n")
+    fs.write(d + "/sys/extra_other.tn", "fn extra() str:\n    return \"extra-other\"\n")
+    host = "macos" if fs.exists("/System/Library/CoreServices") else "linux"
+    want = "is-macos extra-other" if host == "macos" else "is-linux extra-linux"
+    r = run(c, ["run", d + "/main.tn"])
+    check(&k, "per-OS files: the host's", r.out.trim() == want, r.out + r.err)
+    for t in [("macos-x86_64", "macos", "other"), ("linux", "linux", "linux"), ("linux-static", "linux", "linux"), ("wasm", "other", "other"), ("ios", "other", "other"), ("android", "other", "other")]:
+        r = run(c, ["emit", "--target", t.0, d + "/main.tn"])
+        ok = r.status == 0
+        for o in ["macos", "linux", "windows", "other"]:
+            ok = ok and r.out.contains(f"is-{o}") == (o == t.1)
+            ok = ok and (o == "macos" or o == "windows" or r.out.contains(f"extra-{o}") == (o == t.2))
+        ok = ok and r.out.contains("inotify_init1") == (t.2 == "linux")
+        check(&k, f"per-OS files: --target {t.0}", ok, r.err)
+    not_here = "linux" if host == "macos" else "macos"
+    fs.write(d + "/main.tn", "import only\n\nfn main():\n    print(only.f())\n")
+    fs.write(d + f"/only/only_{not_here}.tn", "fn f() int:\n    return 1\n")
+    r = run(c, ["check", d + "/main.tn"])
+    check(&k, "per-OS files: none for this system", r.status != 0 and r.err.contains("has no file for this target"), r.out + r.err)
+
+# The cache keeps to its size: the parts used longest ago go first, whichever they are.
+fn cache_size(c: Ctx, k: mut Check):
+    d = c.tmp + "/small_cache"
+    big = d + "/cache"
+    p = d + "/p.tn"
+    sh(f"mkdir -p {q(big)}/lto {q(big)}/pch {q(big)}/aws-lc-9/aws-lc-9 {q(big)}/aws-lc-9/native")
+    # 4 x 150 MB (sparse files, so nothing is really written), used 5, 4, 3 and 2 hours ago
+    for i, f in ["tn-old", "lto/llvmcache-old", "pch/tn-mid.pch", "tn-new"]:
+        sh(f"cd {q(big)} && dd if=/dev/zero of={f} bs=1 count=0 seek=150000000 2>/dev/null && touch -t $(date -v-{5 - i}H +%Y%m%d%H%M 2>/dev/null || date -d '{5 - i} hours ago' +%Y%m%d%H%M) {f}")
+    sh(f"cd {q(big)} && echo x > pch/tn-mid.h && echo x > tn-ancient && echo x > aws-lc-9/src.tar.gz && echo x > aws-lc-9/native/lib.a && touch -t 202001010000 tn-ancient aws-lc-9/src.tar.gz aws-lc-9/aws-lc-9 aws-lc-9/native/lib.a")
+    fs.write(p, "fn main():\n    print(\"small\")\n")
+    r = tern_in(c, d, ["TERN_CACHE=" + big], ["run", p], "")
+    here = fn(f: str) fs.exists(big + "/" + f)
+    check(&k, "cache size: over 512 MB, the least recently used goes", r.out.trim() == "small" and not here("tn-old") and here("lto/llvmcache-old") and here("pch/tn-mid.pch") and here("pch/tn-mid.h") and here("tn-new"), r.out + r.err)
+    check(&k, "cache size: nothing unused for two weeks, nor aws-lc's sources", not here("tn-ancient") and not here("aws-lc-9/src.tar.gz") and not here("aws-lc-9/aws-lc-9") and here("aws-lc-9/native/lib.a"), "")
+    r = tern_in(c, d, ["TERN_CACHE=" + big], ["run", p], "")
+    check(&k, "cache size: the build just made is kept", r.out.trim() == "small" and len(fs.list(big)) > 4, r.err)
+
 # "(12 ms)" -> "(T)"
 fn untime(line: str) str:
     k = line.find("(")
@@ -98,11 +147,11 @@ fn cache_and_debug(c: Ctx, k: mut Check):
     cache = c.tmp + "/cache"
     out = c.tmp + "/hello"
     r1 = tern_in(c, c.tmp, ["TERN_CACHE=" + cache], ["build", prog, "-o", out], "")
-    entries = fs.list(cache)
+    entries = fs.list(cache).filter(fn(x) not x.starts_with("."))      # (.pruned: when it was last pruned)
     fs.remove(out)
     r2 = tern_in(c, c.tmp, ["TERN_CACHE=" + cache], ["build", prog, "-o", out], "")
     ran = os.run(out, []).out
-    check(&k, "build cache stores and reuses", r1.status == 0 and r2.status == 0 and len(entries) == 1 and len(fs.list(cache)) == 1 and ran == "49\n", r1.err + r2.err)
+    check(&k, "build cache stores and reuses", r1.status == 0 and r2.status == 0 and len(entries) == 1 and len(fs.list(cache).filter(fn(x) not x.starts_with("."))) == 1 and ran == "49\n", r1.err + r2.err)
     r = tern_in(c, c.tmp, ["TERN_CACHE=" + c.tmp + "/unused"], ["build", "--no-cache", prog, "-o", out], "")
     check(&k, "--no-cache", r.status == 0 and not fs.exists(c.tmp + "/unused"), r.err)
     ro = c.tmp + "/readonly"               # a sandbox that can't write the cache: $TMPDIR instead, quietly
@@ -267,6 +316,8 @@ fn tls_link(c: Ctx, k: mut Check):
 fn cli_suite(c: Ctx) int:
     k = Check(0)
     hygiene(c, &k)
+    per_os(c, &k)
+    cache_size(c, &k)
     unit_tests(c, &k)
     formatter(c, &k)
     cache_and_debug(c, &k)

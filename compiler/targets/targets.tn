@@ -85,6 +85,26 @@ fn get_target(name: str) Target:
     target_error(f"unknown target `{name}` (targets: {", ".join(target_names())})")
     return base(name, "native")
 
+# The system a target's programs run on: macos, linux, windows, or other (wasm, ios, android).
+# It picks a module's NAME_macos.tn, NAME_linux.tn... (resolve/modules.tn os_files).
+fn target_os(t: Target) str:
+    if t.kind == "native":
+        return host_os()
+    if t.kind == "mac-x86":
+        return "macos"
+    if t.kind == "linux" or t.kind == "windows":
+        return t.kind
+    return "other"
+
+fn host_os() str:                  # (from files that are always there: no `uname` to start)
+    if fs.exists("/System/Library/CoreServices"):
+        return "macos"
+    if fs.exists("/proc/self"):
+        return "linux"
+    if os.env("OS", "") == "Windows_NT":
+        return "windows"
+    return "other"
+
 fn target_error(msg: str):
     eprint("tern: " + msg)
     os.exit(1)

@@ -15,6 +15,8 @@ import fs
 import json
 import os
 from format import format_source
+from resolve import os_files
+from targets import host_os
 
 extern "lsp_io.h" source "lsp_io.c":
     fn lsp_read_header() int = "lsp_read_header"
@@ -513,7 +515,7 @@ fn module_files(root: str, dir: str, mod: str) [str]:
         d = base + "/" + mod
         if fs.exists(d):
             files: [str] = []
-            for name in fs.list(d).sort_by(fn(x) x):
+            for name in os_files(fs.list(d), host_os()).sort_by(fn(x) x):
                 if name.ends_with(".tn"):
                     files.push(d + "/" + name)
             if len(files) > 0:

@@ -1503,6 +1503,12 @@ Names starting with `_` are private. Third-party packages are git repositories: 
 a `tern.mod` file next to your program and run `tern get`, which vendors them into `deps/`,
 where `import` finds them (see [cli.md](cli.md#packages)).
 
+In a module that is a directory, a file named `NAME_macos.tn`, `NAME_linux.tn` or
+`NAME_windows.tn` is part of the module only on that system, and `NAME_other.tn` only where `NAME`
+has no file of its own (WebAssembly, iOS and Android always use it). Give each the same functions,
+and the rest of the program needn't know: `events/events_macos.tn` and `events/events_other.tn`
+both have `fn wait(ms: int) bool`. `tern check --target linux` checks another system's files.
+
 ## 18. Other targets and C
 
 - `--target wasm | ios | ios-sim | android`; `build --lib` makes a C library with a header

@@ -275,7 +275,10 @@ by a hash of everything that went into it: the generated C, the compiler and its
 C sources and headers from `extern` blocks, and the libraries in `-L` directories (by size
 and time). Building an unchanged program again copies the result instead of running clang:
 rebuilding the compiler itself (`tern build compiler/main.tn`) takes 0.2 s instead of 36 s.
-The cache keeps the 1000 most recently used builds.
+The cache stays under 512 MB, all of it (finished builds, objects, and the linker's and clang's
+own files): past that, what was used longest ago is deleted, and so is anything unused for two
+weeks. It can go over for a while when many builds run at once, since what was used in the last
+ten minutes is kept. Deleting the directory is always safe; the next build fills it again.
 
 `tern run` and `tern test` run the cached program itself (through a hard link) rather than a
 copy: macOS checks a program's code signature the first time each file runs, which takes a
