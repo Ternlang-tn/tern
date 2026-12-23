@@ -27,7 +27,7 @@ RUNS=${RUNS:-1}; [ "$RUNS" -gt 1 ] && ls "$dir"/*.exe > "$dir/failed.txt"
       pid=$(powershell -NoProfile -Command "(Get-Process '$n')[0].Id" | tr -d '\r')
       timeout 60 gdb -q -batch -p "$pid" -x windows/stuck.gdb 2>&1 | grep -v '^\[New Thread' | cut -c1-900 | head -400
     fi
-    wait $w; rc=$?; { [ $rc = 0 ] || [ -f "$dir/$n.err" ] && [ $rc = 2 ]; } || break
+    wait $w; rc=$?; want=0; [ -f "$dir/$n.err" ] && want=2; [ $rc = $want ] || break
     [ ! -f "$dir/$n.out" ] || cmp -s "$dir/again.o" "$dir/$n.out" || { rc=different; diff "$dir/$n.out" "$dir/again.o" | head -12; break; }
   done
   # a crash, now or the first time: under the debugger until it comes again
