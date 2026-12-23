@@ -514,6 +514,31 @@ static void tern_big_cool(void *p, size_t sz, bool now) {
 #endif
 }
 
+// Zero a reused big block. Writing zeros over a huge one makes all of it resident, though a
+// program that asks for so much often uses little of it, or its pages were given back already.
+// So from 64MB up, look at 16 of its pages: when most aren't resident, map fresh zero pages
+// over it instead. (3GB, reused but hardly used: 300-430ms and all of it resident; now 0.1ms
+// and nothing.) One that is resident gets the zeros: faulting it in again costs 2-3 times that.
+static void tern_zero_big(void *p, size_t n) {
+#if !defined(_WIN32) && !defined(__wasm__)
+    if (TERN_UNLIKELY(n >= ((size_t)1 << 26))) {
+        char *lo = (char *)(((uintptr_t)p + 16383) & ~(uintptr_t)16383), *hi = (char *)(((uintptr_t)p + n) & ~(uintptr_t)16383);
+        size_t step = (size_t)(hi - lo) / 16 & ~(size_t)16383;
+        int in = 0;
+        for (int i = 0; i < 16; i++) {
+            unsigned char v[4] = {1, 1, 1, 1};           // (one page, or four of 4KB; if it can't tell: resident)
+            if (mincore(lo + (size_t)i * step, 16384, (void *)v) != 0 || v[0] & 1) in++;
+        }
+        if (in < 8 && mmap(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_NORESERVE, -1, 0) == (void *)lo) {
+            memset(p, 0, (size_t)(lo - (char *)p));
+            memset(hi, 0, (size_t)((char *)p + n - hi));
+            return;
+        }
+    }
+#endif
+    memset(p, 0, n);
+}
+
 // warm = false: a block its contents outgrew (a string or array that moved to a bigger
 // block). It skips the warm list: that size won't be wanted again, and a doubling string
 // would otherwise keep every size it outgrew resident (words.tn: 103MB, Rust 42MB).

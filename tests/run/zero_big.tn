@@ -1,0 +1,24 @@
+# Big zeroed arrays that reuse a freed block: zero all over, whether the block's pages were
+# given back (then fresh ones are mapped: runtime/memory.h, tern_zero_big) or not.
+fn one(n: int, r: int) int:
+    a = [0] * n
+    bad = 0
+    for x in a:
+        if x != 0:
+            bad += 1
+    k = r * 37
+    while k < n:                                 # in and between the pages it looks at
+        a[k] = -1
+        k += 500_009
+    a[0] = 7                                     # and at both ends
+    a[n - 1] = 7
+    return bad
+
+fn main():
+    for n in [8_388_600, 8_388_608, 9_000_001]:  # around 64MB, where that starts
+        bad = 0
+        for r in 0..4:
+            b = [0] * n                          # two at once: one of them comes from the cooled blocks
+            b[r] = 1
+            bad += one(n, r) + b[r] - 1
+        print(n, bad)

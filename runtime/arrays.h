@@ -32,7 +32,7 @@ static inline __attribute__((always_inline)) void *tern_block_new_s(size_t bytes
         pre[1] = bucket;
         a = (tern_hdr *)(pre + 2);
         a->rc = 1;
-        if (zero && !fresh) memset(a + 1, 0, bytes - sizeof(tern_hdr));
+        if (zero && !fresh) tern_zero_big(a + 1, bytes - sizeof(tern_hdr));
     }
     a->len = 0;
     return a;
