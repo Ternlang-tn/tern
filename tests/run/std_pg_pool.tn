@@ -10,8 +10,9 @@ import time
 fn url_with(base: str, params: str) str:
     return base + ("&" if base.contains("?") else "?") + params
 
+# which server process answers (with its start time: Windows gives a new one an old one's number)
 fn pid(p: pg.Pool) str:
-    rows = p.query("SELECT pg_backend_pid()::text AS pid", [])
+    rows = p.query("SELECT pid || ' ' || backend_start AS pid FROM pg_stat_activity WHERE pid = pg_backend_pid()", [])
     return rows[0]["pid"] if len(rows) > 0 else "none: " + pg.error()
 
 # holds the pool's one connection in a transaction until told to let go
@@ -82,6 +83,8 @@ fn main():
     admin.exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'tern_pool_d'", [])
     task.sleep(300)
     after = pid(k)
+    if after == before or after.starts_with("none"):
+        print("before", before, "after", after)
     print("after a restart:", after != before and not after.starts_with("none"), k.stats().closed)
 
     # statement_cache=off (PgBouncer in transaction mode): no named prepared statements
