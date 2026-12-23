@@ -8,12 +8,12 @@ webhooks) and keep that work through crashes and restarts. Within one program,
 ## Quick start
 
 ```sh
-tern add ternq https://github.com/Ternlang-tn/ternq.git
+tern add ternq
 tern build deps/ternq/server/main.tn -o ternq
 ./ternq --port 7070 --data ./qdata
 ```
 
-(With Tern 0.0.11 and later, `tern add ternq` is enough.) The server is one binary, for
+(Before Tern 0.0.11: `tern add ternq https://github.com/Ternlang-tn/ternq.git`.) The server is one binary, for
 macOS and Linux. A program that publishes:
 
 ```tern check

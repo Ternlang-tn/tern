@@ -368,9 +368,7 @@ fn packages_page(root: str) str:
                 url = strip(line[4..])
             elif line.starts_with("description:"):
                 desc = strip(line[12..])
-        # (ternq got its name after Tern 0.0.10: that index and older ones don't have it)
-        how = f"tern add {name} {url}" if name == "ternq" else f"tern add {name}"
-        cards[name] = package_card(root, name, descs.get(name, desc), url, how, "")
+        cards[name] = package_card(root, name, descs.get(name, desc), url, f"tern add {name}", "")
     all = ""
     for n in cards.keys().sort_by(fn(x) x):
         all += cards[n]
