@@ -53,6 +53,30 @@ The one row where Rust uses less of anything is trees' memory (96 vs 99 MB: Tern
 references, see below). `--portable` builds (the heap through thread-local storage, for
 embedding) are within 0-12% of the default ones.
 
+## Check 2026-12-23 (90563c9; load average 16.0 -> 9.1; medians of 7 interleaved runs)
+
+The machine was busier than on 2026-10-02, and all three languages ran slower, so compare the
+columns, not the dates. The table above stays the reference until a quiet run replaces it.
+
+| | Tern | best Rust | Go |
+|---|---|---|---|
+| tasks | 39 ms | **37 ms** (rayon) | 55 ms (batched) |
+| fib | 154 ms | 159 ms (rayon::join) | 251 ms |
+| nbody | **1,021 ms** | 1,124 ms | 3,027 ms |
+| sieve | **283 ms** | 714 ms (Vec<bool>) | 789 ms |
+| trees | 383 ms | 392 ms (mimalloc) | 1,669 ms |
+| words | **119 ms** | 181 ms (foldhash) | 220 ms |
+| lines | **120 ms** | 194 ms | 381 ms |
+| intmap | **110 ms** | 128 ms (foldhash) | 768 ms |
+| sort | **238 ms** | 326 ms | 1,983 ms |
+| json | **160 ms** | 257 ms (serde) | 834 ms |
+
+intmap looked like a regression (69 ms before). It isn't one: the compiler and runtime of
+2026-10-02 (d186672), built and run in turn with today's, take the same time (0.11 s, 0.43 G
+cycles against 0.44 G). The same comparison did find two small ones: splitting into an array is
+7-8% slower on lines and 3% on words (bench/std strings), and flag parsing is 6% slower than
+when it landed (6088e4b). Splitting words in a loop is twice as fast.
+
 ## 64-bit references (2026-09-29)
 
 Stored references (inside arrays, structs, maps) went from 32-bit offsets in 8-byte units
