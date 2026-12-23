@@ -4,6 +4,9 @@
 name: windows
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: the programs in tests/run to build and run (names, with debug information); empty for all
   push:
     branches: [main]
     paths: [runtime/win.h, compiler/host/**, tests/windows/**, tools/release/**, .github/workflows/windows.yml]
@@ -110,6 +113,8 @@ jobs:
           restore-keys: build-
       - run: chmod +x bin/tern && bin/tern get
       - run: tests/windows/build.sh win
+        env:
+          ONLY: ${{ inputs.only }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

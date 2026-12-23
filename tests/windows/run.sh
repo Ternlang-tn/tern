@@ -18,9 +18,13 @@ ls "$dir"/*.exe | xargs -P 4 -I{} bash -c 'one {}' | tee "$dir/log.txt" | grep -
 # what failed, once more with nothing beside it: how long it takes, and whether it works or waits
 [ -f "$dir/failed.txt" ] && while read -r x; do
   n=$(basename "$x" .exe); t0=$SECONDS
-  timeout 100 "$x" > "$dir/again.out" 2>&1 < /dev/null & w=$!
+  timeout 60 "$x" > "$dir/again.out" 2>&1 < /dev/null & w=$!
   for i in $(seq 20); do kill -0 $w 2>/dev/null && sleep 1; done
   kill -0 $w 2>/dev/null && powershell -NoProfile -Command "1..3 | % { Get-Process '$n' | % { 'cpu ' + \$_.CPU + ' s, threads ' + \$_.Threads.Count }; Start-Sleep 3 }"
+  if kill -0 $w 2>/dev/null && command -v gdb > /dev/null; then
+    pid=$(powershell -NoProfile -Command "(Get-Process '$n')[0].Id" | tr -d '\r')
+    timeout 60 gdb -q -batch -p "$pid" -x windows/stuck.gdb 2>&1 | grep -v '^\[New Thread' | cut -c1-900 | head -400
+  fi
   wait $w; echo "alone: $n: status $?, $((SECONDS - t0)) s, $(wc -l < "$dir/again.out") lines"
   tail -5 "$dir/again.out" | cut -c1-300
 done < "$dir/failed.txt"
