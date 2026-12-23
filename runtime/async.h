@@ -35,6 +35,7 @@
 #if defined(TERN_NO_THREADS) || defined(__wasm__)
 #error "tasks need threads (not available on wasm)"
 #endif
+#ifndef _WIN32
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -42,10 +43,11 @@
 #include <netdb.h>
 #include <signal.h>
 #include <poll.h>
+#endif
 #include <stddef.h>
 #ifdef __APPLE__
 #include <sys/event.h>
-#else
+#elif !defined(_WIN32)
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #endif
@@ -141,6 +143,30 @@ __asm__(".text\n.p2align 4\n.globl " TERN_ASYM("tern_ctx_swap") "\n" TERN_AHIDE(
         ".globl " TERN_ASYM("tern_ctx_start") "\n" TERN_AHIDE("tern_ctx_start")
         TERN_ASYM("tern_ctx_start") ":\n mov x0, x19\n blr x20\n brk #0\n");
 #define TERN_CTX_FRAME 160
+#elif defined(_WIN32) && defined(__x86_64__)
+// (Windows' convention: rdi, rsi and xmm6-15 are callee-saved too; and the stack's record goes
+// along, see tern_w_stack. tern_ctx_start describes its frame, so a stack trace ends there.)
+__asm__(".text\n.p2align 4\n.globl tern_ctx_swap\n"
+        "tern_ctx_swap:\n"
+        "pushq %rbp\n pushq %rbx\n pushq %rdi\n pushq %rsi\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n"
+        "subq $184, %rsp\n stmxcsr (%rsp)\n fnstcw 4(%rsp)\n"
+        "movq %gs:0x28, %rax\n movq %gs:0x10, %r8\n movq %r8, 8(%rax)\n movq %rax, 8(%rsp)\n"
+        "movaps %xmm6, 16(%rsp)\n movaps %xmm7, 32(%rsp)\n movaps %xmm8, 48(%rsp)\n movaps %xmm9, 64(%rsp)\n"
+        "movaps %xmm10, 80(%rsp)\n movaps %xmm11, 96(%rsp)\n movaps %xmm12, 112(%rsp)\n movaps %xmm13, 128(%rsp)\n"
+        "movaps %xmm14, 144(%rsp)\n movaps %xmm15, 160(%rsp)\n"
+        "movq %rsp, (%rcx)\n movq %rdx, %rsp\n"
+        "movq 8(%rsp), %rax\n movq %rax, %gs:0x28\n"
+        "movq (%rax), %r8\n movq %r8, %gs:0x08\n movq 8(%rax), %r8\n movq %r8, %gs:0x10\n"
+        "movq 16(%rax), %r8\n movq %r8, %gs:0x1478\n"
+        "movaps 16(%rsp), %xmm6\n movaps 32(%rsp), %xmm7\n movaps 48(%rsp), %xmm8\n movaps 64(%rsp), %xmm9\n"
+        "movaps 80(%rsp), %xmm10\n movaps 96(%rsp), %xmm11\n movaps 112(%rsp), %xmm12\n movaps 128(%rsp), %xmm13\n"
+        "movaps 144(%rsp), %xmm14\n movaps 160(%rsp), %xmm15\n"
+        "ldmxcsr (%rsp)\n fldcw 4(%rsp)\n addq $184, %rsp\n"
+        "popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rsi\n popq %rdi\n popq %rbx\n popq %rbp\n ret\n"
+        ".globl tern_ctx_start\n.def tern_ctx_start; .scl 2; .type 32; .endef\n.seh_proc tern_ctx_start\n"
+        "tern_ctx_start:\n subq $48, %rsp\n .seh_stackalloc 48\n .seh_endprologue\n"
+        "movq %rbx, %rcx\n callq *%r12\n ud2\n.seh_endproc\n");
+#define TERN_CTX_FRAME 272
 #elif defined(__x86_64__)
 __asm__(".text\n.p2align 4\n.globl " TERN_ASYM("tern_ctx_swap") "\n" TERN_AHIDE("tern_ctx_swap")
         TERN_ASYM("tern_ctx_swap") ":\n"
@@ -167,6 +193,12 @@ static void *tern_ctx_new(char *top, void (*fn)(void *), void *arg) {
     f[0] = (uint64_t)(uintptr_t)arg;               // x19
     f[1] = (uint64_t)(uintptr_t)fn;                // x20
     f[11] = (uint64_t)(uintptr_t)tern_ctx_start;   // x30
+#elif defined(_WIN32)
+    ((uint32_t *)f)[0] = 0x1F80;                   // mxcsr
+    ((uint16_t *)f)[2] = 0x027F;                   // x87 control word
+    f[26] = (uint64_t)(uintptr_t)fn;               // r12
+    f[29] = (uint64_t)(uintptr_t)arg;              // rbx
+    f[31] = (uint64_t)(uintptr_t)tern_ctx_start;   // return address (after it, a zero one: the end of a trace)
 #else
     ((uint32_t *)f)[0] = 0x1F80;                   // mxcsr
     ((uint16_t *)f)[2] = 0x037F;                   // x87 control word
@@ -176,6 +208,12 @@ static void *tern_ctx_new(char *top, void (*fn)(void *), void *arg) {
 #endif
     return f;
 }
+#ifdef _WIN32
+#define TERN_CTX_ON(sp, stack) tern_ctx_on(sp, stack)      // which stack a new context is on
+static void *tern_ctx_on(void *sp, tern_w_stack *s) { ((uint64_t *)sp)[1] = (uint64_t)(uintptr_t)s; return sp; }
+#else
+#define TERN_CTX_ON(sp, stack) (sp)
+#endif
 
 // ---------------------------------------------------------------- tasks and workers
 enum { TERN_S_READY = 1, TERN_S_RUNNING, TERN_S_PARKING, TERN_S_NOTIFIED, TERN_S_PARKED, TERN_S_DONE };
@@ -291,8 +329,13 @@ typedef struct tern_aw {
     // unless it waits too long, and how many connections this worker serves
     int pl_lock; tern_task *plh, *pltl; uint64_t pl_since;
     int nconn;
+#ifdef _WIN32
+    tern_wport port;                   // completion port (win.h)
+    tern_w_stack stk[3];               // the tasks' stack, the scheduler's, the thread's own
+#else
     int pfd;                           // kqueue / epoll
-#ifndef __APPLE__
+#endif
+#if !defined(__APPLE__) && !defined(_WIN32)
     int efd;                           // eventfd for wake-ups
 #endif
     int sleeping, notified;
@@ -347,6 +390,9 @@ static void tern_defer_flush(tern_aw *w);
 #define TERN_SCOPE_ENTER() ((tern_w && tern_w->defer ? tern_defer_flush(tern_w) : (void)0), tern_scope_depth++)
 #define TERN_SCOPE_EXIT() (tern_scope_depth--)
 
+#ifdef _WIN32
+#define TERN_SCHED_STACK ((size_t)256 << 10)   // (tern_aw_init makes a worker's stacks)
+#else
 // ---- stacks: 64MB slots with a heap at the bottom (see tern_stack_attr)
 static char *tern_slot_new(void) {
     size_t sz = TERN_STACK;
@@ -385,6 +431,7 @@ static char *tern_run_stack_new(char **sched_top) {
     if (sched_top) *sched_top = st;
     return p + sz;
 }
+#endif
 
 // ---- task state (pooled per worker)
 // Task states come from a per-worker slab (no allocator header per task) and go back to
@@ -438,6 +485,8 @@ static void tern_notify(tern_aw *w) {
         struct kevent64_s ev;
         EV_SET64(&ev, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0, 0, 0);
         kevent64(w->pfd, &ev, 1, NULL, 0, 0, NULL);
+#elif defined(_WIN32)
+        tern_wport_wake(&w->port);
 #else
         uint64_t one = 1;
         ssize_t r = write(w->efd, &one, 8); (void)r;
@@ -1072,6 +1121,10 @@ typedef struct tern_fd {
     int shared;                    // tasks on several workers use it at once: its registration stays put
     int mv;                        // (a lock: its registration moves one worker at a time)
                                    // (runtime/net.h sets it for a Redis connection)
+#ifdef _WIN32
+    int armed[2];                  // the port was asked about reading / writing and hasn't answered
+    uint32_t gen;                  // counts the sockets that had this number
+#endif
 } tern_fd;
 #define TERN_FD_CLOSING 0x80000000u
 #define TERN_FD_CLOSED 0x40000000u
@@ -1102,6 +1155,7 @@ static void tern_fd_home(tern_fd *st, tern_aw *w) {
     if (w) __atomic_fetch_add(&w->nconn, 1, __ATOMIC_RELAXED);
     st->home = w ? w->id + 1 : 0;
 }
+#ifndef _WIN32
 static void tern_poll_add(tern_aw *w, int fd, tern_fd *st) {
 #ifdef __APPLE__
     struct kevent64_s ev[2];      // (kevent64 throughout: a kqueue can't mix it with kevent)
@@ -1158,6 +1212,23 @@ static void tern_poll_register(tern_aw *w, int fd, tern_fd *st) {
     tern_poll_add(w, fd, st);
     tern_aunlock(&st->mv);
 }
+#else
+// Windows: a completion port answers one question at a time, so a wait asks its own (tern_fd_wait,
+// once the task is registered), and nothing is reported for a socket nobody waits on.
+static void tern_poll_register(tern_aw *w, int fd, tern_fd *st) {
+    (void)fd;
+    if (__atomic_exchange_n(&st->reg, 1, __ATOMIC_ACQ_REL)) return;
+    if (st->home) tern_fd_home(st, w);
+    __atomic_store_n(&w->has_fds, 1, __ATOMIC_RELAXED);
+}
+static bool tern_poll_ask(tern_aw *w, int fd, tern_fd *st, bool wr) {
+    if (__atomic_exchange_n(&st->armed[wr], 1, __ATOMIC_SEQ_CST)) return true;    // (an earlier wait's question still stands)
+    __atomic_store_n(&w->has_fds, 1, __ATOMIC_RELAXED);
+    if (tern_wport_arm(&w->port, fd, wr, st, __atomic_load_n(&st->gen, __ATOMIC_ACQUIRE))) return true;
+    __atomic_store_n(&st->armed[wr], 0, __ATOMIC_SEQ_CST);
+    return false;
+}
+#endif
 static inline void tern_fd_ready(tern_fd *st, bool rd, bool wr) {
     if (rd) {
         __atomic_store_n(&st->rready, 1, __ATOMIC_SEQ_CST);
@@ -1169,6 +1240,15 @@ static inline void tern_fd_ready(tern_fd *st, bool rd, bool wr) {
         tern_tcb *t = __atomic_load_n(&st->wt, __ATOMIC_SEQ_CST);
         if (t && tern_claim_task(t, __atomic_load_n(&st->wtok, __ATOMIC_ACQUIRE))) tern_wake_task(t);
     }
+}
+// shutdown() both ways, which ends the waits of the tasks using fd (Windows tells the peer only)
+static void tern_fd_shutdown(int fd) {
+    shutdown(fd, SHUT_RDWR);
+#ifdef _WIN32
+    tern_fd *st = tern_fdst(fd);
+    __atomic_store_n(&st->hup, 1, __ATOMIC_SEQ_CST);
+    tern_fd_ready(st, true, true);
+#endif
 }
 // Wait until fd is readable (want_write: writable), for at most timeout_ms (< 0:
 // forever); false on timeout. The caller then retries its syscall. Threads outside
@@ -1191,6 +1271,12 @@ static bool tern_fd_wait(int fd, bool want_write, int64_t timeout_ms) {
         __atomic_store_n(who, NULL, __ATOMIC_RELAXED);
         return true;
     }
+#ifdef _WIN32
+    if (!tern_poll_ask(TERN_TW(t), fd, st, want_write) && tern_wait_cancel(t, tok)) {
+        __atomic_store_n(who, NULL, __ATOMIC_RELAXED);
+        return true;                       // (not a socket that can be waited on: the next call says why)
+    }
+#endif
     if (timeout_ms >= 0) tern_timer_add(TERN_TW(t), t, tern_mono_ns() + timeout_ms * 1000000, tok);
     tern_park(t);
     __atomic_store_n(who, NULL, __ATOMIC_RELAXED);
@@ -1223,6 +1309,10 @@ static void tern_fd_really_close(int fd, tern_fd *st) {
     tern_fd_home(st, NULL);
     st->reg = 0; st->rready = st->wready = 0; st->rt = st->wt = NULL; st->kind = 0; st->eof = 0; st->hup = 0;
     st->regw = 0; st->shared = 0;
+#ifdef _WIN32
+    __atomic_fetch_add(&st->gen, 1, __ATOMIC_SEQ_CST);
+    st->armed[0] = st->armed[1] = 0;
+#endif
     close(fd);
     // the slot is free again: the next socket with this number starts fresh (web.h and
     // extern code may open sockets without tern_fd_open)
@@ -1264,6 +1354,10 @@ static tern_fd *tern_fd_open(int fd, int kind) {
     st->drained = 0;
     st->hup = 0;
     st->rready = st->wready = 0;
+#ifdef _WIN32
+    __atomic_fetch_add(&st->gen, 1, __ATOMIC_SEQ_CST);
+    st->armed[0] = st->armed[1] = 0;
+#endif
     __atomic_store_n(&st->use, 0, __ATOMIC_RELEASE);
     return st;
 }
@@ -1272,7 +1366,13 @@ static void tern_fd_forget(int fd) {
     tern_fd *st = tern_fdst(fd);
     free(st->buf);
     tern_fd_home(st, NULL);
+#ifdef _WIN32
+    uint32_t gen = st->gen;
     memset(st, 0, sizeof *st);
+    __atomic_store_n(&st->gen, gen + 1, __ATOMIC_SEQ_CST);
+#else
+    memset(st, 0, sizeof *st);
+#endif
 }
 
 // Poll for I/O events: timeout_ns < 0 blocks, 0 just looks.
@@ -1292,6 +1392,21 @@ static void tern_poll(tern_aw *w, int64_t timeout_ns) {
         // data and the peer's FIN can come in one edge: remember the FIN (see tern_sock_drained)
         if (evs[i].filter == EVFILT_READ && (evs[i].flags & EV_EOF)) __atomic_store_n(&st->hup, 1, __ATOMIC_SEQ_CST);
         tern_fd_ready(st, evs[i].filter == EVFILT_READ, evs[i].filter == EVFILT_WRITE);
+    }
+#elif defined(_WIN32)
+    OVERLAPPED_ENTRY evs[256];
+    int n = tern_wport_wait(&w->port, evs, 256, timeout_ns);
+    for (int i = 0; i < n; i++) {
+        tern_afd_op *op = (tern_afd_op *)(void *)evs[i].lpOverlapped;
+        if (!op) { __atomic_store_n(&w->notified, 0, __ATOMIC_SEQ_CST); continue; }
+        tern_fd *st = (tern_fd *)op->key;
+        if (op->gen == __atomic_load_n(&st->gen, __ATOMIC_SEQ_CST)) {
+            ULONG e = op->iosb.Status >= 0 && op->info.NumberOfHandles ? op->info.Handles[0].Events : TERN_AFD_ABORT;
+            if (e & (TERN_AFD_DISCONNECT | TERN_AFD_ABORT)) __atomic_store_n(&st->hup, 1, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&st->armed[op->wr], 0, __ATOMIC_SEQ_CST);     // (first: a wait that begins now asks again)
+            tern_fd_ready(st, !op->wr, op->wr);
+        }
+        free(op);
     }
 #else
     struct epoll_event evs[256];
@@ -1503,7 +1618,7 @@ static tern_tcb *tern_start_task(tern_aw *w, tern_task *task) {
 static void tern_arun(tern_aw *w, tern_tcb *t) {
     if (!TERN_OWN(t) && w->rs_owner != t) {
         tern_evict(w);
-        if (!t->sp) t->sp = tern_ctx_new(w->rs_top, tern_task_main, t);
+        if (!t->sp) t->sp = TERN_CTX_ON(tern_ctx_new(w->rs_top, tern_task_main, t), &w->stk[0]);
         else { tern_restore(w, t); if (TERN_UNLIKELY(t->moved_from)) tern_relocate(w, t); }
         w->rs_owner = t;
     }
@@ -1514,6 +1629,9 @@ static void tern_arun(tern_aw *w, tern_tcb *t) {
     if (TERN_UNLIKELY(tern_setjmp(w->fail_jb))) {
         // a runtime error in the task: its frames are simply dropped (like any unwinding
         // runtime error, values they held aren't freed), and it ends as failed
+#ifdef _WIN32
+        tern_w_stack_on(&w->stk[1]);
+#endif
         t = w->cur;
         tern_catch = NULL;
         if (w->defer) tern_defer_flush(w);
@@ -2581,6 +2699,8 @@ static void tern_aw_init(tern_aw *w, int id) {
     struct kevent64_s ev;
     EV_SET64(&ev, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, 0, 0, 0);
     kevent64(w->pfd, &ev, 1, NULL, 0, 0, NULL);
+#elif defined(_WIN32)
+    tern_wport_init(&w->port);
 #else
     w->pfd = epoll_create1(EPOLL_CLOEXEC);
     w->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -2589,7 +2709,14 @@ static void tern_aw_init(tern_aw *w, int id) {
     ev.data.ptr = NULL;
     epoll_ctl(w->pfd, EPOLL_CTL_ADD, w->efd, &ev);
 #endif
+#ifdef _WIN32
+    tern_w_stack_new(&w->stk[0], TERN_STACK, (size_t)1 << 20);       // (committed isn't used: no page is touched yet)
+    tern_w_stack_new(&w->stk[1], TERN_SCHED_STACK, TERN_SCHED_STACK / 2);
+    w->rs_top = w->stk[0].base;
+    w->sched_top = w->stk[1].base;
+#else
     w->rs_top = tern_run_stack_new(&w->sched_top);
+#endif
 #ifdef TERN_SLOT_TLS
     tern_tb_of(w->rs_top - TERN_STACK)->w = w;   // (its scheduler and its tasks run in this slot)
 #endif
@@ -2605,7 +2732,10 @@ static void *tern_aw_thread(void *arg) {
     tern_segv_stack();
     __atomic_store_n(&tern_starting, 0, __ATOMIC_RELEASE);
     void *boot;
-    tern_ctx_swap(&boot, tern_ctx_new(w->sched_top, tern_sched_entry_worker, w));
+#ifdef _WIN32
+    tern_w_stack_here(&w->stk[2]);
+#endif
+    tern_ctx_swap(&boot, TERN_CTX_ON(tern_ctx_new(w->sched_top, tern_sched_entry_worker, w), &w->stk[1]));
     return NULL;
 }
 static void tern_async_start(void) {
@@ -2673,7 +2803,11 @@ static void tern_async_main(void (*mainfn)(void)) {
     task->tcb = t;
     t->flags = TERN_TF_OWN;
     t->state = TERN_S_RUNNING;
-    w->sched_sp = tern_ctx_new(w->sched_top, tern_sched_entry, w);
+#ifdef _WIN32
+    tern_w_stack_here(&w->stk[2]);
+    timeBeginPeriod(1);              // (waits end on a 1 ms tick, not a 15.6 ms one)
+#endif
+    w->sched_sp = TERN_CTX_ON(tern_ctx_new(w->sched_top, tern_sched_entry, w), &w->stk[1]);
     w->cur = t;
     mainfn();
     // tasks cancelled on the way out (an early return from task.try_all) end at their next

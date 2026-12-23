@@ -1,4 +1,4 @@
-# fs.File a piece at a time: read_some returns what has arrived on a pipe (it used to wait
+# fs.File a piece at a time: read_some returns what has arrived on a pipe (it used to wait (unix only: mkfifo, sh)
 # for max bytes), lines longer than the read buffer, tailing a growing file, flush, and
 # tasks on several threads sharing one File.
 import fs

@@ -18,7 +18,9 @@
 // that from a floor of 1000 bytes a second; the shutdown wakes the connection's task,
 // which closes it. Connections idle for a second give their buffers back.
 // Request bodies are limited to TERN_WEB_MAX_BODY_MB (16), headers to 64KB.
+#ifndef _WIN32
 #include <sys/uio.h>
+#endif
 #ifdef __APPLE__
 #include <malloc/malloc.h>
 #elif defined(__GLIBC__)
@@ -1424,7 +1426,9 @@ static void web_route_stream(int64_t id, int line) {
 // Per route, method and status: a request count and a latency histogram, kept only once a
 // router asks for them; plus the counters and gauges programs set (web.metric_add / _set).
 // Served in Prometheus' text format.
+#ifndef _WIN32
 #include <sys/resource.h>
+#endif
 #define WEB_LIT(o, lit) str_append_raw(o, lit, (int64_t)(sizeof(lit) - 1))
 static const double web_mb[] = { 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 };
 #define WEB_NB (int)(sizeof web_mb / sizeof *web_mb)
@@ -1537,6 +1541,10 @@ static Str_t *web_metrics_text(void) {
     tern_alock(&web_srvs_lock);
     for (int i = 0; i < WEB_MAX_SERVERS; i++) if (web_srvs[i]) live += __atomic_load_n(&web_srvs[i]->live, __ATOMIC_RELAXED);
     tern_aunlock(&web_srvs_lock);
+#ifdef _WIN32
+    double cpu, rss;
+    tern_w_usage(&cpu, &rss);
+#else
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);
     double cpu = (double)ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6 + (double)ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
@@ -1544,6 +1552,7 @@ static Str_t *web_metrics_text(void) {
     double rss = (double)ru.ru_maxrss;              // (bytes on macOS: the peak)
 #else
     double rss = (double)ru.ru_maxrss * 1024;       // (KB on Linux: the peak)
+#endif
 #endif
     int n = snprintf(b, sizeof b, "# TYPE tern_http_connections gauge\ntern_http_connections %lld\n"
                      "# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total %.3f\n", (long long)live, cpu);
@@ -1907,7 +1916,7 @@ static void web_sweep_main(tern_fnv *f, void *out) {
             int st = __atomic_load_n(&c->state, __ATOMIC_RELAXED);
             int64_t since = __atomic_load_n(&c->since, __ATOMIC_RELAXED);
             if ((st == WEB_IDLE && now - since > s->idle_ms) || ((st == WEB_PARTIAL || st == WEB_BODY) && now - since > s->header_ms))
-                shutdown(c->fd, SHUT_RDWR);
+                tern_fd_shutdown(c->fd);
             else if (st == WEB_IDLE && now - since >= 1000)
                 trimmed += web_trim(c);
         }
@@ -1958,7 +1967,7 @@ static void web_server_stop(int64_t id, int line) {
     if (s->sweep_task) { tern_join(s->sweep_task, NULL, line); rl_h(s->sweep_task); }
     for (int spins = 0; __atomic_load_n(&s->live, __ATOMIC_ACQUIRE) > 0; spins++) {
         tern_alock(&s->lock);
-        for (web_conn *c = s->conns; c; c = c->next) shutdown(c->fd, SHUT_RDWR);
+        for (web_conn *c = s->conns; c; c = c->next) tern_fd_shutdown(c->fd);
         tern_aunlock(&s->lock);
         tern_async_sleep(spins < 10 ? 1 : 10);
     }
@@ -1994,7 +2003,7 @@ static void web_server_drain(web_srv *s, const char *why, int line) {
            tern_sig_count(0) + tern_sig_count(1) == sigs) {
         tern_alock(&s->lock);
         for (web_conn *c = s->conns; c; c = c->next)
-            if (__atomic_load_n(&c->state, __ATOMIC_RELAXED) == WEB_IDLE) shutdown(c->fd, SHUT_RDWR);
+            if (__atomic_load_n(&c->state, __ATOMIC_RELAXED) == WEB_IDLE) tern_fd_shutdown(c->fd);
         tern_aunlock(&s->lock);
         tern_async_sleep(20);
     }

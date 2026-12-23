@@ -3871,7 +3871,7 @@ fn gen_serve(g: mut Gen, args: [Expr], cx: mut StmtCtx) CE:
         end_req = cfn("sqlite._request_end") + "();"
     t.push("    tern_catch = &jb;")
     t.push("    tern_in_request = true;")
-    t.push("    if (_setjmp(jb)) {")
+    t.push("    if (tern_setjmp(jb)) {")
     t.push("        tern_catch = NULL;")
     t.push("        tern_in_request = false;")
     t.push(f"        {end_req}")
@@ -3913,7 +3913,8 @@ fn gen_serve(g: mut Gen, args: [Expr], cx: mut StmtCtx) CE:
 # ---------------------------------------------------------------- the program
 
 # the runtime with its `#include "x.h"` files inlined, so the output is one C file
-fn inline_runtime(path: str) str:
+# (win.h only in a Windows program: a tenth of the runtime's text)
+fn inline_runtime(path: str, windows: bool) str:
     dir = path
     k = len(path) - 1
     while k >= 0 and path.byte(k) != 47:
@@ -3923,7 +3924,8 @@ fn inline_runtime(path: str) str:
     for line in fs.read(path).split("\n"):
         if line.starts_with("#include \""):
             name = line.split("\"")[1]
-            out.push(inline_runtime(dir + "/" + name))
+            if windows or name != "win.h":
+                out.push(inline_runtime(dir + "/" + name, windows))
         else:
             out.push(line)
     return "\n".join(out)
@@ -4098,7 +4100,7 @@ fn program(g: mut Gen) str:
     wrappers: [str] = []
     for f in externs(g):
         wrappers.push(extern_wrapper(&g, f))
-    rt = inline_runtime(g.root + "/runtime/tern_rt.h")
+    rt = inline_runtime(g.root + "/runtime/tern_rt.h", "TERN_WINDOWS" in g.modes)
     uses_shared = false
     for ht in keys(g.handle_types):             # (shared cells alone don't need tasks: shared.h)
         if handle_parts(ht).k == "shared":

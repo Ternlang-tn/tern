@@ -609,7 +609,7 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "os.load_avg":
         return []
-    if name == "os.getpid" or name == "os.executable":
+    if name == "os.getpid" or name == "os.executable" or name == "os.name" or name == "path._win":
         return []
     if name == "os.eprint":
         return ["let"]
@@ -1265,7 +1265,7 @@ fn is_builtin(name: str) bool:
         return true
     if name == "os.load_avg":
         return true
-    if name == "os.getpid" or name == "os.executable":
+    if name == "os.getpid" or name == "os.executable" or name == "os.name" or name == "path._win":
         return true
     if name == "os.eprint":
         return true
@@ -1792,8 +1792,10 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec([], "float")]
     if name == "os.getpid":
         return [Spec([], "int")]
-    if name == "os.executable":
+    if name == "os.executable" or name == "os.name":
         return [Spec([], "str")]
+    if name == "path._win":
+        return [Spec([], "bool")]
     if name == "os.eprint":
         return [Spec(["str"], "void")]
     if name == "os.run_input":
@@ -2313,6 +2315,10 @@ fn std_template(name: str) str:
         return "tern_os_getpid()"
     if name == "os.executable":
         return "tern_os_executable()"
+    if name == "os.name":
+        return "tern_os_name()"
+    if name == "path._win":
+        return "TERN_ON_WINDOWS"
     if name == "os.eprint":
         return "tern_os_eprint({0})"
     if name == "os.run_input":

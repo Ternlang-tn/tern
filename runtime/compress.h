@@ -88,7 +88,9 @@ static Str_t *tern_unzstd_s(const Str_t *x, int64_t max_out) {
 // ---- gzip, zlib and raw deflate (runtime/vendor/libdeflate). Each thread keeps one
 // compressor (for the level it last used) and one decompressor: making one costs more than
 // compressing a few KB with it. A call never waits, so a task can't move mid-call.
-TERN_TLS(void *tern_ld_comp; void *tern_ld_decomp; int tern_ld_level;)
+TERN_TLS(void *tern_ld_comp;)
+TERN_TLS(void *tern_ld_decomp;)
+TERN_TLS(int tern_ld_level;)
 
 static struct libdeflate_compressor *tern_ld_compressor(int level) {
     if (tern_ld_comp && tern_ld_level == level) return (struct libdeflate_compressor *)tern_ld_comp;

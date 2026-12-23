@@ -12,6 +12,12 @@ fn is_wasm(c: Ctx) bool:
             return true
     return false
 
+fn is_windows(c: Ctx) bool:
+    for f in c.flags:
+        if f.starts_with("windows") or f == "--target=windows":
+            return true
+    return false
+
 fn run_cases(c: Ctx) [str]:
     out = files(c.root + "/tests/run", ".tn")
     for d in fs.list(c.root + "/tests/run").sort_by(fn(x) x):
@@ -31,6 +37,10 @@ fn read_or(path: str, dflt: str) str:
 fn run_case(c: Ctx, path: str) Res:
     if is_wasm(c) and fs.read(path).split("\n")[0].contains("# native only"):
         r = res(true, "native only (stack overflow detection needs guard pages)", "")
+        r.skip = true
+        return r
+    if is_windows(c) and fs.read(path).split("\n")[0].contains("unix only"):
+        r = res(true, "unix only (it runs Unix commands or raises signals)", "")
         r.skip = true
         return r
     args = ["run", path]

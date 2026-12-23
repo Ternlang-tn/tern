@@ -1355,6 +1355,11 @@ static bool tern_path_is_clean(const char *s, int64_t n) {
     }
     return true;
 }
+#ifdef _WIN32
+#define TERN_ON_WINDOWS true              // (path._win: drive letters and "\\", in library/std/path)
+#else
+#define TERN_ON_WINDOWS false
+#endif
 static Str_t *tern_path_clean(Str_t *p, int64_t n) {
     if (n > (int64_t)p->len) n = p->len;
     if (n <= 0) return tern_chars['.'];

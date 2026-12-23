@@ -8,6 +8,7 @@
 #   linux-static  a fully static Linux executable (musl), for any distribution
 #   wasm          WebAssembly + WASI (Node, browsers, wasmtime); one thread, no SQLite / web server
 #   wasm-threads  WebAssembly with shared memory: `parallel` runs on Web Workers (Node, browsers)
+#   windows       Windows 10 / 11, x86-64 (built with llvm-mingw; runs under Wine elsewhere)
 #   ios           iPhone / iPad (arm64); ios-sim: the iOS Simulator on this Mac
 #   android       Android arm64 (NDK); no SQLite
 #
@@ -19,7 +20,7 @@ from diag import eprint
 
 struct Target:
     name: str
-    kind: str                  # native | mac-x86 | linux | wasm | ios | android
+    kind: str                  # native | mac-x86 | linux | windows | wasm | ios | android
     portable: bool
     features: [str]            # http, threads, async
     exe_ext: str
@@ -36,7 +37,7 @@ fn all_features() [str]:
 fn target_names() [str]:
     return ["native", "macos-x86_64", "linux", "linux-arm64", "linux-x86_64", "linux-static",
             "linux-static-x86_64", "wasm", "wasm-threads", "ios", "ios-sim", "android",
-            "android-arm64", "android-x86_64"]
+            "android-arm64", "android-x86_64", "windows", "windows-x86_64"]
 
 fn base(name: str, kind: str) Target:
     return Target(name=name, kind=kind, portable=kind != "native" and kind != "mac-x86" and kind != "linux",
@@ -57,6 +58,11 @@ fn get_target(name: str) Target:
         if name.starts_with("linux-static"):
             t.dockerfile = "linux-musl"
             t.musl = true
+        return t
+    if name == "windows" or name == "windows-x86_64":
+        t = base(name, "windows")
+        t.exe_ext = ".exe"
+        t.triple = "x86_64-w64-mingw32"
         return t
     if name == "wasm" or name == "wasm-threads":
         t = base(name, "wasm")
@@ -110,6 +116,8 @@ fn target_error(msg: str):
     os.exit(1)
 
 fn target_modes(t: Target) [str]:
+    if t.kind == "windows":
+        return ["TERN_PORTABLE", "TERN_WINDOWS"]
     if t.portable:
         return ["TERN_PORTABLE"]
     return []
@@ -175,12 +183,16 @@ fn target_cc(t: Target, root: str) [str]:
         return ["xcrun", "--sdk", t.sdk, "clang", "-target", t.triple]
     if t.kind == "android":
         return [ndk_bin(t, "clang"), f"--target={t.triple}24"]
+    if t.kind == "windows":
+        return [mingw_bin(t, "clang")]
     return [cc]
 
 # Flags that depend on the target (native builds choose their CPU flags in ternc.tn).
 fn target_cflags(t: Target, kind: str) [str]:
     if t.kind == "linux" and t.musl and kind == "exe":
         return ["-static", "-s"]
+    if t.kind == "windows":
+        return ["-mno-ms-bitfields"]     # (C's own layout, as everywhere else)
     if t.kind != "wasm":
         return []
     # Tern code runs on the wasm stack (no threads to give it a big one): make it 8MB. (A
@@ -216,6 +228,8 @@ fn target_libs(t: Target, kind: str) [str]:
         return ["-lm"]
     if t.kind == "android":
         return ["-lm"]
+    if t.kind == "windows":              # (-static: the unwinder goes in; the rest is Windows' own)
+        return ["-static", "-lws2_32", "-lbcrypt", "-lwinmm", "-lntdll", "-lcrypt32"]
     return ["-lm", "-lpthread"]
 
 fn target_ar(t: Target, root: str) [str]:
@@ -225,11 +239,15 @@ fn target_ar(t: Target, root: str) [str]:
         return out
     if t.kind == "android":
         return [ndk_bin(t, "llvm-ar")]
+    if t.kind == "windows":
+        return [mingw_bin(t, "ar")]
     return ["ar"]
 
 fn shared_ext(t: Target) str:
     if t.kind == "linux" or t.kind == "android":
         return ".so"
+    if t.kind == "windows":
+        return ".dll"
     if t.kind == "ios" or t.kind == "mac-x86":
         return ".dylib"
     if host_is_mac():
@@ -260,6 +278,18 @@ fn wasm_toolchain() [str]:
     if llvm == "" or lld == "" or libc == "" or rt == "":
         target_error("the wasm target needs a WebAssembly C toolchain: `brew install llvm lld wasi-libc wasi-runtimes` (or set WASI_SDK_PATH to a wasi-sdk)")
     return [llvm + "/bin/clang", libc + "/share/wasi-sysroot", rt + "/share/wasi-runtimes", lld + "/bin/wasm-ld"]
+
+# a tool of llvm-mingw (clang with Windows' headers and import libraries): from
+# LLVM_MINGW_PATH, or on $PATH.
+fn mingw_bin(t: Target, prog: str) str:
+    name = t.triple + "-" + prog
+    dir = os.env("LLVM_MINGW_PATH", "")
+    if dir != "" and fs.exists(dir + "/bin/" + name):
+        return dir + "/bin/" + name
+    found = which(name)
+    if found == "":
+        target_error("the windows target needs llvm-mingw: unpack a release from https://github.com/mstorsjo/llvm-mingw/releases and set LLVM_MINGW_PATH to it (or put its bin/ on PATH)")
+    return found
 
 fn android_sdk() str:
     return os.env("ANDROID_HOME", home() + "/Library/Android/sdk")
@@ -382,6 +412,11 @@ fn target_run(t: Target, root: str, binary: str, args: [str]) int:
     if t.kind == "linux":
         words = docker(t, root, true)
         words.push(binary)
+    elif t.kind == "windows":
+        wine = which("wine")
+        if wine == "":
+            target_error("running a Windows program here needs Wine (`wine` on PATH)")
+        words = [wine, binary]
     elif t.kind == "wasm":
         words = wasm_runner(t, binary)
     elif t.kind == "ios":

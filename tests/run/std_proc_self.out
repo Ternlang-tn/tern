@@ -1,0 +1,17 @@
+arguments: 0 true
+input: ["ONE", "TWO"]
+big input: 300001
+status: 7 0
+pipe: true HELLO
+end: true 0
+env, dir: set true 0
+kill: -1 true 137
+waited: true
+stop: -1 true 143
+missing: -1 false
+bytes kept: 9 true
+rename over a file: true new false
+remove an open file: true false new
+long path: true deep
+modified: true true true
+remove all: true false

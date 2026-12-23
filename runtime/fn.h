@@ -56,7 +56,7 @@ static inline uint64_t tern_key_f32(float f) { return tern_key_float((double)f);
 // sort scratch memory goes straight back to the OS when freed (the C allocator may keep
 // large freed blocks around, which would count against the program's memory)
 static void *tern_tmp_alloc(size_t bytes) {
-#ifndef __wasm__
+#if !defined(__wasm__) && !defined(_WIN32)
     if (bytes >= ((size_t)1 << 20)) {
         tern_warm_big_drop();            // fresh pages (memory.h tern_warm_big)
         void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -69,7 +69,7 @@ static void *tern_tmp_alloc(size_t bytes) {
     return p;
 }
 static void tern_tmp_free(void *p, size_t bytes) {
-#ifndef __wasm__
+#if !defined(__wasm__) && !defined(_WIN32)
     if (bytes >= ((size_t)1 << 20)) { munmap(p, bytes); return; }
 #endif
     free(p);

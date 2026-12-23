@@ -1,0 +1,37 @@
+# native only: a stop signal from another process (on Windows, Ctrl-Break for the child's group):
+# the web server finishes the request in progress, returns from serve, and the program exits by itself
+import os
+import task
+import time
+import http
+import roost
+
+fn slow() roost.Response:
+    print("request started")
+    os.flush()
+    time.sleep(300)
+    return roost.text("slow done")
+
+fn main():
+    args = os.args()
+    if len(args) > 1:
+        r = roost.router()
+        r.get("/slow", fn(req) slow())
+        r.get("/up", fn(req) roost.text("up"))
+        roost.serve(r, 18937)
+        print("serve returned")
+        return
+    p = os.spawn(os.executable(), ["serve"])
+    for i in 0..100:
+        if http.get("http://127.0.0.1:18937/up").status == 200:
+            break
+        time.sleep(50)
+    h = task.spawn(fn() http.get("http://127.0.0.1:18937/slow").body)
+    while true:
+        l = p.out_line()
+        if l == "" or l.trim() == "request started":
+            break
+    print("signal sent:", p.kill(15))
+    print("client got:", h.join())
+    print("child said:", p.out_all().trim().split("\n").filter(fn(l) l.contains("returned")))
+    print("exit:", p.wait())

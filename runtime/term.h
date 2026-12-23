@@ -1,7 +1,7 @@
 // Tern runtime: import term. Only the system calls; the module (colors, the line editor, its
 // history) is Tern, library/std/term.tn. On WebAssembly there is no ioctl or termios: the size
 // is unknown (-1) and the terminal modes can't be set, so term reads plain lines.
-#ifndef __wasm__
+#if !defined(__wasm__) && !defined(_WIN32)
 #include <sys/ioctl.h>
 #include <termios.h>
 #endif
@@ -10,7 +10,11 @@ static bool tern_term_isatty(int64_t fd) { return isatty((int)fd) == 1; }
 
 // rows << 16 | columns of the terminal on fd, or -1
 static int64_t tern_term_winsize(int64_t fd) {
-#ifndef __wasm__
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO b;
+    if (GetConsoleScreenBufferInfo(tern_w_handle((int)fd), &b))
+        return (int64_t)(b.srWindow.Bottom - b.srWindow.Top + 1) << 16 | (b.srWindow.Right - b.srWindow.Left + 1);
+#elif !defined(__wasm__)
     struct winsize w;
     if (ioctl((int)fd, TIOCGWINSZ, &w) == 0 && w.ws_col > 0) return (int64_t)w.ws_row << 16 | w.ws_col;
 #endif
@@ -21,12 +25,32 @@ static int64_t tern_term_winsize(int64_t fd) {
 // stdin's terminal mode: 1 no echo, 2 raw (bytes as typed: no echo, no line editing, no
 // signals from Ctrl-C), 0 back to how it was before the first change. False if stdin isn't
 // a terminal or the mode can't be set.
-#ifndef __wasm__
+#ifdef _WIN32
+static DWORD tern_term_saved;
+static bool tern_term_changed;
+#elif !defined(__wasm__)
 static struct termios tern_term_saved;
 static bool tern_term_changed;
 #endif
 static bool tern_term_mode(int64_t mode) {
-#ifndef __wasm__
+#ifdef _WIN32
+    HANDLE h = tern_w_handle(0);
+    if (mode == 0) {
+        if (!tern_term_changed) return true;
+        tern_term_changed = false;
+        return SetConsoleMode(h, tern_term_saved) != 0;
+    }
+    DWORD m;
+    if (!GetConsoleMode(h, &m)) return false;
+    if (!tern_term_changed) tern_term_saved = m;
+    else m = tern_term_saved;
+    // (raw: arrow keys and the like come as the escape sequences a Unix terminal sends)
+    if (mode == 1) m &= ~(DWORD)ENABLE_ECHO_INPUT;
+    else m = (m & ~(DWORD)(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT;
+    if (!SetConsoleMode(h, m)) return false;
+    tern_term_changed = true;
+    return true;
+#elif !defined(__wasm__)
     if (mode == 0) {
         if (!tern_term_changed) return true;
         tern_term_changed = false;

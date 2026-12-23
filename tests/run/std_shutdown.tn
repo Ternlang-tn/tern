@@ -1,4 +1,4 @@
-# Graceful shutdown: SIGTERM while roost.serve runs lets the request in progress finish,
+# Graceful shutdown: SIGTERM while roost.serve runs lets the request in progress finish, (unix only: raise() of SIGTERM)
 # then serve returns (and main carries on). os.wait_signal() hands signals to a task.
 import os
 import task

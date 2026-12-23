@@ -1,5 +1,8 @@
 // Tern runtime: program start-up and shutdown.
 static void tern_init(void) {
+#ifdef _WIN32
+    tern_w_init(&tern_argc, &tern_argv);
+#endif
     tern_region_init();
     tern_raise_nofile();
     tern_batch_init();

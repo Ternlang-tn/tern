@@ -213,9 +213,40 @@ static void tern_region_init(void) {
 // cost every program ~10ms of kernel work at start and exit, and 32GB still ~40us of a 1.4ms
 // run.) With 32-bit references, full
 // is out of memory.
+#ifdef _WIN32
+// Windows: the region is only reserved; memory is committed 1MB at a time as either side grows
+// into it (committing costs a call, and what's committed counts against the machine's limit).
+#define TERN_COMMIT_STEP ((size_t)1 << 20)
+static size_t tern_com_top, tern_com_low;
+static int tern_com_lock;
+static inline void tern_lock(int *l);
+static inline void tern_unlock(int *l);
+__attribute__((noinline)) static void tern_commit_slow(size_t off, bool up) {
+    tern_lock(&tern_com_lock);
+    if (up && off > tern_com_top) {
+        size_t to = (off + TERN_COMMIT_STEP - 1) & ~(TERN_COMMIT_STEP - 1);
+        if (to > TERN_REGION_SIZE) to = TERN_REGION_SIZE;
+        tern_w_commit(tern_base + tern_com_top, tern_base + to);
+        __atomic_store_n(&tern_com_top, to, __ATOMIC_RELEASE);
+    } else if (!up && off < tern_com_low) {
+        size_t to = off & ~(TERN_COMMIT_STEP - 1);
+        tern_w_commit(tern_base + to, tern_base + tern_com_low);
+        __atomic_store_n(&tern_com_low, to, __ATOMIC_RELEASE);
+    }
+    tern_unlock(&tern_com_lock);
+}
+#define TERN_COMMIT_UP(end) ((end) > __atomic_load_n(&tern_com_top, __ATOMIC_ACQUIRE) ? tern_commit_slow(end, true) : (void)0)
+#define TERN_COMMIT_DOWN(at) ((at) < __atomic_load_n(&tern_com_low, __ATOMIC_ACQUIRE) ? tern_commit_slow(at, false) : (void)0)
+#else
+#define TERN_COMMIT_UP(end) ((void)0)
+#define TERN_COMMIT_DOWN(at) ((void)0)
+#endif
 #ifndef TERN_COMPACT_REFS
 #define TERN_ARENA ((size_t)64 << 30)
 static char *tern_arena_cur, *tern_arena_end;
+#ifdef _WIN32
+static char *tern_arena_com;             // committed up to here
+#endif
 static int tern_arena_lock;
 static inline void tern_lock(int *l);
 static inline void tern_unlock(int *l);
@@ -223,12 +254,25 @@ static void *tern_arena_take(size_t bytes) {
     tern_lock(&tern_arena_lock);
     if ((size_t)(tern_arena_end - tern_arena_cur) < bytes) {
         size_t sz = bytes > TERN_ARENA ? (bytes + 16383) & ~(size_t)16383 : TERN_ARENA;
+#ifdef _WIN32
+        char *p = (char *)tern_w_reserve(sz);
+        if (!p) tern_oom();
+        tern_arena_com = p;
+#else
         char *p = (char *)mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
         if (p == (char *)MAP_FAILED) tern_oom();
+#endif
         tern_arena_cur = p; tern_arena_end = p + sz;      // (a rest too small for this stays unused)
     }
     void *r = tern_arena_cur;
     tern_arena_cur += (bytes + 15) & ~(size_t)15;
+#ifdef _WIN32
+    if (tern_arena_cur > tern_arena_com) {
+        char *to = tern_arena_cur + TERN_COMMIT_STEP < tern_arena_end ? tern_arena_cur + TERN_COMMIT_STEP : tern_arena_end;
+        tern_w_commit(tern_arena_com, to);
+        tern_arena_com = to;
+    }
+#endif
     tern_unlock(&tern_arena_lock);
     return r;
 }
@@ -241,6 +285,7 @@ static void *tern_arena_take(size_t bytes) {
 static void *tern_region_take(size_t bytes) {
     size_t off = __atomic_fetch_add(&tern_region_top, bytes, __ATOMIC_SEQ_CST);
     if (TERN_UNLIKELY(off + bytes > __atomic_load_n(&tern_slab_low, __ATOMIC_SEQ_CST))) TERN_REGION_FULL(bytes);
+    TERN_COMMIT_UP(off + bytes);
     return tern_base + off;
 }
 
@@ -251,7 +296,9 @@ static bool tern_region_extend(char *end, size_t extra) {
     if (!__atomic_compare_exchange_n(&tern_region_top, &off, off + extra, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) return false;
     // (crossed the slabs: refuse. What it took is left unused; the region is full now, and
     // what comes next comes from an arena)
-    return off + extra <= __atomic_load_n(&tern_slab_low, __ATOMIC_SEQ_CST);
+    if (off + extra > __atomic_load_n(&tern_slab_low, __ATOMIC_SEQ_CST)) return false;
+    TERN_COMMIT_UP(off + extra);
+    return true;
 }
 
 static void tern_warm_big_drop(void);
@@ -259,11 +306,23 @@ static char *tern_slab_take(void) {
     tern_warm_big_drop();                // fresh memory: see tern_warm_big
     size_t off = __atomic_sub_fetch(&tern_slab_low, TERN_SLAB, __ATOMIC_SEQ_CST);
     if (TERN_UNLIKELY((int64_t)off < (int64_t)__atomic_load_n(&tern_region_top, __ATOMIC_SEQ_CST))) TERN_REGION_FULL(TERN_SLAB);
+    TERN_COMMIT_DOWN(off);
     return tern_base + off;
 }
 
 static void tern_region_init(void) {
-#ifdef TERN_PORTABLE
+#ifdef _WIN32
+    char *p = NULL;
+    for (size_t sz = (size_t)32 << 30; sz >= ((size_t)256 << 20) && !p; sz /= 2)
+        if ((p = (char *)tern_w_reserve(sz))) tern_region_size_v = sz;
+    if (!p) {
+        fprintf(stderr, "tern: couldn't reserve a heap region\n");
+        exit(3);
+    }
+    tern_base_v = p;
+    tern_com_low = tern_region_size_v;
+    TERN_COMMIT_UP(TERN_SLAB);
+#elif defined(TERN_PORTABLE)
     void *p = MAP_FAILED;
     for (size_t sz = (size_t)32 << 30; sz >= ((size_t)256 << 20) && p == MAP_FAILED; sz /= 2) {
         p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
@@ -428,7 +487,15 @@ static void *tern_big_alloc(size_t bytes, uint32_t *bucket, bool *fresh) {
 // give a free big block's pages back to the OS (called without the lock). now: a block its
 // contents outgrew (that size won't be wanted again soon): its pages go at once.
 static void tern_big_cool(void *p, size_t sz, bool now) {
-#if defined(MADV_FREE) && !defined(__wasm__)
+#ifdef _WIN32
+    if (sz >= 65536) {               // (as below: 4KB pages, and the block stays committed)
+        char *lo = (char *)(((uintptr_t)p + 16384 + 4095) & ~(uintptr_t)4095), *hi = (char *)(((uintptr_t)p + sz) & ~(uintptr_t)4095);
+        if (hi > lo && (now || sz >= ((size_t)1 << 20))) {
+            VirtualFree(lo, (size_t)(hi - lo), MEM_DECOMMIT);
+            tern_w_commit(lo, hi);
+        } else if (hi > lo) VirtualAlloc(lo, (size_t)(hi - lo), MEM_RESET, PAGE_READWRITE);
+    }
+#elif defined(MADV_FREE) && !defined(__wasm__)
     if (sz >= 65536) {               // whole pages past the first 16KB (blocks aren't page-aligned)
         uintptr_t lo = ((uintptr_t)p + 16384 + 16383) & ~(uintptr_t)16383, hi = ((uintptr_t)p + sz) & ~(uintptr_t)16383;
         // MADV_FREE lets the OS take the pages back only under memory pressure; until

@@ -39,7 +39,7 @@ fn ext(p: str) str                   the last name's extension, with its dot (""
 fn stem(p: str) str                  the last name without its extension
 fn with_ext(p: str, ext: str) str    p with its extension replaced, added, or (ext "") removed
 fn parts(p: str) [str]               the names in clean(p), "/" first for an absolute path
-fn is_abs(p: str) bool               starts with "/"
+fn is_abs(p: str) bool               starts with "/" (Windows: or with a drive's root, "C:/")
 fn abs(p: str) str                   resolve(os.cwd(), p)
 fn rel(base: str, target: str) Result[str, str]   a path to target from base
 fn matches(pattern: str, name: str) bool          shell-style pattern match

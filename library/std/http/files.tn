@@ -2,6 +2,7 @@
 # ranges and content types. Big files go out through the engine (runtime/web.h, upgrade 3).
 
 import fs
+import os
 import time
 
 # the Content-Type for path's extension (ASCII case ignored)
@@ -104,6 +105,16 @@ fn _st_int(s: str) int:
         i += 1
     return -v if neg else v
 
+# names Windows would take for something else than the file so called: "a.txt:stream", "a.txt." and
+# "a.txt " (a.txt itself), a short alias ("ENV~1" for ".env"), a device ("con", "nul.txt", "com1")
+fn _st_odd_name(seg: str) bool:
+    if seg.contains(":") or seg.contains("~") or seg.ends_with(".") or seg.ends_with(" "):
+        return true
+    n = seg.lower().split(".")[0].trim()
+    if n == "con" or n == "prn" or n == "aux" or n == "nul" or n == "conin$" or n == "conout$":
+        return true
+    return (n.starts_with("com") or n.starts_with("lpt")) and len(n) > 3 and len(n) <= 5
+
 # dir/rel as a response (dir "": rel as given): ".." can't leave dir, dot files are 404 (but
 # .well-known), a directory serves its index.html; ETag / Last-Modified with 304s for
 # If-None-Match / If-Modified-Since, one byte range (206, or 416); a file over 256 KB is
@@ -128,6 +139,8 @@ fn _static(dir: str, rel: str, head: str) Response:
         if seg == "" or seg == ".":
             continue
         if seg.byte(0) == 46 and seg != ".well-known":
+            return _st_status(404, "not found")
+        if os.name() == "windows" and _st_odd_name(seg):
             return _st_status(404, "not found")
         if len(path) + 1 + len(seg) >= 2048:
             return _st_status(404, "not found")

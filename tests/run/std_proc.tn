@@ -1,4 +1,4 @@
-# native only: os.spawn (pipes, env, dir, kill, wait_ms), os.cwd / chdir / setenv, os.getpid / executable, fs.walk / copy / remove_all / temp_dir
+# native only: os.spawn (pipes, env, dir, kill, wait_ms), os.cwd / chdir / setenv, os.getpid / executable, fs.walk / copy / remove_all / temp_dir (unix only: sh, cat, tr)
 import fs
 import os
 

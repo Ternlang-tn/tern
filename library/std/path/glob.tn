@@ -138,6 +138,9 @@ fn glob(pattern: str) [str]:
     start = "."
     if pattern.starts_with("/"):
         start = "/"
+    elif _win() and _volume(pattern) == 2 and len(pieces) > 0 and len(pattern) > 2 and pattern.byte(2) == 47:
+        start = pieces[0] + "/"                 # "C:/"
+        pieces = pieces[1..]
     _glob(start, pieces, 0, &out)
     out = out.sort_by(fn(x) x)
     if pattern.find_from("**", pattern.find("**") + 2) < 0:
@@ -152,14 +155,14 @@ fn glob(pattern: str) [str]:
 fn _child(d: str, name: str) str:
     if d == ".":
         return name
-    if d == "/":
-        return "/" + name
+    if d.ends_with("/"):                       # "/", "C:/"
+        return d + name
     return d + "/" + name
 
 # names in list_marked(d) end in "/" for a directory
 fn _glob(d: str, pieces: [str], k: int, out: mut [str]):
     if k == len(pieces):
-        if d != "." and d != "/":
+        if d != "." and not d.ends_with("/"):
             out.push(d)
         return
     piece = pieces[k]

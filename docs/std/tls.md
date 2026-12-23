@@ -64,7 +64,7 @@ the certificate check; use it only for tests, never across a network you don't c
 
 Trusted roots are the system's CA bundle: `/etc/ssl/cert.pem` on macOS, and
 `/etc/ssl/certs/ca-certificates.crt` (Debian, Ubuntu), `/etc/pki/tls/certs/ca-bundle.crt`
-(Fedora, RHEL) and the like on Linux. The environment variables `SSL_CERT_FILE` and
+(Fedora, RHEL) and the like on Linux; on Windows, its certificate store. The environment variables `SSL_CERT_FILE` and
 `SSL_CERT_DIR` override that. `tls.trust(ca_file)` adds the CA certificates in a PEM file
 for the rest of the program (a company CA, or a development CA such as mkcert's); it
 returns false, with `tls.error()` saying why, if the file can't be read.

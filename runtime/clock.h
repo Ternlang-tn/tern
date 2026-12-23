@@ -18,6 +18,11 @@ static void tern_time_split(double t, time_t *sec, long *nsec) {
     *nsec = (long)((t - f) * 1e9 + 0.5);
     if (*nsec >= 1000000000) { *sec += 1; *nsec -= 1000000000; }
 }
+#ifdef _WIN32
+#define TERN_GMTOFF(t, tm) tern_w_utcoff(t, &(tm))
+#else
+#define TERN_GMTOFF(t, tm) (tm).tm_gmtoff
+#endif
 typedef struct { int64_t year, month, day, hour, minute, second, nano, weekday, yday, offset; } tern_date;
 static tern_date tern_time_fields(double t, bool local) {
     struct tm tm;
@@ -25,7 +30,7 @@ static tern_date tern_time_fields(double t, bool local) {
     long ns;
     tern_time_split(t, &s, &ns);
     if (local) localtime_r(&s, &tm); else gmtime_r(&s, &tm);
-    tern_date d = { tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, ns, tm.tm_wday, tm.tm_yday + 1, local ? tm.tm_gmtoff : 0 };
+    tern_date d = { tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, ns, tm.tm_wday, tm.tm_yday + 1, local ? TERN_GMTOFF(s, tm) : 0 };
     return d;
 }
 // the local zone's name at t ("CEST")
@@ -34,8 +39,14 @@ static Str_t *tern_time_zone(double t) {
     time_t s;
     long ns;
     tern_time_split(t, &s, &ns);
+#ifdef _WIN32
+    char z[32];
+    (void)tm;
+    tern_w_zone(s, z, sizeof z);
+#else
     localtime_r(&s, &tm);
     const char *z = tm.tm_zone ? tm.tm_zone : "";
+#endif
     return str_from(z, (int64_t)strlen(z));
 }
 // local fields -> seconds since 1970 (the zone's rules decide daylight saving time)

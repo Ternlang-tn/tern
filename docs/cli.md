@@ -484,6 +484,7 @@ up `fn`, `struct`, and `enum` lines by name.
 | `linux`, `linux-arm64` | Linux arm64 | Docker | built and run in a container (image built on first use) |
 | `linux-x86_64` | Linux x86-64 | Docker | through Docker's emulation |
 | `linux-static`, `linux-static-x86_64` | any Linux (fully static, musl) | Docker | one self-contained executable: runs on any distribution, even in a `FROM scratch` image |
+| `windows`, `windows-x86_64` | Windows 10 and later, x86-64 | [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) (`LLVM_MINGW_PATH`, or on `PATH`) | one `.exe`; new, see [Windows](guides/windows.md). `run` uses Wine |
 | `wasm` | WebAssembly (WASI) | `brew install llvm lld wasi-libc wasi-runtimes`, or a wasi-sdk (`WASI_SDK_PATH`) | one thread: `parallel` runs sequentially; no `sqlite`, no `http.serve`. `run` uses wasmtime, or Node.js 18+ |
 | `wasm-threads` | WebAssembly with shared memory | as `wasm`, plus Node.js 18+ | `parallel` runs in parallel on Web Workers (Node's worker_threads). `run` uses Node; in a browser, load the library from a Worker on a cross-origin-isolated page |
 | `ios` | iPhone and iPad (arm64) | Xcode | can't be run here; link the `--lib` library into an app |
@@ -493,7 +494,8 @@ up `fn`, `struct`, and `enum` lines by name.
 
 Using `import sqlite` or `http.serve` on a target that doesn't have it is a compile error
 (`` `import sqlite` is not available on wasm ``). See the
-[WebAssembly](guides/wasm.md) and [iOS and Android](guides/mobile.md) guides.
+[WebAssembly](guides/wasm.md), [iOS and Android](guides/mobile.md) and
+[Windows](guides/windows.md) guides.
 
 When `run` runs a program in Docker, on a simulator, or on a device, it passes along the
 environment variables whose names start with `TERN_`, and `DBPATH`. Under `wasm-threads`,
@@ -515,6 +517,7 @@ the number of cores).
 | `TERN_PCH` | `0` compiles a split program's units without the precompiled header of what they share. |
 | `TERN_DCE` | `0` generates every function of every imported module; by default only the functions the program can reach (from `main`, a library's `export fn`s, or the tests) are compiled. |
 | `WASI_SDK_PATH` | A wasi-sdk install to use for `wasm` (otherwise `/opt/wasi-sdk`, then Homebrew's packages). |
+| `LLVM_MINGW_PATH` | The llvm-mingw directory to use for `windows` (otherwise the one on `PATH`). |
 | `TERN_WASM_SIMD` | `0` builds `wasm` targets without wasm SIMD, for hosts that reject it (some blockchain VMs). Browsers, Node, and wasmtime all support it; it is on by default. |
 | `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` | The Android NDK (otherwise the newest under `$ANDROID_HOME/ndk/`, default `~/Library/Android/sdk`). |
 | `ANDROID_HOME` | The Android SDK, used to find the NDK and `adb`. |

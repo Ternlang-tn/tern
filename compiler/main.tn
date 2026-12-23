@@ -15,7 +15,7 @@ from diag import Diag, eprint, find_root, jstr, make_tmp_dir, report, report_wit
 from format import fmt_command
 from lsp import lsp_serve
 from resolve import load_program
-from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, split_c, split_runtime, split_units, shared_ext, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_os, target_run, write_loader
+from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, needs_sqlite, split_c, split_runtime, split_units, shared_ext, sqlite_prefix, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_os, target_run, write_loader
 
 extern "stdlib.h":
     fn c_system(cmd: str) int = "system"
@@ -82,7 +82,7 @@ fn usage() str:
         "    --lib           build a static library (libx.a) and a C header (x.h) of its `export fn`s",
         "    --shared        build a shared library (.dylib / .so) and a C header",
         "    --target t      native (default), wasm, wasm-threads, macos-x86_64, linux, linux-x86_64,",
-        "                    linux-static, ios, ios-sim, android (on wasm, --lib builds a .wasm module",
+        "                    linux-static, windows, ios, ios-sim, android (on wasm, --lib builds a .wasm module",
         "                    + a JavaScript loader .mjs)",
         "    --filter text   with test: only the tests whose name contains text",
         "    -v              with test: show the output of passing tests too"])
@@ -781,6 +781,7 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
             cflags.push(f)
     cflags.push("-std=gnu11")
     cflags.push("-w")
+    cflags.push("-Wno-incompatible-pointer-types")   # (a `mut ptr` for a C library's `T **`: an error in newer clangs)
     for d in bi.incs:
         cflags.push("-I" + d)
     for d in o.inc_dirs:
@@ -788,6 +789,12 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
     ldflags: [str] = []
     for d in o.lib_dirs:
         ldflags.push("-L" + d)
+    if "-lsqlite3" in bi.links and len(o.lib_dirs) == 0 and needs_sqlite(t):
+        p = sqlite_prefix(t, root, cache_dir())
+        if p == "":
+            return false
+        cflags.push("-I" + p)
+        ldflags.push("-L" + p)
     for l in bi.links:
         ldflags.push(l)
     for l in o.libs:

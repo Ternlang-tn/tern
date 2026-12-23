@@ -149,7 +149,27 @@ static void tern_time_sleep(int64_t ms) { if (ms > 0) { struct timespec t = { ms
 // ---- signals as events: os.wait_signal(), and web.serve's graceful shutdown. The handler
 // only counts (async-signal-safe); waiters look every 50 ms. Installed on first use, so a
 // program that never asks keeps the default behavior (SIGINT / SIGTERM end it).
-#ifndef __wasm__
+#ifdef _WIN32
+#ifdef TERN_WITH_ASYNC
+static void tern_async_sleep(int64_t ms);
+#endif
+// Ctrl-C and Ctrl-Break are SIGINT; the console closing, logging off and shutting down SIGTERM
+// (as Go names them). Those three end the process as soon as the handler returns, so it doesn't:
+// the program has the few seconds Windows allows to finish by itself.
+static const char *tern_sig_names[5] = { "SIGINT", "SIGTERM", "SIGHUP", "SIGUSR1", "SIGUSR2" };
+static int64_t tern_sig_got[5], tern_sig_taken[5];
+static BOOL WINAPI tern_sig_handler(DWORD ev) {
+    bool stop = ev != CTRL_C_EVENT && ev != CTRL_BREAK_EVENT;
+    __atomic_fetch_add(&tern_sig_got[stop], 1, __ATOMIC_SEQ_CST);
+    if (stop) Sleep(INFINITE);
+    return TRUE;
+}
+static pthread_once_t tern_sig_once = PTHREAD_ONCE_INIT;
+static void tern_sig_setup(void) {
+    SetConsoleCtrlHandler(NULL, FALSE);  // (a child in a group of its own starts with Ctrl-C ignored)
+    SetConsoleCtrlHandler(tern_sig_handler, TRUE);
+}
+#elif !defined(__wasm__)
 #include <signal.h>
 #ifdef TERN_WITH_ASYNC
 static void tern_async_sleep(int64_t ms);
@@ -169,6 +189,8 @@ static void tern_sig_setup(void) {
     sigemptyset(&sa.sa_mask);
     for (int i = 0; i < 5; i++) sigaction(tern_sig_nums[i], &sa, NULL);
 }
+#endif
+#ifndef __wasm__
 static void tern_sig_install(void) { pthread_once(&tern_sig_once, tern_sig_setup); }
 static int64_t tern_sig_count(int i) { return __atomic_load_n(&tern_sig_got[i], __ATOMIC_SEQ_CST); }
 static void tern_sig_nap(void) {
@@ -430,7 +452,9 @@ static bool tern_file_close(int64_t id) {
 #define TERN_NO_SPAWN "process spawning isn't available on iOS"    // apps can't start processes
 #endif
 #endif
-#ifndef __wasm__
+#ifdef _WIN32
+static inline void tern_raise_nofile(void) {}        // (sockets aren't limited, and files stop at 8192)
+#elif !defined(__wasm__)
 #if defined(__ANDROID__) && __ANDROID_API__ < 34
 #define TERN_NO_POSIX_SPAWN 1         // bionic has posix_spawn from API 28, its addchdir from 34: fork + exec
 #else
@@ -540,8 +564,56 @@ static void tern_buf_add(char **b, size_t *n, const char *p, size_t k) {
     memcpy(nb + *n, p, k);
     *b = nb; *n += k;
 }
+#ifdef _WIN32
+// (pipes can't be polled here: a thread each writes the input and reads stderr)
+typedef struct { int fd; const char *in; size_t n; char *out; size_t outn; } tern_run_io;
+static void *tern_run_feed(void *a) {
+    tern_run_io *x = (tern_run_io *)a;
+    while (x->n > 0) {
+        ssize_t w = write(x->fd, x->in, x->n);
+        if (w <= 0) break;               // it stopped reading
+        x->in += w; x->n -= (size_t)w;
+    }
+    close(x->fd);
+    return NULL;
+}
+static void *tern_run_drain(void *a) {
+    tern_run_io *x = (tern_run_io *)a;
+    char buf[16384];
+    ssize_t r;
+    while ((r = read(x->fd, buf, sizeof buf)) > 0) tern_buf_add(&x->out, &x->outn, buf, (size_t)r);
+    close(x->fd);
+    return NULL;
+}
+#endif
 static void tern_run_do(tern_run_job *j) {
-#ifdef __wasm__
+#ifdef _WIN32
+    int p[6] = { -1, -1, -1, -1, -1, -1 }, pid = 0, st = 0;
+    int rc = pipe(p) || pipe(p + 2) || pipe(p + 4) ? errno : tern_w_spawn(&pid, j->argv, environ, NULL, p[0], p[3], p[5], false);
+    if (p[0] >= 0) close(p[0]);
+    if (p[3] >= 0) close(p[3]);
+    if (p[5] >= 0) close(p[5]);
+    if (rc != 0) {
+        if (p[1] >= 0) close(p[1]);
+        if (p[2] >= 0) close(p[2]);
+        if (p[4] >= 0) close(p[4]);
+        j->status = -1;
+        snprintf(j->why, sizeof j->why, "os.run: can't run %s: %s", j->argv[0], strerror(rc));
+        return;
+    }
+    tern_run_io in = { p[1], j->input, j->input_len }, out = { p[2] }, err = { p[4] };
+    pthread_t ti = 0, te = 0;
+    if (!j->input_len) close(p[1]);
+    else if (pthread_create(&ti, NULL, tern_run_feed, &in)) tern_run_feed(&in);
+    bool own = pthread_create(&te, NULL, tern_run_drain, &err) == 0;
+    tern_run_drain(&out);
+    if (own) pthread_join(te, NULL); else tern_run_drain(&err);
+    if (ti) pthread_join(ti, NULL);
+    j->out = out.out; j->outn = out.outn;
+    j->err = err.out; j->errn = err.outn;
+    waitpid(pid, &st, 0);
+    j->status = WEXITSTATUS(st);
+#elif defined(__wasm__)
     j->status = -1;
     snprintf(j->why, sizeof j->why, "os.run: no subprocesses on wasm");
 #elif defined(TERN_NO_SPAWN)
@@ -668,6 +740,36 @@ static tern_proc tern_os_run(const Str_t *cmd, const StrArr_t *args, const Str_t
 #ifdef TERN_WITH_ASYNC
 static bool tern_fd_wait(int fd, bool want_write, int64_t timeout_ms);
 #endif
+// read(2) on a pipe or a terminal, where only the task waits: the poller watches such an fd, or on
+// Windows, which can't poll one, a thread of the blocking pool reads it.
+#if defined(_WIN32) && defined(TERN_WITH_ASYNC)
+static void tern_blocking(tern_fnv *f, void (*run)(tern_fnv *, void *), void *out, size_t size, int line);
+typedef struct { int fd; bool wr; void *p; size_t n; ssize_t r; int e; } tern_w_io;
+static void tern_w_io_run(tern_fnv *f, void *out) {
+    (void)out;
+    tern_w_io *x = (tern_w_io *)(void *)f;
+    x->r = x->wr ? write(x->fd, x->p, x->n) : read(x->fd, x->p, x->n);
+    x->e = errno;
+}
+static ssize_t tern_w_io_wait(int fd, bool wr, const void *p, size_t n) {
+    struct pollfd pf = { (SOCKET)fd, POLLIN, 0 };
+    if (!wr && GetFileType(tern_w_handle(fd)) == FILE_TYPE_PIPE && poll(&pf, 1, 0) > 0) return read(fd, (void *)p, n);
+    // (malloc'd: a waiting task's own frames may be copied off its stack)
+    tern_w_io *x = (tern_w_io *)calloc(1, sizeof *x);
+    if (!x) tern_oom();
+    *x = (tern_w_io){ fd, wr, (void *)p, n, 0, 0 };
+    tern_blocking((tern_fnv *)(void *)x, tern_w_io_run, NULL, 0, 0);
+    ssize_t r = x->r;
+    errno = x->e;
+    free(x);
+    return r;
+}
+#define TERN_READ_WAIT(fd, p, n) tern_w_io_wait(fd, false, p, n)
+#define TERN_WRITE_WAIT(fd, p, n) tern_w_io_wait(fd, true, p, n)
+#else
+#define TERN_READ_WAIT(fd, p, n) read(fd, p, n)
+#define TERN_WRITE_WAIT(fd, p, n) write(fd, p, n)
+#endif
 static char *tern_stdin_buf;
 static size_t tern_stdin_len, tern_stdin_off, tern_stdin_cap;
 static bool tern_stdin_eof;
@@ -682,12 +784,12 @@ static bool tern_stdin_fill(void) {
         tern_stdin_buf = (char *)realloc(tern_stdin_buf, tern_stdin_cap);
         if (!tern_stdin_buf) tern_oom();
     }
-#if defined(TERN_WITH_ASYNC) && !defined(__wasm__)
+#if defined(TERN_WITH_ASYNC) && !defined(__wasm__) && !defined(_WIN32)
     struct pollfd pf = { 0, POLLIN, 0 };
     if (poll(&pf, 1, 0) == 0) tern_fd_wait(0, false, -1);
 #endif
     ssize_t r;
-    do r = read(0, tern_stdin_buf + tern_stdin_len, tern_stdin_cap - tern_stdin_len); while (r < 0 && errno == EINTR);
+    do r = TERN_READ_WAIT(0, tern_stdin_buf + tern_stdin_len, tern_stdin_cap - tern_stdin_len); while (r < 0 && errno == EINTR);
     if (r <= 0) { tern_stdin_eof = true; return false; }
     tern_stdin_len += (size_t)r;
     return true;
@@ -737,7 +839,7 @@ static int64_t tern_os_cpu_count(void) {
     return n < 1 ? 1 : n;
 }
 static double tern_os_load_avg(void) {
-#if defined(__wasm__) || (defined(__ANDROID__) && __ANDROID_API__ < 29)
+#if defined(__wasm__) || defined(_WIN32) || (defined(__ANDROID__) && __ANDROID_API__ < 29)
     return -1.0;
 #else
     double l[1];
@@ -756,6 +858,23 @@ static int64_t tern_os_getpid(void) {
     return (int64_t)getpid();
 #endif
 }
+// os.name()
+#if defined(_WIN32)
+#define TERN_OS_NAME "windows"
+#elif defined(__ANDROID__)
+#define TERN_OS_NAME "android"
+#elif defined(__linux__)
+#define TERN_OS_NAME "linux"
+#elif defined(__wasm__)
+#define TERN_OS_NAME "wasm"
+#elif defined(__APPLE__) && defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+#define TERN_OS_NAME "ios"
+#elif defined(__APPLE__)
+#define TERN_OS_NAME "macos"
+#else
+#define TERN_OS_NAME "unix"
+#endif
+static Str_t *tern_os_name(void) { return str_from(TERN_OS_NAME, (int64_t)sizeof TERN_OS_NAME - 1); }
 static Str_t *tern_os_executable(void) {
 #if defined(__APPLE__)
     char buf[PATH_MAX], real[PATH_MAX];
@@ -763,6 +882,15 @@ static Str_t *tern_os_executable(void) {
     if (_NSGetExecutablePath(buf, &n) != 0) return TERN_EMPTY_STR;
     const char *p = realpath(buf, real) ? real : buf;
     return str_from(p, (int64_t)strlen(p));
+#elif defined(_WIN32)
+    wchar_t w[4096];
+    DWORD n = GetModuleFileNameW(NULL, w, 4096);
+    if (!n || n >= 4096) return TERN_EMPTY_STR;
+    char *p = tern_w_plain(w), *r = realpath(p, NULL);
+    const char *q = r ? r : p;
+    Str_t *s = str_from(q, (int64_t)strlen(q));
+    free(r); free(p);
+    return s;
 #elif defined(__linux__)
     char buf[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);

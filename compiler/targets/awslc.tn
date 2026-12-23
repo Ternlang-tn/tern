@@ -78,6 +78,10 @@ fn awslc_key(t: Target) str:
         return "linux-aarch64"
     if t.kind == "ios":
         return "ios-aarch64"
+    # (C only: aws-lc's Windows assembly is NASM's, which nobody has by default. AES runs at a
+    # fraction of its hardware speed.)
+    if t.kind == "windows":
+        return "windows-x86_64"
     if t.kind == "android":
         if t.triple.starts_with("x86_64"):
             return "android-x86_64"
@@ -154,7 +158,7 @@ fn awslc_cxx(t: Target, cc: [str]) [str]:
     for w in cc:
         if w == "clang":
             out.push("clang++")
-        elif w.ends_with("/clang"):
+        elif w.ends_with("/clang") or w.ends_with("-clang"):
             out.push(w + "++")
         else:
             out.push(w)
@@ -179,7 +183,7 @@ fn awslc_commands(t: Target, root: str, r: AwslcRecipe, src: str, obj: str) [[st
         opt = "-O2"
         if path.contains("/jitterentropy/"):
             opt = "-O0"                          # (jitterentropy refuses to be optimized)
-        for f in [opt, "-fPIC", "-ffunction-sections", "-fdata-sections", "-w", "-c", path, "-o", f"{obj}/{n}.o"]:
+        for f in [opt, "-mno-ms-bitfields" if t.kind == "windows" else "-fPIC", "-ffunction-sections", "-fdata-sections", "-w", "-c", path, "-o", f"{obj}/{n}.o"]:
             cmd.push(f)
         if t.kind == "linux" and t.musl:
             cmd.push("-D_GNU_SOURCE")

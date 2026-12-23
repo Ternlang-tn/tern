@@ -1,5 +1,6 @@
 # path: file paths as text (joining, splitting, cleaning, extensions, relative paths, globs).
-# Paths use "/" (as on Linux, macOS and WebAssembly); nothing here touches the disk except
+# Paths use "/", on Windows too, where "\" is read as one, "C:/" and "//server/share/" are roots,
+# and what these functions build has "/" (Windows' own calls take it). Nothing here touches the disk except
 # path.abs (the working directory) and path.glob (lists directories).
 #
 #   import path
@@ -30,7 +31,7 @@
 #   path.with_ext(p, ext) str    p with its extension replaced (or added): with_ext("a/b.md",
 #                                ".html") == "a/b.html"; ext "" removes it
 #   path.parts(p) [str]          the names in clean(p): "/a/b" -> ["/", "a", "b"], "." -> []
-#   path.is_abs(p) bool          starts with "/"
+#   path.is_abs(p) bool          starts with "/" (Windows: or with a drive's root, "C:/")
 #   path.abs(p) str              resolve(os.cwd(), p), cleaned
 #   path.rel(base, target) Result[str, str]
 #                                a path that is target when joined to base: rel("a/b", "a/c/d")
@@ -39,7 +40,9 @@
 #   path.matches(pattern, name) bool
 #                                shell-style match of the whole name: * (any run of bytes but
 #                                "/"), ? (one byte but "/"), [abc] [a-z] [!a-z] (one byte in /
-#                                not in the set), \x (x itself); a malformed pattern is false
+#                                not in the set), \x (x itself); a malformed pattern is false.
+#                                (Windows: join, clean and the like turn that "\" into "/"; write
+#                                [*] for a "*" itself in a pattern that goes through them)
 #   path.glob(pattern) [str]     the existing paths that match, sorted; each "/"-separated piece
 #                                is a matches() pattern, and a piece that is just ** matches any
 #                                number of directories (zero included). Names starting with "."
@@ -66,11 +69,13 @@ fn join_all(parts: [str]) str:
     return clean(s)
 
 fn resolve(base: str, p: str) str:
-    if p.starts_with("/"):
+    if is_abs(p):
         return clean(p)
     return join(base, p)
 
 fn is_abs(p: str) bool:
+    if _win():
+        return p.starts_with("/") or p.starts_with("\\") or _volume(p) > 0 and len(p) > 2 and _is_sep(p.byte(2))
     return p.starts_with("/")
 
 fn abs(p: str) str:
@@ -78,12 +83,47 @@ fn abs(p: str) str:
 
 # clean in C (runtime/strings.h): an already-clean p comes back as it is
 fn clean(p: str) str:
+    if _win():
+        q = _slashes(p)
+        v = _volume(q)
+        if v == 0:
+            return _clean(q, len(q))
+        if v == len(q) and v > 2:              # "//server/share"
+            return q
+        rest = q[v..]
+        return q[..v] + _clean(rest, len(rest))
     return _clean(p, len(p))
+
+# (_win() is a constant of the build: none of this is in other systems' programs)
+fn _is_sep(c: int) bool:
+    return c == 47 or _win() and c == 92
+
+fn _slashes(p: str) str:
+    return p.replace("\\", "/") if p.contains("\\") else p
+
+# The length of a Windows path's volume: 2 for "C:...", all of "//server/share", 0 for none.
+fn _volume(p: str) int:
+    if len(p) >= 2 and p.byte(1) == 58:
+        c = p.byte(0) | 32
+        return 2 if c >= 97 and c <= 122 else 0
+    if len(p) < 5 or not _is_sep(p.byte(0)) or not _is_sep(p.byte(1)) or _is_sep(p.byte(2)):
+        return 0
+    i = 2
+    while i < len(p) and not _is_sep(p.byte(i)):
+        i += 1
+    if i + 1 >= len(p) or _is_sep(p.byte(i + 1)):
+        return 0
+    i += 1
+    while i < len(p) and not _is_sep(p.byte(i)):
+        i += 1
+    return i
 
 fn _last_slash(p: str) int:
     i = len(p) - 1
-    while i >= 0 and p.byte(i) != 47:
+    while i >= 0 and not _is_sep(p.byte(i)):
         i -= 1
+    if _win() and i < 0 and _volume(p) == 2:
+        return 1                               # ("C:x": the drive's current directory, then x)
     return i
 
 fn split(p: str) (str, str):
@@ -91,9 +131,25 @@ fn split(p: str) (str, str):
     return (p[..i + 1], p[i + 1..])
 
 fn dir(p: str) str:
+    if _win():
+        q = _slashes(p)
+        v = _volume(q)
+        if v == len(q) and v > 2:
+            return q
+        if v > 0:
+            rest = _dir(q[v..])
+            return q[..v] + rest
+        return _dir(q)
     return _dir(p)
 
+# (what base and stem look at: on Windows, p after its volume, with "/")
+fn _named(p: str) str:
+    q = _slashes(p)
+    return q[_volume(q)..]
+
 fn base(p: str) str:
+    if _win():
+        return _name(_named(p), false)
     return _name(p, false)
 
 # Where the extension's dot is in p (-1 if none): after the last "/", not the name's first byte.
@@ -101,10 +157,10 @@ fn _ext_at(p: str) int:
     i = len(p) - 1
     while i >= 0:
         c = p.byte(i)
-        if c == 47:
+        if _is_sep(c):
             return -1
         if c == 46:
-            if i == 0 or p.byte(i - 1) == 47:
+            if i == 0 or _is_sep(p.byte(i - 1)):
                 return -1
             return i
         i -= 1
@@ -117,6 +173,8 @@ fn ext(p: str) str:
     return p[i..]
 
 fn stem(p: str) str:
+    if _win():
+        return _name(_named(p), true)
     return _name(p, true)
 
 fn with_ext(p: str, e: str) str:
@@ -130,6 +188,13 @@ fn parts(p: str) [str]:
     out: [str] = []
     if c == ".":
         return out
+    if _win() and _volume(c) > 0:              # "C:/a" -> ["C:/", "a"]
+        v = _volume(c)
+        rooted = v < len(c) and c.byte(v) == 47
+        out.push(c[..v] + "/" if rooted else c[..v])
+        c = c[v + (1 if rooted else 0)..]
+        if c == "" or c == ".":
+            return out
     if c.starts_with("/"):
         out.push("/")
         c = c[1..]
@@ -144,6 +209,8 @@ fn rel(base_path: str, target: str) Result[str, str]:
     t = clean(target)
     if b == t:
         return Ok(".")
+    if _win() and (_volume(b) != _volume(t) or b[.._volume(b)].lower() != t[.._volume(t)].lower()):
+        return Err(f"path: can't make {target} relative to {base_path}")
     if is_abs(b) != is_abs(t):
         return Err(f"path: can't make {target} relative to {base_path}")
     if b == ".":
@@ -188,6 +255,9 @@ fn _same(a: str, a0: int, a1: int, b: str, b0: int, b1: int) bool:
     if a1 - a0 != b1 - b0:
         return false
     for k in 0..a1 - a0:
-        if a.byte(a0 + k) != b.byte(b0 + k):
+        if a.byte(a0 + k) != b.byte(b0 + k) and not (_win() and _lower(a.byte(a0 + k)) == _lower(b.byte(b0 + k))):
             return false
     return true
+
+fn _lower(c: int) int:
+    return c | 32 if c >= 65 and c <= 90 else c

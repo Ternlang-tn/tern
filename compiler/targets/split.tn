@@ -215,6 +215,15 @@ fn split_c(csrc: str) CSplit:
                 rt.push(src[k])
             i = j + 1
             continue
+        if l.starts_with("TERN_TLS("):     # a thread-local: one variable, like any other global
+            c = code_of(l)
+            if not c.ends_with(";)") or c[..len(c) - 2].contains(";"):
+                return no_split()
+            d = c[len("TERN_TLS(")..len(c) - 2]
+            rt.push(f"TERN_TLS_DEF({d};)")
+            prog.push(f"TERN_TLS_EXTERN({strip_inits(d)};)")
+            i += 1
+            continue
         h = fn_head(src, i)
         if h.name != "" and h.name in shared:
             proto = HIDDEN + after_static(h.head) + ";"

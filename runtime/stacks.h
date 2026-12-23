@@ -42,7 +42,45 @@ static void tern_stack_attr(pthread_attr_t *attr) {
 // handler (on a small stack of each thread's own) recognizes that and ends the program
 // with a runtime error instead of a bare crash. Each Tern thread records the address
 // range where its overflows land (tern_thread_guard) when it starts.
-#ifndef __wasm__
+#ifdef _WIN32
+// Windows grows a stack page by page behind a guard page and raises "stack overflow" at its end,
+// on the same stack: a handler sees it first and needs some stack kept back to run on.
+static __thread bool tern_guard_set;
+static bool (*tern_segv_task_hook)(char *addr);   // tasks' shared stacks (async.h)
+static void tern_segv_stack(void) {
+    ULONG keep = 32768;
+    SetThreadStackGuarantee(&keep);
+}
+static void tern_thread_guard(void) {
+    tern_segv_stack();
+    tern_guard_set = true;
+}
+static void tern_overflow_exit(const char *m, size_t n) {
+    static int once;
+    if (__atomic_exchange_n(&once, 1, __ATOMIC_ACQ_REL)) for (;;) pause();   // (another thread reports it)
+    fflush(stdout);
+    ssize_t r = write(2, m, n); (void)r;
+    _exit(2);
+}
+static LONG WINAPI tern_segv(EXCEPTION_POINTERS *e) {
+    DWORD c = e->ExceptionRecord->ExceptionCode;
+    if (c != EXCEPTION_STACK_OVERFLOW && c != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    char *a = c == EXCEPTION_STACK_OVERFLOW ? (char *)e->ContextRecord->Rsp : (char *)e->ExceptionRecord->ExceptionInformation[1];
+    if (tern_segv_task_hook && tern_segv_task_hook(a)) {
+        static const char m[] = "runtime error: stack overflow in a task (recursion too deep)\n";
+        tern_overflow_exit(m, sizeof m - 1);
+    }
+    if (tern_guard_set && c == EXCEPTION_STACK_OVERFLOW) {
+        static const char m[] = "runtime error: stack overflow (recursion too deep)\n";
+        tern_overflow_exit(m, sizeof m - 1);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;              // not ours: crash as usual
+}
+static void tern_segv_install(void) {
+    static int done;
+    if (!__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) AddVectoredExceptionHandler(1, tern_segv);
+}
+#elif !defined(__wasm__)
 #include <signal.h>
 static __thread char *tern_guard_lo, *tern_guard_hi;
 static __thread bool tern_altstack_set;

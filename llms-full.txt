@@ -1375,7 +1375,7 @@ Import a module with `import name`, then call `name.fn(...)`. Or `from name impo
 | `math` | `sqrt floor ceil round log exp sin cos tan (x: float) float`, `pow(x: float, y: float) float`, `pi() float` |
 | `random` | `int(lo: int, hi: int) int` (inclusive), `float() float` in `[0, 1)` |
 | `time` | `now() float` (seconds since 1970), `now_ms() int`, `sleep(ms)`, `mono_ns() int`, `mono_ms() int`; `rfc3339(t) str`, `rfc3339_local(t) str`, `parse_rfc3339(s) float`; `format(t, layout) str` / `format_local` (strftime + `%L` ms, `%f` us); `parse(s, layout) float` / `parse_local`; `utc(t) Date`, `local(t) Date` (year month day hour minute second nano weekday yday offset); `date(y, mo, d, h, mi, s) float` (UTC; out-of-range values carry); `offset(t) int`; `duration(secs) str` ("1h2m3.5s"), `parse_duration(s) float`; `error() str` (a failed parse returns 0.0); Result forms: `try_parse_rfc3339(s)`, `try_parse(s, layout)`, `try_parse_duration(s)` (`Result[float, str]`) |
-| `os` | `args() [str]` (`args()[0]` is the program), `env(name: str, default: str) str`, `exit(code: int)`, `eprint(s)`, `read_line() str`, `read_all() str`, `run(cmd, args) Output` / `run_input(cmd, args, input)` (status out err), `spawn(cmd, args) Process` / `spawn_with(cmd, args, ProcOpts{dir env out err})`: `p.ok() p.write(s) p.close_input() p.out_line() p.out_all() p.wait() p.wait_ms(ms) p.kill(sig) p.pid()`; `cwd() chdir(dir) setenv(k, v) error()`; `wait_signal() str` (waits, task-friendly, for SIGINT/SIGTERM/SIGHUP/SIGUSR1/SIGUSR2), `flush()`, `cpu_count() int`, `load_avg() float` (-1.0 where unavailable), `getpid() int`, `executable() str` (this program's absolute path); `on_error(f: fn(ErrorReport))`, `last_error_report() ErrorReport` (message, file, line, function, frames, build id, task: for error trackers), `at_exit(f: fn())` (f runs when the program ends, the last added first) |
+| `os` | `args() [str]` (`args()[0]` is the program), `env(name: str, default: str) str`, `exit(code: int)`, `eprint(s)`, `read_line() str`, `read_all() str`, `run(cmd, args) Output` / `run_input(cmd, args, input)` (status out err), `spawn(cmd, args) Process` / `spawn_with(cmd, args, ProcOpts{dir env out err})`: `p.ok() p.write(s) p.close_input() p.out_line() p.out_all() p.wait() p.wait_ms(ms) p.kill(sig) p.pid()`; `cwd() chdir(dir) setenv(k, v) error()`; `wait_signal() str` (waits, task-friendly, for SIGINT/SIGTERM/SIGHUP/SIGUSR1/SIGUSR2), `flush()`, `cpu_count() int`, `load_avg() float` (-1.0 where unavailable), `getpid() int`, `name() str` (the system it was built for: `"macos"` `"linux"` `"windows"` ...), `executable() str` (this program's absolute path); `on_error(f: fn(ErrorReport))`, `last_error_report() ErrorReport` (message, file, line, function, frames, build id, task: for error trackers), `at_exit(f: fn())` (f runs when the program ends, the last added first) |
 | `fs` | `read(path) str` (`""` if unreadable), `write(path, text) bool`, `append(path, text) bool`, `exists(path) bool`, `remove(path) bool`, `list(dir) [str]`, `list_marked(dir) [str]` (directories end in `/`), `mkdir(path) bool`, `chmod(path, mode) bool` (`0o600`), `rename(a, b) bool`, `stat(path) Info` (exists is_dir size modified), `walk(dir) [str]`, `copy(a, b) bool`, `remove_all(path) bool`, `temp_dir(prefix) str`, `error() str`; files: `open(path) File` / `create` / `open_append`, `f.ok()`, `f.read_line() str`, `f.read_some(max) str`, `f.put(s) bool`, `f.flush() bool`, `f.close() bool`; Result forms: `try_read(path) Result[str, str]`, `try_write`, `try_append`, `try_list`, `try_stat`, `try_open` |
 | `log` | leveled structured logs on stderr: `debug/info/warn/error(msg)`, `debug_with/info_with/warn_with/error_with(msg, fields: {str: str})`; `set_level(name) bool` ("debug" "info" "warn" "error" "off"), `set_format(name) bool` ("logfmt" "json" "text"); env `TERN_LOG_LEVEL`, `TERN_LOG_FORMAT`; `recent(n) [Record]`, `keep(level)` |
 | `json` | `encode(any value) str`, `decode(text: str, out: mut T) bool` (all-or-nothing: on `false`, `out` is unchanged); an `Option[T]` field is `null` or the value (missing: `None`); an enum is `"Name"` or `{"Name": payload}` (names decode loosely: `"in_progress"` is `InProgress`), `schema[T]() str` (T's JSON Schema, made while compiling); `parse(text) Result[Value, str]` for JSON of unknown shape: `v.field(k)`, `v.at(i)` (Null when missing, so they chain), `v.str_or(d)`, `int_or`, `float_or`, `bool_or`, `v.fields()`, `v.elems()`, `v.size()`, `v.to_map()` (`{str: Value}`, for many lookups in a big object), `dump(v) str`; `Value` is `Null`, `Bool(b)`, `Num(x, text)`, `Str(s)`, `Arr(items)`, `Obj(keys, vals)` |
@@ -5462,6 +5462,7 @@ fn _ws_connect(url: str, hdrs: str) Socket:
 # ranges and content types. Big files go out through the engine (runtime/web.h, upgrade 3).
 
 import fs
+import os
 import time
 
 # the Content-Type for path's extension (ASCII case ignored)
@@ -5564,6 +5565,16 @@ fn _st_int(s: str) int:
         i += 1
     return -v if neg else v
 
+# names Windows would take for something else than the file so called: "a.txt:stream", "a.txt." and
+# "a.txt " (a.txt itself), a short alias ("ENV~1" for ".env"), a device ("con", "nul.txt", "com1")
+fn _st_odd_name(seg: str) bool:
+    if seg.contains(":") or seg.contains("~") or seg.ends_with(".") or seg.ends_with(" "):
+        return true
+    n = seg.lower().split(".")[0].trim()
+    if n == "con" or n == "prn" or n == "aux" or n == "nul" or n == "conin$" or n == "conout$":
+        return true
+    return (n.starts_with("com") or n.starts_with("lpt")) and len(n) > 3 and len(n) <= 5
+
 # dir/rel as a response (dir "": rel as given): ".." can't leave dir, dot files are 404 (but
 # .well-known), a directory serves its index.html; ETag / Last-Modified with 304s for
 # If-None-Match / If-Modified-Since, one byte range (206, or 416); a file over 256 KB is
@@ -5588,6 +5599,8 @@ fn _static(dir: str, rel: str, head: str) Response:
         if seg == "" or seg == ".":
             continue
         if seg.byte(0) == 46 and seg != ".well-known":
+            return _st_status(404, "not found")
+        if os.name() == "windows" and _st_odd_name(seg):
             return _st_status(404, "not found")
         if len(path) + 1 + len(seg) >= 2048:
             return _st_status(404, "not found")
@@ -8342,6 +8355,8 @@ fn lookup_mx(domain: str, ms: int) Result[[Mx], str]:
 #                                           stdout isn't a terminal)
 #   os.cpu_count() int                      the cores this process may use (Linux: its affinity mask)
 #   os.load_avg() float                     the 1-minute load average (-1.0 where there's none)
+#   os.name() str                           the system this program was built for: "macos", "linux",
+#                                           "windows", "ios", "android" or "wasm"
 #   os.getpid() int                         this process's id
 #   os.executable() str                     the running program's absolute path ("" if unknown)
 #   os.read_line() str                      the next line of stdin, with its "\n" ("" at the end)
@@ -8643,6 +8658,9 @@ fn glob(pattern: str) [str]:
     start = "."
     if pattern.starts_with("/"):
         start = "/"
+    elif _win() and _volume(pattern) == 2 and len(pieces) > 0 and len(pattern) > 2 and pattern.byte(2) == 47:
+        start = pieces[0] + "/"                 # "C:/"
+        pieces = pieces[1..]
     _glob(start, pieces, 0, &out)
     out = out.sort_by(fn(x) x)
     if pattern.find_from("**", pattern.find("**") + 2) < 0:
@@ -8657,14 +8675,14 @@ fn glob(pattern: str) [str]:
 fn _child(d: str, name: str) str:
     if d == ".":
         return name
-    if d == "/":
-        return "/" + name
+    if d.ends_with("/"):                       # "/", "C:/"
+        return d + name
     return d + "/" + name
 
 # names in list_marked(d) end in "/" for a directory
 fn _glob(d: str, pieces: [str], k: int, out: mut [str]):
     if k == len(pieces):
-        if d != "." and d != "/":
+        if d != "." and not d.ends_with("/"):
             out.push(d)
         return
     piece = pieces[k]
@@ -8719,7 +8737,8 @@ fn _glob_star_star(d: str, pieces: [str], k: int, out: mut [str]):
 
 ```tern
 # path: file paths as text (joining, splitting, cleaning, extensions, relative paths, globs).
-# Paths use "/" (as on Linux, macOS and WebAssembly); nothing here touches the disk except
+# Paths use "/", on Windows too, where "\" is read as one, "C:/" and "//server/share/" are roots,
+# and what these functions build has "/" (Windows' own calls take it). Nothing here touches the disk except
 # path.abs (the working directory) and path.glob (lists directories).
 #
 #   import path
@@ -8750,7 +8769,7 @@ fn _glob_star_star(d: str, pieces: [str], k: int, out: mut [str]):
 #   path.with_ext(p, ext) str    p with its extension replaced (or added): with_ext("a/b.md",
 #                                ".html") == "a/b.html"; ext "" removes it
 #   path.parts(p) [str]          the names in clean(p): "/a/b" -> ["/", "a", "b"], "." -> []
-#   path.is_abs(p) bool          starts with "/"
+#   path.is_abs(p) bool          starts with "/" (Windows: or with a drive's root, "C:/")
 #   path.abs(p) str              resolve(os.cwd(), p), cleaned
 #   path.rel(base, target) Result[str, str]
 #                                a path that is target when joined to base: rel("a/b", "a/c/d")
@@ -8759,7 +8778,9 @@ fn _glob_star_star(d: str, pieces: [str], k: int, out: mut [str]):
 #   path.matches(pattern, name) bool
 #                                shell-style match of the whole name: * (any run of bytes but
 #                                "/"), ? (one byte but "/"), [abc] [a-z] [!a-z] (one byte in /
-#                                not in the set), \x (x itself); a malformed pattern is false
+#                                not in the set), \x (x itself); a malformed pattern is false.
+#                                (Windows: join, clean and the like turn that "\" into "/"; write
+#                                [*] for a "*" itself in a pattern that goes through them)
 #   path.glob(pattern) [str]     the existing paths that match, sorted; each "/"-separated piece
 #                                is a matches() pattern, and a piece that is just ** matches any
 #                                number of directories (zero included). Names starting with "."
@@ -8786,11 +8807,13 @@ fn join_all(parts: [str]) str:
     return clean(s)
 
 fn resolve(base: str, p: str) str:
-    if p.starts_with("/"):
+    if is_abs(p):
         return clean(p)
     return join(base, p)
 
 fn is_abs(p: str) bool:
+    if _win():
+        return p.starts_with("/") or p.starts_with("\\") or _volume(p) > 0 and len(p) > 2 and _is_sep(p.byte(2))
     return p.starts_with("/")
 
 fn abs(p: str) str:
@@ -8798,12 +8821,47 @@ fn abs(p: str) str:
 
 # clean in C (runtime/strings.h): an already-clean p comes back as it is
 fn clean(p: str) str:
+    if _win():
+        q = _slashes(p)
+        v = _volume(q)
+        if v == 0:
+            return _clean(q, len(q))
+        if v == len(q) and v > 2:              # "//server/share"
+            return q
+        rest = q[v..]
+        return q[..v] + _clean(rest, len(rest))
     return _clean(p, len(p))
+
+# (_win() is a constant of the build: none of this is in other systems' programs)
+fn _is_sep(c: int) bool:
+    return c == 47 or _win() and c == 92
+
+fn _slashes(p: str) str:
+    return p.replace("\\", "/") if p.contains("\\") else p
+
+# The length of a Windows path's volume: 2 for "C:...", all of "//server/share", 0 for none.
+fn _volume(p: str) int:
+    if len(p) >= 2 and p.byte(1) == 58:
+        c = p.byte(0) | 32
+        return 2 if c >= 97 and c <= 122 else 0
+    if len(p) < 5 or not _is_sep(p.byte(0)) or not _is_sep(p.byte(1)) or _is_sep(p.byte(2)):
+        return 0
+    i = 2
+    while i < len(p) and not _is_sep(p.byte(i)):
+        i += 1
+    if i + 1 >= len(p) or _is_sep(p.byte(i + 1)):
+        return 0
+    i += 1
+    while i < len(p) and not _is_sep(p.byte(i)):
+        i += 1
+    return i
 
 fn _last_slash(p: str) int:
     i = len(p) - 1
-    while i >= 0 and p.byte(i) != 47:
+    while i >= 0 and not _is_sep(p.byte(i)):
         i -= 1
+    if _win() and i < 0 and _volume(p) == 2:
+        return 1                               # ("C:x": the drive's current directory, then x)
     return i
 
 fn split(p: str) (str, str):
@@ -8811,9 +8869,25 @@ fn split(p: str) (str, str):
     return (p[..i + 1], p[i + 1..])
 
 fn dir(p: str) str:
+    if _win():
+        q = _slashes(p)
+        v = _volume(q)
+        if v == len(q) and v > 2:
+            return q
+        if v > 0:
+            rest = _dir(q[v..])
+            return q[..v] + rest
+        return _dir(q)
     return _dir(p)
 
+# (what base and stem look at: on Windows, p after its volume, with "/")
+fn _named(p: str) str:
+    q = _slashes(p)
+    return q[_volume(q)..]
+
 fn base(p: str) str:
+    if _win():
+        return _name(_named(p), false)
     return _name(p, false)
 
 # Where the extension's dot is in p (-1 if none): after the last "/", not the name's first byte.
@@ -8821,10 +8895,10 @@ fn _ext_at(p: str) int:
     i = len(p) - 1
     while i >= 0:
         c = p.byte(i)
-        if c == 47:
+        if _is_sep(c):
             return -1
         if c == 46:
-            if i == 0 or p.byte(i - 1) == 47:
+            if i == 0 or _is_sep(p.byte(i - 1)):
                 return -1
             return i
         i -= 1
@@ -8837,6 +8911,8 @@ fn ext(p: str) str:
     return p[i..]
 
 fn stem(p: str) str:
+    if _win():
+        return _name(_named(p), true)
     return _name(p, true)
 
 fn with_ext(p: str, e: str) str:
@@ -8850,6 +8926,13 @@ fn parts(p: str) [str]:
     out: [str] = []
     if c == ".":
         return out
+    if _win() and _volume(c) > 0:              # "C:/a" -> ["C:/", "a"]
+        v = _volume(c)
+        rooted = v < len(c) and c.byte(v) == 47
+        out.push(c[..v] + "/" if rooted else c[..v])
+        c = c[v + (1 if rooted else 0)..]
+        if c == "" or c == ".":
+            return out
     if c.starts_with("/"):
         out.push("/")
         c = c[1..]
@@ -8864,6 +8947,8 @@ fn rel(base_path: str, target: str) Result[str, str]:
     t = clean(target)
     if b == t:
         return Ok(".")
+    if _win() and (_volume(b) != _volume(t) or b[.._volume(b)].lower() != t[.._volume(t)].lower()):
+        return Err(f"path: can't make {target} relative to {base_path}")
     if is_abs(b) != is_abs(t):
         return Err(f"path: can't make {target} relative to {base_path}")
     if b == ".":
@@ -8908,9 +8993,12 @@ fn _same(a: str, a0: int, a1: int, b: str, b0: int, b1: int) bool:
     if a1 - a0 != b1 - b0:
         return false
     for k in 0..a1 - a0:
-        if a.byte(a0 + k) != b.byte(b0 + k):
+        if a.byte(a0 + k) != b.byte(b0 + k) and not (_win() and _lower(a.byte(a0 + k)) == _lower(b.byte(b0 + k))):
             return false
     return true
+
+fn _lower(c: int) int:
+    return c | 32 if c >= 65 and c <= 90 else c
 ```
 
 ## library/std/pqueue.tn

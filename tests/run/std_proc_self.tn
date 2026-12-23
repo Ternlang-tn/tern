@@ -1,0 +1,87 @@
+# native only: child processes and files without any Unix command: the program runs itself, so this
+# covers Windows too (argument quoting, environment names, exit statuses, open and read-only files)
+import fs
+import os
+import time
+
+fn child(args: [str]):
+    match args[1]:
+        "args":
+            for a in args[2..]:
+                print(f"[{a}]")
+        "upper":
+            while true:
+                l = os.read_line()
+                if l == "":
+                    break
+                print(l.trim().upper())
+                os.flush()
+        "env":
+            print(os.env("TERN_CHILD", "none"), fs.realpath(os.cwd()) == fs.realpath(args[2]))
+        "exit":
+            os.exit(args[2].to_int(0))
+        "sleep":
+            time.sleep(20000)
+        _:
+            print("?")
+
+fn main():
+    args = os.args()
+    if len(args) > 1:
+        child(args)
+        return
+    me = os.executable()
+    odd = ["a b", "", "say \"hi\"", "back\\slash", "trail\\", "sp trail\\", "\\\\\"x", "é ü 漢字", "%PATH% ^ & | <x>", "tab\there", "*.tn", "'q'"]
+    sent = ["args"]
+    for a in odd:
+        sent.push(a)
+    r = os.run(me, sent)
+    want = ""
+    for a in odd:
+        want += f"[{a}]\n"
+    print("arguments:", r.status, r.out == want)
+    if r.out != want:
+        print(r.out)
+
+    print("input:", os.run_input(me, ["upper"], "one\ntwo\n").out.trim().split("\n"))
+    big = "x" * 300000 + "\n"
+    print("big input:", len(os.run_input(me, ["upper"], big).out))
+    print("status:", os.run(me, ["exit", "7"]).status, os.run(me, ["exit", "0"]).status)
+
+    p = os.spawn(me, ["upper"])
+    p.write("hello\n")
+    print("pipe:", p.ok(), p.out_line().trim())
+    p.close_input()
+    print("end:", p.out_all() == "", p.wait())
+
+    d = fs.temp_dir("proc self é")
+    e = os.spawn_with(me, ["env", d], os.ProcOpts(d, ["TERN_CHILD=set"], "pipe", "out"))
+    print("env, dir:", e.out_line().trim(), e.wait())
+    s = os.spawn(me, ["sleep"])
+    print("kill:", s.wait_ms(100), s.kill(9), s.wait())
+    s2 = os.spawn(me, ["sleep"])
+    t1 = time.now_ms()
+    early = s2.wait_ms(300)
+    print("waited:", time.now_ms() - t1 >= 250)
+    print("stop:", early, s2.kill(15), s2.wait())
+    print("missing:", os.run("no-such-program-tern", []).status, os.spawn("no-such-program-tern", []).ok())
+
+    # files: a non-ASCII name, renaming over a file, deleting one while it's open
+    f = d + "/naïve 漢字.txt"
+    fs.write(f, "one\r\ntwo\n")
+    print("bytes kept:", len(fs.read(f)), fs.list(d).sort_by(fn(x) x)[0].contains("漢字"))
+    fs.write(d + "/new", "new\n")
+    print("rename over a file:", fs.rename(d + "/new", f), fs.read(f).trim(), fs.exists(d + "/new"))
+    g = fs.open(f)
+    print("remove an open file:", fs.remove(f), fs.exists(f), g.read_line().trim())
+    g.close()
+    deep = d
+    for i in 0..12:
+        deep += "/" + "directory name " + str(i) + " " + "x" * 12
+        fs.mkdir(deep)
+    fs.write(deep + "/f", "deep")
+    print("long path:", len(deep) > 300, fs.read(deep + "/f"))
+    t0 = fs.stat(deep + "/f").modified
+    now = time.now()
+    print("modified:", now - t0 < 5.0 and now - t0 > -1.0, fs.stat(deep).is_dir, fs.stat(deep).modified > 0.0)
+    print("remove all:", fs.remove_all(d), fs.exists(d))

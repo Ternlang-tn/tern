@@ -21,6 +21,9 @@
 #define TERN_NO_SJLJ 1       // wasm libraries (TERN_WASM_SJLJ) unwind with wasm exceptions instead
 #endif
 #endif
+#ifdef _WIN32
+#include "win.h"
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -34,21 +37,25 @@ void funlockfile(FILE *);
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifndef _WIN32
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
+#endif
 #ifndef TERN_NO_SJLJ
 #include <setjmp.h>
 #endif
+#ifndef _WIN32
 #include <dirent.h>
 #include <sys/stat.h>
+#endif
 #include <time.h>
-#ifndef __wasm__
+#if !defined(__wasm__) && !defined(_WIN32)
 #include <sys/mman.h>
 #endif
 #include <fcntl.h>
 #include <errno.h>
-#ifdef TERN_WITH_HTTP
+#if defined(TERN_WITH_HTTP) && !defined(_WIN32)
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -271,7 +278,12 @@ typedef struct { int unused; } tern_jmp_buf;
 #define tern_setjmp(jb) 0
 #else
 typedef jmp_buf tern_jmp_buf;
+#ifdef _WIN32
+#define tern_setjmp(jb) _setjmp(jb, NULL)     // (no frame: longjmp restores the registers and doesn't unwind)
+#define _longjmp(jb, v) longjmp(jb, v)
+#else
 #define tern_setjmp(jb) _setjmp(jb)
+#endif
 #endif
 // Thread-locals. Native builds keep them in a block at the bottom of the thread's stack
 // slot (next to its heap), found by masking the frame address, not in thread-local
@@ -284,9 +296,14 @@ typedef jmp_buf tern_jmp_buf;
 #define TERN_STACK ((size_t)64 << 20)
 #if defined(TERN_PORTABLE) || defined(__wasm__)
 #define TERN_TLS(...) static __thread __VA_ARGS__
+// (in a build split into units: the variable, and what the units without it see; targets/split.tn)
+#define TERN_TLS_DEF(...) __attribute__((visibility("hidden"))) __thread __VA_ARGS__
+#define TERN_TLS_EXTERN(...) extern __attribute__((visibility("hidden"))) __thread __VA_ARGS__
 #else
 #define TERN_SLOT_TLS 1
 #define TERN_TLS(...)
+#define TERN_TLS_DEF(...)
+#define TERN_TLS_EXTERN(...)
 struct tern_aw; struct tern_tl;
 struct tern_tb {
     struct tern_aw *w;                  // tern_w (async.h)

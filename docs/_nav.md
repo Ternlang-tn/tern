@@ -28,6 +28,7 @@
 - [Calling C, and Tern as a library](guides/c-interop.md)
 - [WebAssembly and JavaScript](guides/wasm.md)
 - [iOS and Android](guides/mobile.md)
+- [Windows](guides/windows.md)
 - [Cookbook](guides/cookbook.md)
 
 ## Standard library

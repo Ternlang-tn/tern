@@ -6,7 +6,9 @@
 // starts (a `tern run` and the program it builds, a shell pipeline). Its stdout is a pipe
 // read with p.out_line() / p.out_all(); its stdin a pipe written with p.write().
 
+#ifndef _WIN32
 #include <dirent.h>
+#endif
 
 // os.error(): why the last os call on this thread failed ("" after a success)
 TERN_TLS(char tern_os_err[300];)
@@ -134,6 +136,12 @@ static int64_t tern_os_spawn(const Str_t *cmd, const StrArr_t *args, const Str_t
             else pid = p;
         }
     }
+#elif defined(_WIN32)
+    else {
+        int p;
+        rc = tern_w_spawn(&p, argv, envp, cdir, cin, cout, cerr, true);
+        if (rc == 0) pid = p;
+    }
 #elif defined(TERN_VSPAWN)
     else {
         tern_vspawn_req req = { { cin, cout, cerr }, cdir, true, argv, envp, 0 };
@@ -203,11 +211,15 @@ static bool tern_fd_wait(int fd, bool want_write, int64_t timeout_ms);
 #endif
 // waits (parking only the task, in a task) until fd can be read or written
 static void tern_proc_ready(int fd, bool want_write) {
+#ifdef _WIN32
+    (void)fd; (void)want_write;       // (TERN_READ_WAIT, TERN_WRITE_WAIT)
+#else
     struct pollfd pf = { fd, (short)(want_write ? POLLOUT : POLLIN), 0 };
 #ifdef TERN_WITH_ASYNC
     if (poll(&pf, 1, 0) == 0) tern_fd_wait(fd, want_write, -1);
 #else
     while (poll(&pf, 1, -1) < 0 && errno == EINTR) {}
+#endif
 #endif
 }
 
@@ -224,7 +236,7 @@ static bool tern_child_fill(tern_child *c) {
     }
     tern_proc_ready(c->out, false);
     ssize_t r;
-    do r = read(c->out, c->buf + c->len, c->cap - c->len); while (r < 0 && errno == EINTR);
+    do r = TERN_READ_WAIT(c->out, c->buf + c->len, c->cap - c->len); while (r < 0 && errno == EINTR);
     if (r <= 0) { c->eof = true; return false; }
     c->len += (size_t)r;
     return true;
@@ -294,7 +306,7 @@ static bool tern_proc_write(int64_t id, const Str_t *text, int line) {
     size_t sent = 0;
     while (sent < text->len) {
         tern_proc_ready(c->in, true);
-        ssize_t w = write(c->in, text->data + sent, text->len - sent);
+        ssize_t w = TERN_WRITE_WAIT(c->in, text->data + sent, text->len - sent);
         if (w < 0 && errno == EINTR) continue;
         if (w <= 0) return false;         // it closed its stdin (or exited)
         sent += (size_t)w;
@@ -391,7 +403,17 @@ static void tern_os_setenv(const Str_t *name, const Str_t *value) {
 // a new empty directory under $TMPDIR (or /tmp), named prefix + random letters
 static Str_t *tern_fs_temp_dir(const Str_t *prefix) {
     const char *base = getenv("TMPDIR");
+#ifdef _WIN32
+    char tmp[1024];
+    if (!base || !*base) base = getenv("TEMP");
+    if (!base || !*base) base = getenv("TMP");
+    if (!base || !*base) base = "C:/Windows/Temp";
+    snprintf(tmp, sizeof tmp, "%s", base);
+    tern_w_slashes(tmp);
+    base = tmp;
+#else
     if (!base || !*base) base = "/tmp";
+#endif
     char *p = tern_cstr(prefix);
     char path[4096];
     snprintf(path, sizeof path, "%s%s%sXXXXXX", base, base[strlen(base) - 1] == '/' ? "" : "/", p);

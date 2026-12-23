@@ -1,0 +1,79 @@
+# SQLite for targets that don't come with it (Windows; the others link the system's): the
+# amalgamation from sqlite.org, a pinned release checked against its SHA-256, compiled once
+# into <cache>/sqlite-<version>/<target>/ (a name with dots: the build cache's pruning leaves
+# it alone). Its features are the ones macOS and Debian build in.
+import fs
+import os
+import random
+from diag import eprint
+
+const SQLITE_VERSION = "3.55.0"
+const SQLITE_NAME = "sqlite-amalgamation-3550000"
+const SQLITE_URL = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+const SQLITE_SHA256 = "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+
+fn needs_sqlite(t: Target) bool:
+    return t.kind == "windows"
+
+# The directory holding sqlite3.h and libsqlite3.a for t, or "" (having said why).
+fn sqlite_prefix(t: Target, root: str, cache: str) str:
+    if cache == "":
+        eprint(f"tern: SQLite for {t.name} is compiled once into the build cache, which is off (TERN_CACHE)")
+        return ""
+    base = cache + "/sqlite-" + SQLITE_VERSION
+    final = base + "/" + t.name
+    if fs.exists(final + "/libsqlite3.a"):
+        return final
+    # (a directory of its own, renamed into place: several builds may do this at once)
+    out = final + ".build-" + str(random.int(0, 1 << 40))
+    fs.mkdir(cache)
+    fs.mkdir(base)
+    fs.mkdir(out)
+    eprint(f"tern: downloading and compiling SQLite {SQLITE_VERSION} for {t.name} (3 MB; once)...")
+    why = sqlite_build(t, root, out)
+    if why == "" and not fs.rename(out, final) and not fs.exists(final + "/libsqlite3.a"):
+        why = "couldn't write " + final
+    if fs.exists(out):
+        fs.remove_all(out)
+    if why != "":
+        eprint("tern: " + why)
+        return ""
+    return final
+
+fn sqlite_build(t: Target, root: str, out: str) str:        # what went wrong, or ""
+    zip = out + "/src.zip"
+    dl = os.run("curl", ["-fsSL", "--retry", "2", "-o", zip, SQLITE_URL])
+    if dl.status != 0:
+        return f"couldn't download SQLite from {SQLITE_URL}: {dl.err.trim()}"
+    sum = os.run("shasum", ["-a", "256", zip])
+    if sum.status != 0:
+        sum = os.run("sha256sum", [zip])
+    if not sum.out.starts_with(SQLITE_SHA256 + " "):
+        return "the SQLite download doesn't match its pinned SHA-256"
+    un = os.run("unzip", ["-q", zip, "-d", out])
+    if un.status != 0:
+        un = os.run("tar", ["-xf", zip, "-C", out])         # (Windows and macOS: tar reads zip files)
+    src = out + "/" + SQLITE_NAME
+    if not fs.exists(src + "/sqlite3.c"):
+        return "couldn't unpack SQLite: " + un.err.trim()
+    cc = target_cc(t, root)
+    args = cc[1..]
+    for f in ["-O2", "-w", "-DSQLITE_THREADSAFE=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_RTREE",
+              "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_ENABLE_COLUMN_METADATA", "-DSQLITE_ENABLE_DBSTAT_VTAB",
+              "-c", src + "/sqlite3.c", "-o", out + "/sqlite3.o"]:
+        args.push(f)
+    r = os.run(cc[0], args)
+    if r.status != 0:
+        return "compiling SQLite failed:\n" + r.err.trim()
+    ar = target_ar(t, root)
+    args = ar[1..]
+    for f in ["rcs", out + "/libsqlite3.a", out + "/sqlite3.o"]:
+        args.push(f)
+    r = os.run(ar[0], args)
+    if r.status != 0:
+        return "archiving SQLite failed: " + r.err.trim()
+    fs.rename(src + "/sqlite3.h", out + "/sqlite3.h")
+    fs.remove_all(src)
+    fs.remove(zip)
+    fs.remove(out + "/sqlite3.o")
+    return ""

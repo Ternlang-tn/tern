@@ -110,7 +110,7 @@ static void tern_where(char *buf, size_t n, int line) {
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
-#else
+#elif !defined(_WIN32)
 #include <elf.h>
 #include <link.h>
 #include <sys/syscall.h>
@@ -120,7 +120,9 @@ static int tern_phdr_first(struct dl_phdr_info *info, size_t size, void *base) {
     return 1;
 }
 #endif
+#ifndef _WIN32
 extern _Unwind_Reason_Code _Unwind_Backtrace(_Unwind_Trace_Fn, void *) __attribute__((weak));
+#endif
 // ---- the executable's function symbols, sorted by address (loaded once, on the cold path)
 typedef struct { uintptr_t addr; const char *name; } tern_sym;
 static tern_sym *tern_syms;
@@ -139,6 +141,15 @@ static void tern_sym_add(int *cap, uintptr_t addr, const char *name) {
     tern_syms[tern_nsyms].addr = addr;
     tern_syms[tern_nsyms++].name = name;
 }
+#ifdef _WIN32
+static void tern_sym_found(void *cap, uintptr_t addr, const char *name) { tern_sym_add((int *)cap, addr, name); }
+static void tern_load_syms(void) {
+    tern_nsyms = 0;
+    int cap = 0;
+    tern_w_symbols(tern_sym_found, &cap);
+    qsort(tern_syms, (size_t)tern_nsyms, sizeof(tern_sym), tern_sym_cmp);
+}
+#else
 static void tern_load_syms(void) {
     tern_nsyms = 0;
     int cap = 0;
@@ -203,6 +214,7 @@ static void tern_load_syms(void) {
     for (int i = 0; i < tern_nsyms; i++) tern_syms[i].addr += bias;
     qsort(tern_syms, (size_t)tern_nsyms, sizeof(tern_sym), tern_sym_cmp);
 }
+#endif
 // the C symbol of the function holding pc, or NULL
 static const char *tern_pc_symbol(uintptr_t pc) {
     int lo = 0, hi = tern_nsyms - 1, at = -1;

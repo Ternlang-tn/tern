@@ -37,6 +37,8 @@ static uint64_t tern_thread_id(void) {
     uint64_t id = 0;
     pthread_threadid_np(NULL, &id);
     return id;
+#elif defined(_WIN32)
+    return GetCurrentThreadId();
 #else
     return (uint64_t)syscall(SYS_gettid);
 #endif
@@ -74,7 +76,7 @@ static void tern_report_capture(int line) {
 // ---- the executable's identity, for symbolicating reports elsewhere (computed once)
 static uintptr_t tern_image_base, tern_image_slide;
 static char tern_build_id[72];
-#ifndef __APPLE__
+#if !defined(__APPLE__) && !defined(_WIN32)
 static int tern_phdr_image(struct dl_phdr_info *info, size_t size, void *arg) {
     (void)size; (void)arg;
     tern_image_slide = (uintptr_t)info->dlpi_addr;
@@ -120,6 +122,13 @@ static void tern_image_info(void) {
         }
         lc += c->cmdsize;
     }
+#elif defined(_WIN32)
+    // (a PE file has no build id of its own unless it has a PDB: the pair symbol servers file it under)
+    const char *m = (const char *)GetModuleHandleW(NULL);
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(m + ((const IMAGE_DOS_HEADER *)m)->e_lfanew);
+    tern_image_base = (uintptr_t)m;
+    tern_image_slide = (uintptr_t)m - (uintptr_t)nt->OptionalHeader.ImageBase;
+    snprintf(tern_build_id, sizeof tern_build_id, "%08lx%lx", nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage);
 #else
     dl_iterate_phdr(tern_phdr_image, NULL);
 #endif
@@ -289,7 +298,7 @@ static void *tern_exit_thread(void *arg) {
         tern_jmp_buf jb;
         tern_jmp_buf *outer = tern_catch;
         tern_catch = &jb;
-        if (!_setjmp(jb)) ((void (*)(tern_fnv *))f->code)(f);
+        if (!tern_setjmp(jb)) ((void (*)(tern_fnv *))f->code)(f);
         else { fflush(stdout); fprintf(stderr, "%s (in a function os.at_exit runs)\n", tern_panic_msg); }
         tern_catch = outer;
 #else

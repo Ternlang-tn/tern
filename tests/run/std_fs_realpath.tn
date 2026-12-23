@@ -1,4 +1,4 @@
-# native only (wasm has no fs.temp_dir)
+# native only (wasm has no fs.temp_dir) (unix only: paths from /)
 # fs.realpath: "." and ".." resolved to one absolute path, and a missing path
 import fs
 

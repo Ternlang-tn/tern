@@ -9,7 +9,17 @@
 //
 // Certificates are checked by default: against $SSL_CERT_FILE / $SSL_CERT_DIR if set,
 // else the system's CA bundle (/etc/ssl/cert.pem on macOS, the distribution's bundle on
-// Linux), and the name in the certificate must match the host.
+// Linux, the system's store of trusted roots on Windows), and the name in the certificate must
+// match the host.
+#ifdef _WIN32
+#include <wincrypt.h>             // (its names that OpenSSL's headers use too)
+#undef X509_NAME
+#undef X509_EXTENSIONS
+#undef PKCS7_ISSUER_AND_SERIAL
+#undef PKCS7_SIGNER_INFO
+#undef OCSP_REQUEST
+#undef OCSP_RESPONSE
+#endif
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
@@ -75,6 +85,18 @@ static pthread_once_t tern_tls_client_once = PTHREAD_ONCE_INIT;
 static void tern_tls_load_roots(SSL_CTX *ctx) {
     const char *f = getenv("SSL_CERT_FILE"), *d = getenv("SSL_CERT_DIR");
     if (f || d) { SSL_CTX_load_verify_locations(ctx, f, d); return; }
+#ifdef _WIN32
+    HCERTSTORE roots = CertOpenSystemStoreW(0, L"ROOT");
+    const CERT_CONTEXT *c = NULL;
+    while (roots && (c = CertEnumCertificatesInStore(roots, c))) {
+        const unsigned char *p = c->pbCertEncoded;
+        X509 *x = d2i_X509(NULL, &p, (long)c->cbCertEncoded);
+        if (x) { X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), x); X509_free(x); }
+    }
+    if (roots) CertCloseStore(roots, 0);
+    ERR_clear_error();                // (a certificate that's there twice)
+    return;
+#endif
     static const char *bundles[] = {
         "/etc/ssl/cert.pem",                                  // macOS, Alpine, BSDs
         "/etc/ssl/certs/ca-certificates.crt",                 // Debian, Ubuntu, Arch

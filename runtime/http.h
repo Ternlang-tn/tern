@@ -20,6 +20,10 @@ typedef struct tern_conn {
     bool closing, want_write;
     int64_t active_ms, partial_since_ms;      // for idle / slow-client timeouts
     struct tern_conn *prev, *next;            // the owning thread's connections
+#ifdef _WIN32
+    int asked;                                // questions the port hasn't answered yet (bit 0 read, 1 write)
+    bool gone;                                // closed: freed with the last answer
+#endif
 } tern_conn;
 // limits (override with TERN_HTTP_IDLE_SEC, TERN_HTTP_HEADER_SEC, TERN_HTTP_MAX_BODY_MB)
 static int64_t tern_idle_ms = 60000, tern_header_ms = 10000;
@@ -126,7 +130,17 @@ static int tern_http_parse(const char *buf, size_t len, tern_http_req *r, size_t
     return 1;
 }
 
+#ifdef _WIN32
+static void tern_conn_free(tern_conn *c) {
+    if (!c->gone) { close(c->fd); free(c->in); free(c->out); c->gone = true; }
+    if (!c->asked) free(c);
+}
+static void tern_conn_ask(tern_wport *q, tern_conn *c, bool wr) {
+    if (!(c->asked & (1 << wr)) && tern_wport_arm(q, c->fd, wr, c, 0)) c->asked |= 1 << wr;
+}
+#else
 static void tern_conn_free(tern_conn *c) { close(c->fd); free(c->in); free(c->out); free(c); }
+#endif
 
 // write what we can; true when everything was sent
 static bool tern_conn_flush(tern_conn *c) {
@@ -195,6 +209,12 @@ static void *tern_http_loop(void *arg) {
     EV_SET(&ev, tern_listen_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
     kevent(q, &ev, 1, NULL, 0, NULL);
     struct kevent evs[256];
+#elif defined(_WIN32)
+    tern_wport *q = (tern_wport *)malloc(sizeof *q);     // (its answers are asked for one at a time: win.h)
+    if (!q) tern_oom();
+    tern_wport_init(q);
+    tern_wport_arm(q, tern_listen_fd, false, NULL, 0);
+    OVERLAPPED_ENTRY evs[256];
 #else
     int q = epoll_create1(0);
     struct epoll_event ev = { .events = EPOLLIN | EPOLLEXCLUSIVE, .data.ptr = NULL };
@@ -205,6 +225,8 @@ static void *tern_http_loop(void *arg) {
 #ifdef __APPLE__
         struct timespec tick = { 1, 0 };
         int n = kevent(q, NULL, 0, evs, 256, &tick);
+#elif defined(_WIN32)
+        int n = tern_wport_wait(q, evs, 256, 1000000000);
 #else
         int n = epoll_wait(q, evs, 256, 1000);
 #endif
@@ -226,6 +248,15 @@ static void *tern_http_loop(void *arg) {
 #ifdef __APPLE__
             tern_conn *c = (tern_conn *)evs[i].udata;
             bool writable = evs[i].filter == EVFILT_WRITE;
+#elif defined(_WIN32)
+            tern_afd_op *op = (tern_afd_op *)(void *)evs[i].lpOverlapped;
+            tern_conn *c = (tern_conn *)op->key;
+            bool writable = op->wr;
+            free(op);
+            if (c) {
+                c->asked &= ~(1 << writable);
+                if (c->gone) { tern_conn_free(c); continue; }
+            } else tern_wport_arm(q, tern_listen_fd, false, NULL, 0);     // (asked before accepting: none is missed)
 #else
             tern_conn *c = (tern_conn *)evs[i].data.ptr;
             bool writable = (evs[i].events & EPOLLOUT) != 0;
@@ -249,6 +280,8 @@ static void *tern_http_loop(void *arg) {
 #ifdef __APPLE__
                     EV_SET(&ev, fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, nc);
                     kevent(q, &ev, 1, NULL, 0, NULL);
+#elif defined(_WIN32)
+                    tern_conn_ask(q, nc, false);
 #else
                     struct epoll_event ce = { .events = EPOLLIN | EPOLLET, .data.ptr = nc };
                     epoll_ctl(q, EPOLL_CTL_ADD, fd, &ce);
@@ -264,12 +297,17 @@ static void *tern_http_loop(void *arg) {
                 tern_conn_free(c);
                 continue;
             }
+#ifdef _WIN32
+            tern_conn_ask(q, c, false);
+            if (!done) tern_conn_ask(q, c, true);
+            continue;
+#endif
             if (!done && !c->want_write) {        // socket buffer full: wait until writable
                 c->want_write = true;
 #ifdef __APPLE__
                 EV_SET(&ev, c->fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, c);
                 kevent(q, &ev, 1, NULL, 0, NULL);
-#else
+#elif !defined(_WIN32)
                 struct epoll_event ce = { .events = EPOLLIN | EPOLLOUT | EPOLLET, .data.ptr = c };
                 epoll_ctl(q, EPOLL_CTL_MOD, c->fd, &ce);
 #endif

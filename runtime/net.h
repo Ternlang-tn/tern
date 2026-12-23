@@ -4,8 +4,10 @@
 // (runtime/async.h) and retries when the socket is ready. Outside a task it waits with
 // poll(). A socket is its file descriptor; net.Conn and net.Listener hold it. Each
 // connection has a read buffer (for read_line / read_exact) kept with its poller state.
+#ifndef _WIN32
 #include <sys/uio.h>                           // writev
 #include <sys/random.h>                        // getentropy (DNS query ids)
+#endif
 TERN_TLS(char tern_net_err[160];)
 #define TERN_NET_RBUF 65536
 TERN_TLS(char *tern_net_rbuf;)          // plain reads land here, then become a str (malloc'd
@@ -237,7 +239,11 @@ static bool tern_dns_ieq(const char *a, const char *b) {
 }
 static void tern_dns_serv_init(void) {
     int n = 0;
+#ifdef _WIN32
+    FILE *f = fopen("C:/Windows/System32/drivers/etc/hosts", "r");
+#else
     FILE *f = fopen("/etc/hosts", "r");
+#endif
     if (f) {
         size_t cap = 256, len = 1;
         tern_dns_hosts = (char *)malloc(cap);

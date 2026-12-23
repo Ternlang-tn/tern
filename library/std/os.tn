@@ -6,6 +6,8 @@
 #                                           stdout isn't a terminal)
 #   os.cpu_count() int                      the cores this process may use (Linux: its affinity mask)
 #   os.load_avg() float                     the 1-minute load average (-1.0 where there's none)
+#   os.name() str                           the system this program was built for: "macos", "linux",
+#                                           "windows", "ios", "android" or "wasm"
 #   os.getpid() int                         this process's id
 #   os.executable() str                     the running program's absolute path ("" if unknown)
 #   os.read_line() str                      the next line of stdin, with its "\n" ("" at the end)

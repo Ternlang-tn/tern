@@ -1,0 +1,4 @@
+signal sent: true
+client got: slow done
+child said: ["serve returned"]
+exit: 0

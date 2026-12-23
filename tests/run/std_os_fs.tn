@@ -1,4 +1,4 @@
-# fs: error(), stat, rename, streaming files; os: run (also from many tasks), eprint.
+# fs: error(), stat, rename, streaming files; os: run (also from many tasks), eprint. (unix only: sh, cat)
 import fs
 import os
 import task
