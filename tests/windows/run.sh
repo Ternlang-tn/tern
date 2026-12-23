@@ -15,18 +15,21 @@ one() {
 }
 export -f one
 ls "$dir"/*.exe | xargs -P 4 -I{} bash -c 'one {}' | tee "$dir/log.txt" | grep -v '^ok '
-# what failed, once more with nothing beside it: how long it takes, and whether it works or waits
+# what failed, again with nothing beside it: how long it takes, and what it's doing if it hangs.
+# RUNS=N: every program, up to N times, until one run hangs or fails
+RUNS=${RUNS:-1}; [ "$RUNS" -gt 1 ] && ls "$dir"/*.exe > "$dir/failed.txt"
 [ -f "$dir/failed.txt" ] && while read -r x; do
-  n=$(basename "$x" .exe); t0=$SECONDS
-  timeout 60 "$x" > "$dir/again.out" 2>&1 < /dev/null & w=$!
-  for i in $(seq 20); do kill -0 $w 2>/dev/null && sleep 1; done
-  kill -0 $w 2>/dev/null && powershell -NoProfile -Command "1..3 | % { Get-Process '$n' | % { 'cpu ' + \$_.CPU + ' s, threads ' + \$_.Threads.Count }; Start-Sleep 3 }"
-  if kill -0 $w 2>/dev/null && command -v gdb > /dev/null; then
-    pid=$(powershell -NoProfile -Command "(Get-Process '$n')[0].Id" | tr -d '\r')
-    timeout 60 gdb -q -batch -p "$pid" -x windows/stuck.gdb 2>&1 | grep -v '^\[New Thread' | cut -c1-900 | head -400
-  fi
-  wait $w; echo "alone: $n: status $?, $((SECONDS - t0)) s, $(wc -l < "$dir/again.out") lines"
-  tail -5 "$dir/again.out" | cut -c1-300
+  n=$(basename "$x" .exe)
+  for k in $(seq "$RUNS"); do
+    t0=$SECONDS; timeout 60 "$x" > "$dir/again.out" 2>&1 < /dev/null & w=$!
+    for i in $(seq 100); do kill -0 $w 2>/dev/null && sleep 0.2; done
+    if kill -0 $w 2>/dev/null && command -v gdb > /dev/null; then
+      pid=$(powershell -NoProfile -Command "(Get-Process '$n')[0].Id" | tr -d '\r')
+      timeout 60 gdb -q -batch -p "$pid" -x windows/stuck.gdb 2>&1 | grep -v '^\[New Thread' | cut -c1-900 | head -400
+    fi
+    wait $w; rc=$?; [ $rc = 0 ] || break
+  done
+  echo "alone: $n: run $k: status $rc, $((SECONDS - t0)) s, $(wc -l < "$dir/again.out") lines"; tail -5 "$dir/again.out" | cut -c1-300
 done < "$dir/failed.txt"
 echo "$(grep -c '^ok ' "$dir/log.txt") passed, $(grep -c '^FAIL ' "$dir/log.txt") failed"
 ! grep -q '^FAIL ' "$dir/log.txt"
