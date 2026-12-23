@@ -1,4 +1,4 @@
-# os.call: the program has our own streams, its status comes back, a missing one is -1
+# native only (wasm starts no programs): os.call gives the program our own streams, its status comes back, a missing one is -1
 import os
 
 fn main():

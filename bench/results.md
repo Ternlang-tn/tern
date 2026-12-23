@@ -73,9 +73,12 @@ columns, not the dates. The table above stays the reference until a quiet run re
 
 intmap looked like a regression (69 ms before). It isn't one: the compiler and runtime of
 2026-10-02 (d186672), built and run in turn with today's, take the same time (0.11 s, 0.43 G
-cycles against 0.44 G). The same comparison did find two small ones: splitting into an array is
-7-8% slower on lines and 3% on words (bench/std strings), and flag parsing is 6% slower than
-when it landed (6088e4b). Splitting words in a loop is twice as fast.
+cycles against 0.44 G). The same comparison found splitting into an array
+7-8% slower on lines and 3% on words (bench/std strings): since 0a52b73 (2026-10-05), which fixed
+a size-class bug by comparing a rounded size on every allocation. The limit is a constant again,
+with the same answer: about +6% on lines and +2% on words over 53 paired runs, and loops over
+pieces 1-2% slower. Flag parsing is 5% slower than when it landed (6088e4b), after 2026-10-12, not yet
+explained. Splitting words in a loop is twice as fast.
 
 ## 64-bit references (2026-09-29)
 

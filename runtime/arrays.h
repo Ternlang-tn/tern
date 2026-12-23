@@ -12,11 +12,12 @@ typedef struct { int32_t rc; uint32_t len; } tern_hdr;
 // (step: 8 keeps the contents 8-byte aligned; 4 for strings and arrays of 4-aligned elements)
 static inline __attribute__((always_inline)) void *tern_block_new_s(size_t bytes, int64_t cap, bool zero, size_t step) {
     tern_hdr *a;
-    // (the rounded size decides: 508 bytes in 8-byte steps is 512, past the last class, whose
-    // number would spill into the header's immortal bit; [f32] of 125 asks for 508)
-    size_t rounded = (bytes + step - 1) & ~(step - 1);
-    if (TERN_LIKELY(rounded <= TERN_SMALL)) {
-        size_t c = rounded / TERN_GRAN;
+    // (the size rounded up to the step decides: 508 bytes in 8-byte steps is 512, past the last
+    // class, whose number would spill into the header's immortal bit; [f32] of 125 asks for 508.
+    // So the limit is TERN_SMALL rounded down to the step: the same test, but a constant one on
+    // bytes itself. Comparing the rounded size made splitting into an array 7% slower.)
+    if (TERN_LIKELY(bytes <= ((size_t)TERN_SMALL & ~(step - 1)))) {
+        size_t c = ((bytes + step - 1) & ~(step - 1)) / TERN_GRAN;
         if (c < TERN_MIN_CLASS) c = TERN_MIN_CLASS;
         a = (tern_hdr *)tern_alloc_class(c);
         a->rc = (int32_t)((c << 24) | 1);
