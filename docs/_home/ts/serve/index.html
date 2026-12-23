@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A Vite alternative for React in one binary: ternts serve</title>
-<meta name="description" content="A React and TypeScript dev server with no Node process. Excalidraw opens in 0.40 s, against 2.59 s with Vite 5. Fast Refresh, Tailwind v3 and v4, SCSS.">
+<meta name="description" content="A React and TypeScript dev server with no Node process. Five servers for five coding agents take 599 MB, against 4.1 GB with Vite 5.4. Runs Vite plugins, Tailwind, SCSS.">
 <meta property="og:title" content="A React dev server in one binary, no Node process">
-<meta property="og:description" content="A React and TypeScript dev server with no Node process. Excalidraw opens in 0.40 s, against 2.59 s with Vite 5. Fast Refresh, Tailwind v3 and v4, SCSS.">
+<meta property="og:description" content="A React and TypeScript dev server with no Node process. Five servers for five coding agents take 599 MB, against 4.1 GB with Vite 5.4. Runs Vite plugins, Tailwind, SCSS.">
 <meta property="og:image" content="https://ternlang.dev/ts/og.png">
 <meta property="og:url" content="https://ternlang.dev/ts/serve/">
 <meta property="og:type" content="article">
@@ -36,30 +36,31 @@
 <section class="wrap">
   <p class="eyebrow"><a href="../">ternTS</a> &middot; Dev server &middot; new, experimental</p>
   <h1>A React dev server in one binary. No Node process.</h1>
-  <p class="lead"><code>ternts serve</code> runs a React and TypeScript app the way <code>vite</code> does: Fast Refresh, CSS, Tailwind, npm packages. It&rsquo;s a single native program, so it starts in a fraction of the time, and it runs Excalidraw in about 50 MB.</p>
-  <figure class="chart" style="--max:2590">
-    <figcaption><b>Excalidraw, first start</b><span>From starting the server to its canvas on screen in a new Chrome tab; ms (shorter is better)</span></figcaption>
-    <div class="row tern"><span>ternts serve</span><i style="--v:400"></i><em>400</em></div>
-    <div class="row"><span>oj 0.5.20</span><i style="--v:1980"></i><em>1,980</em></div>
-    <div class="row"><span>Vite 5.0.12</span><i style="--v:2590"></i><em>2,590</em></div>
+  <p class="lead"><code>ternts serve</code> runs a React and TypeScript app the way <code>vite</code> does: Fast Refresh, CSS, Tailwind, npm packages. It&rsquo;s a single native program, so five coding agents can each have their own without filling your laptop.</p>
+  <figure class="chart" style="--max:4198">
+    <figcaption><b>Five agents, five dev servers</b><span>Memory of all the servers on five checkouts of Excalidraw, after 40 saves; MB (shorter is better)</span></figcaption>
+    <div class="row tern"><span>ternts serve</span><i style="--v:599"></i><em>599</em></div>
+    <div class="row"><span>Vite 5.4</span><i style="--v:4198"></i><em>4,100</em></div>
   </figure>
 </section>
 
 <section class="wrap">
-  <h2>ternts serve vs Vite and oj</h2>
+  <h2>ternts serve vs Vite</h2>
   <div class="table cmp">
   <table>
-    <thead><tr><th></th><th>Vite 5.0.12</th><th>oj 0.5.20</th><th>ternts serve</th></tr></thead>
+    <thead><tr><th>Five checkouts at once</th><th>Vite 5.4</th><th>ternts serve</th></tr></thead>
     <tbody>
-      <tr><td>First start</td><td>2.59 s</td><td>1.98 s</td><td><b>0.40 s</b></td></tr>
-      <tr><td>Next start</td><td>2.17 s</td><td>0.76 s</td><td><b>0.41 s</b></td></tr>
-      <tr><td>Memory</td><td>555&ndash;1,098 MB</td><td>303&ndash;370 MB</td><td><b>50&ndash;52 MB</b></td></tr>
-      <tr><td>Vite plugins</td><td><b>yes</b></td><td>yes</td><td>the common ones, built in</td></tr>
-      <tr><td>Production builds</td><td><b>yes</b></td><td><b>yes</b></td><td>no</td></tr>
+      <tr><td>Memory</td><td>4.1 GB</td><td><b>599 MB</b></td></tr>
+      <tr><td>CPU time</td><td>42.7 s</td><td><b>10.6 s</b></td></tr>
+      <tr><td>First start, all on screen</td><td>7.5 s</td><td><b>2.1 s</b></td></tr>
+      <tr><td>Next start, all on screen</td><td>8.0 s</td><td><b>0.65 s</b></td></tr>
+      <tr><td>A save, until it&rsquo;s on screen</td><td>178 ms</td><td><b>77 ms</b></td></tr>
+      <tr><td>Vite plugins</td><td><b>yes</b></td><td>most, without Node</td></tr>
+      <tr><td>Production builds</td><td><b>yes</b></td><td>no</td></tr>
     </tbody>
   </table>
   </div>
-  <p class="note">Excalidraw&rsquo;s own app on an M-series Mac in normal use, median of 3; memory is all of the server&rsquo;s processes 2 s after the page is up. Vite 5.0.12 is the version Excalidraw pins, with its type checker plugin turned off; newer Vite versions weren&rsquo;t measured on it. ternTS leaves out Excalidraw&rsquo;s PWA and HTML template plugins, and the template blocks in its <code>index.html</code> were removed for all three. <code>bench/serve.mjs</code> in the <a href="https://github.com/Ternlang-tn/ternts">ternTS repository</a> runs it. An app that puts its pages behind <code>import()</code> starts once the opened page is read; one that imports everything up front has to read all of it first, and there a second start isn&rsquo;t faster than oj&rsquo;s yet.</p>
+  <p class="note">A script plays five agents that all save at once, on an M4 Pro with 24 GB in normal use. Memory and CPU are from the first start; on the next one it&rsquo;s 2.5 GB and 704 MB. Vite 5.4.21 is the version Excalidraw pins, with its type checker plugin turned off. <a href="https://github.com/Ternlang-tn/ternts/blob/main/bench/agents.mjs"><code>bench/agents.mjs</code></a> runs it with one command. How it works: <a href="../../blog/js-engine/">we wrote a JavaScript engine for it</a>.</p>
 </section>
 
 <section class="wrap">
@@ -71,7 +72,8 @@
     <li><b>CSS, CSS modules and SCSS.</b></li>
     <li><b>npm packages</b>, CommonJS and ES modules, with no separate dependency optimization step.</li>
     <li><b>The rest of a typical Vite app:</b> <code>import.meta.glob</code>, <code>import.meta.env</code> and <code>.env</code> files, <code>import()</code>, top-level <code>await</code>, web workers, SVGs as components.</li>
-    <li><b>Your <code>vite.config.ts</code></b>, read without running it: <code>base</code>, <code>define</code>, <code>resolve.alias</code>, <code>server.proxy</code>, <code>envPrefix</code> and more.</li>
+    <li><b>Your <code>vite.config.ts</code></b>, read without running it: <code>base</code>, <code>define</code>, <code>resolve.alias</code>, <code>resolve.conditions</code>, <code>server.proxy</code>, <code>envPrefix</code> and more.</li>
+    <li><b>Vite plugins</b>, on ternTS&rsquo;s own JavaScript engine. Vue, Svelte, Solid, Preact, MDX, UnoCSS, Lingui and plugins written in the config give the same pages and hot updates as Vite 7 in our tests.</li>
   </ul>
 </section>
 
@@ -79,10 +81,10 @@
   <h2>What doesn&rsquo;t, yet</h2>
   <ul>
     <li>Production builds: keep <code>vite build</code> for those.</li>
-    <li>Vite plugins other than the built-in ones (React, tsconfig paths, svgr, EJS, PWA). It names each one it skips when it starts.</li>
-    <li>Source maps, SCSS <code>@extend</code>, and WebSockets through the proxy.</li>
+    <li>Plugins that are compiled for Node, such as SWC&rsquo;s. If a plugin can&rsquo;t start, it says why and serves the app without it.</li>
+    <li>Source maps, and Windows.</li>
+    <li>React Compiler set up through <code>@rolldown/plugin-babel</code>: it&rsquo;s skipped for now, so the app runs without its memoization.</li>
     <li>Less, and Tailwind v4&rsquo;s <code>prefix()</code>.</li>
-    <li>Vue, Svelte and other frameworks: it&rsquo;s for React.</li>
   </ul>
 </section>
 
