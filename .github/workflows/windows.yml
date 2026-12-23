@@ -33,7 +33,7 @@ jobs:
       - name: The command on Linux
         run: tests/windows/hosted.sh "$PWD/bin/tern"
       - name: tern.exe
-        run: bin/tern build compiler/main.tn --target windows -o hosted/tern.exe
+        run: mkdir hosted && bin/tern build compiler/main.tn --target windows -o hosted/tern.exe
       - uses: actions/upload-artifact@v4
         with:
           name: hosted
