@@ -7,11 +7,14 @@ on:
     inputs:
       only:
         description: the programs in tests/run to build and run (names, with debug information); empty for all
+      at_once:
+        description: with those, 300 runs of each, this many at a time
+        default: "1"
   push:
     branches: [main]
     paths: [runtime/win.h, compiler/host/**, tests/windows/**, tools/release/**, .github/workflows/windows.yml]
 concurrency:
-  group: windows ${{ inputs.only }}
+  group: windows ${{ inputs.only }} ${{ inputs.at_once }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -147,6 +150,7 @@ jobs:
         run: tests/windows/run.sh win
         env:
           RUNS: ${{ inputs.only && 40 || 1 }}
+          AT_ONCE: ${{ inputs.at_once || 1 }}
   hosted:
     needs: archive
     if: "!cancelled() && !inputs.only"

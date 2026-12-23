@@ -14,6 +14,20 @@ one() {
   echo "$1" >> "$dir/failed.txt"; echo "FAIL $n (status $rc)"; diff "$exp" "$r.out" | head -8; tail -c 600 "$r.err"; exit 0
 }
 export -f one
+# AT_ONCE=N: each program 300 times, N at a time, and only that (not for ones with a port or file of their own)
+if [ "${AT_ONCE:-1}" -gt 1 ]; then
+  again() {
+    n=$(basename "$1" .exe); o=$dir/c-$n.$2; want=0; [ -f "$dir/$n.err" ] && want=2
+    timeout 60 "$1" > "$o" 2> "$o.e" < /dev/null; rc=$?
+    if [ $rc = $want ] && cmp -s "$o" "$dir/$n.out"; then echo ok; else echo "WRONG $n #$2: status $rc $(diff "$dir/$n.out" "$o" | grep '^[<>]' | head -6 | tr '\n' '|') $(grep -v '^-- memory' "$o.e" | tail -2 | tr '\n' '|')"; fi
+    rm -f "$o" "$o.e"
+  }
+  export -f again; bad=0
+  for x in "$dir"/*.exe; do seq 300 | xargs -P "$AT_ONCE" -I{} bash -c "again $x {}" > "$dir/many.txt"
+    echo "$(basename "$x" .exe): $(grep -c '^ok' "$dir/many.txt") of 300 right, $AT_ONCE at a time"; grep '^WRONG' "$dir/many.txt" | cut -c1-500 | head -12
+    grep -q '^WRONG' "$dir/many.txt" && bad=1; done
+  exit $bad
+fi
 ls "$dir"/*.exe | xargs -P 4 -I{} bash -c 'one {}' | tee "$dir/log.txt" | grep -v '^ok '
 # what failed, again with nothing beside it: how long it takes, and what it's doing if it hangs.
 # RUNS=N: every program, up to N times, until one run hangs or fails
