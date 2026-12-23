@@ -1,3 +1,4 @@
+# (unix only: Windows keeps a directory with open files where it is)
 # The group-commit writer can't open its connection (the database's directory is gone): the
 # writes waiting get the error instead of waiting forever, the server keeps answering, and
 # once the directory is back the next write starts a new writer.

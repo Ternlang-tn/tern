@@ -8,7 +8,10 @@ cd "$(dirname "$0")/.."
 one() {
   p=$1; e=${p%.tn}; n=$(basename "$e"); [ "$n" = main ] && n=$(basename "$(dirname "$p")")
   head -1 "$p" | grep -q "unix only" && exit 0
-  case $n in std_redis*) exit 0;; esac                  # (there is no Redis for Windows)
+  case $n in
+    std_redis*) exit 0;;                  # (there is no Redis for Windows)
+    queue_*) exit 0;;                     # (examples/queue's broker has a C file for Unix)
+  esac
   if ! TERN_STATS=1 ../bin/tern build "$p" --target windows -o "$2/$n.exe" 2> "$2/$n.log"; then
     if grep -q "can't find module" "$2/$n.log"; then echo "skip $n (no $(grep -o 'module `[a-z]*' "$2/$n.log" | head -1 | cut -c9-))"; exit 0; fi
     grep -q "not available on" "$2/$n.log" || { echo "FAIL build $n"; head -5 "$2/$n.log"; touch "$2/failed"; }

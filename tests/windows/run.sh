@@ -11,9 +11,17 @@ one() {
   exp=$dir/$n.out; [ -f "$exp" ] || exp=/dev/null
   if [ -f "$dir/$n.err" ]; then [ $rc = 2 ] && cmp -s "$r.err" "$dir/$n.err" && cmp -s "$r.out" "$exp" && { echo "ok   $n"; exit 0; }
   elif [ $rc = 0 ] && cmp -s "$r.out" "$exp" && ! grep -q ' [1-9][0-9]* leaked' "$r.all"; then echo "ok   $n"; exit 0; fi
-  echo "FAIL $n (status $rc)"; diff "$exp" "$r.out" | head -8; tail -c 600 "$r.err"; exit 0
+  echo "$1" >> "$dir/failed.txt"; echo "FAIL $n (status $rc)"; diff "$exp" "$r.out" | head -8; tail -c 600 "$r.err"; exit 0
 }
 export -f one
 ls "$dir"/*.exe | xargs -P 4 -I{} bash -c 'one {}' | tee "$dir/log.txt" | grep -v '^ok '
+# what failed, once more with nothing beside it: how long it takes, and whether it works or waits
+[ -f "$dir/failed.txt" ] && while read -r x; do
+  n=$(basename "$x" .exe); t0=$SECONDS
+  timeout 100 "$x" > "$dir/again.out" 2>&1 < /dev/null & w=$!
+  for i in $(seq 20); do kill -0 $w 2>/dev/null && sleep 1; done
+  kill -0 $w 2>/dev/null && powershell -NoProfile -Command "1..3 | % { Get-Process '$n' | % { 'cpu ' + \$_.CPU + ' s, threads ' + \$_.Threads.Count }; Start-Sleep 3 }"
+  wait $w; echo "alone: $n: status $?, $((SECONDS - t0)) s, $(wc -l < "$dir/again.out") lines"
+done < "$dir/failed.txt"
 echo "$(grep -c '^ok ' "$dir/log.txt") passed, $(grep -c '^FAIL ' "$dir/log.txt") failed"
 ! grep -q '^FAIL ' "$dir/log.txt"
