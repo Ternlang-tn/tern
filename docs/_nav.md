@@ -72,6 +72,7 @@
 - [auth](packages/auth.md)
 - [openapi](packages/openapi.md)
 - [sentry](packages/sentry.md)
+- [ternq](packages/ternq.md)
 
 ## Reference
 - [Language reference](reference.md)

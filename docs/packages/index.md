@@ -25,9 +25,7 @@ package](../guides/publishing-packages.md) to make your own.
 | [auth](auth.md) | JSON Web Tokens and signed-cookie sessions |
 | [openapi](openapi.md) | OpenAPI 3.1 documents, Swagger UI and a typed TypeScript client from roost routes described with Tern types |
 | [sentry](sentry.md) | Error reporting to Sentry: runtime errors with stack traces, request data, breadcrumbs |
+| [ternq](ternq.md) | A durable message queue: consumer groups, retries, delayed messages, failover; the client and the server |
 
-Two more have no page yet; their API is the comment at the top of their source, in
-`deps/grpc/grpc.tn` and `deps/ternq/ternq.tn` once added: `grpc` (gRPC over HTTP/2) and
-`ternq` (a durable message queue: the client, and the server to build). `tern guide NAME` prints any package's API.
-ternq's name is new: with Tern 0.0.10 or older, add it by address:
-`tern add ternq https://github.com/Ternlang-tn/ternq.git`.
+One more has no page yet, `grpc` (gRPC over HTTP/2): its API is the comment at the top of
+`deps/grpc/grpc.tn` once added. `tern guide NAME` prints any package's API.
