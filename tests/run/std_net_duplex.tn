@@ -1,0 +1,89 @@
+# One connection read and written by two tasks at once, on both ends: plain, then over TLS. If
+# nothing moves for 5 seconds, says how far each side got. Paths are relative to tests/.
+import net
+import os
+import task
+import tls
+
+const LINES = 20000
+
+struct Marks:
+    sent: task.Atomic
+    got: task.Atomic
+    server_got: task.Atomic
+    server_sent: task.Atomic
+    at: shared[str]
+
+fn step(m: Marks, what: str):
+    m.at.set(what)
+
+fn echo(c: net.Conn, m: Marks):
+    ch: chan[str] = task.channel(64)
+    fn writer():
+        line = ""
+        while ch.next(&line):
+            c.write(line)
+            m.server_sent.add(1)
+    w = task.spawn(writer)
+    line = c.read_line()
+    while line != "":
+        m.server_got.add(1)
+        ch.send(line)
+        line = c.read_line()
+    ch.close()
+    w.join()
+    c.close()
+
+fn text(i: int) str:
+    return f"line {i} " + "x".repeat(i % 300) + "\n"
+
+fn watch(m: Marks, done: task.Atomic):
+    last = ""
+    same = 0
+    while done.load() == 0:
+        task.sleep(100)
+        now = f"{m.at.get()}: sent {m.sent.load()}, server got {m.server_got.load()}, sent {m.server_sent.load()}, got {m.got.load()}"
+        same = same + 1 if now == last else 0
+        last = now
+        if same == 50:
+            os.eprint("stuck at " + now)
+
+fn run(name: str, l: net.Listener, secure: bool, s: tls.Server):
+    m = Marks(task.atomic(0), task.atomic(0), task.atomic(0), task.atomic(0), task.shared("start"))
+    done = task.atomic(0)
+    watcher = task.spawn(fn() watch(m, done))
+    fn serve():
+        c = l.accept()
+        if secure and not tls.accept(c, s):
+            print("no handshake:", tls.error())
+        echo(c, m)
+    h = task.spawn(serve)
+    step(m, name + " connect")
+    c = tls.connect("localhost", l.port()) if secure else net.connect("127.0.0.1", l.port())
+    step(m, name + " lines")
+    fn send():
+        for i in 0..LINES:
+            c.write(text(i))
+            m.sent.add(1)
+    sender = task.spawn(send)
+    ok = 0
+    for i in 0..LINES:
+        if c.read_line() == text(i):
+            ok += 1
+        m.got.add(1)
+    step(m, name + " sender's end")
+    sender.join()
+    step(m, name + " close")
+    c.close()
+    h.join()
+    step(m, name + " stop")
+    l.stop()
+    done.store(1)
+    watcher.join()
+    print(name, ok, "of", LINES)
+
+fn main():
+    tls.trust("run/std_tls/ca.pem")
+    s = tls.server("run/std_tls/cert.pem", "run/std_tls/key.pem")
+    run("plain", net.listen_on("127.0.0.1", 0), false, s)
+    run("tls", net.listen_on("127.0.0.1", 0), true, s)

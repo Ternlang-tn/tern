@@ -13,9 +13,30 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  build:
+  compiler:                                      # for Linux, from its seed
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: had
+        uses: actions/cache@v4
+        with:
+          path: bin
+          key: tern-${{ hashFiles('compiler/**', 'runtime/**', 'library/**', 'bootstrap/ternc.c') }}
+      - if: steps.had.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p bin
+          clang -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c -o bin/tern0 -lm -lpthread
+          TERN_ROOT=$PWD bin/tern0 build compiler/main.tn -o bin/tern
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tern
+          path: bin/tern
+          retention-days: 3
+  linux:                                         # the same checks of the command as on Windows
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: llvm-mingw
@@ -25,34 +46,79 @@ jobs:
           echo "LLVM_MINGW_PATH=$HOME/llvm-mingw" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: The compiler, from its seed
+      - uses: actions/download-artifact@v4
+        with:
+          name: tern
+          path: bin
+      - uses: actions/cache@v4                    # (what didn't change isn't built again)
+        with:
+          path: ~/.cache/tern
+          key: linux-${{ github.run_id }}
+          restore-keys: linux-
+      - run: chmod +x bin/tern && bin/tern get
+      - run: tests/windows/hosted.sh "$PWD/bin/tern"
+  archive:                                       # tern.exe and what goes with it
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: llvm-mingw
         run: |
-          mkdir -p bin
-          clang -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c -o bin/tern0 -lm -lpthread
-          TERN_ROOT=$PWD bin/tern0 build compiler/main.tn -o bin/tern
-      - name: The packages the tests use (roost, auth, pg...)
-        run: bin/tern get
-      - name: The Windows archive, with tern.exe
-        run: OUT=$PWD/hosted tools/release/package.sh windows-x86_64
+          gh release download 20261215 -R mstorsjo/llvm-mingw -p 'llvm-mingw-*-ucrt-ubuntu-*-x86_64.tar.xz' -O m.tar.xz
+          mkdir "$HOME/llvm-mingw" && tar -xf m.tar.xz -C "$HOME/llvm-mingw" --strip-components 1
+          echo "LLVM_MINGW_PATH=$HOME/llvm-mingw" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: tern
+          path: bin
+      - uses: actions/cache@v4                    # (what didn't change isn't built again)
+        with:
+          path: ~/.cache/tern
+          key: archive-${{ github.run_id }}
+          restore-keys: archive-
+      - run: chmod +x bin/tern && bin/tern get
+      - run: OUT=$PWD/hosted tools/release/package.sh windows-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: hosted
           path: hosted
           retention-days: 3
-      - name: The test programs
-        run: tests/windows/build.sh win
+  build:                                         # tests/run's programs
+    needs: compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: llvm-mingw
+        run: |
+          gh release download 20261215 -R mstorsjo/llvm-mingw -p 'llvm-mingw-*-ucrt-ubuntu-*-x86_64.tar.xz' -O m.tar.xz
+          mkdir "$HOME/llvm-mingw" && tar -xf m.tar.xz -C "$HOME/llvm-mingw" --strip-components 1
+          echo "LLVM_MINGW_PATH=$HOME/llvm-mingw" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: tern
+          path: bin
+      - uses: actions/cache@v4                    # (what didn't change isn't built again)
+        with:
+          path: ~/.cache/tern
+          key: build-${{ github.run_id }}
+          restore-keys: build-
+      - run: chmod +x bin/tern && bin/tern get
+      - run: tests/windows/build.sh win
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: win
           path: win
           retention-days: 3
-      - name: The command on Linux
-        if: "!cancelled()"
-        run: tests/windows/hosted.sh "$PWD/bin/tern"
   run:
     needs: build
-    if: always()
+    if: "!cancelled()"
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -74,8 +140,8 @@ jobs:
       - shell: bash
         run: tests/windows/run.sh win
   hosted:
-    needs: build
-    if: always()
+    needs: archive
+    if: "!cancelled()"
     runs-on: windows-2022
     timeout-minutes: 30
     steps:

@@ -22,6 +22,7 @@ ls "$dir"/*.exe | xargs -P 4 -I{} bash -c 'one {}' | tee "$dir/log.txt" | grep -
   for i in $(seq 20); do kill -0 $w 2>/dev/null && sleep 1; done
   kill -0 $w 2>/dev/null && powershell -NoProfile -Command "1..3 | % { Get-Process '$n' | % { 'cpu ' + \$_.CPU + ' s, threads ' + \$_.Threads.Count }; Start-Sleep 3 }"
   wait $w; echo "alone: $n: status $?, $((SECONDS - t0)) s, $(wc -l < "$dir/again.out") lines"
+  tail -5 "$dir/again.out" | cut -c1-300
 done < "$dir/failed.txt"
 echo "$(grep -c '^ok ' "$dir/log.txt") passed, $(grep -c '^FAIL ' "$dir/log.txt") failed"
 ! grep -q '^FAIL ' "$dir/log.txt"
