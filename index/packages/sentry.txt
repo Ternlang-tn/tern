@@ -1,3 +1,3 @@
-url: git@github.com:Ternlang-tn/sentry.git
+url: https://github.com/Ternlang-tn/sentry.git
 description: Report errors and messages to Sentry (sentry.io or self-hosted) from any task.
 keywords: sentry errors monitoring reporting

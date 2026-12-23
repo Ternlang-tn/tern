@@ -59,8 +59,8 @@ for p in $platforms; do
             cp "$ROOT/$f" "$stage/$f"
         done
     # the first-party packages (tern.mod: roost, auth, ...) as bare repositories with all their
-    # tags, which `tern get` uses before the network (tools/pkg.tn: bundled), so people
-    # without access to the private repositories can still use them
+    # tags, which `tern get` uses before the network (tools/pkg.tn: bundled), so they
+    # install offline
     mkdir -p "$stage/bundled"
     for name in $bundle_names; do
         cp -R "$BUNDLE/$name.git" "$stage/bundled/$name.git"

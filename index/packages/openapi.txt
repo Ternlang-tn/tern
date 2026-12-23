@@ -1,3 +1,3 @@
-url: git@github.com:Ternlang-tn/openapi.git
+url: https://github.com/Ternlang-tn/openapi.git
 description: Describe a web API with Tern types; get an OpenAPI 3.1 document, Swagger UI, and a typed TypeScript client, all from the same routes you register.
 keywords: openapi swagger api typescript client

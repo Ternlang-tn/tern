@@ -83,7 +83,7 @@ examples/, bench/    example programs; benchmarks against Go and Rust
 Run these before finishing a change; all must pass. After changing `compiler/`, rebuild the
 compiler first (`tern x build`, or `./install.sh`).
 
-roost, auth, grpc, queue, openapi and sentry are packages of their own (private repos
+roost, auth, grpc, queue, openapi and sentry are packages of their own (repos
 Ternlang-tn/NAME): run `tern get` once in the checkout (and in `bench/`) so tests, docs and
 examples can import them; `tern get` again after their versions change in `tern.mod`.
 

@@ -1,3 +1,3 @@
-url: git@github.com:Ternlang-tn/sqlgen.git
+url: https://github.com/Ternlang-tn/sqlgen.git
 description: Typed Tern functions generated from SQL queries, checked against PostgreSQL or SQLite (like sqlc).
 keywords: database sql codegen sqlc postgres sqlite typed queries

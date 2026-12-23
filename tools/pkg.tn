@@ -474,7 +474,7 @@ fn is_private(url: str) bool:
 
 # An installed Tern (tools/release/package.sh) carries the first-party packages as bare git
 # repositories, ROOT/bundled/NAME.git with NAME.url naming the repository it copies, so
-# `tern get` works without access to their private repositories. Same commits, so the same
+# `tern get` works offline for them. Same commits, so the same
 # tern.lock. "" when url has no bundled copy (always, in a checkout).
 fn bundled(url: str) str:
     dir = root() + "/bundled"
@@ -756,7 +756,7 @@ fn sync_in(tmp: str, accept: [str]) Result[int, str]:
         i += 1
         if d.name in chosen:
             p = chosen[d.name]
-            if (p.url != d.url or p.version != d.version) and chosen_in[d.name] != "tern.mod":
+            if (repo_key(p.url) != repo_key(d.url) or p.version != d.version) and chosen_in[d.name] != "tern.mod":
                 return Err(f"`{d.name}` is {d.url}@{d.version} in {w} but {p.url}@{p.version} in {chosen_in[d.name]}; choose one in tern.mod")
             continue
         chosen[d.name] = d

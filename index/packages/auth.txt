@@ -1,3 +1,3 @@
-url: git@github.com:Ternlang-tn/auth.git
+url: https://github.com/Ternlang-tn/auth.git
 description: JSON Web Tokens (HS256) and signed-cookie sessions for web apps. A package of its own, so plain web programs don't carry crypto. Password hashing is crypto.hash_password.
 keywords: jwt sessions cookies authentication web
