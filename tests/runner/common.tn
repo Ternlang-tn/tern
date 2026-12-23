@@ -61,7 +61,7 @@ fn sh(cmd: str) os.Output:
     return os.run("sh", ["-c", cmd])
 
 fn temp_dir(prefix: str) str:
-    return sh("mktemp -d -t " + prefix).out.trim()
+    return sh("mktemp -d \"${TMPDIR:-/tmp}/" + prefix + ".XXXXXX\"").out.trim()
 
 fn cores() int:
     return os.cpu_count()

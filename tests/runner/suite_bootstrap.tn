@@ -17,7 +17,7 @@ fn step(what: str, cmd: str) bool:
 fn bootstrap_suite(c: Ctx) int:
     root = q(c.root)
     t = c.tmp
-    cc = "cc -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c"
+    cc = "clang -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c"
     env = f"cd {root} && TERN_ROOT={root} TERN_CACHE=off "
     if not step("stage 0: cc bootstrap/ternc.c", f"{env}{cc} -o {q(t + "/tern0")} -lm -lpthread"):
         return 1

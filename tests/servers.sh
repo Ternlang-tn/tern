@@ -17,7 +17,8 @@ case "$(uname -s)" in
         z="$(cygpath -u "$d")/redis.zip"
         curl -fsSL --retry 3 -o "$z" https://github.com/redis-windows/redis-windows/releases/download/8.12.2/Redis-8.12.2-Windows-x64-msys2.zip
         echo "885bbe7c561448d65b7330a74b173a215a9003ef6299eaf765d6e0f9f775c16a  $z" | sha256sum -c --quiet
-        unzip -q "$z" -d "$(cygpath -u "$d")/redis"
+        mkdir "$(cygpath -u "$d")/redis"
+        "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$d/redis.zip" -C "$d/redis"      # (Git's tar can't read zip files)
         PATH="$(dirname "$(find "$(cygpath -u "$d")/redis" -name redis-server.exe | head -1)"):$PATH" ;;
 esac
 echo tern > "$d/pw"

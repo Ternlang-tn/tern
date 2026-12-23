@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4                    # (what didn't change isn't built again)
+      - uses: actions/cache/restore@v4            # (what didn't change isn't built again)
         with:
           path: ~/.cache/tern
           key: suites-${{ matrix.os }}-${{ matrix.suite }}-${{ github.run_id }}
@@ -36,3 +36,8 @@ jobs:
         if: matrix.suite == 'run' || matrix.suite == 'docs'
         run: tests/servers.sh
       - run: bin/tern run tests/runner/main.tn -- ${{ matrix.suite }}
+      - uses: actions/cache/save@v4
+        if: "!cancelled()"
+        with:
+          path: ~/.cache/tern
+          key: suites-${{ matrix.os }}-${{ matrix.suite }}-${{ github.run_id }}

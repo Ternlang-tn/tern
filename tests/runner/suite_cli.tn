@@ -277,7 +277,7 @@ fn new_projects(c: Ctx, k: mut Check):
         check(&k, f"new --template {t}: formatted", r.status == 0, r.out + r.err)
     r = tern_in(c, c.tmp, [], ["new", "new_cli"], "")
     check(&k, "new refuses a directory that isn't empty", r.status == 1 and r.err.contains("isn't empty"), r.err)
-    r = tern_in(c, c.root, [], ["test", "tests/openapi_client"], "")
+    r = tern_in(c, c.root, ["TERN=" + c.tern], ["test", "tests/openapi_client"], "")
     check(&k, "openapi-client: generated client matches its golden file and round-trips", r.status == 0, r.out + r.err)
     r = run(c, ["guide", "json"])
     check(&k, "guide MODULE prints its API", r.status == 0 and r.out.contains("json.encode") and r.out.contains("the API of `import json`"), r.out + r.err)

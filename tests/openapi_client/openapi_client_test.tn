@@ -25,7 +25,7 @@ fn root() str:
 fn test_generated_client_is_current():
     r = root()
     dir = fs.temp_dir("openapi_client")
-    out = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "petsvc"])
+    out = os.run(os.env("TERN", "tern"), ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "petsvc"])
     testing.eq_int(out.status, 0)
     testing.includes(out.err, "6 operations, 7 structs")
     got = fs.read(dir + "/petsvc.tn")
@@ -38,14 +38,14 @@ fn test_generated_client_is_current():
 
 fn test_bad_arguments():
     r = root()
-    out = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", "/tmp/x"])
+    out = os.run(os.env("TERN", "tern"), ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", "/tmp/x"])
     testing.eq_int(out.status, 1)
     testing.includes(out.err, "usage:")
     dir = fs.temp_dir("openapi_client")
-    out2 = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "petsvc", "--tag", "nope"])
+    out2 = os.run(os.env("TERN", "tern"), ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "petsvc", "--tag", "nope"])
     testing.eq_int(out2.status, 1)
     testing.includes(out2.err, "no operations to generate with tags nope")
-    out3 = os.run("tern", ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "labels_only", "--tag", "labels"])
+    out3 = os.run(os.env("TERN", "tern"), ["run", r + "tools/openapi_client.tn", "--", r + "tests/openapi_client/fixture.json", "-o", dir, "--name", "labels_only", "--tag", "labels"])
     testing.eq_int(out3.status, 0)
     testing.includes(out3.err, "1 operations, 2 structs (0 of 4 component schemas, 2 inline)")
     testing.includes(out3.err, "5 operations left out by --tag")
