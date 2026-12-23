@@ -71,7 +71,7 @@ fn run_case(c: Ctx, path: str) Res:
     if c.update and ok:
         fs.write(expect_file, r.out)
     ok = ok and fs.exists(expect_file) and fs.read(expect_file) == r.out
-    return res(ok, "\n" + tail(r.err, 2000), r.out)
+    return res(ok, "\n" + tail(r.out, 1000) + tail(r.err, 2000), r.out)
 
 fn reject_case(c: Ctx, path: str) Res:
     r = tern(c, c.root + "/tests", ["check", path])
