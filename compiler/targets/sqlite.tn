@@ -6,7 +6,7 @@ import fs
 import os
 import random
 from diag import eprint
-from host import sha256_of
+from host import on_windows, sha256_of
 
 const SQLITE_VERSION = "3.55.0"
 const SQLITE_NAME = "sqlite-amalgamation-3550000"
@@ -48,9 +48,7 @@ fn sqlite_build(t: Target, root: str, out: str) str:        # what went wrong, o
         return f"couldn't download SQLite from {SQLITE_URL}: {dl.err.trim()}"
     if sha256_of(zip) != SQLITE_SHA256:
         return "the SQLite download doesn't match its pinned SHA-256"
-    un = os.run("unzip", ["-q", zip, "-d", out])
-    if un.status != 0:                                      # (Windows has only tar, which reads zip files there)
-        un = os.run("tar", ["-xf", zip, "-C", out])
+    un = unzip(zip, out)
     src = out + "/" + SQLITE_NAME
     if not fs.exists(src + "/sqlite3.c"):
         return "couldn't unpack SQLite: " + un.err.trim()
@@ -75,3 +73,9 @@ fn sqlite_build(t: Target, root: str, out: str) str:        # what went wrong, o
     fs.remove(zip)
     fs.remove(out + "/sqlite3.o")
     return ""
+
+# (Windows' own tar reads zip files; one from Git or MSYS that's first on PATH doesn't)
+fn unzip(zip: str, out: str) os.Output:
+    if on_windows():
+        return os.run(os.env("SystemRoot", "C:\\Windows") + "\\System32\\tar.exe", ["-xf", zip, "-C", out])
+    return os.run("unzip", ["-q", zip, "-d", out])

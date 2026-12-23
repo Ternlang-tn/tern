@@ -76,7 +76,7 @@ jobs:
         shell: bash
         run: |
           gh release download 20261215 -R mstorsjo/llvm-mingw -p 'llvm-mingw-*-ucrt-x86_64.zip' -O m.zip
-          mkdir ../mw && tar -xf m.zip -C ../mw 2>/dev/null || unzip -q m.zip -d ../mw
+          mkdir ../mw && /c/Windows/System32/tar.exe -xf m.zip -C ../mw
           echo "LLVM_MINGW_PATH=$(cygpath -w "$(ls -d "$PWD"/../mw/*)")" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
