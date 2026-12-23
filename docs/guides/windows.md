@@ -2,7 +2,7 @@
 
 `tern build app.tn --target windows` makes `app.exe`: one 64-bit file that needs nothing
 installed, with tasks, the HTTP server and client, TLS, SQLite and subprocesses as on Linux
-and macOS. This guide covers the toolchain, what to know about paths, processes and signals
+and macOS. This guide covers installing, what to know about paths, processes and signals
 there, and what is missing.
 
 You can build it from macOS or Linux, or on Windows itself.
@@ -10,12 +10,29 @@ You can build it from macOS or Linux, or on Windows itself.
 > New: Tern's own tests run on Windows Server 2022, but few people have used it there yet.
 > Please report what breaks.
 
-## Installing the toolchain
+## Tern on Windows
 
-Tern compiles to C, so it needs a C compiler for Windows:
-[llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases). Unpack the archive for your
-machine (the `ucrt` one), then put its `bin` directory on `PATH` or point `LLVM_MINGW_PATH`
-at the directory you unpacked.
+In PowerShell:
+
+```powershell
+irm https://ternlang.dev/install.ps1 | iex
+```
+
+That puts Tern and the C compiler it uses (a pinned
+[llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases), a 190 MB download) in
+`%LOCALAPPDATA%\tern` and `tern` on your `PATH`, without administrator rights. Run it again to
+update. To uninstall, delete that directory and its entry in `PATH`.
+
+Everything works as in the [tour](../tour/01-getting-started.md): `run`, `build`, `test`, `check`,
+`fmt`, `new`, `get`, `repl` and the language server. `tern get` and `import tls` need
+[Git](https://git-scm.com/downloads/win). Source files may have either kind of line ending;
+`tern fmt` writes `\n`. The build cache is in `%LOCALAPPDATA%\tern\cache`.
+
+## Building for Windows from macOS or Linux
+
+Unpack [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) for your machine (the `ucrt`
+archive), then put its `bin` directory on `PATH` or point `LLVM_MINGW_PATH` at the directory you
+unpacked.
 
 ```sh
 export LLVM_MINGW_PATH=$HOME/llvm-mingw
@@ -25,25 +42,8 @@ tern build lib.tn --shared --target windows   # a DLL and its C header
 ```
 
 `import tls` and `import sqlite` each compile a pinned library (aws-lc, SQLite) into the build
-cache the first time, which needs the network and takes from a few seconds to a minute.
-
-## Tern on Windows
-
-The `tern` command runs on Windows too: `run`, `build`, `test`, `check`, `fmt`, `new`, `get`, `repl`
-and the language server. There is no installer yet. On an Apple silicon Mac, a checkout of Tern makes the archive;
-unpack it on Windows and put its `bin` directory on `PATH`:
-
-```sh
-tools/release/package.sh windows-x86_64       # build/release/tern-windows-x86_64.tar.gz
-```
-
-Elsewhere, `tern build compiler/main.tn --target windows -o bin/tern.exe` in a checkout, and copy
-the checkout over.
-
-It needs llvm-mingw there as well (the `ucrt-x86_64.zip` archive), and
-[Git](https://git-scm.com/downloads/win) for `tern get` and `import tls`. There `native` and `windows` are the same
-target, and the build cache is in `%LOCALAPPDATA%\tern\cache`. Source files may have either kind of
-line ending; `tern fmt` writes `\n`.
+cache the first time, on Windows too. That needs the network and takes from a few seconds to a
+couple of minutes.
 
 Programs need Windows 10 or later on x86-64 (on Arm, Windows runs them through its emulation).
 
@@ -92,7 +92,7 @@ several times slower than on Linux; put a proxy in front of a busy HTTPS server.
 
 ## What's missing
 
-- An installer for `tern` on Windows, and an Arm64 target.
+- An Arm64 target.
 - `tern x`, the tasks for working on Tern itself, needs a `sh` on `PATH` (Git for Windows has one).
 - Running as a Windows service (`os.wait_signal` doesn't see the service manager's stop).
 - `pg` and `redis` over a Unix socket: use TCP.

@@ -30,8 +30,6 @@ jobs:
           mkdir -p bin
           clang -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c -o bin/tern0 -lm -lpthread
           TERN_ROOT=$PWD bin/tern0 build compiler/main.tn -o bin/tern
-      - name: The command on Linux
-        run: tests/windows/hosted.sh "$PWD/bin/tern"
       - name: The packages the tests use (roost, auth, pg...)
         run: bin/tern get
       - name: The Windows archive, with tern.exe
@@ -49,6 +47,9 @@ jobs:
           name: win
           path: win
           retention-days: 3
+      - name: The command on Linux
+        if: "!cancelled()"
+        run: tests/windows/hosted.sh "$PWD/bin/tern"
   run:
     needs: build
     if: always()

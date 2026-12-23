@@ -18,6 +18,18 @@ tern fmt                     # format every .tn file below this directory
 
 ## Installing
 
+The released `tern`, for macOS and Linux, then for [Windows](guides/windows.md) (in PowerShell):
+
+```sh
+curl -fsSL https://ternlang.dev/install.sh | sh
+```
+
+```powershell
+irm https://ternlang.dev/install.ps1 | iex
+```
+
+To build it from a checkout:
+
 `tern` is written in Tern (`compiler/`). `./install.sh` builds it into `bin/tern` and links
 it into `~/.local/bin`. It builds the compiler with the previous `bin/tern`; on a fresh
 checkout (or when `bin/tern` is too old) it first compiles `bootstrap/ternc.c`, the compiler

@@ -18,7 +18,7 @@ die() { printf 'tern-install: %s\n' "$*" >&2; exit 1; }
 case "$(uname -s)" in
     Darwin) os=macos ;;
     Linux) os=linux ;;
-    *) die "no Tern build for $(uname -s) yet (macOS and Linux only)" ;;
+    *) die "no Tern build for $(uname -s) yet (macOS and Linux; for Windows, in PowerShell: irm https://ternlang.dev/install.ps1 | iex)" ;;
 esac
 case "$(uname -m)" in
     arm64 | aarch64) arch=arm64 ;;

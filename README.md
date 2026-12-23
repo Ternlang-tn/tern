@@ -40,7 +40,8 @@ Full results, including where Rust still wins, are in [bench/results.md](bench/r
 
 ## Getting started
 
-Needs clang (Xcode command-line tools on macOS, `apt install clang` on Linux).
+Needs clang (Xcode command-line tools on macOS, `apt install clang` on Linux). On Windows, run
+`irm https://ternlang.dev/install.ps1 | iex` in PowerShell instead ([more](docs/guides/windows.md)).
 
 ```sh
 ./install.sh                # builds the compiler and puts `tern` on your PATH

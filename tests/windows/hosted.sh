@@ -47,9 +47,23 @@ has "a missing file" 66 "can't open" "$tern" run missing.tn
 has "new" 0 "created app" "$tern" new app --template cli --no-git
 has "a new project's tests" 0 "2 passed, 0 failed" "$tern" test app
 has "search" 0 "auth" "$tern" search session
+# the language server, as VS Code talks to it: on Windows a file is file:///c%3A/dir/name
+lsp() {
+  p=$(cygpath -m "$PWD" 2>/dev/null || pwd); u=file:///$(sed 's,^/,,; s,:,%3A,' <<< "$p")
+  for m in '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"'"$u"'","capabilities":{}}}' \
+    '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"'"$u"'/ed.tn","languageId":"tern","version":1,"text":"import helper\nfn main():\n    print(helper.twice(2) + \"a\")\n"}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"'"$u"'/ed.tn"},"position":{"line":2,"character":19}}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"shutdown"}' '{"jsonrpc":"2.0","method":"exit"}'; do
+    printf 'Content-Length: %d\r\n\r\n%s' ${#m} "$m"
+  done | "$tern" lsp | tr '\r' '\n'
+}
+printf 'fn twice(n: int) int:\n    return n * 2\n' > helper.tn
+has "the language server: an unsaved file's error" 0 '"line":2,' lsp
+has "the language server: a definition in another file" 0 'helper.tn","range":{"start":{"line":0' lsp
 has "SQLite" 0 '"42"' "$tern" run db.tn
 has "a web app from the template" 0 "created web" "$tern" new web --template web --no-git
-has "the web app's tests" 0 " 0 failed" "$tern" test web
+webtest() { (cd web && "$tern" test); }     # (it finds migrations/ from there)
+has "the web app's tests" 0 "3 passed, 0 failed" webtest
 has "TLS (aws-lc from source)" 0 "" "$tern" build get.tn -o get.exe
 cd / && rm -rf "$d"
 exit $failed
