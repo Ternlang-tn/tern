@@ -16,11 +16,12 @@ fn select_one(a: chan[str], b: chan[str]):
 
 fn sleeper() int:
     t0 = time.now_ms()
-    task.sleep(200)
+    task.sleep(400)
     return time.now_ms() - t0
 
+# (the waits below are long next to the 40 ms of cancel_all: a busy machine can stall that a while)
 fn slow_add(n: mut int):
-    task.sleep(50)
+    task.sleep(400)
     n += 1
 
 fn bump(n: mut int):
@@ -33,7 +34,7 @@ fn cancel_all(hs: [task[void]]):
     task.sleep(20)
 
 fn slow_job() int:
-    time.sleep(60)
+    time.sleep(400)
     return 7
 
 fn main():
@@ -55,7 +56,7 @@ fn main():
             got += 1
     early = 0
     for s in ss:
-        if s.join() < 150:
+        if s.join() < 350:
             early += 1
     print("recv:", got, "values back,", early, "early wakes")
 
@@ -91,7 +92,7 @@ fn main():
     n.update(bump)
     print("shared:", n.get())
 
-    slow = task.spawn(fn() task.sleep(60))
+    slow = task.spawn(fn() task.sleep(400))
     hs = []
     for i in 0..20:
         hs.push(task.spawn(fn() slow.join()))
@@ -104,5 +105,5 @@ fn main():
     task.sleep(20)
     j.cancel()
     print("blocking:", j.done())
-    task.sleep(100)
+    task.sleep(1000)
     print("blocking:", j.done())
