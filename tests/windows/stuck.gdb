@@ -30,3 +30,18 @@ while $c < 24
   end
   set $c = $c + 1
 end
+# the bytes waiting to be read in each (FIONREAD), asked in the stopped process
+set $c = 8
+while $c < 10
+  if tern_fds[$c]
+    set $j = 0
+    while $j < 1024
+      if tern_fds[$c][$j].armed[0]
+        set $r = ((int (*)(unsigned long long, long, void *))ioctlsocket)(($c * 1024 + $j - 8192) * 4, 0x4004667f, &tern_rr)
+        printf "socket %d: status %d, %d bytes to read\n", $c * 1024 + $j, $r, tern_rr
+      end
+      set $j = $j + 1
+    end
+  end
+  set $c = $c + 1
+end

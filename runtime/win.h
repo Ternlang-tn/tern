@@ -1150,7 +1150,7 @@ static int tern_w_connect(int fd, const struct sockaddr *a, int n) {
     // (nothing listening on this machine: say so at once instead of asking again for 2 seconds)
     if (a->sa_family == AF_INET ? *(const uint8_t *)&((const struct sockaddr_in *)a)->sin_addr == 127
                                 : a->sa_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&((const struct sockaddr_in6 *)a)->sin6_addr)) {
-        TCP_INITIAL_RTO_PARAMETERS rto = { TCP_INITIAL_RTO_UNSPECIFIED_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS };
+        TCP_INITIAL_RTO_PARAMETERS rto = { TCP_INITIAL_RTO_DEFAULT_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS };
         DWORD got = 0;
         WSAIoctl(tern_w_sock(fd), SIO_TCP_INITIAL_RTO, &rto, sizeof rto, NULL, 0, &got, NULL, NULL);
     }
