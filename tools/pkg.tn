@@ -423,7 +423,7 @@ fn std_names() [str]:
 # dep:NAME for each other package it imports. Sorted, comma-joined.
 fn caps_of(dir: str, files: [str]) str:
     known = std_names()
-    netmods = ["roost", "http", "net", "tls", "grpc", "pg", "redis", "queue", "sentry"]
+    netmods = ["roost", "http", "net", "tls", "grpc", "pg", "redis", "queue", "sentry", "ternq"]
     found: {str: bool} = {}
     for p in files:
         if not p.ends_with(".tn") or p.ends_with("_test.tn"):

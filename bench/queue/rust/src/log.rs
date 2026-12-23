@@ -1,5 +1,5 @@
 // The on-disk log of one queue: the same files and formats as ternq (see
-// examples/queue/broker/log.tn).
+// server/broker/log.tn).
 use bytes::Bytes;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};

@@ -3,7 +3,7 @@
 # the follower when the primary goes, and fencing: the old primary, restarted, learns
 # of the newer epoch from the promoted follower and shuts itself down for good.
 import broker
-import queue
+import ternq
 import task
 import time
 import fs
@@ -30,9 +30,9 @@ fn stop_broker(port: int):
     time.sleep(300)
     c.close()
 
-fn grab(c: queue.Client, s: queue.Sub, n: int) [str]:
+fn grab(c: ternq.Client, s: ternq.Sub, n: int) [str]:
     out: [str] = []
-    m = queue.empty_msg()
+    m = ternq.empty_msg()
     for i in 0..n:
         if not s.next_timeout(&m, 3000):
             print("timed out after", len(out))
@@ -61,7 +61,7 @@ fn main():
     raw.close()
 
     # with --replicas 1 and no follower yet, a publish is on disk but not acked
-    c = queue.connect_auth([f"127.0.0.1:{pp},127.0.0.1:{fp}"], "s3cret")
+    c = ternq.connect_auth([f"127.0.0.1:{pp},127.0.0.1:{fp}"], "s3cret")
     first = c.publish_async("orders", "o0")
     ok = false
     print("acked with no follower", first.recv_timeout(&ok, 300))

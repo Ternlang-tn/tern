@@ -1,7 +1,7 @@
 package main
 
 // The on-disk log of one queue: the same files and formats as ternq (see
-// examples/queue/broker/log.tn): segments of "<seq> <at> <len> <crc>\n<body>" records,
+// server/broker/log.tn): segments of "<seq> <at> <len> <crc>\n<body>" records,
 // acks.log, and groups.ckpt.
 
 import (

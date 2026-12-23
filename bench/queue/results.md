@@ -1,7 +1,7 @@
 # ternq vs Rust (tokio) vs Go: message queue broker benchmarks
 
 Three brokers with the same design, wire protocol, log format, group commit, and
-fsync policy (`examples/queue/README.md`): **ternq** (Tern, `examples/queue/`),
+fsync policy (`server/README.md` in the ternq package): **ternq** (Tern, the ternq package),
 **rustq** (Rust + tokio, release + fat LTO, `rust/`), **goq** (Go 1.25, `go/`). The load
 generator (`load/`, Go) runs on the same machine (Apple M4 Pro, 14 cores, macOS). The
 machine is shared with other sessions' builds and a Docker VM, so each scenario runs
@@ -113,7 +113,7 @@ binary size: Tern 369 KB, Rust tokio 768 KB, Go 3849 KB
 
 | client \ broker | Tern | Rust tokio | Go |
 |---|---:|---:|---:|
-| Tern (std/queue) | ok: 61 / 265 ms | ok: 99 / 306 ms | ok: 65 / 1119 ms |
+| Tern (ternq) | ok: 61 / 265 ms | ok: 99 / 306 ms | ok: 65 / 1119 ms |
 | Rust (tokio) | ok: 48 / 302 ms | ok: 36 / 301 ms | ok: 33 / 302 ms |
 | Go | ok: 40 / 267 ms | ok: 37 / 268 ms | ok: 28 / 267 ms |
 

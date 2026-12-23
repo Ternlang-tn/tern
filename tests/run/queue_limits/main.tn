@@ -2,7 +2,7 @@
 # running and the queue works once they can be), delivery with --sync none when nothing
 # else wakes the queue up, and many waiting pulls at once.
 import broker
-import queue
+import ternq
 import task
 import time
 import fs
@@ -25,10 +25,10 @@ fn stop_broker(port: int, stopped: chan[int]):
     time.sleep(20)
     c.close()
 
-fn bodies(ms: [queue.Msg]) str:
+fn bodies(ms: [ternq.Msg]) str:
     return ",".join(ms.map(fn(m) m.body))
 
-fn pull_one(c: queue.Client, s: queue.Sub, got: shared[int]):
+fn pull_one(c: ternq.Client, s: ternq.Sub, got: shared[int]):
     ms = c.fetch_wait(s, 1, 5000)
     for m in ms:
         c.ack(m)
@@ -46,11 +46,11 @@ fn main():
     cfg.sync = 0
     cfg.max_queues = 4
     port, stopped = start(cfg)
-    c = queue.connect("127.0.0.1", port)
+    c = ternq.connect("127.0.0.1", port)
 
     # --sync none: a lone publish reaches a waiting consumer with no other traffic
     s = c.subscribe("ns", "g", 10)
-    m = queue.empty_msg()
+    m = ternq.empty_msg()
     for i in 0..20:
         c.publish("ns", f"m{i}")
         if not s.next_timeout(&m, 2000):
@@ -62,7 +62,7 @@ fn main():
     # many pull consumers waiting at once, each answered by one message
     got = task.shared(0)
     hs: [task[int]] = []
-    subs: [queue.Sub] = []
+    subs: [ternq.Sub] = []
     for i in 0..200:
         subs.push(c.subscribe("pulls", "g", 0))
     for sb in subs:
@@ -95,6 +95,6 @@ fn main():
     stop_broker(port, stopped)
     fs.remove_all(base)
 
-fn pull_waiter(c: queue.Client, s: queue.Sub, got: shared[int]) int:
+fn pull_waiter(c: ternq.Client, s: ternq.Sub, got: shared[int]) int:
     pull_one(c, s, got)
     return 0

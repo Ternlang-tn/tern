@@ -1,0 +1,3 @@
+url: https://github.com/Ternlang-tn/ternq.git
+description: A durable message queue: the client, and the server's source.
+keywords: queue messaging broker ternq

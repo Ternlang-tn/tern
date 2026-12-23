@@ -1,8 +1,8 @@
-# ternq sharding: two brokers in this process; std/queue's connect_many puts each
+# ternq sharding: two brokers in this process; the ternq package's connect_many puts each
 # queue on one of them by a hash of its name, and publishes, subscriptions, and acks
 # for that queue all go there.
 import broker
-import queue
+import ternq
 import task
 import time
 import fs
@@ -33,7 +33,7 @@ fn main():
     base = fs.temp_dir("tern_queue_shards")  # private: concurrent suite runs can't collide
     pa, sa = start(base + "/a")
     pb, sb = start(base + "/b")
-    c = queue.connect_many([f"127.0.0.1:{pa}", f"127.0.0.1:{pb}"])
+    c = ternq.connect_many([f"127.0.0.1:{pa}", f"127.0.0.1:{pb}"])
     print("connected", c.ok)
     names = ["orders", "emails", "logs", "jobs", "events", "audit"]
     on: [int] = [0, 0]
@@ -45,14 +45,14 @@ fn main():
     total = 0
     for q in names:
         s = c.subscribe(q, "g", 10)
-        m = queue.empty_msg()
+        m = ternq.empty_msg()
         for i in 0..5:
             if s.next_timeout(&m, 3000) and m.body.starts_with(q):
                 total += 1
                 c.ack(m)
     print("received", total)
-    a = queue.connect("127.0.0.1", pa)
-    b = queue.connect("127.0.0.1", pb)
+    a = ternq.connect("127.0.0.1", pa)
+    b = ternq.connect("127.0.0.1", pb)
     print(a.queues(), b.queues(), len(c.queues().split(",")))
     a.close()
     b.close()

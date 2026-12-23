@@ -15,7 +15,7 @@
 #   bin/tern run bench/queue/crash.tn -- kill9 N=50000
 #   bin/tern run bench/queue/crash.tn -- --no-build fence     # (reuse bench/queue/bin)
 #
-# Exits 0 if every check passed, 1 otherwise. The client side is examples/queue/qcrash.tn.
+# Exits 0 if every check passed, 1 otherwise. The client side is qcrash.tn.
 import fs
 import net
 import os
@@ -45,9 +45,9 @@ fn find_root() str:
 
 fn build(e: Env):
     fs.mkdir(e.bin)
-    for prog in ["ternq", "qcrash"]:
+    for prog, src in {"ternq": "/deps/ternq/server/main.tn", "qcrash": "/bench/queue/qcrash.tn"}:
         p = os.spawn_with(e.root + "/bin/tern",
-                          ["build", e.root + "/examples/queue/" + prog + ".tn", "-o", e.bin + "/" + prog],
+                          ["build", e.root + src, "-o", e.bin + "/" + prog],
                           os.ProcOpts("", [], "inherit", "inherit"))
         st = p.wait()
         if st != 0:

@@ -11,7 +11,7 @@
 #
 # ADDRS is a primary and its followers, "127.0.0.1:7070,127.0.0.1:7071"; TOKEN "-" for none.
 import os
-import queue
+import ternq
 import task
 import time
 
@@ -23,7 +23,7 @@ fn main():
     token = a[3]
     if token == "-":
         token = ""
-    c = queue.connect_auth([a[2]], token)
+    c = ternq.connect_auth([a[2]], token)
     if not c.ok:
         print("can't connect")
         os.exit(1)
@@ -39,7 +39,7 @@ fn main():
         consume(c, a[4], a[5], a[6].to_int(3000), skip)
     c.close()
 
-fn produce(c: queue.Client, q: str, n: int, rate: int):
+fn produce(c: ternq.Client, q: str, n: int, rate: int):
     inflight: [chan[bool]] = []
     ids: [int] = []
     out = ""
@@ -63,9 +63,9 @@ fn drain(inflight: mut [chan[bool]], ids: mut [int], out: mut str):
     inflight = []
     ids = []
 
-fn consume(c: queue.Client, q: str, group: str, idle: int, skip: int):
+fn consume(c: ternq.Client, q: str, group: str, idle: int, skip: int):
     s = c.subscribe(q, group, 256)
-    m = queue.empty_msg()
+    m = ternq.empty_msg()
     out = ""
     while s.next_timeout(&m, idle):
         if skip > 0 and m.attempt == 1 and m.body.to_int(0) % skip == 0:

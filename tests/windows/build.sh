@@ -11,7 +11,7 @@ one() {
   head -1 "$p" | grep -q "unix only" && exit 0
   if [ -n "$ONLY" ]; then case " $ONLY " in *" $n "*) ;; *) exit 0;; esac; fi
   case $n in
-    queue_*) exit 0;;                     # (examples/queue's broker has a C file for Unix)
+    queue_*) exit 0;;                     # (the ternq package's server has a C file for Unix)
   esac
   if ! TERN_STATS=1 ../bin/tern build ${ONLY:+--no-cache} "$p" --target windows -o "$2/$n.exe" 2> "$2/$n.log"; then
     if grep -q "can't find module" "$2/$n.log"; then echo "skip $n (no $(grep -o 'module `[a-z]*' "$2/$n.log" | head -1 | cut -c9-))"; exit 0; fi

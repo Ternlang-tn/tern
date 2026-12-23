@@ -1,5 +1,5 @@
 // rustq: the ternq broker's design and protocol in Rust + tokio, for the benchmarks
-// in bench/queue. Same wire protocol (examples/queue/broker/server.tn), same log
+// in bench/queue. Same wire protocol (server/broker/server.tn), same log
 // format, same group commit and fsync policy. Flags match ternq's.
 mod log;
 mod queue;

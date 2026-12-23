@@ -1,9 +1,9 @@
-# ternq end to end: the broker (examples/queue/broker, linked here) runs in this
-# process, and std/queue talks to it over TCP: publish, batches, groups, acks, nacks,
+# ternq end to end: the broker (deps/ternq/server/broker, linked here) runs in this
+# process, and the ternq package talks to it over TCP: publish, batches, groups, acks, nacks,
 # the visibility timeout, dead letters, delayed messages, stats, and recovery after a
 # graceful shutdown.
 import broker
-import queue
+import ternq
 import task
 import time
 import fs
@@ -27,9 +27,9 @@ fn stop_broker(port: int, stopped: chan[int]):
     time.sleep(20)
     c.close()
 
-fn grab(s: queue.Sub, n: int) [queue.Msg]:
-    out: [queue.Msg] = []
-    m = queue.empty_msg()
+fn grab(s: ternq.Sub, n: int) [ternq.Msg]:
+    out: [ternq.Msg] = []
+    m = ternq.empty_msg()
     for i in 0..n:
         if not s.next_timeout(&m, 3000):
             print("timed out after", len(out))
@@ -37,9 +37,9 @@ fn grab(s: queue.Sub, n: int) [queue.Msg]:
         out.push(copy(m))
     return out
 
-fn grab_ack(c: queue.Client, s: queue.Sub, n: int) [queue.Msg]:
-    out: [queue.Msg] = []
-    m = queue.empty_msg()
+fn grab_ack(c: ternq.Client, s: ternq.Sub, n: int) [ternq.Msg]:
+    out: [ternq.Msg] = []
+    m = ternq.empty_msg()
     for i in 0..n:
         if not s.next_timeout(&m, 3000):
             print("timed out after", len(out))
@@ -48,11 +48,11 @@ fn grab_ack(c: queue.Client, s: queue.Sub, n: int) [queue.Msg]:
         out.push(copy(m))
     return out
 
-fn publish_later(c: queue.Client, q: str, body: str, ms: int):
+fn publish_later(c: ternq.Client, q: str, body: str, ms: int):
     time.sleep(ms)
     c.publish(q, body)
 
-fn bodies(ms: [queue.Msg]) str:
+fn bodies(ms: [ternq.Msg]) str:
     return ",".join(ms.map(fn(m) m.body))
 
 fn main():
@@ -65,7 +65,7 @@ fn main():
     cfg.max_attempts = 3
     cfg.ckpt_bytes = 1024 * 1024
     port, stopped = start(cfg)
-    c = queue.connect("127.0.0.1", port)
+    c = ternq.connect("127.0.0.1", port)
     print("connected", c.ok)
 
     # publish: one at a time, pipelined from many tasks, and a batch
@@ -170,12 +170,12 @@ fn main():
     c.close()
     stop_broker(port, stopped)
     port2, stopped2 = start(cfg)
-    c2 = queue.connect("127.0.0.1", port2)
+    c2 = ternq.connect("127.0.0.1", port2)
     ps2 = c2.subscribe("pull", "g", 10)
     back = grab(ps2, 1)
     print("after restart", bodies(back))
     at2 = c2.subscribe("att", "g", 1)
-    m = queue.empty_msg()
+    m = ternq.empty_msg()
     print("redelivered after restart", at2.next_timeout(&m, 300))
     ad = c2.subscribe("att.dlq", "ops", 1)
     print("dead-lettered after restart", bodies(grab(ad, 1)))

@@ -1,5 +1,5 @@
 // goq: the ternq broker's design and protocol in Go, for the benchmarks in
-// bench/queue. Same wire protocol (examples/queue/broker/server.tn), same log format,
+// bench/queue. Same wire protocol (server/broker/server.tn), same log format,
 // same group commit and fsync policy. Flags match ternq's.
 package main
 

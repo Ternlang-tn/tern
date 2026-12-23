@@ -1,16 +1,16 @@
-# qcheck: std/queue against a running broker (ternq, or rustq / goq, which speak the
+# qcheck: the ternq package against a running broker (ternq, or rustq / goq, which speak the
 # same protocol). Publishes n messages from several tasks sharing one client, consumes
 # them with several consumers in one group, acks each one, and checks that every
 # message arrived. Prints the throughput.
 #
-#   tern build examples/queue/qcheck.tn -o qcheck
+#   tern build bench/queue/qcheck.tn -o qcheck
 #   ./qcheck 127.0.0.1 7070 100000
-import queue
+import ternq
 import task
 import time
 import os
 
-fn produce(c: queue.Client, q: str, lo: int, hi: int) int:
+fn produce(c: ternq.Client, q: str, lo: int, hi: int) int:
     ok = 0
     pending: [chan[bool]] = []
     for i in lo..hi:
@@ -28,9 +28,9 @@ fn produce(c: queue.Client, q: str, lo: int, hi: int) int:
 fn bump(n: mut int):
     n += 1
 
-fn consume(c: queue.Client, s: queue.Sub, total: shared[int], want: int) [int]:
+fn consume(c: ternq.Client, s: ternq.Sub, total: shared[int], want: int) [int]:
     seen: [int] = []
-    m = queue.empty_msg()
+    m = ternq.empty_msg()
     while total.get() < want:
         if not s.next_timeout(&m, 200):
             continue
@@ -51,13 +51,13 @@ fn main():
     if len(args) > 3:
         n = args[3].to_int(n)
     q = f"check-{time.now_ms()}"
-    c = queue.connect(host, port)
+    c = ternq.connect(host, port)
     if not c.ok:
         print("can't connect")
         os.exit(1)
     t0 = time.now_ms()
     total = task.shared(0)
-    subs: [queue.Sub] = []
+    subs: [ternq.Sub] = []
     for i in 0..4:
         subs.push(c.subscribe(q, "check", 128))
     cs: [task[[int]]] = []

@@ -1,6 +1,6 @@
 # Message queue brokers: ternq (Tern) vs rustq (Rust + tokio) vs goq (Go).
 #
-# All three implement the same design, protocol, and log format (examples/queue/README.md).
+# All three implement the same design, protocol, and log format (server/README.md in the ternq package).
 # The load generator (load/, Go) drives each broker over TCP on this machine. Brokers
 # run interleaved (Tern, Rust, Go, Tern, ...) so background load hits all three alike;
 # each scenario reports the best and median of RUNS runs, plus the broker's peak RSS.
@@ -132,10 +132,10 @@ fn must(err: str):
 fn build(c: Ctx):
     fs.mkdir(c.bin)
     tern = c.root + "/bin/tern"
-    must(sh(tern, ["build", c.root + "/examples/queue/ternq.tn", "-o", c.bin + "/ternq"], ""))
+    must(sh(tern, ["build", c.root + "/deps/ternq/server/main.tn", "-o", c.bin + "/ternq"], ""))
     must(sh("go", ["build", "-o", c.bin + "/goq", "."], c.here + "/go"))
     must(sh("go", ["build", "-o", c.bin + "/qload", "."], c.here + "/load"))
-    must(sh(tern, ["build", c.root + "/examples/queue/qcheck.tn", "-o", c.bin + "/qcheck"], ""))
+    must(sh(tern, ["build", c.here + "/qcheck.tn", "-o", c.bin + "/qcheck"], ""))
     must(sh("cargo", ["build", "--release", "--offline", "-q"], c.here + "/rust"))
     for name in ["rqcheck", "rustq"]:
         dst = c.bin + "/" + name
@@ -339,7 +339,7 @@ fn last_index(s: str, sub: str) int:
 
 # every client against every broker: 100k messages published, consumed, acked, checked
 fn client_matrix(c: Ctx):
-    names = ["Tern (std/queue)", "Rust (tokio)", "Go"]
+    names = ["Tern (ternq)", "Rust (tokio)", "Go"]
     n = "1000" if c.quick else "100000"
     print("## clients: each implementation's client against each broker (sanity check)\n")
     print("100k messages from 4 publishing tasks, consumed by 4 consumers in one group, every one acked; " +

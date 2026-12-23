@@ -1,2 +1,3 @@
 pg https://github.com/Ternlang-tn/pg.git v0.1.0 b54d3f3eccd23626432b21aefee6a97f130f2a09 h1:5683102c92ad437da88c6dbc4c6273d91551d5aa3becf3e4d20af6bdc2b34908 caps=dep:json,net
 roost https://github.com/Ternlang-tn/roost.git v0.1.0 ef192ea03b1e1d255e13f8fa0c9a1b377dd59190 h1:3fb3258fb7b2821c6fb61cdb1e831025691394ad142989289af302422d3c2afe caps=net
+ternq https://github.com/Ternlang-tn/ternq.git v0.2.0 36bfd241a9ad93fe9cc2be1a1fc5f02ad6172ee2 h1:5162e4a3f2ec382a0d215668a7ce4afbf19d029cb511debd6ba969bf6c4b3e26 caps=c,dep:broker,dep:json,fs,net,os

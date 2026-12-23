@@ -96,4 +96,4 @@ several times slower than on Linux; put a proxy in front of a busy HTTPS server.
 - `tern x`, the tasks for working on Tern itself, needs a `sh` on `PATH` (Git for Windows has one).
 - Running as a Windows service (`os.wait_signal` doesn't see the service manager's stop).
 - `pg` and `redis` over a Unix socket: use TCP.
-- The broker in `examples/queue`: it runs on Linux and macOS only.
+- The server of the `ternq` package: it runs on Linux and macOS only.

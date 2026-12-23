@@ -2,7 +2,7 @@
 # the live stream); when the primary goes away the follower promotes itself and
 # serves the same queues, with unacked messages still there.
 import broker
-import queue
+import ternq
 import task
 import time
 import fs
@@ -40,9 +40,9 @@ fn wait_replicated(dir: str, queues: [str], last: [str]):
         time.sleep(50)
     print("the follower never caught up")
 
-fn grab(c: queue.Client, s: queue.Sub, n: int, ack: bool) [str]:
+fn grab(c: ternq.Client, s: ternq.Sub, n: int, ack: bool) [str]:
     out: [str] = []
-    m = queue.empty_msg()
+    m = ternq.empty_msg()
     for i in 0..n:
         if not s.next_timeout(&m, 3000):
             print("timed out after", len(out))
@@ -59,7 +59,7 @@ fn main():
     started: chan[int] = task.channel(0)
     task.spawn(fn() broker.serve(config(pdir), started))
     port = started.recv()
-    c = queue.connect("127.0.0.1", port)
+    c = ternq.connect("127.0.0.1", port)
     for i in 0..10:                                # before the follower exists
         c.publish("orders", f"early-{i}")
     s = c.subscribe("orders", "billing", 20)
@@ -74,7 +74,7 @@ fn main():
     c.close()
     stop_broker(port)                              # the primary goes away...
     fport = fstarted.recv()                        # ...and the follower takes over
-    c2 = queue.connect("127.0.0.1", fport)
+    c2 = ternq.connect("127.0.0.1", fport)
     s2 = c2.subscribe("orders", "billing", 100)
     got = grab(c2, s2, 16, true)
     print(len(got), got[0], got[len(got) - 1])

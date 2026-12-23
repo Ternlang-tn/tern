@@ -4,7 +4,7 @@
 # regression test: it used to delete its copy when a session started). The primary here
 # is played by the test, speaking the replication protocol, so the timing is exact.
 import broker
-import queue
+import ternq
 import task
 import time
 import fs
@@ -34,7 +34,7 @@ fn make_log(dir: str) (str, str, str):
     stopped: chan[int] = task.channel(1)
     task.spawn(fn() then_signal(fn() broker.serve(config(dir), started), stopped))
     port = started.recv()
-    c = queue.connect("127.0.0.1", port)
+    c = ternq.connect("127.0.0.1", port)
     for i in 0..3:
         c.publish("orders", f"m{i}")
     c.close()
@@ -68,10 +68,10 @@ fn main():
     c2.close()
     l.stop()
     fport = fstarted.recv()                        # the follower promotes itself
-    c = queue.connect("127.0.0.1", fport)
+    c = ternq.connect("127.0.0.1", fport)
     s = c.subscribe("orders", "g", 10)
     got: [str] = []
-    m = queue.empty_msg()
+    m = ternq.empty_msg()
     for i in 0..3:
         if not s.next_timeout(&m, 3000):
             print("timed out after", len(got))
