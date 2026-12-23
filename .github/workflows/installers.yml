@@ -3,10 +3,15 @@
 name: installers
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: an uploaded version (v0.0.9) to try before it is releases/latest; empty for what's live
   schedule:
     - cron: "41 8 * * 1"
 permissions:
   contents: read
+env:
+  FROM: ${{ inputs.version || 'latest' }}
 jobs:
   windows:
     strategy:
@@ -20,7 +25,7 @@ jobs:
       run:
         shell: ${{ matrix.shell }}
     steps:
-      - run: irm https://ternlang.dev/install.ps1 | iex
+      - run: (irm https://ternlang.dev/install.ps1).Replace("/releases/latest", "/releases/$env:FROM") | iex
       - name: tern, from a new terminal's PATH
         run: |
           $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
@@ -38,7 +43,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - run: curl -fsSL https://ternlang.dev/install.sh | sh
+      - run: curl -fsSL https://ternlang.dev/install.sh | sed "s#/releases/latest#/releases/$FROM#" | sh
       - run: |
           export PATH="$HOME/.tern/bin:$PATH"
           tern version && tern new shop --template web && cd shop && tern test && tern build main.tn -o shop && ls -l shop
