@@ -5367,7 +5367,7 @@ libraries to link (`link "m"`), each in quotes.
 
 ```tern error
 extern "math.h" link m:
-    fn cbrt(x: float) float
+    fn hypot(x: float, y: float) float
 
 fn main():
     pass
@@ -5379,14 +5379,14 @@ fn main():
 
 ```tern
 extern "math.h" link "m":
-    fn cbrt(x: float) float
+    fn hypot(x: float, y: float) float
 
 fn main():
-    print(cbrt(27.0))
+    print(hypot(3.0, 4.0))
 ```
 
 ```output
-3.0
+5.0
 ```
 
 ### exported `NAME` can't take `mut` or `take` parameters (C passes plain values)

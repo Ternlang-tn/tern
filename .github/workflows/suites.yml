@@ -3,11 +3,13 @@
 name: suites
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: one suite (run, hints, docs, cli, bootstrap); empty for all
+      os:
+        description: one system (ubuntu-24.04, ubuntu-24.04-arm, macos-15); empty for all
   schedule:
     - cron: "17 7 * * 3"
-concurrency:
-  group: suites ${{ github.ref }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -15,8 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
-        suite: [run, hints, docs, cli, bootstrap]
+        os: ${{ fromJSON(inputs.os && format('["{0}"]', inputs.os) || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"]') }}
+        suite: ${{ fromJSON(inputs.suite && format('["{0}"]', inputs.suite) || '["run", "hints", "docs", "cli", "bootstrap"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -35,6 +37,18 @@ jobs:
       - name: PostgreSQL and Redis, as the tests expect them
         if: matrix.suite == 'run' || matrix.suite == 'docs'
         run: tests/servers.sh
+      - name: the WebAssembly toolchain
+        if: matrix.suite == 'run'
+        run: |
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) p=x86_64-linux; sum=92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72 ;;
+            Linux-aarch64) p=arm64-linux; sum=9f80f1cf1a9fcbcd205a9ac1f0a73b3e979b1f21a91838969429a4fd6401c76d ;;
+            Darwin-arm64) p=arm64-macos; sum=257b6c4cf1fa06006418c59e7c53a5ccf7d7020a8f18698ddef5550c17db3109 ;;
+          esac
+          curl -fsSL --retry 3 -o sdk.tgz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-$p.tar.gz
+          echo "$sum  sdk.tgz" | shasum -a 256 -c -
+          mkdir "$HOME/wasi-sdk" && tar -xzf sdk.tgz -C "$HOME/wasi-sdk" --strip-components 1 && rm sdk.tgz
+          echo "WASI_SDK_PATH=$HOME/wasi-sdk" >> "$GITHUB_ENV"
       - run: bin/tern run tests/runner/main.tn -- ${{ matrix.suite }}
       - uses: actions/cache/save@v4
         if: "!cancelled()"
