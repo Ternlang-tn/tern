@@ -25,8 +25,6 @@ fn main():
 
 ## Benchmarks
 
-Same program in each language, same output, Apple M4 Pro:
-
 | | Tern | Rust | Go |
 |---|---|---|---|
 | n-body | **896 ms** | 982 ms | 2,671 ms |
@@ -40,28 +38,23 @@ Full results, including where Rust still wins, are in [bench/results.md](bench/r
 
 ## Getting started
 
-Needs clang (Xcode command-line tools on macOS, `apt install clang` on Linux). On Windows, run
-`irm https://ternlang.dev/install.ps1 | iex` in PowerShell instead ([more](docs/guides/windows.md)).
-
 ```sh
-./install.sh                # builds the compiler and puts `tern` on your PATH
+curl -fsSL https://ternlang.dev/install.sh | sh
 tern new hello && cd hello
 tern run main.tn
 ```
 
-```sh
-tern run prog.tn            # compile and run
-tern build prog.tn -o prog  # a native binary
-tern check prog.tn          # just the checks (--json for tools)
-tern test                   # run *_test.tn
-tern build --target wasm prog.tn
-```
+On Windows, in PowerShell: `irm https://ternlang.dev/install.ps1 | iex` ([more](docs/guides/windows.md)).
+macOS and Linux need clang (`xcode-select --install`, or `apt install clang`). All commands:
+[docs/cli.md](docs/cli.md).
 
 ## What's included
 
 - Parallel loops and tasks, with races caught at compile time
-- `roost` web framework, PostgreSQL, SQLite, Redis, typed SQL (`tern sqlgen`)
-- WebAssembly, Linux, macOS, iOS and Android targets
+- HTTP server and client, TLS, JSON, regex, SQLite and Redis built in
+- Packages (`tern add`) for the [roost](https://github.com/Ternlang-tn/roost) web framework,
+  [PostgreSQL](https://github.com/Ternlang-tn/pg) and [typed SQL](https://github.com/Ternlang-tn/sqlgen)
+- macOS, Linux, Windows, WebAssembly, iOS and Android targets
 - Calls C directly, and builds libraries for C, Swift, Kotlin, Python and JavaScript
 
 ## Docs
