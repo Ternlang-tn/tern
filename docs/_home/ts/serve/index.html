@@ -88,11 +88,12 @@
 
 <section class="wrap">
   <h2>Try it</h2>
-  <p>It isn&rsquo;t in the npm package yet, so for now you build it from source, with <a href="../../">Tern</a> installed. Your app&rsquo;s <code>node_modules</code> are used as they are.</p>
-  <div class="block code"><pre data-hl="shell">curl -fsSL https://ternlang.dev/install.sh | sh
-git clone https://github.com/Ternlang-tn/ternts ~/ternts
-cd ~/ternts &amp;&amp; tern build main.tn -o ternts
-cd ~/your-app &amp;&amp; ~/ternts/ternts serve</pre></div>
+  <p>In your app&rsquo;s directory. Its <code>node_modules</code> are used as they are.</p>
+  <div class="block code"><pre data-hl="shell">npm i -D @ternlang/ternts
+npx ternts serve</pre></div>
+  <p>Or install the program by itself, without npm (macOS and Linux):</p>
+  <div class="block code"><pre data-hl="shell">curl -fsSL https://raw.githubusercontent.com/Ternlang-tn/ternts/main/install.sh | sh
+ternts serve</pre></div>
   <p>Your app isn&rsquo;t changed, so you can go back to <code>vite</code> at any time. If something works in Vite and not here, please <a href="https://github.com/Ternlang-tn/ternts/issues">open an issue</a>.</p>
 </section>
 
