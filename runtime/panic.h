@@ -215,6 +215,23 @@ static void tern_load_syms(void) {
     qsort(tern_syms, (size_t)tern_nsyms, sizeof(tern_sym), tern_sym_cmp);
 }
 #endif
+// The table, loaded once. The failing thread wants it for its trace while the report thread names
+// the same frames (report.h), so whoever comes second waits for it whole. (Not forever: a crash
+// inside the loading itself gets here again on the same thread.)
+static void tern_need_syms(void) {
+    static int state;                          // 1: being loaded, 2: there
+    int none = 0;
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2) return;
+    if (__atomic_compare_exchange_n(&state, &none, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        tern_load_syms();
+        __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
+        return;
+    }
+    for (int i = 0; i < 3000 && __atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2; i++) {
+        struct timespec ms = { 0, 1000000 };
+        nanosleep(&ms, NULL);
+    }
+}
 // the C symbol of the function holding pc, or NULL
 static const char *tern_pc_symbol(uintptr_t pc) {
     int lo = 0, hi = tern_nsyms - 1, at = -1;
@@ -248,7 +265,7 @@ static _Unwind_Reason_Code tern_trace_frame(struct _Unwind_Context *ctx, void *a
 __attribute__((noinline)) static void tern_trace(void) {
     tern_panic_trace[0] = 0;
     if (!tern_fnnames || !_Unwind_Backtrace) return;
-    if (tern_nsyms < 0) tern_load_syms();
+    tern_need_syms();
     if (tern_nsyms == 0) {                    // (a stripped binary: say why, unless the message names the function)
         if (!tern_panic_fn) snprintf(tern_panic_trace, sizeof tern_panic_trace, "  (no call stack: the binary has no symbols)");
         return;

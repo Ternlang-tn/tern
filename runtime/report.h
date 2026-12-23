@@ -149,7 +149,7 @@ static void tern_report_add_int(Str_t **s, int64_t v) {
 // their C symbols (empty when unknown)
 static Str_t *tern_report_encode(const tern_report *r) {
     tern_image_info();
-    if (tern_nsyms < 0) tern_load_syms();
+    tern_need_syms();
     Str_t *s = TERN_EMPTY_STR;
     int file = r->line >> TERN_LINE_BITS, line = r->line & ((1 << TERN_LINE_BITS) - 1);
     tern_report_add(&s, r->msg);
