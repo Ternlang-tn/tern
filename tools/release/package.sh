@@ -6,6 +6,7 @@
 #
 #     tools/release/package.sh              all four platforms into build/release/
 #     tools/release/package.sh macos-arm64  just the ones named
+#     tools/release/package.sh windows-x86_64   (only by name; needs llvm-mingw, see docs/guides/windows.md)
 #     OUT=dir tools/release/package.sh
 #
 # Tarballs are named tern-<platform>.tar.gz (no version, so the installer's URL stays fixed);
@@ -24,7 +25,8 @@ target_of() {
         macos-x86_64) echo macos-x86_64 ;;
         linux-arm64) echo linux-static ;;
         linux-x86_64) echo linux-static-x86_64 ;;
-        *) echo "release: unknown platform $1 (macos-arm64 macos-x86_64 linux-arm64 linux-x86_64)" >&2; exit 64 ;;
+        windows-x86_64) echo windows ;;
+        *) echo "release: unknown platform $1 (macos-arm64 macos-x86_64 linux-arm64 linux-x86_64 windows-x86_64)" >&2; exit 64 ;;
     esac
 }
 
@@ -45,11 +47,12 @@ for name in $bundle_names; do
 done
 for p in $platforms; do
     t="$(target_of "$p")"
+    exe=tern; [ "$t" = windows ] && exe=tern.exe
     stage="$OUT/stage-$p/tern"
     rm -rf "$OUT/stage-$p"
     mkdir -p "$stage/bin" "$stage/compiler/targets"
     echo "release: $p (tern build --target $t)"
-    TERN_ROOT="$ROOT" "$TERN" build "$ROOT/compiler/main.tn" --target "$t" -o "$stage/bin/tern"
+    TERN_ROOT="$ROOT" "$TERN" build "$ROOT/compiler/main.tn" --target "$t" -o "$stage/bin/$exe"
     # the source tree the compiler reads at build time (git-tracked files only: no scratch)
     git -C "$ROOT" ls-files -z runtime library tools templates docs index llms.txt llms-full.txt \
             README.md LICENSE-APACHE LICENSE-MIT compiler/targets/awslc.txt compiler/targets/docker |

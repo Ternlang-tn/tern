@@ -30,12 +30,15 @@ cache the first time, which needs the network and takes from a few seconds to a 
 ## Tern on Windows
 
 The `tern` command runs on Windows too: `run`, `build`, `test`, `check`, `fmt`, `new`, `get`, `repl`
-and the language server. There is no installer yet. Build `tern.exe` on another machine, in a
-checkout of Tern, and copy that checkout over with `tern.exe` in its `bin` directory:
+and the language server. There is no installer yet. On an Apple silicon Mac, a checkout of Tern makes the archive;
+unpack it on Windows and put its `bin` directory on `PATH`:
 
 ```sh
-tern build compiler/main.tn --target windows -o bin/tern.exe
+tools/release/package.sh windows-x86_64       # build/release/tern-windows-x86_64.tar.gz
 ```
+
+Elsewhere, `tern build compiler/main.tn --target windows -o bin/tern.exe` in a checkout, and copy
+the checkout over.
 
 It needs llvm-mingw there as well (the `ucrt-x86_64.zip` archive), and
 [Git](https://git-scm.com/downloads/win) for `tern get` and `import tls`. There `native` and `windows` are the same
