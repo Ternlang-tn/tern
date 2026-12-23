@@ -20,7 +20,7 @@ typedef struct { HANDLE Handle; ULONG Events; NTSTATUS Status; } afd_h;
 typedef struct { LARGE_INTEGER Timeout; ULONG n; ULONG Exclusive; afd_h h[1]; } afd_info;
 typedef struct { IO_STATUS_BLOCK iosb; afd_info info; } afd_op;
 typedef struct { HANDLE iocp, afd[32]; int nafd; unsigned nreq; } port;
-enum { ROTATE = 1, LINES = 2, CONNECT = 4, TIMER = 8, SMALL = 16, ONE = 32 };
+enum { ROTATE = 1, LINES = 2, CONNECT = 4, TIMER = 8, SMALL = 16, ONE = 32, SKIP = 64 };   // SMALL: read 8 KB at a time; SKIP: after a short read, wait before reading again
 static int how;
 static const bool use_afd = true;
 static volatile LONG64 csent, srecv, ssent, crecv;
@@ -80,9 +80,12 @@ static bool put(port *w, SOCKET s, const char *p, int n, volatile LONG64 *c, con
     return n == 0;
 }
 static int get(port *w, SOCKET s, char *p, int n, volatile LONG64 *c, const char *who) {
+    static __thread bool drained;
+    if (how & SMALL) n = 8192;
+    if (how & SKIP && drained) { drained = false; wait_for(w, s, false, who); }
     while (!stop) {
         int r = recv(s, p, n, 0);
-        if (r >= 0) { InterlockedAdd64(c, r); return r; }
+        if (r >= 0) { drained = r < n; InterlockedAdd64(c, r); return r; }
         if (WSAGetLastError() != WSAEWOULDBLOCK) return -1;
         wait_for(w, s, false, who);
     }
@@ -184,11 +187,11 @@ static bool once(void) {
 int main(int argc, char **argv) {
     int reps = argc > 1 ? atoi(argv[1]) : 6;
     WSADATA d; WSAStartup(0x202, &d);
-    static const int modes[] = { ROTATE, LINES, CONNECT, TIMER, ONE, ONE | ROTATE, ROTATE | LINES | CONNECT | TIMER, ONE | ROTATE | CONNECT | TIMER };
-    for (int m = 0; m < 8; m++) {
+    static const int modes[] = { SMALL, SKIP, SMALL | SKIP, LINES | SMALL, LINES | SKIP, LINES | SMALL | SKIP, LINES | SMALL | SKIP | ROTATE | CONNECT | TIMER };
+    for (int m = 0; m < 7; m++) {
         how = modes[m];
         if (how & TIMER) timeBeginPeriod(1);
-        printf("%s%s%s%s%s\n", how & ONE ? "one thread " : "", how & ROTATE ? "rotate " : "", how & LINES ? "lines " : "", how & CONNECT ? "connect " : "", how & TIMER ? "timer " : "");
+        printf("mode: %s%s%s%s%s%s%s\n", how & SMALL ? "small " : "", how & SKIP ? "skip " : "", how & ONE ? "one thread " : "", how & ROTATE ? "rotate " : "", how & LINES ? "lines " : "", how & CONNECT ? "connect " : "", how & TIMER ? "timer " : "");
         int bad = 0;
         for (int i = 0; i < reps && bad < 2; i++) bad += !once();
         if (how & TIMER) timeEndPeriod(1);
