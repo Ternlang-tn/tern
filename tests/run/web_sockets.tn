@@ -39,6 +39,12 @@ fn close_all(hub: shared[[chan[str]]]):
 fn waiting(hub: shared[[chan[str]]]) int:
     return len(hub.get())
 
+fn feed(url: str) str:
+    r = http.get(url)
+    if r.body == "":
+        print("nothing came: status", r.status, http.error())
+    return r.body
+
 fn main():
     none: [chan[str]] = []
     hub = task.shared(none)
@@ -84,7 +90,7 @@ fn main():
     # fan-out: three subscribers on one hub
     hs: [task[str]] = []
     for i in 0..3:
-        hs.push(task.spawn(fn() http.get(f"http://{base}/feed").body))
+        hs.push(task.spawn(fn() feed(f"http://{base}/feed")))
     while waiting(hub) < 3:
         task.sleep(2)
     n = 0

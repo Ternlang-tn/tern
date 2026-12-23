@@ -21,13 +21,14 @@ RUNS=${RUNS:-1}; [ "$RUNS" -gt 1 ] && ls "$dir"/*.exe > "$dir/failed.txt"
 [ -f "$dir/failed.txt" ] && while read -r x; do
   n=$(basename "$x" .exe)
   for k in $(seq "$RUNS"); do
-    t0=$SECONDS; timeout 60 "$x" > "$dir/again.out" 2>&1 < /dev/null & w=$!
+    t0=$SECONDS; timeout 60 "$x" > "$dir/again.o" 2> "$dir/again.e" < /dev/null & w=$!
     for i in $(seq 100); do kill -0 $w 2>/dev/null && sleep 0.2; done
     if kill -0 $w 2>/dev/null && command -v gdb > /dev/null; then
       pid=$(powershell -NoProfile -Command "(Get-Process '$n')[0].Id" | tr -d '\r')
       timeout 60 gdb -q -batch -p "$pid" -x windows/stuck.gdb 2>&1 | grep -v '^\[New Thread' | cut -c1-900 | head -400
     fi
     wait $w; rc=$?; { [ $rc = 0 ] || [ -f "$dir/$n.err" ] && [ $rc = 2 ]; } || break
+    [ ! -f "$dir/$n.out" ] || cmp -s "$dir/again.o" "$dir/$n.out" || { rc=different; diff "$dir/$n.out" "$dir/again.o" | head -12; break; }
   done
   # a crash, now or the first time: under the debugger until it comes again
   if [ $rc = 139 ] || grep -q "^FAIL $n (status 139)" "$dir/log.txt"; then
@@ -36,6 +37,7 @@ RUNS=${RUNS:-1}; [ "$RUNS" -gt 1 ] && ls "$dir"/*.exe > "$dir/failed.txt"
       grep -q "SIGSEGV" "$dir/crash.txt" && { echo "crash $n, under gdb, try $k2:"; grep -A130 SIGSEGV "$dir/crash.txt" | cut -c1-200; break; }
     done
   fi
+  cat "$dir/again.o" "$dir/again.e" > "$dir/again.out"
   echo "alone: $n: run $k: status $rc, $((SECONDS - t0)) s, $(wc -l < "$dir/again.out") lines"; tail -5 "$dir/again.out" | cut -c1-300
 done < "$dir/failed.txt"
 echo "$(grep -c '^ok ' "$dir/log.txt") passed, $(grep -c '^FAIL ' "$dir/log.txt") failed"
