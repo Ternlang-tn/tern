@@ -26,7 +26,7 @@ jobs:
           $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
           tern version; if ($LASTEXITCODE) { exit 1 }
           tern new shop --template web; if ($LASTEXITCODE) { exit 1 }
-          cd shop
+          cd shop; tern get; if ($LASTEXITCODE) { git --version; git config --list --show-origin; exit 1 }
           tern test; if ($LASTEXITCODE) { exit 1 }
           tern build main.tn -o shop.exe; if ($LASTEXITCODE) { exit 1 }
           dir shop.exe
