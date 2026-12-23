@@ -1,0 +1,38 @@
+# temporary: what is slow about a cancelled blocking job on GitHub's Macs
+import task
+import time
+
+fn job() int:
+    t0 = time.now_ms()
+    time.sleep(60)
+    return time.now_ms() - t0
+
+fn until_done(j: task[int], t0: int) int:
+    while not j.done() and time.now_ms() - t0 < 3000:
+        task.sleep(2)
+    return time.now_ms() - t0
+
+fn main():
+    t0 = time.now_ms()
+    task.sleep(20)
+    a = time.now_ms() - t0
+    t0 = time.now_ms()
+    task.sleep(100)
+    b = time.now_ms() - t0
+    c = job()
+    t0 = time.now_ms()
+    j = task.spawn(fn() task.blocking(job))
+    plain = until_done(j, t0)
+    inner = j.join()
+    t0 = time.now_ms()
+    k = task.spawn(fn() task.blocking(job))
+    task.sleep(20)
+    k.cancel()
+    cancelled = until_done(k, t0)
+    t0 = time.now_ms()
+    k2 = task.spawn(fn() task.blocking(job))
+    task.sleep(20)
+    k2.cancel()
+    task.sleep(1000)
+    quiet = k2.done()
+    print("task.sleep 20:", a, "100:", b, "| time.sleep 60:", c, "| blocking 60:", plain, "inside", inner, "| cancelled:", cancelled, "| done after a quiet second:", quiet)
