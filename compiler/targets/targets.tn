@@ -16,6 +16,7 @@
 # `tern: <message>` with exit status 1.
 import fs
 import os
+import path
 from diag import eprint
 from host import cache_home, home, host_is_arm, make_dirs, on_mac, on_windows, passed_env, quote, slashes, tmp_home, which
 
@@ -257,12 +258,17 @@ fn wasm_toolchain() [str]:
 
 # a tool of llvm-mingw (clang with Windows' headers and import libraries): from
 # LLVM_MINGW_PATH, or on $PATH.
+fn dirname_of(p: str) str:
+    return path.dir(slashes(p))
+
 fn mingw_bin(t: Target, prog: str) str:
     name = t.triple + "-" + prog
     dir = slashes(os.env("LLVM_MINGW_PATH", ""))
     if dir != "" and which(dir + "/bin/" + name) != "":
         return which(dir + "/bin/" + name)
     found = which(name)
+    if found == "":                    # (tools/release/install.ps1 puts it beside Tern)
+        found = which(dirname_of(os.env("TERN_ROOT", "")) + "/llvm-mingw/bin/" + name)
     if found == "":
         target_error((("building" if on_windows() else "the windows target") + " needs llvm-mingw, a C compiler for Windows: unpack a release from https://github.com/mstorsjo/llvm-mingw/releases (the ucrt one) and set LLVM_MINGW_PATH to it, or put its bin directory on PATH"))
     return found

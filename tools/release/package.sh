@@ -30,7 +30,7 @@ target_of() {
     esac
 }
 
-[ "$(uname -s)-$(uname -m)" = "Darwin-arm64" ] || { echo "release: run on an arm64 Mac (macos-arm64 is the native build)" >&2; exit 1; }
+[ "$platforms" = windows-x86_64 ] || [ "$(uname -s)-$(uname -m)" = "Darwin-arm64" ] || { echo "release: run on an arm64 Mac (macos-arm64 is the native build); windows-x86_64 alone can be made anywhere" >&2; exit 1; }
 mkdir -p "$OUT"
 (cd "$ROOT" && "$TERN" get >/dev/null)          # deps/ as tern.lock has it (shipped below)
 BUNDLE="$OUT/bundle"
@@ -78,7 +78,8 @@ for p in $platforms; do
     done
     printf '%s\n' "$VERSION ($REV)" > "$stage/VERSION"
     # (no AppleDouble ._ files or xattrs: GNU tar warns, and tern would compile ._x.tn)
-    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$OUT/stage-$p" -czf "$OUT/tern-$p.tar.gz" tern
+    [ "$(uname -s)" = Darwin ] && mac=--no-mac-metadata || mac=
+    COPYFILE_DISABLE=1 tar --no-xattrs $mac -C "$OUT/stage-$p" -czf "$OUT/tern-$p.tar.gz" tern
     rm -rf "$OUT/stage-$p"
 done
 rm -rf "$BUNDLE"

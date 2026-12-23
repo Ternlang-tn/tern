@@ -12,7 +12,7 @@ has() {      # has NAME STATUS TEXT command...: the command's exit status, and a
     [ $rc = 139 ] && where "$@"; fi
 }
 where() {    # an access violation: the same command under llvm-mingw's debugger until it crashes again
-  l=$(cygpath -u "$LLVM_MINGW_PATH")/bin/lldb.exe
+  l=$(cygpath -u "$LOCALAPPDATA")/tern/llvm-mingw/bin/lldb.exe
   for i in $(seq 40); do
     t=$(timeout 100 "$l" -b -o run -k "bt all" -k "register read" -k "disassemble --pc" -k "image list tern.exe" -- "$@" 2>&1 < /dev/null)
     if grep -q "Exception 0xc0000005" <<< "$t"; then echo "try $i:"; grep -A150 "Exception 0xc0000005" <<< "$t" | cut -c1-200; return; fi
@@ -48,6 +48,8 @@ has "new" 0 "created app" "$tern" new app --template cli --no-git
 has "a new project's tests" 0 "2 passed, 0 failed" "$tern" test app
 has "search" 0 "auth" "$tern" search session
 has "SQLite" 0 '"42"' "$tern" run db.tn
+has "a web app from the template" 0 "created web" "$tern" new web --template web --no-git
+has "the web app's tests" 0 " 0 failed" "$tern" test web
 has "TLS (aws-lc from source)" 0 "" "$tern" build get.tn -o get.exe
 cd / && rm -rf "$d"
 exit $failed

@@ -172,14 +172,14 @@ fn awslc_commands(t: Target, root: str, r: AwslcRecipe, src: str, obj: str) [[st
     for n, line in r.files:
         sp = line.find(" ")
         group = line[..sp]
-        path = src + "/" + line[sp + 1..]
+        file = src + "/" + line[sp + 1..]
         cmd: [str] = []
         for w in (cxx if group.starts_with("cc") else cc):
             cmd.push(w)
         opt = "-O2"
-        if path.contains("/jitterentropy/"):
+        if file.contains("/jitterentropy/"):
             opt = "-O0"                          # (jitterentropy refuses to be optimized)
-        for f in [opt, "-mno-ms-bitfields" if t.kind == "windows" else "-fPIC", "-ffunction-sections", "-fdata-sections", "-w", "-c", path, "-o", f"{obj}/{n}.o"]:
+        for f in [opt, "-mno-ms-bitfields" if t.kind == "windows" else "-fPIC", "-ffunction-sections", "-fdata-sections", "-w", "-c", file, "-o", f"{obj}/{n}.o"]:
             cmd.push(f)
         if t.kind == "linux" and t.musl:
             cmd.push("-D_GNU_SOURCE")

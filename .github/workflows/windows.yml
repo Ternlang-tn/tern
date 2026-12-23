@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [runtime/win.h, compiler/host/**, tests/windows/**, .github/workflows/windows.yml]
+    paths: [runtime/win.h, compiler/host/**, tests/windows/**, tools/release/**, .github/workflows/windows.yml]
 concurrency:
   group: windows
   cancel-in-progress: true
@@ -32,8 +32,10 @@ jobs:
           TERN_ROOT=$PWD bin/tern0 build compiler/main.tn -o bin/tern
       - name: The command on Linux
         run: tests/windows/hosted.sh "$PWD/bin/tern"
-      - name: tern.exe
-        run: mkdir hosted && bin/tern build compiler/main.tn --target windows -o hosted/tern.exe
+      - name: The packages the tests use (roost, auth, pg...)
+        run: bin/tern get
+      - name: The Windows archive, with tern.exe
+        run: OUT=$PWD/hosted tools/release/package.sh windows-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: hosted
@@ -67,18 +69,26 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: hosted
-          path: bin
-      - name: llvm-mingw
-        shell: bash
+          path: hosted
+      - name: install.ps1, in Windows PowerShell
+        shell: powershell
         run: |
-          gh release download 20261215 -R mstorsjo/llvm-mingw -p 'llvm-mingw-*-ucrt-x86_64.zip' -O m.zip
-          mkdir ../mw && /c/Windows/System32/tar.exe -xf m.zip -C ../mw
-          echo "LLVM_MINGW_PATH=$(cygpath -w "$(ls -d "$PWD"/../mw/*)")" >> "$GITHUB_ENV"
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - shell: bash
-        run: tests/windows/hosted.sh "$PWD/bin/tern.exe"
+          tools/release/install.ps1 -Base "$PWD\hosted"
+          tern version
+          if ((Get-Command tern).Source -ne "$env:LOCALAPPDATA\tern\root\bin\tern.exe") { throw "another tern: $((Get-Command tern).Source)" }
+      - name: again, in PowerShell 7 through iex, as the site's one-liner does
+        shell: pwsh
+        run: |
+          $s = (Get-Content -Raw tools/release/install.ps1).Replace("https://dxip8h5rbohq9.cloudfront.net/releases/latest", "$PWD\hosted")
+          $s | Invoke-Expression
+          $u = [Environment]::GetEnvironmentVariable("Path", "User") -split ";" | Where-Object { $_ -like "*\tern\root\bin" }
+          if (@($u).Count -ne 1) { throw "on the user's PATH $(@($u).Count) times" }
+          Get-ChildItem "$env:LOCALAPPDATA\tern"
+      - name: The installed tern
+        shell: bash
+        run: tests/windows/hosted.sh "$LOCALAPPDATA/tern/root/bin/tern.exe"
