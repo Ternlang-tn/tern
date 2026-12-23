@@ -1346,9 +1346,11 @@ static void tern_fd_really_close(int fd, tern_fd *st) {
     tern_poll_drop(st);
 #endif
     close(fd);
-    // the slot is free again: the next socket with this number starts fresh (web.h and
-    // extern code may open sockets without tern_fd_open)
-    __atomic_store_n(&st->use, 0, __ATOMIC_RELEASE);
+    // the slot is free again: the next socket with this number starts fresh (extern code may open
+    // sockets without tern_fd_open). Unless another thread has that socket already: the number was
+    // up for reuse from the close on, and its use count is not ours to clear.
+    uint32_t mine = TERN_FD_CLOSING | TERN_FD_CLOSED;
+    __atomic_compare_exchange_n(&st->use, &mine, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 static void tern_fd_exit(int fd, tern_fd *st) {
     uint32_t u = __atomic_sub_fetch(&st->use, 1, __ATOMIC_ACQ_REL);

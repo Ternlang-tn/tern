@@ -1877,9 +1877,7 @@ static void web_accept_main(tern_fnv *f, void *out) {
             break;
         }
         tern_net_tcp_opts(fd);
-        tern_fd *st = tern_fdst(fd);
-        st->kind = 2;
-        st->eof = 0;
+        tern_fd_open(fd, 2);
         web_conn *c = (web_conn *)calloc(1, sizeof *c);
         if (!c) tern_oom();
         c->srv = s;
