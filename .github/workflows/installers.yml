@@ -1,0 +1,44 @@
+# The published install commands, as the site gives them, on machines that have no Tern: does what's
+# live install and work? By hand after publishing (gh workflow run installers), and once a week.
+name: installers
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 8 * * 1"
+permissions:
+  contents: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        shell: [powershell, pwsh]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - run: irm https://ternlang.dev/install.ps1 | iex
+      - name: tern, from a new terminal's PATH
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
+          tern version; if ($LASTEXITCODE) { exit 1 }
+          tern new shop --template web; if ($LASTEXITCODE) { exit 1 }
+          cd shop
+          tern test; if ($LASTEXITCODE) { exit 1 }
+          tern build main.tn -o shop.exe; if ($LASTEXITCODE) { exit 1 }
+          dir shop.exe
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - run: curl -fsSL https://ternlang.dev/install.sh | sh
+      - run: |
+          export PATH="$HOME/.tern/bin:$PATH"
+          tern version && tern new shop --template web && cd shop && tern test && tern build main.tn -o shop && ls -l shop
