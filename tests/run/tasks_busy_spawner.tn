@@ -1,0 +1,35 @@
+# A task starts soon even when the code that spawned it goes on computing and never waits.
+import task
+import time
+
+# Spins, without waiting, until the task has run (or 5 seconds are over).
+fn starts() bool:
+    a = task.atomic(0)
+    h = task.spawn(fn() a.store(1))
+    t0 = time.mono_ns()
+    while a.load() == 0 and time.mono_ns() - t0 < 5000000000:
+        pass
+    ok = a.load() == 1
+    h.join()
+    return ok
+
+# The same many times in a row, quick ones in between: none is left behind.
+fn all_start(n: int) bool:
+    for i in 0..n:
+        for k in 0..i % 4:
+            h = task.spawn(fn() k)
+            if h.join() != k:
+                return false
+        if not starts():
+            print(f"round {i}: never started")
+            return false
+    return true
+
+fn main():
+    if task.workers() < 2:                       # (one thread can't do two things)
+        print("true\ntrue\ntrue")
+        return
+    print(starts())
+    print(all_start(300))
+    h = task.spawn(fn() all_start(300))          # and spawned by a task
+    print(h.join())

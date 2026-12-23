@@ -317,7 +317,7 @@ typedef struct tern_aw {
     tern_tcb *rh, *rtl;                // ready queue (owner only)
     int in_lock; tern_tcb *ih, *itl;   // woken from other threads
     tern_task *fnext;                  // spawned here, runs next here (not stolen at once)
-    uint64_t fnext_tick;
+    uint64_t fnext_tick;               // the tick when a thief last looked at fnext
     tern_task *fnext_seen;             // a thief saw fnext waiting (the next look may take it)
     // spawned here, not started: a ring only this worker pushes to (a plain store), from
     // which it and idle workers take with a compare-and-swap (thieves take half at once)
@@ -679,12 +679,36 @@ static tern_task *tern_sq_pop(tern_aw *w) {
         if (__atomic_compare_exchange_n(&w->sq_head, &head, head + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return t;
     }
 }
+// someone to wake: a worker asleep, or one not started yet (and nobody already looking)
+static inline bool tern_could_wake(void) {
+    return (__atomic_load_n(&tern_idle_workers, __ATOMIC_RELAXED) || __atomic_load_n(&tern_nstarted, __ATOMIC_RELAXED) < tern_nw) &&
+           !__atomic_load_n(&tern_searching, __ATOMIC_RELAXED);
+}
+// A task in fnext runs once its spawner waits, and that may be never: the spawner may go on
+// computing. So an idle worker is woken to have a look at it, but not for each spawn (a syscall
+// each, and mostly the spawner joins at once): only when the last such wake-up is a while ago.
+// One spawned sooner is seen by the worker woken then, which naps before it sleeps for good
+// (tern_fnext_nap).
+static uint64_t tern_fn_every;         // ticks between such wake-ups
+static uint64_t tern_fn_woke;          // the last one
+static void tern_fnext_waits(void) {
+    uint64_t now = tern_ticks();
+    if (now - __atomic_load_n(&tern_fn_woke, __ATOMIC_RELAXED) < tern_fn_every || !tern_could_wake()) return;
+    __atomic_store_n(&tern_fn_woke, now, __ATOMIC_RELAXED);
+    tern_wake_idle_ex(true);
+}
+// about to sleep: did somebody spawn just now, or does a task wait in a busy worker's fnext?
+static bool tern_fnext_nap(tern_aw *me) {
+    if (tern_ticks() - __atomic_load_n(&tern_fn_woke, __ATOMIC_RELAXED) < 2 * tern_fn_every) return true;
+    for (int i = 0; i < tern_nw; i++)
+        if (&tern_workers[i] != me && __atomic_load_n(&tern_workers[i].fnext, __ATOMIC_RELAXED)) return true;
+    return false;
+}
 // A new task runs next on the spawning worker; when there's already one waiting there,
 // that one moves to the ring, where idle workers can steal it.
 static void tern_fresh_push(tern_aw *w, tern_task *t, bool local) {
     if (local) {
         tern_task *old = __atomic_exchange_n(&w->fnext, t, __ATOMIC_ACQ_REL);
-        w->fnext_tick = w->tick;
         if (old) {
             tern_sq_push(w, old);
             // wake an idle worker when work starts piling up, then every 64 spawns: waking
@@ -692,6 +716,8 @@ static void tern_fresh_push(tern_aw *w, tern_task *t, bool local) {
             // and over (thieves that find plenty wake the next themselves)
             uint32_t n = tern_sq_len(w);
             if (n <= 1 || (n & 63) == 0) tern_wake_idle();
+        } else {
+            tern_fnext_waits();
         }
         return;
     }
@@ -699,11 +725,6 @@ static void tern_fresh_push(tern_aw *w, tern_task *t, bool local) {
     if (!__atomic_load_n(&w->started, __ATOMIC_ACQUIRE)) tern_worker_start(w);
     tern_notify(w);
     tern_wake_idle();
-}
-// someone to wake: a worker asleep, or one not started yet (and nobody already looking)
-static inline bool tern_could_wake(void) {
-    return (__atomic_load_n(&tern_idle_workers, __ATOMIC_RELAXED) || __atomic_load_n(&tern_nstarted, __ATOMIC_RELAXED) < tern_nw) &&
-           !__atomic_load_n(&tern_searching, __ATOMIC_RELAXED);
 }
 // connections placed on this worker (tern_spawn_conn): its owner starts them; another
 // worker takes one only once it has waited this long (its worker is stuck, or its
@@ -798,8 +819,10 @@ static tern_task *tern_steal_fresh(tern_aw *me) {
         // its next task has waited since an earlier look (the worker has been running one
         // task all along): take it
         tern_task *fn_ = __atomic_load_n(&v->fnext, __ATOMIC_RELAXED);
-        if (fn_ && __atomic_load_n(&v->tick, __ATOMIC_RELAXED) == __atomic_load_n(&v->fnext_tick, __ATOMIC_RELAXED) &&
-            __atomic_exchange_n(&v->fnext_seen, fn_, __ATOMIC_RELAXED) == fn_ &&
+        if (!fn_) continue;
+        uint64_t tick = __atomic_load_n(&v->tick, __ATOMIC_RELAXED);
+        bool same = __atomic_exchange_n(&v->fnext_tick, tick, __ATOMIC_RELAXED) == tick;
+        if (__atomic_exchange_n(&v->fnext_seen, fn_, __ATOMIC_RELAXED) == fn_ && same &&
             __atomic_compare_exchange_n(&v->fnext, &fn_, NULL, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return fn_;
     }
@@ -1749,6 +1772,7 @@ static int64_t tern_deadlock_check(tern_aw *w, int64_t wait) {
     if (wait < 0 || wait > 1000000)
         for (int i = 0; i < tern_nw; i++)
             if (tern_has_placed(&tern_workers[i])) return 1000000;
+    if ((wait < 0 || wait > 1000000) && tern_fnext_nap(w)) return 1000000;
 #ifdef TERN_WITH_HTTP
     return wait;                         // (the old server's threads wake tasks from outside)
 #endif
@@ -2771,6 +2795,7 @@ static void tern_async_start(void) {
     tern_nw = ts && atoi(ts) > 0 ? atoi(ts) : tern_nworkers;
     tern_long_run = (uint32_t)(tern_ticks_per_ms() / 20);         // 50us
     tern_pl_stale = tern_ticks_per_ms();                           // 1ms
+    tern_fn_every = tern_pl_stale / 5;
     tern_mig_stress = getenv("TERN_MIGRATE_STRESS") != NULL;
     if (tern_nw > 256) tern_nw = 256;
     tern_fds = (tern_fd **)calloc(1024, sizeof(tern_fd *));
