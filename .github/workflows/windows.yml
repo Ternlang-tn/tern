@@ -12,7 +12,7 @@ on:
         default: "1"
   push:
     branches: [main]
-    paths: [runtime/win.h, compiler/host/**, tests/windows/**, tools/release/**, .github/workflows/windows.yml]
+    paths: [runtime/**, compiler/host/**, tests/windows/**, tools/release/**, .github/workflows/windows.yml]
 concurrency:
   group: windows ${{ inputs.only }} ${{ inputs.at_once }}
   cancel-in-progress: true
