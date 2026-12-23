@@ -2,3 +2,4 @@
 #   math.sqrt floor ceil round log exp sin cos tan (float) float
 #   math.pow(x, y) float    math.pi() float
 #   math.popcount(x) int    the bits set in x's 64 (the CPU's popcount: one instruction)
+#   math.bits(x) int        the float's 64 bits as they are (IEEE 754); math.from_bits(n) float is the way back

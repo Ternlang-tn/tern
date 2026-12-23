@@ -1,7 +1,7 @@
 # math
 
 The `math` module has the floating-point functions: square root, rounding, logarithms and
-exponentials, powers, trigonometry, and pi, and `popcount` for bits. Every float function takes and returns `float`; this
+exponentials, powers, trigonometry, and pi, `popcount` for bits, and `bits` for a float's own. Every float function takes and returns `float`; this
 page shows how to get an `int` back out, and what happens at the edges (negative square
 roots, logarithms of zero, halfway rounding).
 
@@ -204,6 +204,34 @@ fn main():
 
 ```output
 3 64 4
+```
+
+
+## bits, from_bits
+
+```text
+fn bits(x: float) int
+fn from_bits(n: int) float
+```
+
+A float's 64 bits as an `int`, unchanged (IEEE 754: sign, 11 bits of exponent, 52 of fraction), and
+the way back. For file formats and hashes that work on the bits, and for telling `-0.0` from `0.0`.
+`int(x)` is a different thing: it converts the number.
+
+```tern
+import math
+
+fn main():
+    n = math.bits(1.0)
+    print(n >> 52, n & 0xFFFFFFFFFFFFF)
+    print(math.from_bits(n), math.from_bits(n + 1) > 1.0)
+    print(math.bits(-0.0) < 0, math.bits(0.0))
+```
+
+```output
+1023 0
+1.0 true
+true 0
 ```
 
 ## A complete example

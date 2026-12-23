@@ -1,0 +1,12 @@
+# math.bits / math.from_bits: a float's own 64 bits
+import math
+
+fn main():
+    for x in [0.0, -0.0, 1.0, -2.5, 0.1, 1.7976931348623157e308, 5e-324]:
+        n = math.bits(x)
+        print(n, math.from_bits(n) == x, math.bits(math.from_bits(n)) == n)
+    inf = 1.0 / 0.0
+    nan = inf - inf
+    print(math.bits(inf) >> 52, math.from_bits(math.bits(inf)) == inf)
+    y = math.from_bits(math.bits(nan))
+    print(y != y, math.from_bits(0x7FF8000000000001) == 1.0)

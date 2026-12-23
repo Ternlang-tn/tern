@@ -427,6 +427,10 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "math.popcount":
         return ["let"]
+    if name == "math.bits":
+        return ["let"]
+    if name == "math.from_bits":
+        return ["let"]
     if name == "simd.load_f32":
         return ["let", "let"]
     if name == "simd.store_f32":
@@ -1089,6 +1093,10 @@ fn is_builtin(name: str) bool:
         return true
     if name == "math.popcount":
         return true
+    if name == "math.bits":
+        return true
+    if name == "math.from_bits":
+        return true
     if name == "simd.load_f32":
         return true
     if name == "simd.store_f32":
@@ -1608,6 +1616,10 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["bytes16"], "int")]
     if name == "math.popcount":
         return [Spec(["int"], "int")]
+    if name == "math.bits":
+        return [Spec(["float"], "int")]
+    if name == "math.from_bits":
+        return [Spec(["int"], "float")]
     if name == "simd.load_f32":
         return [Spec(["[f32]", "int"], "f32x4")]
     if name == "simd.store_f32":
@@ -2201,6 +2213,10 @@ fn std_template(name: str) str:
         return "tern_b16_sum({0})"
     if name == "math.popcount":
         return "((int64_t)__builtin_popcountll((uint64_t)({0})))"
+    if name == "math.bits":
+        return "tern_f64_bits({0})"
+    if name == "math.from_bits":
+        return "tern_f64_from_bits({0})"
     if name == "simd.load_f32":
         return "tern_f4_load({0}, {1}, {line})"
     if name == "simd.store_f32":
