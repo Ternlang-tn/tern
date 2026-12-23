@@ -12,7 +12,7 @@ on:
         default: "1"
   push:
     branches: [main]
-    paths: [runtime/**, compiler/host/**, tests/windows/**, tools/release/**, .github/workflows/windows.yml]
+    paths: [runtime/**, compiler/host/**, tests/windows/**, tests/servers.sh, tools/release/**, .github/workflows/windows.yml]
 concurrency:
   group: windows ${{ inputs.only }} ${{ inputs.at_once }}
   cancel-in-progress: true
@@ -137,15 +137,9 @@ jobs:
         with:
           name: win
           path: win
-      - name: PostgreSQL, as the pg tests expect it
+      - name: PostgreSQL and Redis, as the tests expect them
         shell: bash
-        run: |
-          bin=$(cygpath -u "$PGBIN"); d=$(cygpath -m "$RUNNER_TEMP")/pg
-          echo tern > "$RUNNER_TEMP/pw"
-          "$bin/initdb" -D "$d" -U postgres -A scram-sha-256 --pwfile="$(cygpath -m "$RUNNER_TEMP")/pw" -E UTF8 --locale=C > /dev/null
-          cp tests/run/std_tls/cert.pem "$d/server.crt"; cp tests/run/std_tls/key.pem "$d/server.key"
-          printf "port = 55432\nssl = on\nmax_connections = 200\n" >> "$d/postgresql.conf"
-          "$bin/pg_ctl" -D "$d" -w -l "$d/log" start || { cat "$d/log"; exit 1; }
+        run: tests/servers.sh
       - shell: bash
         run: tests/windows/run.sh win
         env:

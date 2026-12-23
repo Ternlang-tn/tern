@@ -11,7 +11,6 @@ one() {
   head -1 "$p" | grep -q "unix only" && exit 0
   if [ -n "$ONLY" ]; then case " $ONLY " in *" $n "*) ;; *) exit 0;; esac; fi
   case $n in
-    std_redis*) exit 0;;                  # (there is no Redis for Windows)
     queue_*) exit 0;;                     # (examples/queue's broker has a C file for Unix)
   esac
   if ! TERN_STATS=1 ../bin/tern build ${ONLY:+--no-cache} "$p" --target windows -o "$2/$n.exe" 2> "$2/$n.log"; then
