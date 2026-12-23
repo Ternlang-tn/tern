@@ -1,0 +1,12 @@
+# os.call: the program has our own streams, its status comes back, a missing one is -1
+import os
+
+fn main():
+    args = os.args()
+    if len(args) > 1:
+        print("child:", args[1..])
+        os.exit(args[1].to_int(0))
+    print("before")
+    print(os.call(os.executable(), ["7", "a b", "it's \"quoted\""]))
+    print(os.call(os.executable(), ["0"]), os.error() == "")
+    print(os.call("no-such-program-here", []), os.error().starts_with("os.call: can't run no-such-program-here: "))

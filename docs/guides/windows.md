@@ -5,10 +5,10 @@ installed, with tasks, the HTTP server and client, TLS, SQLite and subprocesses 
 and macOS. This guide covers the toolchain, what to know about paths, processes and signals
 there, and what is missing.
 
-You build it from macOS or Linux. The `tern` command itself doesn't run on Windows yet.
+You can build it from macOS or Linux, or on Windows itself.
 
-> New: the target passes Tern's own tests under [Wine](https://www.winehq.org), but has had
-> little use on real Windows machines so far. Please report what breaks.
+> New: Tern's own tests run on Windows Server 2022, but few people have used it there yet.
+> Please report what breaks.
 
 ## Installing the toolchain
 
@@ -26,6 +26,21 @@ tern build lib.tn --shared --target windows   # a DLL and its C header
 
 `import tls` and `import sqlite` each compile a pinned library (aws-lc, SQLite) into the build
 cache the first time, which needs the network and takes from a few seconds to a minute.
+
+## Tern on Windows
+
+The `tern` command runs on Windows too: `run`, `build`, `test`, `check`, `fmt`, `new`, `get`, `repl`
+and the language server. There is no installer yet. Build `tern.exe` on another machine, in a
+checkout of Tern, and copy that checkout over with `tern.exe` in its `bin` directory:
+
+```sh
+tern build compiler/main.tn --target windows -o bin/tern.exe
+```
+
+It needs llvm-mingw there as well (the `ucrt-x86_64.zip` archive), and
+[Git](https://git-scm.com/downloads/win) for `tern get` and `import tls`. There `native` and `windows` are the same
+target, and the build cache is in `%LOCALAPPDATA%\tern\cache`. Source files may have either kind of
+line ending; `tern fmt` writes `\n`.
 
 Programs need Windows 10 or later on x86-64 (on Arm, Windows runs them through its emulation).
 
@@ -74,6 +89,7 @@ several times slower than on Linux; put a proxy in front of a busy HTTPS server.
 
 ## What's missing
 
-- `tern` itself on Windows, and an Arm64 target.
+- An installer for `tern` on Windows, and an Arm64 target.
+- `tern x`, the tasks for working on Tern itself, needs a `sh` on `PATH` (Git for Windows has one).
 - Running as a Windows service (`os.wait_signal` doesn't see the service manager's stop).
 - `pg` and `redis` over a Unix socket: use TCP.

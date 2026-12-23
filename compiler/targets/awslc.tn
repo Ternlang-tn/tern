@@ -10,6 +10,7 @@ import fs
 import os
 import random
 from diag import eprint
+from host import copy_tree, on_mac, quote, sha256_of, which
 
 struct AwslcRecipe:
     version: str
@@ -63,7 +64,7 @@ fn awslc_recipe(root: str, key: str) AwslcRecipe:
 # which recipe section a target uses
 fn awslc_key(t: Target) str:
     if t.kind == "native":
-        if host_is_mac():
+        if on_mac():
             if host_is_arm():
                 return "apple-aarch64"
             return "apple-x86_64"
@@ -100,7 +101,7 @@ fn awslc_git(r: AwslcRecipe, src: str) bool:
         return false
     sp = r.git.find(" ")
     part = src + ".part"
-    os.run("rm", ["-rf", part])
+    fs.remove_all(part)
     eprint(f"tern: downloading aws-lc {r.version} (git, about 8 MB; once, for `import tls`)...")
     cl = os.run("git", ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout",
                         "--branch", r.git[sp + 1..], r.git[..sp], part])
@@ -113,9 +114,9 @@ fn awslc_git(r: AwslcRecipe, src: str) bool:
     head = os.run("git", ["-C", part, "rev-parse", "HEAD"]).out.trim()
     if co.status != 0 or head != r.commit or not fs.exists(part + "/include/openssl/ssl.h"):
         eprint("tern: the aws-lc checkout isn't the pinned commit " + r.commit + "; trying the release tarball")
-        os.run("rm", ["-rf", part])
+        fs.remove_all(part)
         return false
-    os.run("rm", ["-rf", part + "/.git"])
+    fs.remove_all(part + "/.git")
     fs.rename(part, src)
     return true
 
@@ -138,12 +139,7 @@ fn awslc_source(cache: str, r: AwslcRecipe) str:
         if dl.status != 0:
             return awslc_fail("couldn't download aws-lc from " + r.url + ": " + dl.err.trim())
         fs.rename(tgz + ".part", tgz)
-    sum = ""
-    if which("shasum") != "":
-        sum = os.run("shasum", ["-a", "256", tgz]).out
-    elif which("sha256sum") != "":
-        sum = os.run("sha256sum", [tgz]).out
-    if not sum.starts_with(r.sha256 + " "):
+    if sha256_of(tgz) != r.sha256:
         fs.remove(tgz)
         return awslc_fail("the aws-lc download doesn't match its pinned SHA-256; deleted it, try again")
     un = os.run("tar", ["-xzf", tgz, "-C", base])
@@ -187,7 +183,7 @@ fn awslc_commands(t: Target, root: str, r: AwslcRecipe, src: str, obj: str) [[st
             cmd.push(f)
         if t.kind == "linux" and t.musl:
             cmd.push("-D_GNU_SOURCE")
-        if t.kind == "native" and host_is_mac():
+        if t.kind == "native" and on_mac():
             cmd.push("-mmacosx-version-min=11.0")
         for f in r.flags[group]:
             if t.musl and f == "-DHAVE_LINUX_RANDOM_H":
@@ -211,7 +207,7 @@ fn awslc_rest(a: [str]) [str]:              # all but the first word
     return out
 
 fn awslc_quote(words: [str]) str:
-    return " ".join(words.map(fn(w) sh_quote(w)))
+    return " ".join(words.map(fn(w) quote(w)))
 
 # Builds (or finds) aws-lc for t: the prefix with include/ and lib/libssl.a, lib/libcrypto.a,
 # or "" if it can't (having said why).
@@ -282,12 +278,12 @@ fn awslc_prefix(t: Target, root: str, cache: str) str:
             return awslc_fail("archiving aws-lc failed: " + res.err.trim())
         fs.rename(out + "/lib/" + lib.0 + ".part", out + "/lib/" + lib.0)
     if not fs.exists(out + "/include"):
-        os.run("cp", ["-R", src + "/include", out + "/include"])
-    os.run("rm", ["-rf", out + "/obj"])
+        copy_tree(src + "/include", out + "/include")
+    fs.remove_all(out + "/obj")
     if not fs.rename(out, final):
         if not fs.exists(final + "/lib/libcrypto.a"):   # a leftover without the libraries
-            os.run("rm", ["-rf", final])
+            fs.remove_all(final)
             fs.rename(out, final)
-        os.run("rm", ["-rf", out])                        # (another build got there first)
+        fs.remove_all(out)                        # (another build got there first)
     eprint(f"tern: aws-lc {r.version} for {t.name} is in {final}")
     return final

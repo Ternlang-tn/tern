@@ -1,11 +1,9 @@
-// C helpers for the Tern language server (selfhost/lsp.tn).
+// C helpers for the Tern language server (compiler/lsp/lsp.tn).
 #include "lsp_io.h"
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <unistd.h>
 
 // Reads one message's headers; returns its Content-Length, or -1 at end of input.
 int64_t lsp_read_header(void) {
@@ -32,33 +30,6 @@ char* lsp_read_body(int64_t n) {
 void lsp_write(const char* body) {
     fprintf(stdout, "Content-Length: %zu\r\n\r\n%s", strlen(body), body);
     fflush(stdout);
-}
-
-// Runs a shell command (stdin from /dev/null, stderr dropped) and returns its stdout.
-char* lsp_capture(const char* cmd) {
-    size_t n = strlen(cmd);
-    char* full = malloc(n + 32);
-    snprintf(full, n + 32, "%s </dev/null 2>/dev/null", cmd);
-    FILE* p = popen(full, "r");
-    free(full);
-    size_t cap = 4096, len = 0;
-    char* out = malloc(cap);
-    if (p) {
-        size_t k;
-        while ((k = fread(out + len, 1, cap - len - 1, p)) > 0) {
-            len += k;
-            if (cap - len < 2) out = realloc(out, cap *= 2);
-        }
-        pclose(p);
-    }
-    out[len] = 0;
-    return out;
-}
-
-char* lsp_cwd(void) {
-    char* buf = malloc(PATH_MAX);
-    if (!getcwd(buf, PATH_MAX)) strcpy(buf, ".");
-    return buf;
 }
 
 void lsp_log(const char* s) {        // stderr: the client shows it in its output panel

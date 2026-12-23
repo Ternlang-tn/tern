@@ -14,7 +14,9 @@
 import fs
 import json
 import os
+import path
 from format import format_source
+from host import split_words
 from resolve import os_files
 from targets import host_os
 
@@ -22,8 +24,6 @@ extern "lsp_io.h" source "lsp_io.c":
     fn lsp_read_header() int = "lsp_read_header"
     fn lsp_read_body(n: int) take str = "lsp_read_body"
     fn lsp_write(body: str) = "lsp_write"
-    fn lsp_capture(cmd: str) take str = "lsp_capture"
-    fn lsp_cwd() take str = "lsp_cwd"
     fn lsp_log(s: str) = "lsp_log"
 
 struct Head:
@@ -119,7 +119,7 @@ fn no_id() int:
     return -4611686018427387904
 
 fn lsp_serve(check_cmd: str) int:
-    s = Server(check_cmd, os.env("TERN_ROOT", ""), lsp_cwd(), {}, false, lsp_cwd(), {})
+    s = Server(check_cmd, os.env("TERN_ROOT", ""), os.cwd(), {}, false, os.cwd(), {})
     while true:
         n = lsp_read_header()
         if n < 0:
@@ -245,7 +245,10 @@ fn diagnose(s: mut Server, uri: str):
         tmp = dirname(path) + "/." + stem(basename(path)) + ".lsp.tn"
         fs.write(tmp, text)
         target = tmp
-    out = lsp_capture(s.check_cmd + " --symbols " + shell_quote(target))
+    cmd = split_words(s.check_cmd)
+    cmd.push("--symbols")
+    cmd.push(target)
+    out = os.run(cmd[0], cmd[1..]).out
     if tmp != "":
         fs.remove(tmp)
     lines = text.split("\n")
@@ -295,17 +298,17 @@ fn lookup(s: Server, uri: str, pos: Pos) Loc:
 fn no_def() Def:
     return Def("", "", "", "", 0, 0, 0, "", "")
 
-fn with_file(sy: Syms, old: str, path: str) Syms:  # (the temp file checked for an unsaved buffer)
+fn with_file(sy: Syms, old: str, file: str) Syms:  # (the temp file checked for an unsaved buffer)
     out = Syms([], [])
     for d in sy.defs:
         e = d
         if e.file == old:
-            e.file = path
+            e.file = file
         out.defs.push(e)
     for r in sy.refs:
         e = r
         if e.file == old:
-            e.file = path
+            e.file = file
         out.refs.push(e)
     return out
 
@@ -433,11 +436,11 @@ fn rename(s: Server, idj: str, uri: str, pos: Pos, name: str):
         parts.push(json_quote(path_to_uri(f)) + ":[" + ",".join(edits[f]) + "]")
     respond(idj, "{\"changes\":{" + ",".join(parts) + "}}")
 
-fn find_word(s: Server, path: str, text: str, w: Word) Loc:
+fn find_word(s: Server, file: str, text: str, w: Word) Loc:
     none = Loc(false, "", 0, 0, "", "")
     if w.name == "":
         return none
-    dir = dirname(path)
+    dir = dirname(file)
     mods = imports(text)
     if w.qual != "" and w.qual in mods:
         files = module_files(s.root, dir, w.qual)
@@ -450,7 +453,7 @@ fn find_word(s: Server, path: str, text: str, w: Word) Loc:
         if len(files) > 0:
             return Loc(true, files[0], 0, 0, "import " + w.name, "")
         return none
-    here = search(path, text, w.name)
+    here = search(file, text, w.name)
     if here.found:
         return here
     for m in mods:
@@ -716,8 +719,8 @@ fn walk_symbols(d: str, q: str, out: mut [str]):
         elif not n.contains("."):
             walk_symbols(p, q, &out)
 
-fn file_symbols(path: str, q: str, out: mut [str]):
-    lines = fs.read(path).split("\n")
+fn file_symbols(file: str, q: str, out: mut [str]):
+    lines = fs.read(file).split("\n")
     for i, line in lines:
         t = line.trim()
         pre = def_prefix(t)
@@ -726,8 +729,8 @@ fn file_symbols(path: str, q: str, out: mut [str]):
         name = def_name(t, pre)
         if q == "" or name.lower().contains(q):
             col = indent_of(line) + len(pre)
-            loc = "{\"uri\":" + json_quote(path_to_uri(path)) + ",\"range\":" + range_json(i, col, col + len(name)) + "}"
-            out.push("{\"name\":" + json_quote(name) + f",\"kind\":{symbol_kind(pre)},\"location\":{loc},\"containerName\":" + json_quote(basename(path)) + "}")
+            loc = "{\"uri\":" + json_quote(path_to_uri(file)) + ",\"range\":" + range_json(i, col, col + len(name)) + "}"
+            out.push("{\"name\":" + json_quote(name) + f",\"kind\":{symbol_kind(pre)},\"location\":{loc},\"containerName\":" + json_quote(basename(file)) + "}")
 
 # ------------------------------------------------------------------ completion
 
@@ -994,21 +997,20 @@ fn uri_to_path(uri: str) str:
         else:
             out += p[i]
             i += 1
+    if len(out) > 2 and out.byte(0) == 47 and out.byte(2) == 58:      # (Windows: file:///c%3A/dir)
+        return out[1..]
     return out
 
-fn path_to_uri(path: str) str:
+fn path_to_uri(file: str) str:
     digits = "0123456789ABCDEF"
-    out = "file://"
-    for i in 0..len(path):
-        b = path.byte(i)
+    out = "file://" if file.starts_with("/") else "file:///"
+    for i in 0..len(file):
+        b = file.byte(i)
         if is_ident(b) or b == 45 or b == 46 or b == 47 or b == 126:
-            out += path[i]
+            out += file[i]
         else:
             out += "%" + digits[b / 16] + digits[b % 16]
     return out
-
-fn shell_quote(s: str) str:
-    return "'" + s.replace("'", "'\\''") + "'"
 
 fn basename(p: str) str:
     i = len(p) - 1
@@ -1032,16 +1034,4 @@ fn stem(name: str) str:
     return name
 
 fn abs_path(cwd: str, p: str) str:
-    q = p
-    if not q.starts_with("/"):
-        q = cwd + "/" + q
-    parts: [str] = []
-    for s in q.split("/"):
-        if s == "" or s == ".":
-            continue
-        if s == "..":
-            if len(parts) > 0:
-                parts.pop()
-            continue
-        parts.push(s)
-    return "/" + "/".join(parts)
+    return path.resolve(cwd, p)

@@ -99,12 +99,12 @@ fn main() Result[int, str]:
             return Err(fs.error())
     print(f"created {dest} from the {kind} template")
     if template_deps(dest + "/tern.mod"):          # (web: roost and auth are packages)
-        cmd = "cd " + sh_quote(dest) + " && " + sh_quote(find_root() + "/bin/tern") + " get"
-        if os.run("sh", ["-c", cmd]).status != 0:
+        p = os.spawn_with(os.env("TERN", find_root() + "/bin/tern"), ["get"], os.ProcOpts(dest, [], "null", "null"))
+        p.close_input()
+        if p.wait() != 0:
             print("couldn't fetch the packages in tern.mod: run `tern get` in the project")
-    if git and os.run("sh", ["-c", "command -v git"]).status == 0:
-        if os.run("git", ["-C", dest, "init", "--quiet"]).status == 0:
-            print("initialized a git repository")
+    if git and os.run("git", ["-C", dest, "init", "--quiet"]).status == 0:      # (-1: there's no git)
+        print("initialized a git repository")
     print("")
     print(f"  cd {dest}")
     if kind == "lib":
@@ -118,9 +118,6 @@ fn main() Result[int, str]:
     print("")
     print("AGENTS.md (and CLAUDE.md) tell coding agents how to work on it.")
     return Ok(0)
-
-fn sh_quote(s: str) str:
-    return "'" + s.replace("'", "'\\''") + "'"
 
 # Does the project's tern.mod list any packages?
 fn template_deps(mod: str) bool:

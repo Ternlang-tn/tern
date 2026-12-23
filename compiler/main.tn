@@ -11,21 +11,18 @@ import time
 from syntax import Program
 from checker import check, Err, new_checker, symbols_json
 from codegen import c_build_inputs, c_header, can_fail, exports, Gen, new_gen, program
-from diag import Diag, eprint, find_root, jstr, make_tmp_dir, report, report_with, setenv, unsetenv
+from diag import Diag, eprint, find_root, jstr, report, report_with, setenv, unsetenv
 from format import fmt_command
+from host import cache_home, host_is_arm, Job, make_dirs, on_mac, on_windows, quote, quoted, run_cmd, run_jobs, slashes, split_words, tmp_home, touch, which
 from lsp import lsp_serve
 from resolve import load_program
 from targets import awslc_prefix, CSplit, get_target, is_wasm, JsFn, needs_sqlite, split_c, split_runtime, split_units, shared_ext, sqlite_prefix, Target, target_ar, target_cc, target_cflags, target_libs, target_modes, target_os, target_run, write_loader
 
-extern "stdlib.h":
-    fn c_system(cmd: str) int = "system"
+extern "unistd.h":
+    fn hard_link(old: str, name: str) int = "link"
 
 extern "diag/cli.h":
     fn cli_hash(s: str) str = "tern_cli_hash"
-    fn cli_stamp(path: str) str = "tern_cli_stamp"
-    fn cli_is_dir(path: str) int = "tern_cli_is_dir"
-    fn cli_exe() str = "tern_cli_exe"
-    fn cli_cwd() str = "tern_cli_cwd"
 
 # The version is ROOT/VERSION, the one place it's written (as Go keeps it): "0.0.1" in a
 # checkout, "0.0.1 (COMMIT)" in an installed Tern (tools/release/package.sh adds the commit).
@@ -131,9 +128,6 @@ fn x_checkout(root: str) str:
             k -= 1
         d = d[..k]
     return root
-
-fn quote(s: str) str:          # a shell word
-    return "'" + s.replace("'", "'\\''") + "'"
 
 fn fail(msg: str):
     eprint("tern: " + msg)
@@ -270,13 +264,9 @@ fn module_api(root: str, name: str) str:
     # a first-party package not added yet: the copy an installed Tern bundles
     git_dir = f"{root}/bundled/{name}.git"
     if fs.exists(git_dir):
-        tmp = new_tmp()
-        out = tmp + "/api.tn"
-        if c_system(f"git --git-dir={quote(git_dir)} show HEAD:{name}.tn > {quote(out)} 2>/dev/null") == 0:
-            text = header_comment(fs.read(out))
-            sh("rm -rf " + quote(tmp))
-            return text + f"\n(the API of `import {name}`; `tern add {name}` adds it to this project)"
-        sh("rm -rf " + quote(tmp))
+        api = os.run("git", ["--git-dir=" + git_dir, "show", f"HEAD:{name}.tn"])
+        if api.status == 0:
+            return header_comment(api.out) + f"\n(the API of `import {name}`; `tern add {name}` adds it to this project)"
     return ""
 
 fn header_comment(src: str) str:
@@ -396,34 +386,11 @@ fn lib_name(out: str) str:     # libgame.a -> game
         return b[3..]
     return b
 
-fn is_arm() bool:
-    return c_system("case \"$(uname -m)\" in arm64|aarch64) exit 0;; *) exit 1;; esac") == 0
-
-fn is_mac() bool:
-    return c_system("[ \"$(uname -s)\" = Darwin ]") == 0
-
-fn words(xs: [str]) str:
-    s = ""
-    for x in xs:
-        s += " " + quote(x)
-    return s
-
-fn sh(cmd: str) bool:
-    return c_system(cmd) == 0
-
 # The C compiler's messages are passed on; a missing header or library (a setup problem,
 # not a bug) gets said plainly, with the flags that fix it.
 fn run_cc(cmd: str, cfile: str) bool:
-    r = cc_try(cmd, cfile)
+    r = run_cmd(cmd)
     return cc_report(r.0, r.1, cfile)
-
-# runs the compiler, keeping its messages (success, and what it said) for cc_report
-fn cc_try(cmd: str, cfile: str) (bool, str):
-    errf = cfile + ".cc-err"
-    ok = sh(f"{{ {cmd}; }} 2> {quote(errf)}")
-    msg = fs.read(errf)
-    fs.remove(errf)
-    return (ok, msg)
 
 fn cc_report(ok: bool, msg: str, cfile: str) bool:
     if msg != "":
@@ -461,16 +428,16 @@ fn between(s: str, a: str, b: str) str:
 # kind; --native tunes for this one.
 fn arch_flag(o: Options) str:
     if o.native:
-        if is_arm():
+        if host_is_arm():
             # A VM (Docker Desktop's, many clouds') may report CPU part 0x000, which clang's
             # `native` maps to generic ARMv8.0: no LSE, so every atomic (refcounts) becomes a
             # call. Such a CPU gets the default baseline below instead.
-            if is_mac() or not fs.read("/proc/cpuinfo").contains("CPU part\t: 0x000"):
+            if on_mac() or not fs.read("/proc/cpuinfo").contains("CPU part\t: 0x000"):
                 return "-mcpu=native"
             return "-march=armv8.2-a"
         return "-march=native"
-    if is_arm():
-        if is_mac():
+    if host_is_arm():
+        if on_mac():
             return "-mcpu=apple-m1"
         return "-march=armv8.2-a"
     return "-march=x86-64-v2"
@@ -520,7 +487,7 @@ fn std_build_flags(mods: {str: bool}, t: Target, root: str, cflags: mut [str], l
             cflags.push(f"-I{p}/include")
             ldflags.push(f"{p}/lib/libssl.a")
             ldflags.push(f"{p}/lib/libcrypto.a")
-            if t.kind == "native" and is_mac() or t.kind == "mac-x86" or t.kind == "ios":
+            if t.kind == "native" and on_mac() or t.kind == "mac-x86" or t.kind == "ios":
                 ldflags.push("-Wl,-dead_strip")
             else:
                 ldflags.push("-Wl,--gc-sections")
@@ -558,15 +525,15 @@ fn vendor_object(t: Target, o: Options, root: str, cc: str, tmp: str, name: str,
             kf.push(f)
         obj = dir + "/" + cache_key("", kf, [src], [], []) + ".o"
         if fs.exists(obj):
-            sh(f"touch -c {quote(obj)}")       # (pruning takes what was used longest ago)
+            touch(obj)                         # (pruning takes what was used longest ago)
             return obj
-        sh(f"mkdir -p {quote(dir)}")
+        make_dirs(dir)
     tparts = tmp.split("/")
     part = obj + "." + tparts[len(tparts) - 1] + ".part"   # (builds run at once: each its own)
-    if not run_cc(f"{cc}{words(flags)} -c {quote(src)} -o {quote(part)}", tmp + "/" + name + ".c"):
-        sh(f"rm -f {quote(part)}")
+    if not run_cc(f"{cc}{quoted(flags)} -c {quote(src)} -o {quote(part)}", tmp + "/" + name + ".c"):
+        fs.remove(part)
         return ""
-    if not sh(f"mv -f {quote(part)} {quote(obj)}"):
+    if not fs.rename(part, obj):
         return ""
     return obj
 
@@ -574,19 +541,14 @@ fn cache_dir() str:
     v = os.env("TERN_CACHE", "")
     if v == "0" or v == "off":
         return ""
-    dir = v
-    if dir == "":
-        base = os.env("XDG_CACHE_HOME", "")
-        if base == "":
-            base = os.env("HOME", "/tmp") + "/.cache"
-        dir = base + "/tern"
+    dir = cache_home() if v == "" else slashes(v)
     if cache_writable(dir):
         return dir
     # A sandbox (an agent's, CI's) that only lets us write the workspace and the temp
     # directory: cache there, or every build prints mkdir errors and anything that needs
     # a cached piece (aws-lc for `import tls`) fails. Remembered in TERN_CACHE for the
     # rest of this build and the processes it starts.
-    alt = os.env("TMPDIR", "/tmp") + "/tern-cache-" + os.env("USER", "user")
+    alt = tmp_home() + "/tern-cache-" + os.env("USER", os.env("USERNAME", "user"))
     if alt != dir and cache_writable(alt):
         setenv("TERN_CACHE", alt)
         return alt
@@ -632,7 +594,7 @@ fn cache_key(csrc: str, flags: [str], sources: [str], inc_dirs: [str], lib_dirs:
     for d in lib_dirs:
         for n in fs.list(d).sort_by(fn(x) x):
             if n.starts_with("lib"):
-                parts.push(n + ":" + cli_stamp(join_path(d, n)))
+                parts.push(n + ":" + stamp(join_path(d, n)))
     parts.push(csrc)
     return "tn-" + cli_hash("\n\u0001".join(parts))
 
@@ -643,6 +605,10 @@ fn incs_of(incs: [str], extra: [str]) [str]:
         out.push(d)
     return out
 
+fn stamp(f: str) str:              # changes when the file does
+    s = fs.stat(f)
+    return f"{s.size}:{int(s.modified)}"
+
 fn cache_fetch(dir: str, key: str, out: str, link: bool) bool:
     src = dir + "/" + key
     if not fs.exists(src):
@@ -651,16 +617,21 @@ fn cache_fetch(dir: str, key: str, out: str, link: bool) bool:
     # instead of copying it, so it is the same file every run and macOS checks its code
     # signature once, not on every run (seconds). An entry's bytes never change (its name is
     # their hash), and the link goes when the directory does.
-    if link and sh(f"ln -f {quote(src)} {quote(out)} 2>/dev/null && touch {quote(src)}"):
+    if link and hard_link(src, out) == 0:
+        touch(src)
         return true
     tmp = out + ".tmp"         # a new file: macOS caches code signatures per inode
-    return sh(f"cp -p {quote(src)} {quote(tmp)} && mv -f {quote(tmp)} {quote(out)} && touch {quote(src)}")
+    if not fs.copy(src, tmp) or not fs.rename(tmp, out):
+        return false
+    touch(src)
+    return true
 
 fn cache_store(dir: str, key: str, out: str):
     # (a temporary name per process: two builds of the same program store at once, and a
     # shared one made one of them print a failed mv into the program's output)
-    tmp = quote(dir + "/" + key) + ".$$.tmp"          # ($$: the shell's pid)
-    sh(f"mkdir -p {quote(dir)} && cp -p {quote(out)} {tmp} && mv -f {tmp} {quote(dir + "/" + key)} 2>/dev/null")
+    tmp = f"{dir}/{key}.{os.getpid()}.tmp"
+    if not make_dirs(dir) or not fs.copy(out, tmp) or not fs.rename(tmp, dir + "/" + key):
+        fs.remove(tmp)
     prune_cache(dir)
 
 # The cache holds CACHE_BYTES at most, whatever is built: past that, what was used longest ago
@@ -715,7 +686,7 @@ fn prune_cache(dir: str):
             for old in [f"{dir}/{n}/src.tar.gz", f"{dir}/{n}/{n}"]:
                 st = fs.stat(old)
                 if st.exists and now - st.modified > 86400.0:
-                    sh(f"rm -rf {quote(old)}")
+                    fs.remove_all(old)
 
 # Repeat each #line directive before every C line of its statement (a statement can be
 # several C lines, and each would otherwise count as the next .tn line), and point the
@@ -738,7 +709,7 @@ fn debug_lines(csrc: str, cfile: str) str:
     return "\n".join(out)
 
 fn have_cc(cc: str) bool:
-    return cc.contains("/") or sh(f"command -v {quote(cc)} >/dev/null 2>&1")
+    return which(cc) != ""
 
 # Compile the generated C (plus any C sources from `extern` blocks): an executable, a
 # static library (+ header), or a shared library (+ header). Unchanged builds come from
@@ -751,10 +722,10 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
     bi = c_build_inputs(g)
     ccw = target_cc(t, root)
     ccname = ccw[0]
-    cc = words(ccw).trim()
+    cc = quoted(ccw).trim()
     if not have_cc(ccname):
         hint = "; install clang"
-        if is_mac():
+        if on_mac():
             hint = "; on macOS run `xcode-select --install`"
         eprint(f"tern: the C compiler `{ccname}` isn't installed{hint}")
         return false
@@ -806,7 +777,7 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
     if o.strip:                         # (the name tables are left out by the code generator)
         if is_wasm(t):
             ldflags.push("-Wl,--strip-all")
-        elif t.kind == "native" and is_mac() or t.kind == "mac-x86" or t.kind == "ios":
+        elif t.kind == "native" and on_mac() or t.kind == "mac-x86" or t.kind == "ios":
             ldflags.push("-Wl,-x")      # ld64: no local symbols (the program's functions are all static)
         else:
             ldflags.push("-s")
@@ -848,7 +819,7 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
             hdr = cache_key("", [], [], incs_of(bi.incs, o.inc_dirs), []) if dir != "" else ""
             if not compile_split(sp, bi.sources, hdr, dir, ccw, cc, cflags, ldflags, tmp, out, o.cmd == "run" or o.cmd == "test", lto_cache_dir(t, dir), t.kind == "native"):
                 return false
-        elif not compile_c(bi.sources, o, t, words(target_ar(t, root)), cc, cflags, ldflags, cfile, tmp, out):
+        elif not compile_c(bi.sources, o, t, quoted(target_ar(t, root)), cc, cflags, ldflags, cfile, tmp, out):
             return false
         if key != "":
             cache_store(dir, key, out)
@@ -921,7 +892,7 @@ fn lto_cache_dir(t: Target, dir: str) str:
 # for 2 days go, and the whole is capped (the linker's default cap is 75% of free disk: it grew
 # to 130k files, 4 GB)
 fn lto_cache_flags(d: str) [str]:
-    if is_mac():
+    if on_mac():
         return ["-Wl,-cache_path_lto," + d, "-Wl,-prune_after_lto,172800", "-Wl,-max_relative_cache_size_lto,5"]
     return ["-flto=thin", "-Wl,-plugin-opt,cache-dir=" + d, "-Wl,-plugin-opt,cache-policy=prune_after=48h:cache_size_bytes=512m", "-Wl,-plugin-opt,jobs=" + str(os.cpu_count())]
 
@@ -965,8 +936,8 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
     for f in cflags:
         flags.push(f)
     key = cache_key(sp.rt, flags, [], [], [])
-    cfl = words(cflags) + lto
-    jobs: [str] = []
+    cfl = quoted(cflags) + lto
+    jobs: [Job] = []
     objs: [str] = []
     stores: [str] = []                     # "key obj" of units compiled now, for the cache
     reused: [str] = []                     # cached unit objects linked as they are
@@ -1000,11 +971,12 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
         objs.push(obj)
         fs.write(c, u if head == "" or hflag != "" else head + u)
         pend.push((c, obj, u))
-        jobs.push(f"{cc}{cfl}{hflag} -c {quote(c)} -o {quote(obj)}")
+        jobs.push(Job(f"{cc}{cfl}{hflag} -c {quote(c)} -o {quote(obj)}", ""))
         if ukey != "":
             stores.push(ukey + " " + obj)
     if len(reused) > 0:                    # (now the newest: pruning takes the oldest)
-        sh("touch" + words(reused))
+        for f in reused:
+            touch(f)
     # the runtime: one object, or (native clang builds) RT_UNITS parts compiled at once
     rt_objs: [str] = []
     rt_stores: [str] = []
@@ -1013,22 +985,23 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
     pflags[0] = "runtime parts"
     pflags[1] = rlto
     pkey = cache_key(sp.rt, pflags, [], [], [])
-    rcfl = words(cflags) + rlto
+    rcfl = quoted(cflags) + rlto
     if rt_split and rlto != "":
         rt_objs = cached_parts(dir, pkey)
         if len(rt_objs) > 0:
-            sh("touch" + words(rt_objs))
+            for f in rt_objs:
+                touch(f)
         else:                              # (preprocessed: no #if around what moves)
             fs.write(rt_c, sp.rt)
             rt_i = tmp + "/rt.i"
             parts: [str] = []
-            if sh(f"{cc}{rcfl} -E -P {quote(rt_c)} -o {quote(rt_i)} 2>/dev/null"):
+            if run_cmd(f"{cc}{rcfl} -E -P {quote(rt_c)} -o {quote(rt_i)}").0:
                 parts = split_runtime(fs.read(rt_i), RT_UNITS)
             for n, part in parts:              # (quietly: a part that fails means one object)
                 c = tmp + f"/rt{n}.c"
                 o = tmp + f"/rt{n}.o"
                 fs.write(c, part)
-                jobs.push(f"{{ {cc}{rcfl} -w -c {quote(c)} -o {quote(o)} 2>/dev/null || rm -f {quote(o)}; true; }}")
+                jobs.push(Job(f"{cc}{rcfl} -w -c {quote(c)} -o {quote(o)}", o))
                 rt_objs.push(o)
                 rt_stores.push(pkey + f"-{n} " + o)
     cached = len(rt_objs) > 0                  # (parts: nothing to fetch or store as one object)
@@ -1036,19 +1009,19 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
         cached = cache_fetch(dir, key, rt_o, false)
         if not cached:
             fs.write(rt_c, sp.rt)
-            jobs.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
+            jobs.push(Job(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}", ""))
         rt_objs = [rt_o]
-    r = cc_try(pooled(jobs, tmp), tmp + "/prog.c")
+    r = run_jobs(jobs, tmp)
     if not r.0 and hflag != "" and r.1.contains(hkey):
         # the shared PCH (or its .h) went missing mid-build (another build pruned it, or a cache
         # was cleared): compile these units with the head's text, as without a PCH
-        retry: [str] = []
+        retry: [Job] = []
         for p in pend:
             fs.write(p.0, head + p.2)
-            retry.push(f"{cc}{cfl} -c {quote(p.0)} -o {quote(p.1)}")
+            retry.push(Job(f"{cc}{cfl} -c {quote(p.0)} -o {quote(p.1)}", ""))
         if not cached:
-            retry.push(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}")
-        r = cc_try(pooled(retry, tmp), tmp + "/prog.c")
+            retry.push(Job(f"{cc}{cfl} -c {quote(rt_c)} -o {quote(rt_o)}", ""))
+        r = run_jobs(retry, tmp)
     if not cc_report(r.0, r.1, tmp + "/prog.c"):
         return false
     missing = false
@@ -1077,9 +1050,9 @@ fn compile_units(sp: CSplit, units: [str], head: str, pch: bool, rt_split: bool,
     if lto == "" and rt_objs[0] != rt_o:   # (the runtime's parts are bitcode: their code from the cache)
         for f in lto_cache_flags(rt_lto_cache):
             lf.push(f)
-    link = f"{cc}{cfl}{words(objs)}{words(rt_objs)}{words(sources)} -o {quote(out)}{words(lf)}"
+    link = f"{cc}{cfl}{quoted(objs)}{quoted(rt_objs)}{quoted(sources)} -o {quote(out)}{quoted(lf)}"
     if lto != "":
-        return sh(f"{{ {link}; }} 2>/dev/null")
+        return run_cmd(link).0
     return run_cc(link, tmp + "/prog.c")
 
 # the runtime's parts from the cache, where they are ([] unless all RT_UNITS are there)
@@ -1103,45 +1076,26 @@ fn shared_pch(head: str, hkey: str, dir: str, tmp: str, cc: str) str:
     base = tmp
     if dir != "":
         base = dir + "/pch"
-        sh(f"mkdir -p {quote(base)}")
+        make_dirs(base)
     h = base + "/" + hkey + ".h"
     p = base + "/" + hkey + ".pch"
     flag = " -Xclang -fno-validate-pch -include-pch " + quote(p)
     if fs.exists(p) and fs.exists(h):
-        sh(f"touch -c {quote(p)}")         # (-c: never make an empty one if it was just pruned)
+        touch(p)
         return flag
     if not fs.exists(h):                   # (written whole, then renamed: builds run at once)
         fs.write(tmp + "/head.h", head)
-        sh(f"mv -f {quote(tmp + "/head.h")} {quote(h)}")
-    if not sh(f"{{ {cc} -x c-header {quote(h)} -o {quote(p)}.$$ && mv -f {quote(p)}.$$ {quote(p)}; }} 2>/dev/null"):
+        fs.copy(tmp + "/head.h", f"{h}.{os.getpid()}")      # (tmp may be on another disk)
+        fs.rename(f"{h}.{os.getpid()}", h)
+    part = f"{p}.{os.getpid()}"
+    if not run_cmd(f"{cc} -x c-header {quote(h)} -o {quote(part)}").0 or not fs.rename(part, p):
         return ""
     return flag
 
-# shell commands run as many at a time as there are cores (all at once when they're no more);
-# it fails if any of them does
-fn pooled(cmds: [str], tmp: str) str:
-    n = os.cpu_count()
-    if len(cmds) <= n:
-        return together(cmds)
-    f = tmp + "/jobs"
-    fs.write(f, "\x00".join(cmds) + "\x00")
-    return f"xargs -0 -P {n} -n 1 sh -c < {quote(f)}"
-
-# shell commands run at once; it fails if any of them does
-fn together(cmds: [str]) str:
-    if len(cmds) == 1:
-        return cmds[0]
-    s = ""
-    w = "s=0;"
-    for n, c in cmds:
-        s += f"{c} & p{n}=$!; "
-        w += f" wait $p{n} || s=1;"
-    return s + w + " [ $s -eq 0 ]"
-
 fn compile_c(sources: [str], o: Options, t: Target, ar: str, cc: str, cflags: [str], ldflags: [str], cfile: str, tmp: str, out: str) bool:
-    srcs = words(sources)
+    srcs = quoted(sources)
     if is_wasm(t) and o.kind != "exe":
-        return run_cc(f"{cc}{words(cflags)} {quote(cfile)}{srcs} -o {quote(out)}{words(ldflags)}", cfile)
+        return run_cc(f"{cc}{quoted(cflags)} {quote(cfile)}{srcs} -o {quote(out)}{quoted(ldflags)}", cfile)
     if o.kind == "lib":
         objs: [str] = []
         all_srcs: [str] = [cfile]
@@ -1149,7 +1103,7 @@ fn compile_c(sources: [str], o: Options, t: Target, ar: str, cc: str, cflags: [s
             all_srcs.push(s)
         for n, src in all_srcs:
             obj = f"{tmp}/o{n}.o"
-            if not run_cc(f"{cc}{words(cflags)} -fvisibility=hidden -c {quote(src)} -o {quote(obj)}", cfile):
+            if not run_cc(f"{cc}{quoted(cflags)} -fvisibility=hidden -c {quote(src)} -o {quote(obj)}", cfile):
                 return false
             objs.push(obj)
         for f in ldflags:                  # objects tern built (zstd for compress) go in too
@@ -1157,10 +1111,10 @@ fn compile_c(sources: [str], o: Options, t: Target, ar: str, cc: str, cflags: [s
                 objs.push(f)
         if fs.exists(out):
             fs.remove(out)
-        return sh(f"{ar} rcs {quote(out)}{words(objs)}")
+        return run_cc(f"{ar} rcs {quote(out)}{quoted(objs)}", cfile)
     if o.kind == "shared":
-        return run_cc(f"{cc}{words(cflags)} -fPIC -shared -fvisibility=hidden {quote(cfile)}{srcs} -o {quote(out)}{words(ldflags)}", cfile)
-    return run_cc(f"{cc}{words(cflags)} {quote(cfile)}{srcs} -o {quote(out)}{words(ldflags)}", cfile)
+        return run_cc(f"{cc}{quoted(cflags)} -fPIC -shared -fvisibility=hidden {quote(cfile)}{srcs} -o {quote(out)}{quoted(ldflags)}", cfile)
+    return run_cc(f"{cc}{quoted(cflags)} {quote(cfile)}{srcs} -o {quote(out)}{quoted(ldflags)}", cfile)
 
 fn write_header(g: Gen, out: str, ldflags: [str]):
     h = g
@@ -1246,21 +1200,27 @@ fn missing_features(g: Gen, t: Target) [str]:
     return out
 
 fn new_tmp() str:
-    if make_tmp_dir() == 0:
-        fail("can't make a temporary directory")
-    tmp = os.env("TERN_CLI_TMP", "/tmp")
-    unsetenv("TERN_CLI_TMP")
+    tmp = fs.temp_dir("tern")
+    if tmp == "":
+        fail("can't make a temporary directory: " + fs.error())
     return tmp
 
-fn exit_status(status: int) int:   # system()'s status -> the shell's convention
-    if status % 256 != 0:              # killed by a signal: 128 + signal
-        return 128 + status % 128
-    return status / 256
+# this tern, to run again
+fn cli_exe() str:
+    return fs.realpath(os.executable())
+
+# `tern run TOOL -- ARGS` (a command written in Tern): its exit status
+fn run_tool(root: str, tool: str, args: [str]) int:
+    os.setenv("TERN_ROOT", root)
+    all = ["run", tool, "--"]
+    for a in args:
+        all.push(a)
+    return os.call(cli_exe(), all)
 
 fn main():
     args = os.args()
-    if cli_cwd() != "":                # paths are made absolute with $PWD
-        setenv("PWD", cli_cwd())
+    if os.cwd() != "":                 # paths are made absolute with $PWD
+        setenv("PWD", os.cwd())
     if len(args) < 2:
         eprint(usage())
         os.exit(64)
@@ -1272,14 +1232,14 @@ fn main():
     if args[1] == "version" or args[1] == "--version":
         where = root
         v = version(root)
-        if found == 0:
+        if not found:
             where = "not found (set TERN_ROOT to a Tern checkout)"
             v = "unknown"
         print(f"tern {v}\nroot: {where}")
         return
     if args[1] == "fmt":               # needs nothing from the root
         os.exit(fmt_command(args[2..]))
-    if found == 0 or not fs.exists(root + "/runtime/tern_rt.h"):
+    if not found or not fs.exists(root + "/runtime/tern_rt.h"):
         eprint(f"tern: can't find the Tern runtime (runtime/tern_rt.h) above {cli_exe()}; set TERN_ROOT to a Tern checkout")
         os.exit(1)
     if args[1].ends_with(".tn"):       # `tern prog.tn a b`: run, the rest are its args
@@ -1297,16 +1257,18 @@ fn main():
         os.exit(guide(root, rest))
     if cmd == "x":                     # `tern run TOP/tools/x.tn -- args`, TOP the checkout we're in
         top = x_checkout(root)
-        env = "TERN_ROOT=" + quote(top)
         if not fs.exists(top + "/bin/tern"):    # a fresh checkout: its tasks use this tern
-            env += " TERN=" + quote(cli_exe())
-        line = env + " " + quote(cli_exe()) + " run " + quote(top + "/tools/x.tn") + " --" + words(rest)
-        os.exit(exit_status(c_system(line)))
+            setenv("TERN", cli_exe())
+        os.exit(run_tool(top, top + "/tools/x.tn", rest))
     if cmd == "sqlgen" or cmd == "migrate" or cmd == "new" or cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "openapi-client" or cmd == "get" or cmd == "audit" or cmd == "repl":
         tool = "pkg" if cmd == "add" or cmd == "remove" or cmd == "search" or cmd == "get" or cmd == "audit" else cmd.replace("-", "_")   # commands written in Tern:
-        pre = " " + cmd if tool == "pkg" else ""                                        # `tern run ROOT/tools/TOOL.tn -- args`
-        line = "TERN_ROOT=" + quote(root) + " TERN=" + quote(cli_exe()) + " " + quote(cli_exe()) + " run " + quote(root + "/tools/" + tool + ".tn") + " --" + pre + words(rest)
-        os.exit(exit_status(c_system(line)))
+        if tool == "pkg":                                                               # `tern run ROOT/tools/TOOL.tn -- args`
+            named = [cmd]
+            for a in rest:
+                named.push(a)
+            rest = named
+        setenv("TERN", cli_exe())
+        os.exit(run_tool(root, root + "/tools/" + tool + ".tn", rest))
     if cmd == "lsp":
         os.exit(lsp_serve(quote(cli_exe()) + " check --json"))
     o = parse_args(args)
@@ -1317,7 +1279,8 @@ fn main():
         os.exit(64)
     if len(o.paths) > 1:
         usage_error(f"one file at a time (got {" ".join(o.paths)}); program arguments go after `--`")
-    path = o.paths[0]
+    path = slashes(o.paths[0])
+    o.out = slashes(o.out)
     if not fs.exists(path):
         eprint(f"tern: can't open {path}")
         os.exit(66)
@@ -1346,7 +1309,7 @@ fn main():
     if cmd == "run":
         setenv("TERN_ROOT", root)
         status = target_run(get_target(o.target), root, out, o.run_args)
-    sh("rm -rf " + quote(tmp))
+    fs.remove_all(tmp)
     os.exit(status)
 
 # ============================================================== tern test
@@ -1361,10 +1324,10 @@ fn walk_tests(d: str, files: mut [str]):
     for n in names:
         # (not hidden files: a run's own harness, .<name>.<run>.tern_test.tn, sits beside the
         # file it tests while that run compiles, and another run must not take it for a test)
-        if n.ends_with("_test.tn") and not n.starts_with(".") and cli_is_dir(join_path(d, n)) == 0:
+        if n.ends_with("_test.tn") and not n.starts_with(".") and not fs.stat(join_path(d, n)).is_dir:
             files.push(join_path(d, n))
     for n in names:
-        if not skip_dir(n) and cli_is_dir(join_path(d, n)) != 0:
+        if not skip_dir(n) and fs.stat(join_path(d, n)).is_dir:
             walk_tests(join_path(d, n), &files)
 
 fn is_word(c: int) bool:
@@ -1427,7 +1390,7 @@ fn run_tests(root: str, o: Options) int:
     if len(paths) == 0:
         paths = ["."]
     for p in paths:
-        if cli_is_dir(p) != 0:
+        if fs.stat(p).is_dir:
             walk_tests(p, &files)
         elif fs.exists(p):
             files.push(p)
@@ -1489,8 +1452,10 @@ fn run_test_file(root: str, o: Options, path: str) [int]:     # [passed, failed]
         # makes with fs.temp_dir and forgets doesn't pile up, test run after test run)
         td = tmp + "/tmp-" + n
         fs.mkdir(td)
-        st = c_system(f"TMPDIR={quote(td + "/")} {quote(binary)} {n} > {quote(tmp + "/out")} 2>&1")
-        sh("rm -rf " + quote(td))
+        p = os.spawn_with(binary, [n], os.ProcOpts("", ["TMPDIR=" + td], tmp + "/out", "out"))
+        p.close_input()
+        st = p.wait()
+        fs.remove_all(td)
         dt = time.now_ms() - t0
         out = fs.read(tmp + "/out")
         if st == 0:
@@ -1499,11 +1464,11 @@ fn run_test_file(root: str, o: Options, path: str) [int]:     # [passed, failed]
         else:
             failed += 1
             print(f"FAIL  {n} ({dt} ms)")
-            if st % 256 != 0:
-                out += f"killed by signal {st % 128}\n"
+            if st > 128 and st < 160:
+                out += f"killed by signal {st - 128}\n"
         if out != "" and (st != 0 or o.verbose):
             print(indent_output(out)[..len(indent_output(out)) - 1])
-    sh("rm -rf " + quote(tmp))
+    fs.remove_all(tmp)
     word = "ok  "
     if failed > 0:
         word = "FAIL"

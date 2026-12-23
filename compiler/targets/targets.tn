@@ -17,6 +17,7 @@
 import fs
 import os
 from diag import eprint
+from host import cache_home, home, host_is_arm, make_dirs, on_mac, on_windows, passed_env, quote, slashes, tmp_home, which
 
 struct Target:
     name: str
@@ -45,6 +46,8 @@ fn base(name: str, kind: str) Target:
                   musl=false, threads=false)
 
 fn get_target(name: str) Target:
+    if name == "native" and on_windows():       # (its C compiler is llvm-mingw's)
+        return get_target("windows")
     if name == "native":
         return base(name, "native")
     if name == "macos-x86_64":
@@ -102,14 +105,9 @@ fn target_os(t: Target) str:
         return t.kind
     return "other"
 
-fn host_os() str:                  # (from files that are always there: no `uname` to start)
-    if fs.exists("/System/Library/CoreServices"):
-        return "macos"
-    if fs.exists("/proc/self"):
-        return "linux"
-    if os.env("OS", "") == "Windows_NT":
-        return "windows"
-    return "other"
+fn host_os() str:
+    n = os.name()
+    return n if n == "macos" or n == "linux" or n == "windows" else "other"
 
 fn target_error(msg: str):
     eprint("tern: " + msg)
@@ -127,25 +125,6 @@ fn is_wasm(t: Target) bool:
 
 # ---------------------------------------------------------------- the host
 
-fn shell(cmd: str) os.Output:
-    return os.run("sh", ["-c", cmd])
-
-fn which(prog: str) str:           # the program's path on $PATH, or ""
-    r = shell("command -v " + sh_quote(prog))
-    if r.status != 0:
-        return ""
-    return r.out.trim()
-
-fn sh_quote(s: str) str:
-    return "'" + s.replace("'", "'\\''") + "'"
-
-fn host_is_mac() bool:
-    return shell("uname -s").out.trim() == "Darwin"
-
-fn host_is_arm() bool:
-    m = shell("uname -m").out.trim()
-    return m == "arm64" or m == "aarch64"
-
 fn is_dir(p: str) bool:
     return fs.stat(p).is_dir
 
@@ -155,9 +134,6 @@ fn brew_prefix(formula: str) str:
         if is_dir(p):
             return p
     return ""
-
-fn home() str:
-    return os.env("HOME", "")
 
 # ---------------------------------------------------------------- compiler, flags, libraries
 
@@ -250,7 +226,7 @@ fn shared_ext(t: Target) str:
         return ".dll"
     if t.kind == "ios" or t.kind == "mac-x86":
         return ".dylib"
-    if host_is_mac():
+    if on_mac():
         return ".dylib"
     return ".so"
 
@@ -283,12 +259,12 @@ fn wasm_toolchain() [str]:
 # LLVM_MINGW_PATH, or on $PATH.
 fn mingw_bin(t: Target, prog: str) str:
     name = t.triple + "-" + prog
-    dir = os.env("LLVM_MINGW_PATH", "")
-    if dir != "" and fs.exists(dir + "/bin/" + name):
-        return dir + "/bin/" + name
+    dir = slashes(os.env("LLVM_MINGW_PATH", ""))
+    if dir != "" and which(dir + "/bin/" + name) != "":
+        return which(dir + "/bin/" + name)
     found = which(name)
     if found == "":
-        target_error("the windows target needs llvm-mingw: unpack a release from https://github.com/mstorsjo/llvm-mingw/releases and set LLVM_MINGW_PATH to it (or put its bin/ on PATH)")
+        target_error((("building" if on_windows() else "the windows target") + " needs llvm-mingw, a C compiler for Windows: unpack a release from https://github.com/mstorsjo/llvm-mingw/releases (the ucrt one) and set LLVM_MINGW_PATH to it, or put its bin directory on PATH"))
     return found
 
 fn android_sdk() str:
@@ -307,7 +283,7 @@ fn ndk() str:
 
 fn ndk_bin(t: Target, prog: str) str:
     h = "linux-x86_64"
-    if host_is_mac():
+    if on_mac():
         h = "darwin-x86_64"
     return ndk() + "/toolchains/llvm/prebuilt/" + h + "/bin/" + prog
 
@@ -329,15 +305,16 @@ fn docker_image(t: Target, root: str) str:
             target_error("couldn't build the Linux image (is Docker running?)\n" + e)
     return tag
 
-# `docker run ...` up to the image; with pass_env, the TERN_* and DBPATH variables go in
-# (as a shell expansion, so the result must be run by a shell).
+# `docker run ...` up to the image; with pass_env, the TERN_* and DBPATH variables go in.
 fn docker(t: Target, root: str, pass_env: bool) [str]:
     out = ["docker", "run", "--rm", "-i", "--platform", t.platform, "-w", os.env("PWD", ".")]
     for m in docker_mounts(root):
         out.push("-v")
         out.push(m + ":" + m)
     if pass_env:
-        out.push("$(env | grep -o '^TERN_[A-Za-z0-9_]*\\|^DBPATH' | sed 's/^/-e /')")
+        for name in passed_env():
+            out.push("-e")
+            out.push(name)
     out.push(docker_image(t, root))
     return out
 
@@ -350,20 +327,17 @@ fn docker(t: Target, root: str, pass_env: bool) [str]:
 # already mounted.
 fn docker_mounts(root: str) [str]:
     want: [str] = []
-    if host_is_mac():
+    if on_mac():
         want = ["/Users", "/private", "/var/folders"]
     cache = os.env("TERN_CACHE", "")
     if cache == "0" or cache == "off":
         cache = ""
     elif cache == "":
-        base = os.env("XDG_CACHE_HOME", "")
-        if base == "":
-            base = home() + "/.cache"
-        cache = base + "/tern"
+        cache = cache_home()
     # (made now: the mounts are worked out once a build, before anything is cached)
-    if cache != "" and not is_dir(cache):
-        shell("mkdir -p " + sh_quote(cache) + " 2>/dev/null")
-    for p in [root, cache, os.env("TMPDIR", "/tmp"), "/tmp", os.env("PWD", "")]:
+    if cache != "":
+        make_dirs(cache)
+    for p in [root, cache, tmp_home(), "/tmp", os.env("PWD", "")]:
         want.push(p)
     out: [str] = []
     for p0 in want:
@@ -387,24 +361,13 @@ fn docker_mounts(root: str) [str]:
 
 # ---------------------------------------------------------------- running
 
-# A command line: each word quoted for the shell, except the $(...) expansions docker() adds.
-fn command_line(words: [str]) str:
-    parts: [str] = []
-    for w in words:
-        if w.starts_with("$("):
-            parts.push(w)
-        else:
-            parts.push(sh_quote(w))
-    return " ".join(parts)
-
-extern "stdlib.h":
-    fn t_system(cmd: str) int = "system"
-
-fn system_status(cmd: str) int:        # system()'s status -> the shell's convention
-    s = t_system(cmd)
-    if s % 256 != 0:
-        return 128 + s % 128
-    return s / 256
+# Runs a command with our stdin, stdout and stderr: its exit status (127 if it can't be started).
+fn call(words: [str]) int:
+    st = os.call(words[0], words[1..])
+    if st < 0:
+        eprint("tern: " + os.error())
+        return 127
+    return st
 
 # Runs the built program with its stdin/stdout/stderr; its exit status.
 fn target_run(t: Target, root: str, binary: str, args: [str]) int:
@@ -412,7 +375,7 @@ fn target_run(t: Target, root: str, binary: str, args: [str]) int:
     if t.kind == "linux":
         words = docker(t, root, true)
         words.push(binary)
-    elif t.kind == "windows":
+    elif t.kind == "windows" and not on_windows():
         wine = which("wine")
         if wine == "":
             target_error("running a Windows program here needs Wine (`wine` on PATH)")
@@ -425,7 +388,7 @@ fn target_run(t: Target, root: str, binary: str, args: [str]) int:
         return android_run(binary, args)
     for a in args:
         words.push(a)
-    return system_status(command_line(words))
+    return call(words)
 
 fn wasm_runner(t: Target, binary: str) [str]:
     node = which("node")
@@ -459,8 +422,9 @@ fn ios_run(t: Target, binary: str, args: [str]) int:
     words = ["xcrun", "simctl", "spawn", "booted", binary]
     for a in args:
         words.push(a)
-    pass_env = "for k in $(env | grep -o '^TERN_[A-Za-z0-9_]*\\|^DBPATH'); do export \"SIMCTL_CHILD_$k=$(printenv \"$k\")\"; done; "
-    return system_status(pass_env + command_line(words))
+    for k in passed_env():
+        os.setenv("SIMCTL_CHILD_" + k, os.env(k, ""))
+    return call(words)
 
 struct SimDevice:
     name: str
@@ -511,13 +475,13 @@ fn android_run(binary: str, args: [str]) int:
             connected = true
     if not connected:
         target_error("no Android device or emulator is connected (start one, e.g. `emulator -avd Pixel_9a -no-window &`, then `adb wait-for-device`)")
-    remote = f"/data/local/tmp/tern_{os.env("PPID", "0")}_{basename_of(binary)}"
+    remote = f"/data/local/tmp/tern_{os.getpid()}_{basename_of(binary)}"
     if os.run(a, ["push", binary, remote]).status != 0:
         target_error("adb push failed")
-    env = shell("env | grep '^TERN_\\|^DBPATH=' | tr '\\n' ' '").out
+    env = " ".join(passed_env().map(fn(k) k + "=" + quote(os.env(k, ""))))
     q: [str] = []
     for x in args:
-        q.push(sh_quote(x))
+        q.push(quote(x))
     r = os.run(a, ["shell", f"cd /data/local/tmp && chmod 755 {remote} && {env} {remote} {" ".join(q)}; echo \"__tern_rc=$?\" >&2; rm -f {remote}"])
     if r.out.ends_with("\n"):
         print(r.out[..len(r.out) - 1])

@@ -8,13 +8,30 @@
 # sets $TERN_DIAG to "text" or "json" first, and then it is a full report and exit 1.
 import fs
 import os
+import path
 
 extern "cli.h" source "cli.c":
-    fn find_root() int = "tern_cli_find_root"
     fn eprint(s: str) = "tern_cli_eprint"
-    fn setenv(name: str, value: str) int = "tern_cli_setenv"
-    fn unsetenv(name: str) int = "tern_cli_unsetenv"
-    fn make_tmp_dir() int = "tern_cli_mkdtemp"
+
+fn setenv(name: str, value: str):
+    os.setenv(name, value)
+
+fn unsetenv(name: str):
+    os.setenv(name, "")
+
+# Unless $TERN_ROOT is set, sets it to the Tern checkout this binary belongs to: the first
+# directory above the (symlink-resolved) executable that has runtime/tern_rt.h. False if none.
+fn find_root() bool:
+    if os.env("TERN_ROOT", "") != "":
+        return true
+    d = path.dir(fs.realpath(os.executable()))
+    while not fs.exists(d + "/runtime/tern_rt.h"):
+        up = path.dir(d)
+        if up == d:
+            return false
+        d = up
+    os.setenv("TERN_ROOT", d)
+    return true
 
 struct Diag:
     file: str
@@ -43,19 +60,7 @@ fn warn_at(file: str, line: int, msg: str):
         eprint(f"{shown(file)}:{line}: warning: {msg}")
 
 fn abs_path(p: str) str:           # os.path.abspath, using $PWD for the working directory
-    q = p
-    if not q.starts_with("/"):
-        q = os.env("PWD", "") + "/" + q
-    parts: [str] = []
-    for s in q.split("/"):
-        if s == "" or s == ".":
-            continue
-        if s == "..":
-            if len(parts) > 0:
-                parts.pop()
-            continue
-        parts.push(s)
-    return "/" + "/".join(parts)
+    return path.resolve(os.env("PWD", "/"), p)
 
 fn shown(file: str) str:           # relative to the working directory when it's inside it
     a = abs_path(file)

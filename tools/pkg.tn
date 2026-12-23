@@ -62,11 +62,11 @@ fn index_dir() Result[str, str]:
         return Ok(root() + "/index")
     if fs.stat(src).is_dir:
         return Ok(src)
-    cache = os.env("HOME", "/tmp") + "/.cache/tern/index"
+    cache = os.env("HOME", os.env("LOCALAPPDATA", "/tmp").replace("\\", "/")) + "/.cache/tern/index"
     stamp = cache + "/.fetched"
     if not fs.exists(cache + "/.git"):
         fs.remove_all(cache)
-        os.run("mkdir", ["-p", cache])
+        make_parents(cache + "/x")
         r = os.run("git", ["clone", "--quiet", "--depth", "1", src, cache])
         if r.status != 0:
             return Err(f"can't fetch the package index {src}: {r.err.trim()}")
@@ -364,15 +364,35 @@ fn set_mod_line(name: str, spec: str):
 
 # ---- a package's files, hash, and capabilities
 
-# Every regular file under dir (not .git/, not the top-level .commit marker), relative and
-# sorted; an error for a symlink or special file, or more than MAX_BYTES in all.
-fn package_files(dir: str, what: str) Result[[str], str]:
+# the first thing under dir (not in .git/) that isn't a plain file or directory; "" if none
+fn odd_file(dir: str, what: str) Result[str, str]:
+    if os.name() == "windows":                 # (its `find` is another program; a link's real path is elsewhere)
+        return Ok(link_under(dir, fs.realpath(dir), true))
     odd = os.run("find", [dir, "-mindepth", "1", "(", "-path", dir + "/.git", "-prune", ")", "-o",
                           "(", "-not", "-type", "f", "-not", "-type", "d", "-print", ")"])
     if odd.status != 0:
         return Err(f"{what}: can't list its files: {odd.err.trim()}")
-    if odd.out.trim() != "":
-        return Err(f"{what}: has a symlink or special file ({odd.out.trim().split("\n")[0][len(dir) + 1..]}); packages may hold only regular files")
+    return Ok(odd.out.trim().split("\n")[0])
+
+fn link_under(dir: str, real: str, top: bool) str:
+    for n in fs.list(dir):
+        if top and n == ".git":
+            continue
+        p = dir + "/" + n
+        if fs.realpath(p).lower() != (real + "/" + n).lower():
+            return p
+        if fs.stat(p).is_dir:
+            odd = link_under(p, real + "/" + n, false)
+            if odd != "":
+                return odd
+    return ""
+
+# Every regular file under dir (not .git/, not the top-level .commit marker), relative and
+# sorted; an error for a symlink or special file, or more than MAX_BYTES in all.
+fn package_files(dir: str, what: str) Result[[str], str]:
+    odd = odd_file(dir, what)?
+    if odd != "":
+        return Err(f"{what}: has a symlink or special file ({odd[len(dir) + 1..]}); packages may hold only regular files")
     out: [str] = []
     total = 0
     for f in fs.walk(dir):
@@ -595,7 +615,8 @@ fn make_parents(path: str):
             fs.mkdir(d)
 
 # The registry's rules for a package's paths (so git and the mirror refuse the same ones):
-# printable ASCII without \ : * ? " < > |, no `..` or `.git` segment, no two paths that differ
+# printable ASCII without \ : * ? " < > |, no `..` or `.git` segment (nor a name Windows takes
+# for one: it drops a final "." or space, and git~1 is .git's short name), no two paths that differ
 # only in case, at most 5000 files, and a .tn file at the top.
 fn check_paths(paths: [str], what: str) Result[int, str]:
     if len(paths) > 5000:
@@ -608,7 +629,7 @@ fn check_paths(paths: [str], what: str) Result[int, str]:
             if b < 32 or b > 126 or b == 92 or b == 58 or b == 42 or b == 63 or b == 34 or b == 60 or b == 62 or b == 124:
                 return Err(f"{what}: has a file whose name can't be used everywhere ({p})")
         for seg in p.split("/"):
-            if seg == ".." or seg == "." or seg == "" or seg.lower() == ".git":
+            if seg == ".." or seg == "." or seg == "" or seg.lower() == ".git" or seg.lower() == "git~1" or seg.ends_with(".") or seg.ends_with(" "):
                 return Err(f"{what}: has an unsafe path ({p})")
         low = p.lower()
         if low in lower:

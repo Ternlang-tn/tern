@@ -6,6 +6,7 @@
 # program's own names stay plain), so the checker sees one flat program.
 import fs
 import os
+import path
 from diag import fail_at, parsing, warn_at
 from syntax import Arm, Capture, const_value, Expr, expr_line, Field, FPart, Func, Import, is_blank, is_const, Kw, LParam, Param, parse, Pattern, Program, Stmt, Task, TypeAlias, TypeDecl, Variant
 from checker import handle_parts, is_builtin, is_handle
@@ -41,8 +42,10 @@ struct Loader:
 fn fail(file: str, line: int, msg: str):
     fail_at(file, line, msg)
 
-fn dirname(path: str) str:
-    parts = path.split("/")
+fn dirname(p: str) str:
+    if path.is_abs(p) and not p.starts_with("/"):        # (Windows: "C:/" is the top)
+        return path.dir(p)
+    parts = p.split("/")
     if len(parts) <= 1:
         return "."
     parts.pop()
@@ -52,7 +55,7 @@ fn dirname(path: str) str:
     return d
 
 fn join_path(a: str, b: str) str:
-    if b.starts_with("/"):
+    if path.is_abs(b):
         return b
     if a.ends_with("/"):
         return a + b
@@ -62,7 +65,7 @@ fn pkg_root(project: str) str:      # the nearest directory at or above it holdi
     d = project
     if d == ".":
         d = os.env("PWD", ".")
-    elif not d.starts_with("/"):
+    elif not path.is_abs(d):
         d = os.env("PWD", ".") + "/" + d
     while true:
         if fs.exists(join_path(d, "tern.mod")):
@@ -73,9 +76,9 @@ fn pkg_root(project: str) str:      # the nearest directory at or above it holdi
         d = up
     return ""
 
-fn find_module(l: Loader, name: str, line: int, path: str) [str]:
+fn find_module(l: Loader, name: str, line: int, file: str) [str]:
     if name == "main":
-        fail(path, line, "there can't be a module named `main`: that name is the program's own")
+        fail(file, line, "there can't be a module named `main`: that name is the program's own")
     files = locate_module(l, name)
     if len(files) > 0:
         return files
@@ -83,10 +86,10 @@ fn find_module(l: Loader, name: str, line: int, path: str) [str]:
     for base in [join_path(l.root, "library"), l.project, join_path(root, "deps")]:
         others = fs.list(join_path(base, name)).filter(fn(x) x.ends_with(".tn") and not x.ends_with("_test.tn"))
         if len(others) > 0:
-            fail(path, line, f"module `{name}` has no file for this target (it has {", ".join(others.sorted())}); {name}_other.tn would be for the systems without one")
+            fail(file, line, f"module `{name}` has no file for this target (it has {", ".join(others.sorted())}); {name}_other.tn would be for the systems without one")
     if root != "":
-        fail(path, line, f"can't find module `{name}` (looked in the standard library, {l.project}, and {root}/deps; add it to tern.mod and run `tern get`)")
-    fail(path, line, f"can't find module `{name}` (looked in the standard library and {l.project})")
+        fail(file, line, f"can't find module `{name}` (looked in the standard library, {l.project}, and {root}/deps; add it to tern.mod and run `tern get`)")
+    fail(file, line, f"can't find module `{name}` (looked in the standard library and {l.project})")
     return []
 
 # The files of module `name` ([] if there is none): library/std, the first-party packages in

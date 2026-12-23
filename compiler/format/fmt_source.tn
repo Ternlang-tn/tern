@@ -7,8 +7,10 @@
 #   fmt_command(args) int         `tern fmt [--check] [paths...]`; returns the exit status
 import fs
 
+fn is_dir(p: str) bool:
+    return fs.stat(p).is_dir
+
 extern "fmt_io.h" source "fmt_io.c":
-    fn is_dir(path: str) bool = "tern_fmt_is_dir"
     fn eprint(s: str) = "tern_fmt_eprint"
 
 struct Tok:

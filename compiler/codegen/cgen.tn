@@ -1788,10 +1788,10 @@ fn hoist_unique(g: mut Gen, names: {str: bool}, lines: mut [str], p: str) [int]:
 fn hoist_fields(g: mut Gen, paths: [str], lines: mut [str], p: str) [str]:
     k = cur(g)
     out: [str] = []
-    for path in paths:
-        if path in g.fxs[k].hoisted:
+    for place in paths:
+        if place in g.fxs[k].hoisted:
             continue
-        parts = path.split(".")
+        parts = place.split(".")
         if lookup(&g, parts[0]).lvl != k:
             continue                            # (a task's captured variable)
         chain = Expr.Name(0, "", parts[0], "")
@@ -1804,8 +1804,8 @@ fn hoist_fields(g: mut Gen, paths: [str], lines: mut [str], p: str) [str]:
         lv = place_lv(&g, chain, &cx)
         v = tmp(&g, "_hf")
         lines.push(p + f"{ctype(t)} {v} = {mangle(t)}_unique_c(&{lv});")
-        g.fxs[k].hoisted[path] = v
-        out.push(path)
+        g.fxs[k].hoisted[place] = v
+        out.push(place)
     return out
 
 # Before a loop: a `mut` array parameter the loop only reads and writes element by element
@@ -3914,14 +3914,14 @@ fn gen_serve(g: mut Gen, args: [Expr], cx: mut StmtCtx) CE:
 
 # the runtime with its `#include "x.h"` files inlined, so the output is one C file
 # (win.h only in a Windows program: a tenth of the runtime's text)
-fn inline_runtime(path: str, windows: bool) str:
-    dir = path
-    k = len(path) - 1
-    while k >= 0 and path.byte(k) != 47:
+fn inline_runtime(file: str, windows: bool) str:
+    dir = file
+    k = len(file) - 1
+    while k >= 0 and file.byte(k) != 47:
         k -= 1
-    dir = path[..k]
+    dir = file[..k]
     out: [str] = []
-    for line in fs.read(path).split("\n"):
+    for line in fs.read(file).split("\n"):
         if line.starts_with("#include \""):
             name = line.split("\"")[1]
             if windows or name != "win.h":

@@ -6,6 +6,7 @@ import fs
 import os
 import random
 from diag import eprint
+from host import sha256_of
 
 const SQLITE_VERSION = "3.55.0"
 const SQLITE_NAME = "sqlite-amalgamation-3550000"
@@ -45,14 +46,11 @@ fn sqlite_build(t: Target, root: str, out: str) str:        # what went wrong, o
     dl = os.run("curl", ["-fsSL", "--retry", "2", "-o", zip, SQLITE_URL])
     if dl.status != 0:
         return f"couldn't download SQLite from {SQLITE_URL}: {dl.err.trim()}"
-    sum = os.run("shasum", ["-a", "256", zip])
-    if sum.status != 0:
-        sum = os.run("sha256sum", [zip])
-    if not sum.out.starts_with(SQLITE_SHA256 + " "):
+    if sha256_of(zip) != SQLITE_SHA256:
         return "the SQLite download doesn't match its pinned SHA-256"
     un = os.run("unzip", ["-q", zip, "-d", out])
-    if un.status != 0:
-        un = os.run("tar", ["-xf", zip, "-C", out])         # (Windows and macOS: tar reads zip files)
+    if un.status != 0:                                      # (Windows has only tar, which reads zip files there)
+        un = os.run("tar", ["-xf", zip, "-C", out])
     src = out + "/" + SQLITE_NAME
     if not fs.exists(src + "/sqlite3.c"):
         return "couldn't unpack SQLite: " + un.err.trim()

@@ -3,6 +3,7 @@
 set -u
 dir=$(cd "$1" && pwd); cd "$(dirname "$0")/.."
 export dir
+MSYS_NO_PATHCONV=1 cmd /c "if not exist \\tmp mkdir \\tmp"          # the tests write under /tmp: that directory of this drive
 one() {
   n=$(basename "$1" .exe); r=$dir/r-$n
   timeout 90 "$1" > "$r.out" 2> "$r.all" < /dev/null; rc=$?

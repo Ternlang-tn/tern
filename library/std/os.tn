@@ -16,6 +16,10 @@
 #   os.run_input(cmd str, args [str], input str) Output     ... with input as its stdin
 #       Output fields: status (exit code; 128+n if killed by signal n; -1 if it couldn't be
 #       started, and then err says why), out (its stdout), err (its stderr)
+#   os.call(cmd str, args [str]) int        run a program with our stdin, stdout and stderr (an editor,
+#                                           a tool's own output) and wait for it: its exit status, or
+#                                           -1 if it couldn't be started (os.error() says why). Ctrl-C
+#                                           goes to it, not to us. Holds the thread, not just the task
 #   os.wait_signal() str                    wait for SIGINT, SIGTERM, SIGHUP, SIGUSR1 or SIGUSR2 and
 #                                           return its name; the first call makes those signals
 #                                           events instead of ending the program. Each signal goes

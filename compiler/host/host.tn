@@ -1,0 +1,203 @@
+# The machine the compiler runs on: which system it is, finding programs, running commands.
+# Nothing here (or anywhere in the compiler) starts a shell, so it's the same on Windows.
+import crypto
+import fs
+import os
+import path
+import time
+
+extern "utime.h":
+    fn utime(path: str, times: ptr) int
+
+fn on_windows() bool:
+    return os.name() == "windows"
+
+fn on_mac() bool:
+    return os.name() == "macos"
+
+fn host_is_arm() bool:
+    if on_windows():
+        return false                       # (there's an x86-64 build only, which Windows on Arm runs too)
+    m = os.run("uname", ["-m"]).out.trim()
+    return m == "arm64" or m == "aarch64"
+
+# a path from the environment or the command line, with "/" on Windows too
+fn slashes(p: str) str:
+    return p.replace("\\", "/") if on_windows() else p
+
+fn home() str:
+    return slashes(os.env("HOME", os.env("USERPROFILE", "")))
+
+# where the build cache goes unless TERN_CACHE says
+fn cache_home() str:
+    x = os.env("XDG_CACHE_HOME", "")
+    if x != "":
+        return slashes(x) + "/tern"
+    if on_windows():
+        return slashes(os.env("LOCALAPPDATA", home() + "/AppData/Local")) + "/tern/cache"
+    return (home() if home() != "" else "/tmp") + "/.cache/tern"
+
+fn tmp_home() str:
+    t = os.env("TMPDIR", os.env("TEMP", "")) if on_windows() else os.env("TMPDIR", "/tmp")
+    return slashes(t)
+
+fn make_dirs(dir: str) bool:               # with its parents
+    if fs.exists(dir):
+        return true
+    up = path.dir(dir)
+    if up != dir and not make_dirs(up):
+        return false
+    return fs.mkdir(dir) or fs.exists(dir)
+
+fn touch(p: str):                          # now used (the build cache drops what was used longest ago)
+    utime(p, null)
+
+fn which(prog: str) str:                   # the program's path on $PATH, or ""
+    exts = [""]
+    if on_windows():
+        exts = [".exe", ".cmd", ".bat", ""]
+    if prog.contains("/") or path.is_abs(prog):
+        for e in exts:
+            if is_program(prog + e):
+                return slashes(prog + e)
+        return ""
+    for d in os.env("PATH", "").split(";" if on_windows() else ":"):
+        for e in exts:
+            p = slashes("." if d == "" else d) + "/" + prog + e
+            if is_program(p):
+                return p
+    return ""
+
+extern "unistd.h":
+    fn access(path: str, mode: int) int
+
+fn is_program(p: str) bool:
+    s = fs.stat(p)
+    return s.exists and not s.is_dir and (on_windows() or access(p, 1) == 0)
+
+# ---- commands: one string with its words quoted as in sh ('a b', "a b", a\ b); see quote
+
+fn quote(s: str) str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+fn quoted(xs: [str]) str:                  # " 'a' 'b'"
+    s = ""
+    for x in xs:
+        s += " " + quote(x)
+    return s
+
+fn split_words(s: str) [str]:
+    out: [str] = []
+    w = ""
+    some = false                           # a word has begun (it may be '')
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s.byte(i)
+        if c == 39 or c == 34:
+            some = true
+            i += 1
+            start = i
+            while i < n and s.byte(i) != c:
+                if c == 34 and s.byte(i) == 92 and i + 1 < n and (s.byte(i + 1) == 34 or s.byte(i + 1) == 92):
+                    w += s[start..i]
+                    i += 1
+                    start = i
+                i += 1
+            w += s[start..i]
+        elif c == 92 and i + 1 < n:
+            some = true
+            i += 1
+            w += s[i..i + 1]
+        elif c == 32 or c == 9 or c == 10:
+            if some:
+                out.push(w)
+            w = ""
+            some = false
+        else:
+            some = true
+            start = i
+            while i + 1 < n and s.byte(i + 1) != 32 and s.byte(i + 1) != 39 and s.byte(i + 1) != 34 and s.byte(i + 1) != 92 and s.byte(i + 1) != 9 and s.byte(i + 1) != 10:
+                i += 1
+            w += s[start..i + 1]
+        i += 1
+    if some:
+        out.push(w)
+    return out
+
+# Runs a command quietly: whether it worked, and what it said on stderr.
+fn run_cmd(cmd: str) (bool, str):
+    w = split_words(cmd)
+    r = os.run(w[0], w[1..])
+    return (r.status == 0, r.err)
+
+struct Job:
+    cmd: str
+    spare: str                             # a file to do without if it can't be made ("": it must be)
+
+# Runs the commands, as many at a time as there are cores: whether all that must work did, and
+# what they said. (One that made its spare file badly takes it away and says nothing.)
+fn run_jobs(jobs: [Job], tmp: str) (bool, str):
+    if len(jobs) == 1 and jobs[0].spare == "":
+        return run_cmd(jobs[0].cmd)
+    room = os.cpu_count()
+    procs: [os.Process] = []
+    left: [int] = []                       # running now, by number
+    ok = true
+    k = 0
+    while k < len(jobs) or len(left) > 0:
+        while k < len(jobs) and len(left) < room:
+            w = split_words(jobs[k].cmd)
+            procs.push(os.spawn_with(w[0], w[1..], os.ProcOpts("", [], "inherit", f"{tmp}/said{k}")))
+            if procs[k].ok():
+                procs[k].close_input()
+                left.push(k)
+            else:
+                fs.write(f"{tmp}/said{k}", os.error() + "\n")
+                ok = ok and jobs[k].spare != ""
+            k += 1
+        still: [int] = []
+        for j in left:
+            st = procs[j].wait_ms(0)
+            if st < 0:
+                still.push(j)
+            elif st != 0:
+                if jobs[j].spare != "":
+                    fs.remove(jobs[j].spare)
+                else:
+                    ok = false
+        if len(still) == len(left) and len(left) > 0:
+            time.sleep(1)
+        left = still
+    said = ""
+    for j in 0..len(jobs):
+        f = f"{tmp}/said{j}"
+        if jobs[j].spare == "":
+            said += fs.read(f)
+        fs.remove(f)
+    return (ok, said)
+
+# our environment's TERN_* variables and DBPATH, by name (what a program run in a container or a
+# simulator gets of it)
+fn passed_env() [str]:
+    out: [str] = []
+    if on_windows():
+        return out
+    for l in os.run("env", []).out.split("\n"):
+        k = l.find("=")
+        if k > 0 and (l.starts_with("TERN_") or l.starts_with("DBPATH=")) and not l[..k].contains(" "):
+            out.push(l[..k])
+    return out
+
+fn sha256_of(file: str) str:
+    return crypto.hex(crypto.sha256(fs.read(file)))
+
+fn copy_tree(src: str, out: str) bool:     # a directory and all in it
+    if not make_dirs(out):
+        return false
+    for n in fs.list(src):
+        a = src + "/" + n
+        ok = copy_tree(a, out + "/" + n) if fs.stat(a).is_dir else fs.copy(a, out + "/" + n)
+        if not ok:
+            return false
+    return true

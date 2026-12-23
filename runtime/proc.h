@@ -205,6 +205,60 @@ static int64_t tern_os_spawn(const Str_t *cmd, const StrArr_t *args, const Str_t
 #endif
 }
 
+// os.call: the program gets our own stdin, stdout and stderr, in our process group (so it can read
+// the terminal); while it runs a Ctrl-C is its business, as with system()
+static int64_t tern_os_call(const Str_t *cmd, const StrArr_t *args) {
+#if defined(__wasm__) || defined(TERN_NO_SPAWN)
+    (void)cmd; (void)args;
+    snprintf(tern_os_err, sizeof tern_os_err, "os.call: no subprocesses here");
+    return -1;
+#else
+    fflush(stdout); fflush(stderr);
+    char **argv = (char **)calloc((size_t)args->len + 2, sizeof(char *));
+    if (!argv) tern_oom();
+    argv[0] = tern_cstr(cmd);
+    for (uint32_t i = 0; i < args->len; i++) argv[i + 1] = tern_cstr((Str_t *)tern_dec(args->data[i]));
+    pid_t pid = -1;
+    int rc = 0;
+#ifdef _WIN32
+    int p;
+    rc = tern_w_spawn(&p, argv, environ, NULL, 0, 1, 2, false);
+    if (rc == 0) pid = p;
+#elif defined(TERN_NO_POSIX_SPAWN)
+    pid = fork();
+    if (pid == 0) { tern_child_nofile(); execvp(argv[0], argv); _exit(127); }
+    if (pid < 0) rc = errno;
+#elif defined(TERN_VSPAWN)
+    tern_vspawn_req req = { { 0, 1, 2 }, NULL, false, argv, environ, 0 };
+    rc = tern_vspawn(&pid, &req);
+#else
+    rc = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+#endif
+    if (rc != 0) snprintf(tern_os_err, sizeof tern_os_err, "os.call: can't run %s: %s", argv[0], strerror(rc));
+    for (uint32_t i = 0; i <= args->len; i++) free(argv[i]);
+    free(argv);
+    if (rc != 0) return -1;
+    tern_os_err[0] = 0;
+    int st = 0;
+#ifdef _WIN32
+    SetConsoleCtrlHandler(NULL, TRUE);
+    waitpid(pid, &st, 0);
+    SetConsoleCtrlHandler(NULL, FALSE);
+#else
+    struct sigaction off, was_int, was_quit;
+    memset(&off, 0, sizeof off);
+    off.sa_handler = SIG_IGN;
+    sigemptyset(&off.sa_mask);
+    sigaction(SIGINT, &off, &was_int);
+    sigaction(SIGQUIT, &off, &was_quit);
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    sigaction(SIGINT, &was_int, NULL);
+    sigaction(SIGQUIT, &was_quit, NULL);
+#endif
+    return WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : -1;
+#endif
+}
+
 #ifndef __wasm__
 #ifdef TERN_WITH_ASYNC
 static bool tern_fd_wait(int fd, bool want_write, int64_t timeout_ms);

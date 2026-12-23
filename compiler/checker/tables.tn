@@ -29,7 +29,7 @@ fn builtin_modes(name: str) [str]:
         return ["let"]
     if name == "os._out_all":
         return ["let"]
-    if name == "os._wait_ms":
+    if name == "os._wait_ms" or name == "os.call":
         return ["let", "let"]
     if name == "os._kill":
         return ["let", "let"]
@@ -689,7 +689,7 @@ fn is_builtin(name: str) bool:
         return true
     if name == "os._out_all":
         return true
-    if name == "os._wait_ms":
+    if name == "os._wait_ms" or name == "os.call":
         return true
     if name == "os._kill":
         return true
@@ -1350,6 +1350,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["int"], "str")]
     if name == "os._wait_ms":
         return [Spec(["int", "int"], "int")]
+    if name == "os.call":
+        return [Spec(["str", "[str]"], "int")]
     if name == "os._kill":
         return [Spec(["int", "int"], "bool")]
     if name == "os._pid":
@@ -1875,6 +1877,8 @@ fn std_template(name: str) str:
         return "tern_proc_out_line({0}, {line})"
     if name == "os._out_all":
         return "tern_proc_out_all({0}, {line})"
+    if name == "os.call":
+        return "tern_os_call({0}, (StrArr_t*){1})"
     if name == "os._wait_ms":
         return "tern_proc_wait_ms({0}, {1}, {line})"
     if name == "os._kill":

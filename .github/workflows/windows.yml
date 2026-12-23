@@ -1,11 +1,12 @@
-# The Windows target on a real Windows machine: tests/run cross-built on Linux, run there.
+# Windows, on a real Windows machine: tests/run cross-built on Linux and run there, and the
+# compiler itself (tern.exe) building and running programs there.
 # By hand (gh workflow run windows), or when the Windows part of the runtime changes.
 name: windows
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [runtime/win.h, .github/workflows/windows.yml]
+    paths: [runtime/win.h, compiler/host/**, tests/windows/**, .github/workflows/windows.yml]
 concurrency:
   group: windows
   cancel-in-progress: true
@@ -29,6 +30,15 @@ jobs:
           mkdir -p bin
           clang -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c -o bin/tern0 -lm -lpthread
           TERN_ROOT=$PWD bin/tern0 build compiler/main.tn -o bin/tern
+      - name: The command on Linux
+        run: tests/windows/hosted.sh "$PWD/bin/tern"
+      - name: tern.exe
+        run: bin/tern build compiler/main.tn --target windows -o hosted/tern.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosted
+          path: hosted
+          retention-days: 3
       - name: The test programs
         run: tests/windows/build.sh win
       - uses: actions/upload-artifact@v4
@@ -51,3 +61,24 @@ jobs:
           path: win
       - shell: bash
         run: tests/windows/run.sh win
+  hosted:
+    needs: build
+    if: always()
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hosted
+          path: bin
+      - name: llvm-mingw
+        shell: bash
+        run: |
+          gh release download 20261215 -R mstorsjo/llvm-mingw -p 'llvm-mingw-*-ucrt-x86_64.zip' -O m.zip
+          mkdir ../mw && tar -xf m.zip -C ../mw 2>/dev/null || unzip -q m.zip -d ../mw
+          echo "LLVM_MINGW_PATH=$(cygpath -w "$(ls -d "$PWD"/../mw/*)")" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - shell: bash
+        run: tests/windows/hosted.sh "$PWD/bin/tern.exe"

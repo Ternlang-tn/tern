@@ -1,6 +1,7 @@
 # C code generation: generated glue for the standard library (JSON codecs, SQLite rows)
 # and for calling C / being called from C (extern and export). gen_serve is in cgen.tn.
 import os
+import path
 from syntax import Arm, Expr, Field, FPart, Func, Kw, Param, Pattern, Stmt, Task, TypeDecl
 from checker import c_buffer, c_callback_ok, c_scalar, elem, fn_parts, is_arr, is_heap, is_map, map_kv
 
@@ -656,19 +657,7 @@ fn dir_of(p: str) str:
     return p[..i]
 
 fn abs_path(p: str) str:           # os.path.abspath, using $PWD for the working directory
-    q = p
-    if not q.starts_with("/"):
-        q = os.env("PWD", "") + "/" + q
-    parts: [str] = []
-    for s in q.split("/"):
-        if s == "" or s == ".":
-            continue
-        if s == "..":
-            if len(parts) > 0:
-                parts.pop()
-            continue
-        parts.push(s)
-    return "/" + "/".join(parts)
+    return path.resolve(os.env("PWD", "/"), p)
 
 struct BuildInputs:
     sources: [str]

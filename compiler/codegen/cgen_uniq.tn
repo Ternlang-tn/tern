@@ -562,13 +562,13 @@ fn ha_place_idx(g: Gen, e: Expr, written: mut {str: bool}, whole: mut {str: bool
             pass
 
 fn ha_place_write(g: Gen, e: Expr, written: mut {str: bool}, whole: mut {str: bool}):
-    path = place_path(e)
-    if not path.ok:
+    at = place_path(e)
+    if not at.ok:
         return
-    if len(path.segs) > 0 and path.segs[0] == "*":
-        written[path.root] = true
-    elif len(path.segs) == 0:
-        whole[path.root] = true
+    if len(at.segs) > 0 and at.segs[0] == "*":
+        written[at.root] = true
+    elif len(at.segs) == 0:
+        whole[at.root] = true
     ha_place_idx(g, e, &written, &whole)
 
 fn ha_walk(g: Gen, e: Expr, written: mut {str: bool}, whole: mut {str: bool}):

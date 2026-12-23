@@ -683,6 +683,26 @@ static int tern_w_chmod(const char *path, int mode) {     // (only the owner's w
 #undef mkdir
 #define mkdir(p, m) tern_w_mkdir(p)
 #define remove(p) tern_w_unlink(p)
+static int tern_w_link(const char *from, const char *to) {
+    wchar_t *a = tern_w_path(from), *b = tern_w_path(to);
+    BOOL ok = CreateHardLinkW(b, a, NULL);
+    int r = ok ? 0 : tern_w_fail();
+    free(a); free(b);
+    return r;
+}
+#define link(a, b) tern_w_link(a, b)
+static int tern_w_utime_now(const char *path) {
+    wchar_t *w = tern_w_path(path);
+    HANDLE h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return tern_w_fail();
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    BOOL ok = SetFileTime(h, NULL, NULL, &t);
+    CloseHandle(h);
+    return ok ? 0 : tern_w_fail();
+}
+#define utime(p, t) tern_w_utime_now(p)               // (t: always NULL, now)
 #define unlink(p) tern_w_unlink(p)
 #define rmdir(p) tern_w_unlink(p)
 #define rename(a, b) tern_w_rename(a, b)
