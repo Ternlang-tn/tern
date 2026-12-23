@@ -29,3 +29,5 @@ package](../guides/publishing-packages.md) to make your own.
 Two more have no page yet; their API is the comment at the top of their source, in
 `deps/grpc/grpc.tn` and `deps/ternq/ternq.tn` once added: `grpc` (gRPC over HTTP/2) and
 `ternq` (a durable message queue: the client, and the server to build). `tern guide NAME` prints any package's API.
+ternq's name is new: with Tern 0.0.10 or older, add it by address:
+`tern add ternq https://github.com/Ternlang-tn/ternq.git`.
