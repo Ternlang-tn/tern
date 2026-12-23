@@ -40,6 +40,7 @@
 #include <limits.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/utime.h>       // (before our utime: it defines its own inline)
 #undef environ
 
 #ifndef PATH_MAX
