@@ -17,4 +17,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - shell: bash
-        run: gcc -O2 -w -o duplex.exe tests/duplex.c -lws2_32 -lntdll && ./duplex.exe 8
+        run: gcc -O2 -w -o duplex.exe tests/duplex.c -lws2_32 -lntdll -lwinmm && ./duplex.exe 8
