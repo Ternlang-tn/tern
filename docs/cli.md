@@ -439,7 +439,7 @@ tern remove csv
 `tern add` looks the name up in the package index (`index/packages/NAME.txt` in the Tern
 checkout, or `$TERN_INDEX`: a directory or a git URL; see `index/README.md`), picks the
 newest release tag (the default branch's commit if there are none), and runs `tern get`
-for it. A name that is already built in (`roost`, `pg`, `json`, ...) needs no adding, and
+for it. A name that is already built in (`sqlite`, `redis`) needs no adding, and
 `tern add` says so. A package's `*_test.tn` files are never part of it.
 
 A project lists the packages it uses in a `tern.mod` file at its root, one per line:
