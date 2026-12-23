@@ -27,7 +27,7 @@ struct AwslcRecipe:
 fn awslc_recipe(root: str, key: str) AwslcRecipe:
     r = AwslcRecipe("", "", "", "", "", "", [], {}, [])
     cur = ""
-    for line in fs.read(root + "/compiler/targets/awslc.txt").split("\n"):
+    for line in fs.read(root + "/compiler/targets/awslc.txt").replace("\r", "").split("\n"):
         if line == "" or line.starts_with("#"):
             continue
         sp = line.find(" ")

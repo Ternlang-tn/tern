@@ -8,7 +8,15 @@ has() {      # has NAME STATUS TEXT command...: the command's exit status, and a
   name=$1; want=$2; text=$3; shift 3
   out=$("$@" 2>&1 < /dev/null); rc=$?
   if [ $rc = "$want" ] && [[ $out == *"$text"* ]]; then echo "ok   $name"
-  else echo "FAIL $name (status $rc, wanted $want and: $text)"; tail -c 1500 <<< "$out"; failed=1; fi
+  else echo "FAIL $name (status $rc, wanted $want and: $text)"; tail -c 1500 <<< "$out"; failed=1
+    [ $rc = 139 ] && where "$@"; fi
+}
+where() {    # an access violation: the same command under llvm-mingw's debugger until it crashes again
+  l=$(cygpath -u "$LLVM_MINGW_PATH")/bin/lldb.exe
+  for i in $(seq 40); do
+    t=$(timeout 100 "$l" -b -o run -k "bt all" -k "register read" -k "disassemble --pc" -k "image list tern.exe" -- "$@" 2>&1 < /dev/null)
+    if grep -q "Exception 0xc0000005" <<< "$t"; then echo "try $i:"; grep -A150 "Exception 0xc0000005" <<< "$t" | cut -c1-200; return; fi
+  done; echo "no crash in 40 runs under the debugger"
 }
 printf 'import os\nfn main():\n    print(os.args()[1..])\n    os.exit(7)\n' > a.tn
 printf 'fn main():\r\n    xs = [1]\r\n    print(xs[len(xs) + 2])\r\n' > crlf.tn
