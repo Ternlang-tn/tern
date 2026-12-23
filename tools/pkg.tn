@@ -732,9 +732,18 @@ fn sync(pos: [str], accept: [str]) Result[int, str]:
         set_mod_line(pos[0], pos[1])
     if not fs.exists("tern.mod"):
         return Err("no tern.mod here; `tern get NAME URL@VERSION` creates one")
-    tmp = fs.temp_dir("ternget")
+    # fetched inside deps/, then moved into place: the system's temporary directory may be on
+    # another disk, and a directory can't be renamed across disks
+    first = not fs.exists("deps")
+    fs.mkdir("deps")
+    tmp = f"deps/.get-{os.getpid()}"
+    fs.remove_all(tmp)
+    if not fs.mkdir(tmp):
+        return Err(f"can't write in deps: {fs.error()}")
     r = sync_in(tmp, accept)
     fs.remove_all(tmp)
+    if first and len(fs.list("deps")) == 0:
+        fs.remove_all("deps")
     return r
 
 fn sync_in(tmp: str, accept: [str]) Result[int, str]:
@@ -802,10 +811,13 @@ fn one(d: Dep, lock: {str: Locked}, accept: [str], tmp: str) Result[str, str]:
         if len(grew) > 0 and not (d.name in accept):
             return Err(f"{what}: this version can use {", ".join(grew)}, which the locked one couldn't. That's how a hijacked package usually shows itself: read its changes, then `tern get --accept {d.name}` if they're expected")
     fs.write(f.dir + "/.commit", f.commit + "\n")
-    fs.remove_all(dest)
-    fs.mkdir("deps")
+    was = tmp + "/" + d.name + ".old"              # (kept until the new one is in place)
+    if fs.exists(dest) and not fs.rename(dest, was):
+        return Err(f"can't replace {dest}: {fs.error()}")
     if not fs.rename(f.dir, dest):
-        return Err(f"can't move the package into {dest}: {fs.error()}")
+        why = fs.error()
+        fs.rename(was, dest)
+        return Err(f"can't move the package into {dest}: {why}")
     uses = f" (uses: {f.caps.replace(",", ", ")})" if f.caps != "" and not same else ""
     print(f"{d.name} {d.version} {f.commit[..12]}{uses}")
     return Ok(f"{d.name} {d.url} {d.version} {f.commit} {f.hash} caps={f.caps}")

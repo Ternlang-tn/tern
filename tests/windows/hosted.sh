@@ -3,7 +3,8 @@
 # running, testing, C code, libraries, packages' tools. (It passes on macOS and Linux too.)
 set -u
 tern=$1; failed=0
-d=$(mktemp -d) && cd "$d" || exit 1
+# (where there is one, on another disk than the temporary directory: D: on GitHub's Windows machines)
+d=$(mktemp -d -p "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" 2> /dev/null || mktemp -d) && cd "$d" || exit 1
 has() {      # has NAME STATUS TEXT command...: the command's exit status, and a line it must print
   name=$1; want=$2; text=$3; shift 3
   out=$("$@" 2>&1 < /dev/null); rc=$?
@@ -61,7 +62,9 @@ printf 'fn twice(n: int) int:\n    return n * 2\n' > helper.tn
 has "the language server: an unsaved file's error" 0 '"line":2,' lsp
 has "the language server: a definition in another file" 0 'helper.tn","range":{"start":{"line":0' lsp
 has "SQLite" 0 '"42"' "$tern" run db.tn
-has "a web app from the template" 0 "created web" "$tern" new web --template web --no-git
+other=${TMPDIR:-${TMP:-/tmp}}; [ -w /dev/shm ] && other=/dev/shm        # (on Linux, another disk than this)
+has "a web app from the template" 0 "created web" env TMPDIR="$other" "$tern" new web --template web --no-git
+has "its packages" 0 "roost" ls web/deps
 webtest() { (cd web && "$tern" test); }     # (it finds migrations/ from there)
 has "the web app's tests" 0 "3 passed, 0 failed" webtest
 has "TLS (aws-lc from source)" 0 "" "$tern" build get.tn -o get.exe

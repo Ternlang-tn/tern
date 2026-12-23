@@ -99,7 +99,7 @@ fn main() Result[int, str]:
             return Err(fs.error())
     print(f"created {dest} from the {kind} template")
     if template_deps(dest + "/tern.mod"):          # (web: roost and auth are packages)
-        p = os.spawn_with(os.env("TERN", find_root() + "/bin/tern"), ["get"], os.ProcOpts(dest, [], "null", "null"))
+        p = os.spawn_with(os.env("TERN", find_root() + "/bin/tern"), ["get"], os.ProcOpts(dest, [], "null", "inherit"))
         p.close_input()
         if p.wait() != 0:
             print("couldn't fetch the packages in tern.mod: run `tern get` in the project")
