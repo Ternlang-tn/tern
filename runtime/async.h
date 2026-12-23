@@ -2836,6 +2836,11 @@ static void tern_async_main(void (*mainfn)(void)) {
     // tasks cancelled on the way out (an early return from task.try_all) end at their next
     // wait, microseconds away: let them, so what they hold is freed rather than abandoned
     for (int i = 0; i < 200 && __atomic_load_n(&tern_ncancelling, __ATOMIC_RELAXED) > 0; i++) tern_async_sleep(1);
+#ifdef TERN_WITH_STATS
+    // a task's worker lets go of it a moment after the join that saw it done: not a leak
+    for (int i = 0; i < 50 && __atomic_load_n(&tern_n_alloc, __ATOMIC_RELAXED) - __atomic_load_n(&tern_n_free, __ATOMIC_RELAXED) > tern_n_immortal; i++)
+        tern_async_sleep(1);
+#endif
     w->cur = NULL;
 }
 
