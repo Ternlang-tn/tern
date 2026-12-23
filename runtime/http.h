@@ -135,8 +135,8 @@ static void tern_conn_free(tern_conn *c) {
     if (!c->gone) { close(c->fd); free(c->in); free(c->out); c->gone = true; }
     if (!c->asked) free(c);
 }
-static void tern_conn_ask(tern_wport *q, tern_conn *c, bool wr) {
-    if (!(c->asked & (1 << wr)) && tern_wport_arm(q, c->fd, wr, c, 0)) c->asked |= 1 << wr;
+static void tern_conn_ask(tern_wport *q, tern_conn *c, int dirs) {     // (only once its last question is answered)
+    c->asked = tern_wport_arm(q, c->fd, dirs, c) != NULL;
 }
 #else
 static void tern_conn_free(tern_conn *c) { close(c->fd); free(c->in); free(c->out); free(c); }
@@ -213,7 +213,7 @@ static void *tern_http_loop(void *arg) {
     tern_wport *q = (tern_wport *)malloc(sizeof *q);     // (its answers are asked for one at a time: win.h)
     if (!q) tern_oom();
     tern_wport_init(q);
-    tern_wport_arm(q, tern_listen_fd, false, NULL, 0);
+    tern_wport_arm(q, tern_listen_fd, 1, NULL);
     OVERLAPPED_ENTRY evs[256];
 #else
     int q = epoll_create1(0);
@@ -251,12 +251,12 @@ static void *tern_http_loop(void *arg) {
 #elif defined(_WIN32)
             tern_afd_op *op = (tern_afd_op *)(void *)evs[i].lpOverlapped;
             tern_conn *c = (tern_conn *)op->key;
-            bool writable = op->wr;
+            bool writable = false;                                         // (whichever it was: read, then write)
             free(op);
             if (c) {
-                c->asked &= ~(1 << writable);
+                c->asked = 0;
                 if (c->gone) { tern_conn_free(c); continue; }
-            } else tern_wport_arm(q, tern_listen_fd, false, NULL, 0);     // (asked before accepting: none is missed)
+            } else tern_wport_arm(q, tern_listen_fd, 1, NULL);     // (asked before accepting: none is missed)
 #else
             tern_conn *c = (tern_conn *)evs[i].data.ptr;
             bool writable = (evs[i].events & EPOLLOUT) != 0;
@@ -281,7 +281,7 @@ static void *tern_http_loop(void *arg) {
                     EV_SET(&ev, fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, nc);
                     kevent(q, &ev, 1, NULL, 0, NULL);
 #elif defined(_WIN32)
-                    tern_conn_ask(q, nc, false);
+                    tern_conn_ask(q, nc, 1);
 #else
                     struct epoll_event ce = { .events = EPOLLIN | EPOLLET, .data.ptr = nc };
                     epoll_ctl(q, EPOLL_CTL_ADD, fd, &ce);
@@ -298,8 +298,7 @@ static void *tern_http_loop(void *arg) {
                 continue;
             }
 #ifdef _WIN32
-            tern_conn_ask(q, c, false);
-            if (!done) tern_conn_ask(q, c, true);
+            tern_conn_ask(q, c, done ? 1 : 3);
             continue;
 #endif
             if (!done && !c->want_write) {        // socket buffer full: wait until writable

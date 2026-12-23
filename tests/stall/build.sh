@@ -8,5 +8,4 @@ v() {   # NAME: whatever was edited since the last one
   "${TERN:-bin/tern}" build --no-cache tests/stall/duplex.tn --target windows -o "$out/$1.exe"; cp /tmp/w $W; cp /tmp/a $A
 }
 v asis
-perl tests/stall/trace.pl < /tmp/w > $W; v trace
 ls "$out"

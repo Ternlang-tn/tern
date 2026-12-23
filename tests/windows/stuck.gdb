@@ -17,7 +17,7 @@ while $c < 24
     while $j < 1024
       set $f = &tern_fds[$c][$j]
       if $f->reg
-        printf "socket %d: rready %d wready %d armed %d %d gen %u hup %d drained %d use %x reader %p writer %p\n", $c * 1024 + $j, $f->rready, $f->wready, $f->armed[0], $f->armed[1], $f->gen, $f->hup, $f->drained, $f->use, $f->rt, $f->wt
+        printf "socket %d: rready %d wready %d asked %d hup %d drained %d use %x reader %p writer %p\n", $c * 1024 + $j, $f->rready, $f->wready, $f->op ? $f->op->dirs : 0, $f->hup, $f->drained, $f->use, $f->rt, $f->wt
         if $f->rt
           p *$f->rt
         end
@@ -36,7 +36,7 @@ while $c < 10
   if tern_fds[$c]
     set $j = 0
     while $j < 1024
-      if tern_fds[$c][$j].armed[0]
+      if tern_fds[$c][$j].op
         set $r = ((int (*)(unsigned long long, long, void *))ioctlsocket)(($c * 1024 + $j - 8192) * 4, 0x4004667f, &tern_rr)
         printf "socket %d: status %d, %d bytes to read\n", $c * 1024 + $j, $r, tern_rr
       end

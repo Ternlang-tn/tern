@@ -39,6 +39,5 @@ jobs:
           name: stall
       - shell: bash
         run: |
-          set +e; export TERN_THREADS=1
-          for i in 1 2; do timeout 10 ./trace.exe 2>&1 | head -140; echo "end $i"; done
-          TERN_THREADS=2 timeout 10 ./trace.exe 2>&1 | head -140; exit 0
+          set +e
+          for t in 1 2 3 4; do export TERN_THREADS=$t; b=0; for i in $(seq 40); do timeout 10 ./asis.exe > o.txt 2>&1 || { b=$((b+1)); tail -1 o.txt; }; done; echo "mode: $t threads: stalled $b of 40"; done

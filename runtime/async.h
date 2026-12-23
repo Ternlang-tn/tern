@@ -1122,8 +1122,7 @@ typedef struct tern_fd {
     int mv;                        // (a lock: its registration moves one worker at a time)
                                    // (runtime/net.h sets it for a Redis connection)
 #ifdef _WIN32
-    int armed[2];                  // the port was asked about reading / writing and hasn't answered
-    uint32_t gen;                  // counts the sockets that had this number
+    tern_afd_op *op;               // the open request about it (under mv); any other's answer is stale
 #endif
 } tern_fd;
 #define TERN_FD_CLOSING 0x80000000u
@@ -1213,20 +1212,54 @@ static void tern_poll_register(tern_aw *w, int fd, tern_fd *st) {
     tern_aunlock(&st->mv);
 }
 #else
-// Windows: a completion port answers one question at a time, so a wait asks its own (tern_fd_wait,
-// once the task is registered), and nothing is reported for a socket nobody waits on.
+// Windows: a completion port answers a question once, so a wait asks (tern_fd_wait, once the task
+// is registered), and nothing is reported for a socket nobody waits on. A socket has one question
+// open at a time (runtime/win.h): a task that waits to write while another waits to read takes
+// the open one back and asks both.
 static void tern_poll_register(tern_aw *w, int fd, tern_fd *st) {
     (void)fd;
     if (__atomic_exchange_n(&st->reg, 1, __ATOMIC_ACQ_REL)) return;
     if (st->home) tern_fd_home(st, w);
     __atomic_store_n(&w->has_fds, 1, __ATOMIC_RELAXED);
 }
+static inline void tern_fd_ready(tern_fd *st, bool rd, bool wr);
 static bool tern_poll_ask(tern_aw *w, int fd, tern_fd *st, bool wr) {
-    if (__atomic_exchange_n(&st->armed[wr], 1, __ATOMIC_SEQ_CST)) return true;    // (an earlier wait's question still stands)
+    int dirs = wr ? 2 : 1;
     __atomic_store_n(&w->has_fds, 1, __ATOMIC_RELAXED);
-    if (tern_wport_arm(&w->port, fd, wr, st, __atomic_load_n(&st->gen, __ATOMIC_ACQUIRE))) return true;
-    __atomic_store_n(&st->armed[wr], 0, __ATOMIC_SEQ_CST);
-    return false;
+    tern_alock(&st->mv);
+    tern_afd_op *was = st->op;
+    bool ok = was && (was->dirs & dirs);              // (an earlier wait's question still stands)
+    if (!ok) {
+        if (was) { dirs |= was->dirs; CancelIoEx(was->afd, (OVERLAPPED *)&was->iosb); }   // (its answer comes, stale)
+        st->op = tern_wport_arm(&w->port, fd, dirs, st);
+        ok = st->op != NULL;
+    }
+    tern_aunlock(&st->mv);
+    if (!ok && was) tern_fd_ready(st, true, true);    // (nobody is left to wake the other task)
+    return ok;
+}
+static void tern_poll_answer(tern_aw *w, tern_afd_op *op) {
+    tern_fd *st = (tern_fd *)op->key;
+    ULONG e = op->iosb.Status >= 0 && op->info.NumberOfHandles ? op->info.Handles[0].Events : TERN_AFD_ABORT;
+    ULONG gone = e & (TERN_AFD_ABORT | TERN_AFD_LOCAL_CLOSE | TERN_AFD_CONNECT_FAIL);
+    bool rd = gone || (e & (TERN_AFD_RECEIVE | TERN_AFD_DISCONNECT | TERN_AFD_ACCEPT)), wr = gone || (e & TERN_AFD_SEND);
+    tern_alock(&st->mv);
+    bool stale = st->op != op;
+    if (!stale) {
+        int left = op->dirs & ~((rd ? 1 : 0) | (wr ? 2 : 0));      // still waited for: ask again
+        st->op = left ? tern_wport_arm(&w->port, op->fd, left, st) : NULL;
+        if (left && !st->op) rd = wr = true;
+    }
+    tern_aunlock(&st->mv);
+    free(op);
+    if (stale) return;
+    if (e & (TERN_AFD_DISCONNECT | TERN_AFD_ABORT)) __atomic_store_n(&st->hup, 1, __ATOMIC_SEQ_CST);
+    tern_fd_ready(st, rd, wr);
+}
+static void tern_poll_drop(tern_fd *st) {             // the socket is gone: so is its question
+    tern_alock(&st->mv);
+    st->op = NULL;
+    tern_aunlock(&st->mv);
 }
 #endif
 static inline void tern_fd_ready(tern_fd *st, bool rd, bool wr) {
@@ -1310,8 +1343,7 @@ static void tern_fd_really_close(int fd, tern_fd *st) {
     st->reg = 0; st->rready = st->wready = 0; st->rt = st->wt = NULL; st->kind = 0; st->eof = 0; st->hup = 0;
     st->regw = 0; st->shared = 0;
 #ifdef _WIN32
-    __atomic_fetch_add(&st->gen, 1, __ATOMIC_SEQ_CST);
-    st->armed[0] = st->armed[1] = 0;
+    tern_poll_drop(st);
 #endif
     close(fd);
     // the slot is free again: the next socket with this number starts fresh (web.h and
@@ -1355,8 +1387,7 @@ static tern_fd *tern_fd_open(int fd, int kind) {
     st->hup = 0;
     st->rready = st->wready = 0;
 #ifdef _WIN32
-    __atomic_fetch_add(&st->gen, 1, __ATOMIC_SEQ_CST);
-    st->armed[0] = st->armed[1] = 0;
+    tern_poll_drop(st);
 #endif
     __atomic_store_n(&st->use, 0, __ATOMIC_RELEASE);
     return st;
@@ -1367,12 +1398,9 @@ static void tern_fd_forget(int fd) {
     free(st->buf);
     tern_fd_home(st, NULL);
 #ifdef _WIN32
-    uint32_t gen = st->gen;
-    memset(st, 0, sizeof *st);
-    __atomic_store_n(&st->gen, gen + 1, __ATOMIC_SEQ_CST);
-#else
-    memset(st, 0, sizeof *st);
+    tern_poll_drop(st);
 #endif
+    memset(st, 0, sizeof *st);
 }
 
 // Poll for I/O events: timeout_ns < 0 blocks, 0 just looks.
@@ -1399,14 +1427,7 @@ static void tern_poll(tern_aw *w, int64_t timeout_ns) {
     for (int i = 0; i < n; i++) {
         tern_afd_op *op = (tern_afd_op *)(void *)evs[i].lpOverlapped;
         if (!op) { __atomic_store_n(&w->notified, 0, __ATOMIC_SEQ_CST); continue; }
-        tern_fd *st = (tern_fd *)op->key;
-        if (op->gen == __atomic_load_n(&st->gen, __ATOMIC_SEQ_CST)) {
-            ULONG e = op->iosb.Status >= 0 && op->info.NumberOfHandles ? op->info.Handles[0].Events : TERN_AFD_ABORT;
-            if (e & (TERN_AFD_DISCONNECT | TERN_AFD_ABORT)) __atomic_store_n(&st->hup, 1, __ATOMIC_SEQ_CST);
-            __atomic_store_n(&st->armed[op->wr], 0, __ATOMIC_SEQ_CST);     // (first: a wait that begins now asks again)
-            tern_fd_ready(st, !op->wr, op->wr);
-        }
-        free(op);
+        tern_poll_answer(w, op);
     }
 #else
     struct epoll_event evs[256];

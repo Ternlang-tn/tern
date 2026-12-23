@@ -1261,15 +1261,16 @@ static int tern_w_poll(struct pollfd *p, int n, int ms) {
 
 // ---- the I/O poller: one completion port per worker (async.h). A task about to wait for a socket
 // asks the socket driver (AFD, which select and WSAPoll are built on) to post to the port once the
-// socket is ready: one request per wait, as libuv, mio and Go's netpoll do for readiness.
+// socket is ready. At most one request is open per socket, for all that's waited for there: with a
+// second one open, Windows completes the first with the second's event and never the second.
 typedef struct { HANDLE Handle; ULONG Events; NTSTATUS Status; } tern_afd_handle;
 typedef struct { LARGE_INTEGER Timeout; ULONG NumberOfHandles; ULONG Exclusive; tern_afd_handle Handles[1]; } tern_afd_info;
 typedef struct tern_afd_op {
     IO_STATUS_BLOCK iosb;                // (first: a completion's lpOverlapped is this address)
     tern_afd_info info;
     void *key;
-    uint32_t gen;                        // the socket's, when asked: an answer for an earlier one is dropped
-    bool wr;
+    HANDLE afd;                          // the driver handle it was asked on
+    int fd, dirs;                        // what for: 1 to read, 2 to write
 } tern_afd_op;
 #define TERN_AFD_RECEIVE 0x1
 #define TERN_AFD_SEND 0x4
@@ -1298,28 +1299,30 @@ static void tern_wport_init(tern_wport *w) {
     w->iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
 }
 static void tern_wport_wake(tern_wport *w) { PostQueuedCompletionStatus(w->iocp, 0, 0, NULL); }
-// ask for one post when fd can be read (wr: written), or its peer is gone. False: couldn't ask
+// ask for one post when fd can be read (dirs 1), written (2) or either (3), or its peer is gone.
+// Null: couldn't ask
 // (the caller takes the socket as ready, and its next call says what's wrong). Only from the
 // thread the port belongs to.
-static bool tern_wport_arm(tern_wport *w, int fd, bool wr, void *key, uint32_t gen) {
+static tern_afd_op *tern_wport_arm(tern_wport *w, int fd, int dirs, void *key) {
     uint32_t g = w->nreq++ / TERN_AFD_GROUP % 32;
-    if ((int)g >= w->nafd && !tern_wport_afd(w) && !w->nafd) return false;
+    if ((int)g >= w->nafd && !tern_wport_afd(w) && !w->nafd) return NULL;
     SOCKET s = tern_w_sock(fd), base = s;
     DWORD n = 0;
     if (WSAIoctl(s, SIO_BASE_HANDLE, NULL, 0, &base, sizeof base, &n, NULL, NULL) != 0) base = s;
     tern_afd_op *op = (tern_afd_op *)calloc(1, sizeof *op);
-    if (!op) return false;
-    op->key = key; op->gen = gen; op->wr = wr;
+    if (!op) return NULL;
+    op->key = key; op->fd = fd; op->dirs = dirs;
+    op->afd = w->afd[(int)g < w->nafd ? (int)g : 0];
     op->info.Timeout.QuadPart = INT64_MAX;
     op->info.NumberOfHandles = 1;
     op->info.Handles[0].Handle = (HANDLE)base;
     op->info.Handles[0].Events = TERN_AFD_ABORT | TERN_AFD_LOCAL_CLOSE | TERN_AFD_CONNECT_FAIL |
-        (wr ? TERN_AFD_SEND : TERN_AFD_RECEIVE | TERN_AFD_DISCONNECT | TERN_AFD_ACCEPT);
+        (dirs & 1 ? TERN_AFD_RECEIVE | TERN_AFD_DISCONNECT | TERN_AFD_ACCEPT : 0) | (dirs & 2 ? TERN_AFD_SEND : 0);
     op->iosb.Status = (NTSTATUS)0x103;   // STATUS_PENDING
-    NTSTATUS st = NtDeviceIoControlFile(w->afd[(int)g < w->nafd ? (int)g : 0], NULL, NULL, op, &op->iosb, 0x12024 /* IOCTL_AFD_POLL */,
+    NTSTATUS st = NtDeviceIoControlFile(op->afd, NULL, NULL, op, &op->iosb, 0x12024 /* IOCTL_AFD_POLL */,
                                         &op->info, sizeof op->info, &op->info, sizeof op->info);
-    if (st != 0 && st != (NTSTATUS)0x103) { free(op); return false; }
-    return true;                         // (ready already: posted all the same)
+    if (st != 0 && st != (NTSTATUS)0x103) { free(op); return NULL; }
+    return op;                           // (ready already: posted all the same)
 }
 static int tern_wport_wait(tern_wport *w, OVERLAPPED_ENTRY *e, int max, int64_t timeout_ns) {
     DWORD n = 0, ms = timeout_ns < 0 ? INFINITE : (DWORD)((timeout_ns + 999999) / 1000000);
