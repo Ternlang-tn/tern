@@ -1,6 +1,7 @@
 # web: WebSockets (echo, binary, fragments of big messages, ping, close, a broadcast
 # hub) and server-sent events (events, named events, comments, fan-out over channels)
 import http
+import json
 import roost
 import task
 
@@ -41,8 +42,8 @@ fn waiting(hub: shared[[chan[str]]]) int:
 
 fn feed(url: str) str:
     r = http.get(url)
-    if r.body == "":
-        print("nothing came: status", r.status, http.error())
+    if r.body.find("data: ") < 0:
+        print("no events came: status", r.status, "body", json.encode(r.body), "error", http.error())
     return r.body
 
 fn main():
