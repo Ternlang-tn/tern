@@ -59,7 +59,7 @@
     </tbody>
   </table>
   </div>
-  <p class="note">Excalidraw&rsquo;s own app on an M-series Mac in normal use, median of 3; memory is all of the server&rsquo;s processes 2 s after the page is up. Vite 5.0.12 is the version Excalidraw pins, with its type checker plugin turned off; newer Vite versions weren&rsquo;t measured on it. ternTS leaves out Excalidraw&rsquo;s PWA and HTML template plugins, and the template blocks in its <code>index.html</code> were removed for all three. <code>bench/serve.mjs</code> in the <a href="https://github.com/Ternlang-tn/ternts">ternTS repository</a> runs it. On very large apps a second start isn&rsquo;t faster than oj&rsquo;s yet: ternTS sends the whole app up front.</p>
+  <p class="note">Excalidraw&rsquo;s own app on an M-series Mac in normal use, median of 3; memory is all of the server&rsquo;s processes 2 s after the page is up. Vite 5.0.12 is the version Excalidraw pins, with its type checker plugin turned off; newer Vite versions weren&rsquo;t measured on it. ternTS leaves out Excalidraw&rsquo;s PWA and HTML template plugins, and the template blocks in its <code>index.html</code> were removed for all three. <code>bench/serve.mjs</code> in the <a href="https://github.com/Ternlang-tn/ternts">ternTS repository</a> runs it. An app that puts its pages behind <code>import()</code> starts once the opened page is read; one that imports everything up front has to read all of it first, and there a second start isn&rsquo;t faster than oj&rsquo;s yet.</p>
 </section>
 
 <section class="wrap">
@@ -67,10 +67,10 @@
   <ul>
     <li><b>React with Fast Refresh.</b> Edit a component and its state stays.</li>
     <li><b>TypeScript and JSX</b>, compiled by ternTS, with tsconfig <code>paths</code>.</li>
-    <li><b>Tailwind CSS v4 and v3</b>, built in. For every class Tailwind lists, both write the same rules in the same order as Tailwind&rsquo;s own compiler (checked against 4.3.3 and 3.4.17). In v3 that includes <code>tailwind.config.js</code>, presets, <code>@apply</code>, <code>tailwindcss-animate</code>, and the typography, forms, aspect-ratio and container-queries plugins.</li>
+    <li><b>Tailwind CSS v4 and v3</b>, built in. For every class Tailwind lists, both write the same rules in the same order as Tailwind&rsquo;s own compiler (checked against 4.3.3 and 3.4.17). In v3 that includes <code>tailwind.config.js</code>, presets, <code>@apply</code>, <code>tailwindcss-animate</code>, and the typography, forms, aspect-ratio and container-queries plugins; in v4, plugins and configs loaded with <code>@plugin</code> and <code>@config</code>.</li>
     <li><b>CSS, CSS modules and SCSS.</b></li>
     <li><b>npm packages</b>, CommonJS and ES modules, with no separate dependency optimization step.</li>
-    <li><b>The rest of a typical Vite app:</b> <code>import.meta.glob</code>, <code>import.meta.env</code> and <code>.env</code> files, <code>import()</code>, web workers, SVGs as components.</li>
+    <li><b>The rest of a typical Vite app:</b> <code>import.meta.glob</code>, <code>import.meta.env</code> and <code>.env</code> files, <code>import()</code>, top-level <code>await</code>, web workers, SVGs as components.</li>
     <li><b>Your <code>vite.config.ts</code></b>, read without running it: <code>base</code>, <code>define</code>, <code>resolve.alias</code>, <code>server.proxy</code>, <code>envPrefix</code> and more.</li>
   </ul>
 </section>
@@ -80,8 +80,8 @@
   <ul>
     <li>Production builds: keep <code>vite build</code> for those.</li>
     <li>Vite plugins other than the built-in ones (React, tsconfig paths, svgr, EJS, PWA). It names each one it skips when it starts.</li>
-    <li>Source maps, top-level <code>await</code>, SCSS <code>@extend</code>, and WebSockets through the proxy.</li>
-    <li>Tailwind v4&rsquo;s JavaScript plugins and configs (<code>@plugin</code>, <code>@config</code>).</li>
+    <li>Source maps, SCSS <code>@extend</code>, and WebSockets through the proxy.</li>
+    <li>Less, and Tailwind v4&rsquo;s <code>prefix()</code>.</li>
     <li>Vue, Svelte and other frameworks: it&rsquo;s for React.</li>
   </ul>
 </section>
