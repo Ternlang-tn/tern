@@ -12,9 +12,8 @@ s/    return GetQueuedCompletionStatusEx\(w->iocp, e, \(ULONG\)max, &n, ms, FALS
         if (op) { tern_xt(op->wr ? "answer write" : "answer read", 0, op->iosb.Status, op->info.NumberOfHandles ? op->info.Handles[0].Events : -1, op); quiet = 0; }
     }
     if (!got && ms >= 50 && ++quiet == 12 && !done++) {
-        long k = tern_xn, from = k > 90 ? k - 90 : 0;
-        for (long i = 0; i < 24 && i < from; i++) fprintf(stderr, "%6ld %-12s fd %d %lld %lld %p\\n", i, tern_x[i].what, tern_x[i].fd, tern_x[i].a, tern_x[i].b, tern_x[i].op);
-        for (long i = from; i < k; i++) fprintf(stderr, "%6ld %-12s fd %d %lld %lld %p\\n", i, tern_x[i].what, tern_x[i].fd, tern_x[i].a, tern_x[i].b, tern_x[i].op);
+        long k = tern_xn;
+        for (long i = 0; i < k; i++) if (tern_x[i].what[0] != 's' || tern_x[i].b < tern_x[i].a) fprintf(stderr, "%6ld %-12s fd %d %lld %lld %p\\n", i, tern_x[i].what, tern_x[i].fd, tern_x[i].a, tern_x[i].b, tern_x[i].op);
         int seen[8], ns = 0;
         for (long i = 0; i < k; i++) {
             int f = tern_x[i].fd, j = 0;
