@@ -1,0 +1,38 @@
+# Every test suite (tests/runner) on Linux and macOS, with the servers the tests look for. By hand
+# before a release (gh workflow run suites), and once a week. Windows has windows.yml.
+name: suites
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 7 * * 3"
+concurrency:
+  group: suites ${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        suite: [run, hints, docs, cli, bootstrap]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4                    # (what didn't change isn't built again)
+        with:
+          path: ~/.cache/tern
+          key: suites-${{ matrix.os }}-${{ matrix.suite }}-${{ github.run_id }}
+          restore-keys: suites-${{ matrix.os }}-${{ matrix.suite }}-
+      - name: the compiler, from its seed
+        run: |
+          mkdir -p bin
+          clang -O1 -std=gnu11 -w -Icompiler -Icompiler/diag -Icompiler/format -Icompiler/lsp bootstrap/ternc.c compiler/diag/cli.c compiler/format/fmt_io.c compiler/lsp/lsp_io.c -o bin/tern0 -lm -lpthread
+          TERN_ROOT=$PWD bin/tern0 build compiler/main.tn -o bin/tern
+          rm bin/tern0; bin/tern get; bin/tern version
+      - name: PostgreSQL and Redis, as the tests expect them
+        if: matrix.suite == 'run' || matrix.suite == 'docs'
+        run: tests/servers.sh
+      - run: bin/tern run tests/runner/main.tn -- ${{ matrix.suite }}
