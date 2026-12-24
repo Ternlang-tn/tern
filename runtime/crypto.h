@@ -491,6 +491,26 @@ static void tc_argon_fill(const tc_ablock *prev, const tc_ablock *ref, tc_ablock
     for (int i = 0; i < 128; i++) next->v[i] ^= r.v[i];
 }
 
+// The 19 MB or more a password hash works in, straight from the system and back to it: freed with free(),
+// it stays with the process for good, and a server that hashed one password would idle at 20 MB.
+static tc_ablock *tc_argon_blocks(size_t bytes) {
+#if defined(_WIN32) || defined(__wasm__)
+    return malloc(bytes);
+#else
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+#endif
+}
+
+static void tc_argon_release(tc_ablock *B, size_t bytes) {
+#if defined(_WIN32) || defined(__wasm__)
+    tc_wipe(B, bytes);
+    free(B);
+#else
+    munmap(B, bytes);                                   // (the system clears pages before anyone gets them)
+#endif
+}
+
 // false: bad parameters or out of memory (tern_crypto_err says which)
 static bool tc_argon2id(const uint8_t *pw, size_t pn, const uint8_t *salt, size_t sn, const uint8_t *secret, size_t kn,
                         const uint8_t *ad, size_t an, uint32_t t, uint32_t m, uint32_t p, uint8_t *out, size_t outlen) {
@@ -500,7 +520,7 @@ static bool tc_argon2id(const uint8_t *pw, size_t pn, const uint8_t *salt, size_
         return false;
     }
     uint32_t seg = m / (4 * p), q = seg * 4, total = q * p;
-    tc_ablock *B = malloc((size_t)total * sizeof(tc_ablock));
+    tc_ablock *B = tc_argon_blocks((size_t)total * sizeof(tc_ablock));
     if (!B) { tern_crypto_fail("argon2id: out of memory"); return false; }
     uint8_t h0[72];
     tc_b2b s;
@@ -555,8 +575,7 @@ static bool tc_argon2id(const uint8_t *pw, size_t pn, const uint8_t *salt, size_
     for (uint32_t l = 1; l < p; l++)
         for (int i = 0; i < 128; i++) c.v[i] ^= B[l * q + q - 1].v[i];
     tc_argon_hprime(out, outlen, (const uint8_t *)&c, 1024);
-    tc_wipe(B, (size_t)total * sizeof(tc_ablock));
-    free(B);
+    tc_argon_release(B, (size_t)total * sizeof(tc_ablock));
     tc_wipe(&c, sizeof c);
     return true;
 }
