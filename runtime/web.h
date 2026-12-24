@@ -2012,9 +2012,9 @@ static void web_server_drain(web_srv *s, const char *why, int line) {
 // serve until the server is stopped, or until SIGINT / SIGTERM (then drain and return)
 static void web_server_wait(int64_t id, int line) {
     web_srv *s = web_srv_get(id, line);
+    int64_t sigs = tern_sig_count(0) + tern_sig_count(1);
     tern_sig_install();                  // (first: it answers requests already, and a stop must let them finish)
     fprintf(stderr, "tern: serving %s://localhost:%lld on %d threads\n", s->tls_ctx ? "https" : "http", (long long)s->port, tern_nw);
-    int64_t sigs = tern_sig_count(0) + tern_sig_count(1);
     tern_task *t = s->accept_task;
     rt_h(t);
     while (!tern_task_done(t, line)) {

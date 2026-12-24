@@ -9,7 +9,7 @@ import roost
 fn slow() roost.Response:
     print("request started")
     os.flush()
-    time.sleep(300)
+    time.sleep(1500)
     return roost.text("slow done")
 
 fn main():
@@ -31,6 +31,7 @@ fn main():
         l = p.out_line()
         if l == "" or l.trim() == "request started":
             break
+    time.sleep(500)                              # (on a busy machine it may answer before it waits for signals)
     print("signal sent:", p.kill(15))
     print("client got:", h.join())
     print("child said:", p.out_all().trim().split("\n").filter(fn(l) l.contains("returned")))
