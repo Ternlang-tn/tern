@@ -84,7 +84,7 @@ main.tn:4: hint: arrays grow with `xs.push(value)`</pre></div>
     </tbody>
   </table>
   </div>
-  <p class="note-small"><small>Every app here saves each click to SQLite before it redirects. The Tern agent had chosen to save clicks in the background, up to about 50 ms later, so we changed that one call to match the others; as the agent wrote it, it serves 157k a second at 31 &micro;s. Medians of three rounds on an Apple M4 Pro, December 2026.</small></p>
+  <p class="note-small"><small>Every app here saves each click to SQLite before it redirects. The Tern agent had chosen to save clicks in the background, up to about 50 ms later, so we changed that one call to match the others; as the agent wrote it, it serves 157k a second at 31 &micro;s. Each app hashes a password when it starts; Tern now hands that memory back to the system, a change that ships in the release after 0.0.11. Medians of three rounds on an Apple M4 Pro, December 2026.</small></p>
   <p>Less code means less for you to review. A 536 KB binary that idles in 3 MB means the cheapest server you can rent will run it. Rust served the most redirects per second and Node used the least CPU for each, and we show that too. More numbers, losses included, are on the <a href="../#benchmarks">benchmarks</a>.</p>
 </section>
 

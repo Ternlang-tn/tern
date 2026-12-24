@@ -78,7 +78,9 @@
 .bench-h { margin: 40px 0 14px !important; font-size: 1.2rem !important; }
 .bench-h small, .bench-table small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 6px; }
 .bench-table { margin: 0; }
-.bench-table td:last-child, .bench-table th:last-child { background: none; }
+.bench-table td:last-child { background: none; }
+.bench-table th:last-child { background: var(--tint); }
+.bench-table + .note-small { margin-top: 14px; color: var(--muted); line-height: 1.5; }
 .bench-table td:nth-child(2), .bench-table th:nth-child(2) { background: color-mix(in srgb, var(--beak) 7%, transparent); }
 .bench-table td { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bench-table td:first-child { white-space: normal; }
@@ -270,3 +272,9 @@ code.plain { background: none; padding: 0; color: inherit; }
 .pkg code { font-size: 13px; }
 .pkg small { color: var(--muted); font-size: 12.5px; }
 .guide .grid { max-width: none; }
+@media (max-width: 640px) {
+  .foot .links { flex-wrap: wrap; }
+  .bar nav { gap: 0; }
+  .bar nav a { padding: 6px 5px; white-space: nowrap; }
+  .bar nav a[href$="#built"] { display: none; }
+}
