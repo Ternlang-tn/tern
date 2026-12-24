@@ -1386,7 +1386,10 @@ static void tern_fd_close(int fd) {
     tern_fd *st = tern_fdst(fd);
     uint32_t u = __atomic_fetch_or(&st->use, TERN_FD_CLOSING, __ATOMIC_ACQ_REL);
     if (u & TERN_FD_CLOSING) return;                        // already closed
-    shutdown(fd, SHUT_RDWR);
+    // Ends what others are doing on it. When nobody is, it closes just below: a goodbye here would
+    // come before the reset that SO_LINGER asks for (and end a copy another process has).
+    if ((u & ~(TERN_FD_CLOSING | TERN_FD_CLOSED)) != 0 || __atomic_load_n(&st->rt, __ATOMIC_SEQ_CST) || __atomic_load_n(&st->wt, __ATOMIC_SEQ_CST))
+        shutdown(fd, SHUT_RDWR);
     for (int k = 0; k < 2; k++) {                           // wake anyone waiting on it
         tern_tcb *t = __atomic_load_n(k ? &st->wt : &st->rt, __ATOMIC_SEQ_CST);
         if (t && tern_claim_task(t, __atomic_load_n(k ? &st->wtok : &st->rtok, __ATOMIC_ACQUIRE))) tern_wake_task(t);
