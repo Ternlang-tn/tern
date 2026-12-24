@@ -533,6 +533,15 @@ static Str_t *tern_fs_realpath(const Str_t *path) {
     return s;
 }
 
+// whether path itself is a symbolic link (one system call: realpath asks about every directory above it too)
+static bool tern_fs_is_link(const Str_t *path) {
+    char *p = tern_cstr(path);
+    struct stat st;
+    bool yes = lstat(p, &st) == 0 && S_ISLNK(st.st_mode);
+    free(p);
+    return yes;
+}
+
 static bool tern_remove_tree(const char *path) {
     struct stat st;
     if (lstat(path, &st) != 0) return errno == ENOENT;

@@ -1,6 +1,7 @@
 # native only (wasm has no fs.temp_dir) (unix only: paths from /)
-# fs.realpath: "." and ".." resolved to one absolute path, and a missing path
+# fs.realpath: "." and ".." resolved to one absolute path, and a missing path; fs.is_link
 import fs
+import os
 
 fn main():
     d = fs.temp_dir("realpath")
@@ -9,4 +10,7 @@ fn main():
     r = fs.realpath(d + "/a/../a/./f.txt")
     print(r.starts_with("/"), r == fs.realpath(d + "/a/f.txt"), r.ends_with("/a/f.txt"))
     print(fs.realpath(d + "/missing") == "", fs.error() != "")
+    os.run("ln", ["-s", d + "/a", d + "/l"])
+    os.run("ln", ["-s", d + "/gone", d + "/b"])
+    print(fs.is_link(d + "/l"), fs.is_link(d + "/l/f.txt"), fs.is_link(d + "/a"), fs.is_link(d + "/b"), fs.is_link(d + "/none"))
     fs.remove_all(d)
