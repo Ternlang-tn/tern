@@ -147,12 +147,13 @@ catch it. When a header exists, name it.
 | `mut int` / `mut float` / `mut bool` / `mut ptr` | `int64_t*` / `double*` / `bool*` / `void**` | an out-parameter; the caller writes `&x` |
 | `mut [int]` / `mut [float]` / `mut [byte]` | `int64_t*` / `double*` / `uint8_t*` | C may write the elements |
 | `fn(int) int` and similar | `int64_t (*)(void*, int64_t)` plus `void*` | a callback: two C arguments (below) |
+| `mut` and one of your own structs or enums | `void*` | opaque: C can only hand it back to a callback (below) |
 | an `extern` struct | the C struct (by value), or `T*` / `const T*` with `mut` | converted field by field (below) |
 
 Return types can be `int`, `float`, `bool`, `str` (or `take str`, below), `ptr`, an `extern`
 struct, or nothing.
 
-Ordinary Tern structs, enums, maps, `[str]`, arrays of structs, and `mut str` are compile errors, as is
+Ordinary Tern structs and enums by value, maps, `[str]`, arrays of structs, and `mut str` are compile errors, as is
 `take` (moving a value into C means nothing to C):
 
 ```tern error
@@ -169,7 +170,7 @@ fn main():
 
 ```error
 5: error: `[Point]` can't cross the C boundary (use int, float, bool, str, ptr, [int], [float], [byte], or a function of int/float/bool/ptr values)
-6: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte])
+6: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], [byte], or a struct)
 ```
 
 To pass a list of points, pass two `[float]` arrays (or one array of `x, y` pairs).
@@ -410,6 +411,9 @@ Rules for callbacks:
 
 - Their parameters and result must be `int`, `float`, `bool`, or `ptr` (or no result).
   `fn(str) int` can't be a callback.
+- A callback may also take a `mut` struct of yours, when the C function was given one: declare
+  both (`fn walk(st: mut State, f: fn(mut State, int) int)`), and C passes on the `void*` it
+  got. So C code can call back into Tern code that works on the caller's own data.
 - **Lifetime:** C may call the function only while the call it was passed to is running.
   Don't store the function pointer or user data for later: the closure may be freed as soon
   as the call returns.

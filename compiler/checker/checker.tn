@@ -322,8 +322,12 @@ fn check_extern(c: mut Checker, f: Func):
         elif not c_param_ok(p.ty, p.mode):
             how = "use int, float, bool, str, ptr, [int], [float], [byte], or a function of int/float/bool/ptr values"
             if p.mode == "inout":
-                how = "a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte]"
+                how = "a `mut` parameter can be int, float, bool, ptr, [int], [float], [byte], or a struct"
             err(&c, p.line, f"`{p.ty}` can't cross the C boundary ({how})")
+        elif is_fn(p.ty):                           # (C's own struct is laid out its way, not Tern's)
+            for t in fn_parts(p.ty).types:
+                if is_cstruct(c, t):
+                    err(&c, p.line, f"a callback can't take the C struct `{t}`: give it a `ptr`")
     if not c_return_ok(f.ret) and not is_cstruct(c, f.ret):
         err(&c, f.line, f"`{f.name}` returns {f.ret}, which can't cross the C boundary (C functions return int, float, bool, str, ptr, or an extern struct)")
     if f.ret_owned and f.ret != "str":

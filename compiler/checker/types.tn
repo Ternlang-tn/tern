@@ -240,12 +240,18 @@ fn c_scalar(t: str) bool:
 fn c_buffer(t: str) bool:                 # arrays C sees as a pointer to their elements
     return t == "[int]" or t == "[float]" or t == "[byte]" or t == "[f32]"
 
+# A `mut` struct or enum of Tern's own: C sees a void* that it can only hand back to a callback.
+fn c_opaque(t: str, mode: str) bool:
+    c = t.byte(0) if t != "" else 0
+    named = c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95
+    return mode == "inout" and named and not is_fn(t) and not (t in prims())
+
 fn c_callback_ok(t: str) bool:
     if not is_fn(t):
         return false
     p = fn_parts(t)
     for i in 0..len(p.types):
-        if p.modes[i] != "let" or not c_scalar(p.types[i]):
+        if not c_opaque(p.types[i], p.modes[i]) and (p.modes[i] != "let" or not c_scalar(p.types[i])):
             return false
     return p.ret == "void" or c_scalar(p.ret)
 
@@ -255,7 +261,7 @@ fn c_param_ok(t: str, mode: str) bool:
     if mode == "let":
         return c_scalar(t) or t == "str" or c_buffer(t)
     if mode == "inout":
-        return c_scalar(t) or c_buffer(t)
+        return c_scalar(t) or c_buffer(t) or c_opaque(t, mode)
     return false
 
 fn c_return_ok(t: str) bool:

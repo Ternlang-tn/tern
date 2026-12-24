@@ -3,7 +3,7 @@
 import os
 import path
 from syntax import Arm, Expr, Field, FPart, Func, Kw, Param, Pattern, Stmt, Task, TypeDecl
-from checker import c_buffer, c_callback_ok, c_scalar, elem, fn_parts, is_arr, is_heap, is_map, map_kv
+from checker import c_buffer, c_callback_ok, c_opaque, c_scalar, elem, fn_parts, is_arr, is_heap, is_map, map_kv
 
 # ---------------------------------------------------------------- JSON: one encoder and one decoder per type
 
@@ -450,9 +450,16 @@ fn c_return_type(t: str) str:
 fn c_callback_type(t: str) str:
     p = fn_parts(t)
     ps = ["void*"]
-    for x in p.types:
-        ps.push(c_scalar_type(x))
+    for x in c_callback_args(t):
+        ps.push(x)
     return c_return_type(p.ret) + " (*)(" + ", ".join(ps) + ")"
+
+fn c_callback_args(t: str) [str]:              # a callback's parameters after the user data, as C types
+    p = fn_parts(t)
+    out: [str] = []
+    for i in 0..len(p.types):
+        out.push("void*" if c_opaque(p.types[i], p.modes[i]) else c_scalar_type(p.types[i]))
+    return out
 
 fn c_param_type(t: str, mode: str) str:        # "None" if t can't cross the C boundary
     if mode == "let" and c_callback_ok(t):
@@ -469,6 +476,8 @@ fn c_param_type(t: str, mode: str) str:        # "None" if t can't cross the C b
             return c_scalar_type(t) + "*"
         if c_buffer(t):
             return c_buffer_elem(t) + "*"
+        if c_opaque(t, mode):
+            return "void*"
     return "None"
 
 fn externs(g: Gen) [Func]:
@@ -524,8 +533,8 @@ fn c_decl_param(g: Gen, p: Param) str:
     if c_callback_ok(p.ty):
         fp = fn_parts(p.ty)
         ps = ["void*"]
-        for x in fp.types:
-            ps.push(c_scalar_type(x))
+        for x in c_callback_args(p.ty):
+            ps.push(x)
         return c_return_type(fp.ret) + " (*" + p.name + ")(" + ", ".join(ps) + "), void* " + p.name + "_ud"
     return c_param_type(p.ty, p.mode)
 
@@ -573,8 +582,9 @@ fn trampoline(g: mut Gen, t: str) str:
         p = fn_parts(t)
         ps = ["void* ud"]
         cargs = ""
-        for i in 0..len(p.types):
-            ps.push(c_scalar_type(p.types[i]) + " a" + str(i))
+        types = c_callback_args(t)
+        for i in 0..len(types):
+            ps.push(types[i] + " a" + str(i))
             cargs += ", a" + str(i)
         call = "((" + mangle(t) + "_code)((tern_fnv*)ud)->code)((tern_fnv*)ud" + cargs + ")"
         ret = "return "

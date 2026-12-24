@@ -12,10 +12,17 @@ extern "geom.h" source "geom.c":
     fn shout(s: str) take str                               # a malloc'd result: Tern frees it
     fn each_sum(n: int, f: fn(int) int) int                 # C gets a function pointer + user data
     fn integrate(a: float, b: float, steps: int, f: fn(float) float) float
+    fn each_with(st: mut Shape, n: int, f: fn(mut Shape, int) int) int       # C hands the struct back
 
 struct Shape:
     name: str
     sizes: [float]
+
+fn grow(s: mut Shape, i: int) int:
+    s.sizes.push(float(i))
+    if i == 2:                       # (C is on the stack twice)
+        return each_with(&s, 2, grow)
+    return len(s.sizes)
 
 fn main():
     print(area(3.0, 4.5))
@@ -41,3 +48,5 @@ fn main():
     print(area_under > 0.3333 and area_under < 0.3334)
     for i in 0..3:
         print(shout(f"call {i}"))
+    old = s
+    print(each_with(&s, 4, grow), s, old == s, len(old.sizes))

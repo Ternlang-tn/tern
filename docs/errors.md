@@ -5197,7 +5197,7 @@ fn main():
 5.0
 ```
 
-### `TYPE` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte])
+### `TYPE` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], [byte], or a struct)
 
 C can write back into numbers and number arrays, not into a `str`. Have the C function
 return a string instead.
@@ -5211,7 +5211,7 @@ fn main():
 ```
 
 ```error
-2: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], or [byte])
+2: error: `str` can't cross the C boundary (a `mut` parameter can be int, float, bool, ptr, [int], [float], [byte], or a struct)
 ```
 
 ```tern check

@@ -31,3 +31,8 @@ char *shout(const char *s) {            // the caller owns the result
     out[n] = '!'; out[n + 1] = 0;
     return out;
 }
+int64_t each_with(void *st, int64_t n, int64_t (*f)(void *, void *, int64_t), void *ud) {     // st: only passed on
+    int64_t s = 0;
+    for (int64_t i = 0; i < n; i++) s += f(ud, st, i);
+    return s;
+}
