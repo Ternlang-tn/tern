@@ -784,11 +784,14 @@ static int64_t str_to_int(const Str_t *s, int64_t dflt) {
     return neg ? (int64_t)(0 - u) : (int64_t)u;
 }
 static double str_to_float(const Str_t *s, double dflt) {
-    char b[64];
-    if (s->len == 0 || s->len >= sizeof b) return dflt;
+    char small[64], *b = small;
+    if (s->len == 0) return dflt;
+    if (s->len >= sizeof small && !(b = (char *)malloc((size_t)s->len + 1))) return dflt;
     memcpy(b, s->data, s->len); b[s->len] = 0;
     char *end; double v = strtod(b, &end);
-    return *end ? dflt : v;
+    if (end != b + s->len) v = dflt;                      // (a zero byte ends it early too)
+    if (b != small) free(b);
+    return v;
 }
 static uint64_t str_hash(const Str_t *s) {         // FNV-1a over 8-byte words, then mixed
     uint64_t h = 0x9E3779B97F4A7C15ull ^ s->len;
