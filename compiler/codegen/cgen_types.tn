@@ -709,7 +709,8 @@ fn map_helpers(g: Gen, t: str) str:
         s += "}\n"
     s += "static void " + m + "_remove(" + ct + "* p, " + kv + " k) {\n"
     s += "    " + ct + " m = " + m + "_unique(p);\n"
-    s += "    int64_t i = " + m + "_find(m, k, " + m + "_hash(k));\n"
+    s += "    uint64_t h = " + m + "_hash(k);\n"
+    s += "    int64_t i = " + m + "_find(m, k, h);\n"
     s += "    if (i < 0) return;\n"
     s += "    " + m + "_e* e = &m->e[i];\n"
     s += "    " + rel + "\n"
@@ -718,6 +719,16 @@ fn map_helpers(g: Gen, t: str) str:
     else:
         s += "    memset(e, 0, sizeof *e);     // h = 0: deleted (its index slot keeps probe chains intact)\n"
     s += "    m->len--;\n"
+    # A key removed and put back again and again would leave a slot each time, and every lookup
+    # of it would walk them all. Slots of deleted entries that no chain goes on from are emptied.
+    s += "    uint32_t mask = 2 * m->cap - 1, *ix = " + m + "_idx(m), p1 = (uint32_t)h & mask;\n"
+    s += "    while ((ix[p1] & mask) != (uint32_t)i + 1) p1 = (p1 + 1) & mask;\n"
+    s += "    if (ix[(p1 + 1) & mask]) return;\n"
+    s += "    do {\n"
+    s += "        ix[p1] = 0;\n"
+    s += "        if (p1 < TERN_IX_PAD) ix[mask + 1 + p1] = 0;\n"
+    s += "        p1 = (p1 - 1) & mask;\n"
+    s += "    } while (ix[p1] && !" + m + "_live(m, (ix[p1] & mask) - 1));\n"
     s += "}\n"
     s += "static " + stype(vt) + "* " + m + "_slotw(" + ct + " m, " + kv + " k, int line) { return " + m + "_at(m, k, line); }\n"
     s += keys_fn + "\n"

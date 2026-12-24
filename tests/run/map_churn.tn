@@ -1,0 +1,47 @@
+# keys removed and put back: the map stays right, and a lookup doesn't slow down with every round
+import time
+
+fn round_trip(n: int) bool:
+    m: {int: int} = {}
+    for i in 0..n:
+        m[i * 7] = i
+    for r in 0..20:
+        for i in 0..n:
+            if (i + r) % 3 == 0:
+                m.remove(i * 7)
+        for i in 0..n:
+            if m.get(i * 7, -1) != (-1 if (i + r) % 3 == 0 else i):
+                return false
+        for i in 0..n:
+            m[i * 7] = i
+    return len(m) == n
+
+fn words() bool:
+    m: {str: int} = {}
+    for i in 0..500:
+        m[f"k{i}"] = i
+    for r in 0..2000:
+        k = f"k{r % 500}"
+        m.remove(k)
+        if k in m:
+            return false
+        m[k] = r
+    for i in 0..500:
+        if m[f"k{i}"] != 1500 + i:
+            return false
+    return len(m) == 500
+
+fn main():
+    for n in [1, 2, 7, 8, 9, 100, 5000]:
+        print(n, round_trip(n))
+    print(words())
+    m: {int: int} = {}
+    for i in 0..65000:
+        m[i] = i
+    t = time.now()
+    x = 0
+    for i in 0..200000:
+        m.remove(12345)
+        m[12345] = i
+        x += m.get(12345, 0)
+    print(x, time.now() - t < 5.0)
