@@ -1,0 +1,1944 @@
+# Long elif chains and big structs: C compilers stop at 256 nested blocks.
+import json
+
+struct Big:
+    f0: int
+    f1: int
+    f2: int
+    f3: int
+    f4: int
+    f5: int
+    f6: int
+    f7: int
+    f8: int
+    f9: int
+    f10: int
+    f11: int
+    f12: int
+    f13: int
+    f14: int
+    f15: int
+    f16: int
+    f17: int
+    f18: int
+    f19: int
+    f20: int
+    f21: int
+    f22: int
+    f23: int
+    f24: int
+    f25: int
+    f26: int
+    f27: int
+    f28: int
+    f29: int
+    f30: int
+    f31: int
+    f32: int
+    f33: int
+    f34: int
+    f35: int
+    f36: int
+    f37: int
+    f38: int
+    f39: int
+    f40: int
+    f41: int
+    f42: int
+    f43: int
+    f44: int
+    f45: int
+    f46: int
+    f47: int
+    f48: int
+    f49: int
+    f50: int
+    f51: int
+    f52: int
+    f53: int
+    f54: int
+    f55: int
+    f56: int
+    f57: int
+    f58: int
+    f59: int
+    f60: int
+    f61: int
+    f62: int
+    f63: int
+    f64: int
+    f65: int
+    f66: int
+    f67: int
+    f68: int
+    f69: int
+    f70: int
+    f71: int
+    f72: int
+    f73: int
+    f74: int
+    f75: int
+    f76: int
+    f77: int
+    f78: int
+    f79: int
+    f80: int
+    f81: int
+    f82: int
+    f83: int
+    f84: int
+    f85: int
+    f86: int
+    f87: int
+    f88: int
+    f89: int
+    f90: int
+    f91: int
+    f92: int
+    f93: int
+    f94: int
+    f95: int
+    f96: int
+    f97: int
+    f98: int
+    f99: int
+    f100: int
+    f101: int
+    f102: int
+    f103: int
+    f104: int
+    f105: int
+    f106: int
+    f107: int
+    f108: int
+    f109: int
+    f110: int
+    f111: int
+    f112: int
+    f113: int
+    f114: int
+    f115: int
+    f116: int
+    f117: int
+    f118: int
+    f119: int
+    f120: int
+    f121: int
+    f122: int
+    f123: int
+    f124: int
+    f125: int
+    f126: int
+    f127: int
+    f128: int
+    f129: int
+    f130: int
+    f131: int
+    f132: int
+    f133: int
+    f134: int
+    f135: int
+    f136: int
+    f137: int
+    f138: int
+    f139: int
+    f140: int
+    f141: int
+    f142: int
+    f143: int
+    f144: int
+    f145: int
+    f146: int
+    f147: int
+    f148: int
+    f149: int
+    f150: int
+    f151: int
+    f152: int
+    f153: int
+    f154: int
+    f155: int
+    f156: int
+    f157: int
+    f158: int
+    f159: int
+    f160: int
+    f161: int
+    f162: int
+    f163: int
+    f164: int
+    f165: int
+    f166: int
+    f167: int
+    f168: int
+    f169: int
+    f170: int
+    f171: int
+    f172: int
+    f173: int
+    f174: int
+    f175: int
+    f176: int
+    f177: int
+    f178: int
+    f179: int
+    f180: int
+    f181: int
+    f182: int
+    f183: int
+    f184: int
+    f185: int
+    f186: int
+    f187: int
+    f188: int
+    f189: int
+    f190: int
+    f191: int
+    f192: int
+    f193: int
+    f194: int
+    f195: int
+    f196: int
+    f197: int
+    f198: int
+    f199: int
+    f200: int
+    f201: int
+    f202: int
+    f203: int
+    f204: int
+    f205: int
+    f206: int
+    f207: int
+    f208: int
+    f209: int
+    f210: int
+    f211: int
+    f212: int
+    f213: int
+    f214: int
+    f215: int
+    f216: int
+    f217: int
+    f218: int
+    f219: int
+    f220: int
+    f221: int
+    f222: int
+    f223: int
+    f224: int
+    f225: int
+    f226: int
+    f227: int
+    f228: int
+    f229: int
+    f230: int
+    f231: int
+    f232: int
+    f233: int
+    f234: int
+    f235: int
+    f236: int
+    f237: int
+    f238: int
+    f239: int
+    f240: int
+    f241: int
+    f242: int
+    f243: int
+    f244: int
+    f245: int
+    f246: int
+    f247: int
+    f248: int
+    f249: int
+    f250: int
+    f251: int
+    f252: int
+    f253: int
+    f254: int
+    f255: int
+    f256: int
+    f257: int
+    f258: int
+    f259: int
+    f260: int
+    f261: int
+    f262: int
+    f263: int
+    f264: int
+    f265: int
+    f266: int
+    f267: int
+    f268: int
+    f269: int
+    f270: int
+    f271: int
+    f272: int
+    f273: int
+    f274: int
+    f275: int
+    f276: int
+    f277: int
+    f278: int
+    f279: int
+    f280: int
+    f281: int
+    f282: int
+    f283: int
+    f284: int
+    f285: int
+    f286: int
+    f287: int
+    f288: int
+    f289: int
+    f290: int
+    f291: int
+    f292: int
+    f293: int
+    f294: int
+    f295: int
+    f296: int
+    f297: int
+    f298: int
+    f299: int
+    last: str
+
+fn word(s: str) int:
+    if s + "" == "w0":
+        return 0
+    elif s + "" == "w1":
+        return 1
+    elif s + "" == "w2":
+        return 2
+    elif s + "" == "w3":
+        return 3
+    elif s + "" == "w4":
+        return 4
+    elif s + "" == "w5":
+        return 5
+    elif s + "" == "w6":
+        return 6
+    elif s + "" == "w7":
+        return 7
+    elif s + "" == "w8":
+        return 8
+    elif s + "" == "w9":
+        return 9
+    elif s + "" == "w10":
+        return 10
+    elif s + "" == "w11":
+        return 11
+    elif s + "" == "w12":
+        return 12
+    elif s + "" == "w13":
+        return 13
+    elif s + "" == "w14":
+        return 14
+    elif s + "" == "w15":
+        return 15
+    elif s + "" == "w16":
+        return 16
+    elif s + "" == "w17":
+        return 17
+    elif s + "" == "w18":
+        return 18
+    elif s + "" == "w19":
+        return 19
+    elif s + "" == "w20":
+        return 20
+    elif s + "" == "w21":
+        return 21
+    elif s + "" == "w22":
+        return 22
+    elif s + "" == "w23":
+        return 23
+    elif s + "" == "w24":
+        return 24
+    elif s + "" == "w25":
+        return 25
+    elif s + "" == "w26":
+        return 26
+    elif s + "" == "w27":
+        return 27
+    elif s + "" == "w28":
+        return 28
+    elif s + "" == "w29":
+        return 29
+    elif s + "" == "w30":
+        return 30
+    elif s + "" == "w31":
+        return 31
+    elif s + "" == "w32":
+        return 32
+    elif s + "" == "w33":
+        return 33
+    elif s + "" == "w34":
+        return 34
+    elif s + "" == "w35":
+        return 35
+    elif s + "" == "w36":
+        return 36
+    elif s + "" == "w37":
+        return 37
+    elif s + "" == "w38":
+        return 38
+    elif s + "" == "w39":
+        return 39
+    elif s + "" == "w40":
+        return 40
+    elif s + "" == "w41":
+        return 41
+    elif s + "" == "w42":
+        return 42
+    elif s + "" == "w43":
+        return 43
+    elif s + "" == "w44":
+        return 44
+    elif s + "" == "w45":
+        return 45
+    elif s + "" == "w46":
+        return 46
+    elif s + "" == "w47":
+        return 47
+    elif s + "" == "w48":
+        return 48
+    elif s + "" == "w49":
+        return 49
+    elif s + "" == "w50":
+        return 50
+    elif s + "" == "w51":
+        return 51
+    elif s + "" == "w52":
+        return 52
+    elif s + "" == "w53":
+        return 53
+    elif s + "" == "w54":
+        return 54
+    elif s + "" == "w55":
+        return 55
+    elif s + "" == "w56":
+        return 56
+    elif s + "" == "w57":
+        return 57
+    elif s + "" == "w58":
+        return 58
+    elif s + "" == "w59":
+        return 59
+    elif s + "" == "w60":
+        return 60
+    elif s + "" == "w61":
+        return 61
+    elif s + "" == "w62":
+        return 62
+    elif s + "" == "w63":
+        return 63
+    elif s + "" == "w64":
+        return 64
+    elif s + "" == "w65":
+        return 65
+    elif s + "" == "w66":
+        return 66
+    elif s + "" == "w67":
+        return 67
+    elif s + "" == "w68":
+        return 68
+    elif s + "" == "w69":
+        return 69
+    elif s + "" == "w70":
+        return 70
+    elif s + "" == "w71":
+        return 71
+    elif s + "" == "w72":
+        return 72
+    elif s + "" == "w73":
+        return 73
+    elif s + "" == "w74":
+        return 74
+    elif s + "" == "w75":
+        return 75
+    elif s + "" == "w76":
+        return 76
+    elif s + "" == "w77":
+        return 77
+    elif s + "" == "w78":
+        return 78
+    elif s + "" == "w79":
+        return 79
+    elif s + "" == "w80":
+        return 80
+    elif s + "" == "w81":
+        return 81
+    elif s + "" == "w82":
+        return 82
+    elif s + "" == "w83":
+        return 83
+    elif s + "" == "w84":
+        return 84
+    elif s + "" == "w85":
+        return 85
+    elif s + "" == "w86":
+        return 86
+    elif s + "" == "w87":
+        return 87
+    elif s + "" == "w88":
+        return 88
+    elif s + "" == "w89":
+        return 89
+    elif s + "" == "w90":
+        return 90
+    elif s + "" == "w91":
+        return 91
+    elif s + "" == "w92":
+        return 92
+    elif s + "" == "w93":
+        return 93
+    elif s + "" == "w94":
+        return 94
+    elif s + "" == "w95":
+        return 95
+    elif s + "" == "w96":
+        return 96
+    elif s + "" == "w97":
+        return 97
+    elif s + "" == "w98":
+        return 98
+    elif s + "" == "w99":
+        return 99
+    elif s + "" == "w100":
+        return 100
+    elif s + "" == "w101":
+        return 101
+    elif s + "" == "w102":
+        return 102
+    elif s + "" == "w103":
+        return 103
+    elif s + "" == "w104":
+        return 104
+    elif s + "" == "w105":
+        return 105
+    elif s + "" == "w106":
+        return 106
+    elif s + "" == "w107":
+        return 107
+    elif s + "" == "w108":
+        return 108
+    elif s + "" == "w109":
+        return 109
+    elif s + "" == "w110":
+        return 110
+    elif s + "" == "w111":
+        return 111
+    elif s + "" == "w112":
+        return 112
+    elif s + "" == "w113":
+        return 113
+    elif s + "" == "w114":
+        return 114
+    elif s + "" == "w115":
+        return 115
+    elif s + "" == "w116":
+        return 116
+    elif s + "" == "w117":
+        return 117
+    elif s + "" == "w118":
+        return 118
+    elif s + "" == "w119":
+        return 119
+    elif s + "" == "w120":
+        return 120
+    elif s + "" == "w121":
+        return 121
+    elif s + "" == "w122":
+        return 122
+    elif s + "" == "w123":
+        return 123
+    elif s + "" == "w124":
+        return 124
+    elif s + "" == "w125":
+        return 125
+    elif s + "" == "w126":
+        return 126
+    elif s + "" == "w127":
+        return 127
+    elif s + "" == "w128":
+        return 128
+    elif s + "" == "w129":
+        return 129
+    elif s + "" == "w130":
+        return 130
+    elif s + "" == "w131":
+        return 131
+    elif s + "" == "w132":
+        return 132
+    elif s + "" == "w133":
+        return 133
+    elif s + "" == "w134":
+        return 134
+    elif s + "" == "w135":
+        return 135
+    elif s + "" == "w136":
+        return 136
+    elif s + "" == "w137":
+        return 137
+    elif s + "" == "w138":
+        return 138
+    elif s + "" == "w139":
+        return 139
+    elif s + "" == "w140":
+        return 140
+    elif s + "" == "w141":
+        return 141
+    elif s + "" == "w142":
+        return 142
+    elif s + "" == "w143":
+        return 143
+    elif s + "" == "w144":
+        return 144
+    elif s + "" == "w145":
+        return 145
+    elif s + "" == "w146":
+        return 146
+    elif s + "" == "w147":
+        return 147
+    elif s + "" == "w148":
+        return 148
+    elif s + "" == "w149":
+        return 149
+    elif s + "" == "w150":
+        return 150
+    elif s + "" == "w151":
+        return 151
+    elif s + "" == "w152":
+        return 152
+    elif s + "" == "w153":
+        return 153
+    elif s + "" == "w154":
+        return 154
+    elif s + "" == "w155":
+        return 155
+    elif s + "" == "w156":
+        return 156
+    elif s + "" == "w157":
+        return 157
+    elif s + "" == "w158":
+        return 158
+    elif s + "" == "w159":
+        return 159
+    elif s + "" == "w160":
+        return 160
+    elif s + "" == "w161":
+        return 161
+    elif s + "" == "w162":
+        return 162
+    elif s + "" == "w163":
+        return 163
+    elif s + "" == "w164":
+        return 164
+    elif s + "" == "w165":
+        return 165
+    elif s + "" == "w166":
+        return 166
+    elif s + "" == "w167":
+        return 167
+    elif s + "" == "w168":
+        return 168
+    elif s + "" == "w169":
+        return 169
+    elif s + "" == "w170":
+        return 170
+    elif s + "" == "w171":
+        return 171
+    elif s + "" == "w172":
+        return 172
+    elif s + "" == "w173":
+        return 173
+    elif s + "" == "w174":
+        return 174
+    elif s + "" == "w175":
+        return 175
+    elif s + "" == "w176":
+        return 176
+    elif s + "" == "w177":
+        return 177
+    elif s + "" == "w178":
+        return 178
+    elif s + "" == "w179":
+        return 179
+    elif s + "" == "w180":
+        return 180
+    elif s + "" == "w181":
+        return 181
+    elif s + "" == "w182":
+        return 182
+    elif s + "" == "w183":
+        return 183
+    elif s + "" == "w184":
+        return 184
+    elif s + "" == "w185":
+        return 185
+    elif s + "" == "w186":
+        return 186
+    elif s + "" == "w187":
+        return 187
+    elif s + "" == "w188":
+        return 188
+    elif s + "" == "w189":
+        return 189
+    elif s + "" == "w190":
+        return 190
+    elif s + "" == "w191":
+        return 191
+    elif s + "" == "w192":
+        return 192
+    elif s + "" == "w193":
+        return 193
+    elif s + "" == "w194":
+        return 194
+    elif s + "" == "w195":
+        return 195
+    elif s + "" == "w196":
+        return 196
+    elif s + "" == "w197":
+        return 197
+    elif s + "" == "w198":
+        return 198
+    elif s + "" == "w199":
+        return 199
+    elif s + "" == "w200":
+        return 200
+    elif s + "" == "w201":
+        return 201
+    elif s + "" == "w202":
+        return 202
+    elif s + "" == "w203":
+        return 203
+    elif s + "" == "w204":
+        return 204
+    elif s + "" == "w205":
+        return 205
+    elif s + "" == "w206":
+        return 206
+    elif s + "" == "w207":
+        return 207
+    elif s + "" == "w208":
+        return 208
+    elif s + "" == "w209":
+        return 209
+    elif s + "" == "w210":
+        return 210
+    elif s + "" == "w211":
+        return 211
+    elif s + "" == "w212":
+        return 212
+    elif s + "" == "w213":
+        return 213
+    elif s + "" == "w214":
+        return 214
+    elif s + "" == "w215":
+        return 215
+    elif s + "" == "w216":
+        return 216
+    elif s + "" == "w217":
+        return 217
+    elif s + "" == "w218":
+        return 218
+    elif s + "" == "w219":
+        return 219
+    elif s + "" == "w220":
+        return 220
+    elif s + "" == "w221":
+        return 221
+    elif s + "" == "w222":
+        return 222
+    elif s + "" == "w223":
+        return 223
+    elif s + "" == "w224":
+        return 224
+    elif s + "" == "w225":
+        return 225
+    elif s + "" == "w226":
+        return 226
+    elif s + "" == "w227":
+        return 227
+    elif s + "" == "w228":
+        return 228
+    elif s + "" == "w229":
+        return 229
+    elif s + "" == "w230":
+        return 230
+    elif s + "" == "w231":
+        return 231
+    elif s + "" == "w232":
+        return 232
+    elif s + "" == "w233":
+        return 233
+    elif s + "" == "w234":
+        return 234
+    elif s + "" == "w235":
+        return 235
+    elif s + "" == "w236":
+        return 236
+    elif s + "" == "w237":
+        return 237
+    elif s + "" == "w238":
+        return 238
+    elif s + "" == "w239":
+        return 239
+    elif s + "" == "w240":
+        return 240
+    elif s + "" == "w241":
+        return 241
+    elif s + "" == "w242":
+        return 242
+    elif s + "" == "w243":
+        return 243
+    elif s + "" == "w244":
+        return 244
+    elif s + "" == "w245":
+        return 245
+    elif s + "" == "w246":
+        return 246
+    elif s + "" == "w247":
+        return 247
+    elif s + "" == "w248":
+        return 248
+    elif s + "" == "w249":
+        return 249
+    elif s + "" == "w250":
+        return 250
+    elif s + "" == "w251":
+        return 251
+    elif s + "" == "w252":
+        return 252
+    elif s + "" == "w253":
+        return 253
+    elif s + "" == "w254":
+        return 254
+    elif s + "" == "w255":
+        return 255
+    elif s + "" == "w256":
+        return 256
+    elif s + "" == "w257":
+        return 257
+    elif s + "" == "w258":
+        return 258
+    elif s + "" == "w259":
+        return 259
+    elif s + "" == "w260":
+        return 260
+    elif s + "" == "w261":
+        return 261
+    elif s + "" == "w262":
+        return 262
+    elif s + "" == "w263":
+        return 263
+    elif s + "" == "w264":
+        return 264
+    elif s + "" == "w265":
+        return 265
+    elif s + "" == "w266":
+        return 266
+    elif s + "" == "w267":
+        return 267
+    elif s + "" == "w268":
+        return 268
+    elif s + "" == "w269":
+        return 269
+    elif s + "" == "w270":
+        return 270
+    elif s + "" == "w271":
+        return 271
+    elif s + "" == "w272":
+        return 272
+    elif s + "" == "w273":
+        return 273
+    elif s + "" == "w274":
+        return 274
+    elif s + "" == "w275":
+        return 275
+    elif s + "" == "w276":
+        return 276
+    elif s + "" == "w277":
+        return 277
+    elif s + "" == "w278":
+        return 278
+    elif s + "" == "w279":
+        return 279
+    elif s + "" == "w280":
+        return 280
+    elif s + "" == "w281":
+        return 281
+    elif s + "" == "w282":
+        return 282
+    elif s + "" == "w283":
+        return 283
+    elif s + "" == "w284":
+        return 284
+    elif s + "" == "w285":
+        return 285
+    elif s + "" == "w286":
+        return 286
+    elif s + "" == "w287":
+        return 287
+    elif s + "" == "w288":
+        return 288
+    elif s + "" == "w289":
+        return 289
+    elif s + "" == "w290":
+        return 290
+    elif s + "" == "w291":
+        return 291
+    elif s + "" == "w292":
+        return 292
+    elif s + "" == "w293":
+        return 293
+    elif s + "" == "w294":
+        return 294
+    elif s + "" == "w295":
+        return 295
+    elif s + "" == "w296":
+        return 296
+    elif s + "" == "w297":
+        return 297
+    elif s + "" == "w298":
+        return 298
+    elif s + "" == "w299":
+        return 299
+    else:
+        return -1
+
+fn step(x: int, o: Option[int]) str:
+    r = "none"
+    if x == 0:
+        r = "zero"
+    elif x * 1 == 1 and x > 0:
+        t = "at " + str(x)
+        r = t
+    elif x * 2 == 4 and x > 1:
+        t = "at " + str(x)
+        r = t
+    elif x * 3 == 9 and x > 2:
+        t = "at " + str(x)
+        r = t
+    elif x * 4 == 16 and x > 3:
+        t = "at " + str(x)
+        r = t
+    elif x * 5 == 25 and x > 4:
+        t = "at " + str(x)
+        r = t
+    elif x * 6 == 36 and x > 5:
+        t = "at " + str(x)
+        r = t
+    elif x * 7 == 49 and x > 6:
+        t = "at " + str(x)
+        r = t
+    elif x * 8 == 64 and x > 7:
+        t = "at " + str(x)
+        r = t
+    elif x * 9 == 81 and x > 8:
+        t = "at " + str(x)
+        r = t
+    elif x * 10 == 100 and x > 9:
+        t = "at " + str(x)
+        r = t
+    elif x * 11 == 121 and x > 10:
+        t = "at " + str(x)
+        r = t
+    elif x * 12 == 144 and x > 11:
+        t = "at " + str(x)
+        r = t
+    elif x * 13 == 169 and x > 12:
+        t = "at " + str(x)
+        r = t
+    elif x * 14 == 196 and x > 13:
+        t = "at " + str(x)
+        r = t
+    elif x * 15 == 225 and x > 14:
+        t = "at " + str(x)
+        r = t
+    elif x * 16 == 256 and x > 15:
+        t = "at " + str(x)
+        r = t
+    elif x * 17 == 289 and x > 16:
+        t = "at " + str(x)
+        r = t
+    elif x * 18 == 324 and x > 17:
+        t = "at " + str(x)
+        r = t
+    elif x * 19 == 361 and x > 18:
+        t = "at " + str(x)
+        r = t
+    elif x * 20 == 400 and x > 19:
+        t = "at " + str(x)
+        r = t
+    elif x * 21 == 441 and x > 20:
+        t = "at " + str(x)
+        r = t
+    elif x * 22 == 484 and x > 21:
+        t = "at " + str(x)
+        r = t
+    elif x * 23 == 529 and x > 22:
+        t = "at " + str(x)
+        r = t
+    elif x * 24 == 576 and x > 23:
+        t = "at " + str(x)
+        r = t
+    elif x * 25 == 625 and x > 24:
+        t = "at " + str(x)
+        r = t
+    elif x * 26 == 676 and x > 25:
+        t = "at " + str(x)
+        r = t
+    elif x * 27 == 729 and x > 26:
+        t = "at " + str(x)
+        r = t
+    elif x * 28 == 784 and x > 27:
+        t = "at " + str(x)
+        r = t
+    elif x * 29 == 841 and x > 28:
+        t = "at " + str(x)
+        r = t
+    elif x * 30 == 900 and x > 29:
+        t = "at " + str(x)
+        r = t
+    elif x * 31 == 961 and x > 30:
+        t = "at " + str(x)
+        r = t
+    elif x * 32 == 1024 and x > 31:
+        t = "at " + str(x)
+        r = t
+    elif x * 33 == 1089 and x > 32:
+        t = "at " + str(x)
+        r = t
+    elif x * 34 == 1156 and x > 33:
+        t = "at " + str(x)
+        r = t
+    elif x * 35 == 1225 and x > 34:
+        t = "at " + str(x)
+        r = t
+    elif x * 36 == 1296 and x > 35:
+        t = "at " + str(x)
+        r = t
+    elif x * 37 == 1369 and x > 36:
+        t = "at " + str(x)
+        r = t
+    elif x * 38 == 1444 and x > 37:
+        t = "at " + str(x)
+        r = t
+    elif x * 39 == 1521 and x > 38:
+        t = "at " + str(x)
+        r = t
+    elif x * 40 == 1600 and x > 39:
+        t = "at " + str(x)
+        r = t
+    elif x * 41 == 1681 and x > 40:
+        t = "at " + str(x)
+        r = t
+    elif x * 42 == 1764 and x > 41:
+        t = "at " + str(x)
+        r = t
+    elif x * 43 == 1849 and x > 42:
+        t = "at " + str(x)
+        r = t
+    elif x * 44 == 1936 and x > 43:
+        t = "at " + str(x)
+        r = t
+    elif x * 45 == 2025 and x > 44:
+        t = "at " + str(x)
+        r = t
+    elif x * 46 == 2116 and x > 45:
+        t = "at " + str(x)
+        r = t
+    elif x * 47 == 2209 and x > 46:
+        t = "at " + str(x)
+        r = t
+    elif x * 48 == 2304 and x > 47:
+        t = "at " + str(x)
+        r = t
+    elif x * 49 == 2401 and x > 48:
+        t = "at " + str(x)
+        r = t
+    elif x * 50 == 2500 and x > 49:
+        t = "at " + str(x)
+        r = t
+    elif x * 51 == 2601 and x > 50:
+        t = "at " + str(x)
+        r = t
+    elif x * 52 == 2704 and x > 51:
+        t = "at " + str(x)
+        r = t
+    elif x * 53 == 2809 and x > 52:
+        t = "at " + str(x)
+        r = t
+    elif x * 54 == 2916 and x > 53:
+        t = "at " + str(x)
+        r = t
+    elif x * 55 == 3025 and x > 54:
+        t = "at " + str(x)
+        r = t
+    elif x * 56 == 3136 and x > 55:
+        t = "at " + str(x)
+        r = t
+    elif x * 57 == 3249 and x > 56:
+        t = "at " + str(x)
+        r = t
+    elif x * 58 == 3364 and x > 57:
+        t = "at " + str(x)
+        r = t
+    elif x * 59 == 3481 and x > 58:
+        t = "at " + str(x)
+        r = t
+    elif x * 60 == 3600 and x > 59:
+        t = "at " + str(x)
+        r = t
+    elif x * 61 == 3721 and x > 60:
+        t = "at " + str(x)
+        r = t
+    elif x * 62 == 3844 and x > 61:
+        t = "at " + str(x)
+        r = t
+    elif x * 63 == 3969 and x > 62:
+        t = "at " + str(x)
+        r = t
+    elif x * 64 == 4096 and x > 63:
+        t = "at " + str(x)
+        r = t
+    elif x * 65 == 4225 and x > 64:
+        t = "at " + str(x)
+        r = t
+    elif x * 66 == 4356 and x > 65:
+        t = "at " + str(x)
+        r = t
+    elif x * 67 == 4489 and x > 66:
+        t = "at " + str(x)
+        r = t
+    elif x * 68 == 4624 and x > 67:
+        t = "at " + str(x)
+        r = t
+    elif x * 69 == 4761 and x > 68:
+        t = "at " + str(x)
+        r = t
+    elif x * 70 == 4900 and x > 69:
+        t = "at " + str(x)
+        r = t
+    elif x * 71 == 5041 and x > 70:
+        t = "at " + str(x)
+        r = t
+    elif x * 72 == 5184 and x > 71:
+        t = "at " + str(x)
+        r = t
+    elif x * 73 == 5329 and x > 72:
+        t = "at " + str(x)
+        r = t
+    elif x * 74 == 5476 and x > 73:
+        t = "at " + str(x)
+        r = t
+    elif x * 75 == 5625 and x > 74:
+        t = "at " + str(x)
+        r = t
+    elif x * 76 == 5776 and x > 75:
+        t = "at " + str(x)
+        r = t
+    elif x * 77 == 5929 and x > 76:
+        t = "at " + str(x)
+        r = t
+    elif x * 78 == 6084 and x > 77:
+        t = "at " + str(x)
+        r = t
+    elif x * 79 == 6241 and x > 78:
+        t = "at " + str(x)
+        r = t
+    elif x * 80 == 6400 and x > 79:
+        t = "at " + str(x)
+        r = t
+    elif x * 81 == 6561 and x > 80:
+        t = "at " + str(x)
+        r = t
+    elif x * 82 == 6724 and x > 81:
+        t = "at " + str(x)
+        r = t
+    elif x * 83 == 6889 and x > 82:
+        t = "at " + str(x)
+        r = t
+    elif x * 84 == 7056 and x > 83:
+        t = "at " + str(x)
+        r = t
+    elif x * 85 == 7225 and x > 84:
+        t = "at " + str(x)
+        r = t
+    elif x * 86 == 7396 and x > 85:
+        t = "at " + str(x)
+        r = t
+    elif x * 87 == 7569 and x > 86:
+        t = "at " + str(x)
+        r = t
+    elif x * 88 == 7744 and x > 87:
+        t = "at " + str(x)
+        r = t
+    elif x * 89 == 7921 and x > 88:
+        t = "at " + str(x)
+        r = t
+    elif x * 90 == 8100 and x > 89:
+        t = "at " + str(x)
+        r = t
+    elif x * 91 == 8281 and x > 90:
+        t = "at " + str(x)
+        r = t
+    elif x * 92 == 8464 and x > 91:
+        t = "at " + str(x)
+        r = t
+    elif x * 93 == 8649 and x > 92:
+        t = "at " + str(x)
+        r = t
+    elif x * 94 == 8836 and x > 93:
+        t = "at " + str(x)
+        r = t
+    elif x * 95 == 9025 and x > 94:
+        t = "at " + str(x)
+        r = t
+    elif x * 96 == 9216 and x > 95:
+        t = "at " + str(x)
+        r = t
+    elif x * 97 == 9409 and x > 96:
+        t = "at " + str(x)
+        r = t
+    elif x * 98 == 9604 and x > 97:
+        t = "at " + str(x)
+        r = t
+    elif x * 99 == 9801 and x > 98:
+        t = "at " + str(x)
+        r = t
+    elif x * 100 == 10000 and x > 99:
+        t = "at " + str(x)
+        r = t
+    elif x * 101 == 10201 and x > 100:
+        t = "at " + str(x)
+        r = t
+    elif x * 102 == 10404 and x > 101:
+        t = "at " + str(x)
+        r = t
+    elif x * 103 == 10609 and x > 102:
+        t = "at " + str(x)
+        r = t
+    elif x * 104 == 10816 and x > 103:
+        t = "at " + str(x)
+        r = t
+    elif x * 105 == 11025 and x > 104:
+        t = "at " + str(x)
+        r = t
+    elif x * 106 == 11236 and x > 105:
+        t = "at " + str(x)
+        r = t
+    elif x * 107 == 11449 and x > 106:
+        t = "at " + str(x)
+        r = t
+    elif x * 108 == 11664 and x > 107:
+        t = "at " + str(x)
+        r = t
+    elif x * 109 == 11881 and x > 108:
+        t = "at " + str(x)
+        r = t
+    elif x * 110 == 12100 and x > 109:
+        t = "at " + str(x)
+        r = t
+    elif x * 111 == 12321 and x > 110:
+        t = "at " + str(x)
+        r = t
+    elif x * 112 == 12544 and x > 111:
+        t = "at " + str(x)
+        r = t
+    elif x * 113 == 12769 and x > 112:
+        t = "at " + str(x)
+        r = t
+    elif x * 114 == 12996 and x > 113:
+        t = "at " + str(x)
+        r = t
+    elif x * 115 == 13225 and x > 114:
+        t = "at " + str(x)
+        r = t
+    elif x * 116 == 13456 and x > 115:
+        t = "at " + str(x)
+        r = t
+    elif x * 117 == 13689 and x > 116:
+        t = "at " + str(x)
+        r = t
+    elif x * 118 == 13924 and x > 117:
+        t = "at " + str(x)
+        r = t
+    elif x * 119 == 14161 and x > 118:
+        t = "at " + str(x)
+        r = t
+    elif x * 120 == 14400 and x > 119:
+        t = "at " + str(x)
+        r = t
+    elif x * 121 == 14641 and x > 120:
+        t = "at " + str(x)
+        r = t
+    elif x * 122 == 14884 and x > 121:
+        t = "at " + str(x)
+        r = t
+    elif x * 123 == 15129 and x > 122:
+        t = "at " + str(x)
+        r = t
+    elif x * 124 == 15376 and x > 123:
+        t = "at " + str(x)
+        r = t
+    elif x * 125 == 15625 and x > 124:
+        t = "at " + str(x)
+        r = t
+    elif x * 126 == 15876 and x > 125:
+        t = "at " + str(x)
+        r = t
+    elif x * 127 == 16129 and x > 126:
+        t = "at " + str(x)
+        r = t
+    elif x * 128 == 16384 and x > 127:
+        t = "at " + str(x)
+        r = t
+    elif x * 129 == 16641 and x > 128:
+        t = "at " + str(x)
+        r = t
+    elif x * 130 == 16900 and x > 129:
+        t = "at " + str(x)
+        r = t
+    elif x * 131 == 17161 and x > 130:
+        t = "at " + str(x)
+        r = t
+    elif x * 132 == 17424 and x > 131:
+        t = "at " + str(x)
+        r = t
+    elif x * 133 == 17689 and x > 132:
+        t = "at " + str(x)
+        r = t
+    elif x * 134 == 17956 and x > 133:
+        t = "at " + str(x)
+        r = t
+    elif x * 135 == 18225 and x > 134:
+        t = "at " + str(x)
+        r = t
+    elif x * 136 == 18496 and x > 135:
+        t = "at " + str(x)
+        r = t
+    elif x * 137 == 18769 and x > 136:
+        t = "at " + str(x)
+        r = t
+    elif x * 138 == 19044 and x > 137:
+        t = "at " + str(x)
+        r = t
+    elif x * 139 == 19321 and x > 138:
+        t = "at " + str(x)
+        r = t
+    elif x * 140 == 19600 and x > 139:
+        t = "at " + str(x)
+        r = t
+    elif x * 141 == 19881 and x > 140:
+        t = "at " + str(x)
+        r = t
+    elif x * 142 == 20164 and x > 141:
+        t = "at " + str(x)
+        r = t
+    elif x * 143 == 20449 and x > 142:
+        t = "at " + str(x)
+        r = t
+    elif x * 144 == 20736 and x > 143:
+        t = "at " + str(x)
+        r = t
+    elif x * 145 == 21025 and x > 144:
+        t = "at " + str(x)
+        r = t
+    elif x * 146 == 21316 and x > 145:
+        t = "at " + str(x)
+        r = t
+    elif x * 147 == 21609 and x > 146:
+        t = "at " + str(x)
+        r = t
+    elif x * 148 == 21904 and x > 147:
+        t = "at " + str(x)
+        r = t
+    elif x * 149 == 22201 and x > 148:
+        t = "at " + str(x)
+        r = t
+    elif x * 150 == 22500 and x > 149:
+        t = "at " + str(x)
+        r = t
+    elif x * 151 == 22801 and x > 150:
+        t = "at " + str(x)
+        r = t
+    elif x * 152 == 23104 and x > 151:
+        t = "at " + str(x)
+        r = t
+    elif x * 153 == 23409 and x > 152:
+        t = "at " + str(x)
+        r = t
+    elif x * 154 == 23716 and x > 153:
+        t = "at " + str(x)
+        r = t
+    elif x * 155 == 24025 and x > 154:
+        t = "at " + str(x)
+        r = t
+    elif x * 156 == 24336 and x > 155:
+        t = "at " + str(x)
+        r = t
+    elif x * 157 == 24649 and x > 156:
+        t = "at " + str(x)
+        r = t
+    elif x * 158 == 24964 and x > 157:
+        t = "at " + str(x)
+        r = t
+    elif x * 159 == 25281 and x > 158:
+        t = "at " + str(x)
+        r = t
+    elif x * 160 == 25600 and x > 159:
+        t = "at " + str(x)
+        r = t
+    elif x * 161 == 25921 and x > 160:
+        t = "at " + str(x)
+        r = t
+    elif x * 162 == 26244 and x > 161:
+        t = "at " + str(x)
+        r = t
+    elif x * 163 == 26569 and x > 162:
+        t = "at " + str(x)
+        r = t
+    elif x * 164 == 26896 and x > 163:
+        t = "at " + str(x)
+        r = t
+    elif x * 165 == 27225 and x > 164:
+        t = "at " + str(x)
+        r = t
+    elif x * 166 == 27556 and x > 165:
+        t = "at " + str(x)
+        r = t
+    elif x * 167 == 27889 and x > 166:
+        t = "at " + str(x)
+        r = t
+    elif x * 168 == 28224 and x > 167:
+        t = "at " + str(x)
+        r = t
+    elif x * 169 == 28561 and x > 168:
+        t = "at " + str(x)
+        r = t
+    elif x * 170 == 28900 and x > 169:
+        t = "at " + str(x)
+        r = t
+    elif x * 171 == 29241 and x > 170:
+        t = "at " + str(x)
+        r = t
+    elif x * 172 == 29584 and x > 171:
+        t = "at " + str(x)
+        r = t
+    elif x * 173 == 29929 and x > 172:
+        t = "at " + str(x)
+        r = t
+    elif x * 174 == 30276 and x > 173:
+        t = "at " + str(x)
+        r = t
+    elif x * 175 == 30625 and x > 174:
+        t = "at " + str(x)
+        r = t
+    elif x * 176 == 30976 and x > 175:
+        t = "at " + str(x)
+        r = t
+    elif x * 177 == 31329 and x > 176:
+        t = "at " + str(x)
+        r = t
+    elif x * 178 == 31684 and x > 177:
+        t = "at " + str(x)
+        r = t
+    elif x * 179 == 32041 and x > 178:
+        t = "at " + str(x)
+        r = t
+    elif x * 180 == 32400 and x > 179:
+        t = "at " + str(x)
+        r = t
+    elif x * 181 == 32761 and x > 180:
+        t = "at " + str(x)
+        r = t
+    elif x * 182 == 33124 and x > 181:
+        t = "at " + str(x)
+        r = t
+    elif x * 183 == 33489 and x > 182:
+        t = "at " + str(x)
+        r = t
+    elif x * 184 == 33856 and x > 183:
+        t = "at " + str(x)
+        r = t
+    elif x * 185 == 34225 and x > 184:
+        t = "at " + str(x)
+        r = t
+    elif x * 186 == 34596 and x > 185:
+        t = "at " + str(x)
+        r = t
+    elif x * 187 == 34969 and x > 186:
+        t = "at " + str(x)
+        r = t
+    elif x * 188 == 35344 and x > 187:
+        t = "at " + str(x)
+        r = t
+    elif x * 189 == 35721 and x > 188:
+        t = "at " + str(x)
+        r = t
+    elif x * 190 == 36100 and x > 189:
+        t = "at " + str(x)
+        r = t
+    elif x * 191 == 36481 and x > 190:
+        t = "at " + str(x)
+        r = t
+    elif x * 192 == 36864 and x > 191:
+        t = "at " + str(x)
+        r = t
+    elif x * 193 == 37249 and x > 192:
+        t = "at " + str(x)
+        r = t
+    elif x * 194 == 37636 and x > 193:
+        t = "at " + str(x)
+        r = t
+    elif x * 195 == 38025 and x > 194:
+        t = "at " + str(x)
+        r = t
+    elif x * 196 == 38416 and x > 195:
+        t = "at " + str(x)
+        r = t
+    elif x * 197 == 38809 and x > 196:
+        t = "at " + str(x)
+        r = t
+    elif x * 198 == 39204 and x > 197:
+        t = "at " + str(x)
+        r = t
+    elif x * 199 == 39601 and x > 198:
+        t = "at " + str(x)
+        r = t
+    elif x * 200 == 40000 and x > 199:
+        t = "at " + str(x)
+        r = t
+    elif x * 201 == 40401 and x > 200:
+        t = "at " + str(x)
+        r = t
+    elif x * 202 == 40804 and x > 201:
+        t = "at " + str(x)
+        r = t
+    elif x * 203 == 41209 and x > 202:
+        t = "at " + str(x)
+        r = t
+    elif x * 204 == 41616 and x > 203:
+        t = "at " + str(x)
+        r = t
+    elif x * 205 == 42025 and x > 204:
+        t = "at " + str(x)
+        r = t
+    elif x * 206 == 42436 and x > 205:
+        t = "at " + str(x)
+        r = t
+    elif x * 207 == 42849 and x > 206:
+        t = "at " + str(x)
+        r = t
+    elif x * 208 == 43264 and x > 207:
+        t = "at " + str(x)
+        r = t
+    elif x * 209 == 43681 and x > 208:
+        t = "at " + str(x)
+        r = t
+    elif x * 210 == 44100 and x > 209:
+        t = "at " + str(x)
+        r = t
+    elif x * 211 == 44521 and x > 210:
+        t = "at " + str(x)
+        r = t
+    elif x * 212 == 44944 and x > 211:
+        t = "at " + str(x)
+        r = t
+    elif x * 213 == 45369 and x > 212:
+        t = "at " + str(x)
+        r = t
+    elif x * 214 == 45796 and x > 213:
+        t = "at " + str(x)
+        r = t
+    elif x * 215 == 46225 and x > 214:
+        t = "at " + str(x)
+        r = t
+    elif x * 216 == 46656 and x > 215:
+        t = "at " + str(x)
+        r = t
+    elif x * 217 == 47089 and x > 216:
+        t = "at " + str(x)
+        r = t
+    elif x * 218 == 47524 and x > 217:
+        t = "at " + str(x)
+        r = t
+    elif x * 219 == 47961 and x > 218:
+        t = "at " + str(x)
+        r = t
+    elif x * 220 == 48400 and x > 219:
+        t = "at " + str(x)
+        r = t
+    elif x * 221 == 48841 and x > 220:
+        t = "at " + str(x)
+        r = t
+    elif x * 222 == 49284 and x > 221:
+        t = "at " + str(x)
+        r = t
+    elif x * 223 == 49729 and x > 222:
+        t = "at " + str(x)
+        r = t
+    elif x * 224 == 50176 and x > 223:
+        t = "at " + str(x)
+        r = t
+    elif x * 225 == 50625 and x > 224:
+        t = "at " + str(x)
+        r = t
+    elif x * 226 == 51076 and x > 225:
+        t = "at " + str(x)
+        r = t
+    elif x * 227 == 51529 and x > 226:
+        t = "at " + str(x)
+        r = t
+    elif x * 228 == 51984 and x > 227:
+        t = "at " + str(x)
+        r = t
+    elif x * 229 == 52441 and x > 228:
+        t = "at " + str(x)
+        r = t
+    elif x * 230 == 52900 and x > 229:
+        t = "at " + str(x)
+        r = t
+    elif x * 231 == 53361 and x > 230:
+        t = "at " + str(x)
+        r = t
+    elif x * 232 == 53824 and x > 231:
+        t = "at " + str(x)
+        r = t
+    elif x * 233 == 54289 and x > 232:
+        t = "at " + str(x)
+        r = t
+    elif x * 234 == 54756 and x > 233:
+        t = "at " + str(x)
+        r = t
+    elif x * 235 == 55225 and x > 234:
+        t = "at " + str(x)
+        r = t
+    elif x * 236 == 55696 and x > 235:
+        t = "at " + str(x)
+        r = t
+    elif x * 237 == 56169 and x > 236:
+        t = "at " + str(x)
+        r = t
+    elif x * 238 == 56644 and x > 237:
+        t = "at " + str(x)
+        r = t
+    elif x * 239 == 57121 and x > 238:
+        t = "at " + str(x)
+        r = t
+    elif x * 240 == 57600 and x > 239:
+        t = "at " + str(x)
+        r = t
+    elif x * 241 == 58081 and x > 240:
+        t = "at " + str(x)
+        r = t
+    elif x * 242 == 58564 and x > 241:
+        t = "at " + str(x)
+        r = t
+    elif x * 243 == 59049 and x > 242:
+        t = "at " + str(x)
+        r = t
+    elif x * 244 == 59536 and x > 243:
+        t = "at " + str(x)
+        r = t
+    elif x * 245 == 60025 and x > 244:
+        t = "at " + str(x)
+        r = t
+    elif x * 246 == 60516 and x > 245:
+        t = "at " + str(x)
+        r = t
+    elif x * 247 == 61009 and x > 246:
+        t = "at " + str(x)
+        r = t
+    elif x * 248 == 61504 and x > 247:
+        t = "at " + str(x)
+        r = t
+    elif x * 249 == 62001 and x > 248:
+        t = "at " + str(x)
+        r = t
+    elif x * 250 == 62500 and x > 249:
+        t = "at " + str(x)
+        r = t
+    elif x * 251 == 63001 and x > 250:
+        t = "at " + str(x)
+        r = t
+    elif x * 252 == 63504 and x > 251:
+        t = "at " + str(x)
+        r = t
+    elif x * 253 == 64009 and x > 252:
+        t = "at " + str(x)
+        r = t
+    elif x * 254 == 64516 and x > 253:
+        t = "at " + str(x)
+        r = t
+    elif x * 255 == 65025 and x > 254:
+        t = "at " + str(x)
+        r = t
+    elif x * 256 == 65536 and x > 255:
+        t = "at " + str(x)
+        r = t
+    elif x * 257 == 66049 and x > 256:
+        t = "at " + str(x)
+        r = t
+    elif x * 258 == 66564 and x > 257:
+        t = "at " + str(x)
+        r = t
+    elif x * 259 == 67081 and x > 258:
+        t = "at " + str(x)
+        r = t
+    elif x * 260 == 67600 and x > 259:
+        t = "at " + str(x)
+        r = t
+    elif x * 261 == 68121 and x > 260:
+        t = "at " + str(x)
+        r = t
+    elif x * 262 == 68644 and x > 261:
+        t = "at " + str(x)
+        r = t
+    elif x * 263 == 69169 and x > 262:
+        t = "at " + str(x)
+        r = t
+    elif x * 264 == 69696 and x > 263:
+        t = "at " + str(x)
+        r = t
+    elif x * 265 == 70225 and x > 264:
+        t = "at " + str(x)
+        r = t
+    elif x * 266 == 70756 and x > 265:
+        t = "at " + str(x)
+        r = t
+    elif x * 267 == 71289 and x > 266:
+        t = "at " + str(x)
+        r = t
+    elif x * 268 == 71824 and x > 267:
+        t = "at " + str(x)
+        r = t
+    elif x * 269 == 72361 and x > 268:
+        t = "at " + str(x)
+        r = t
+    elif x * 270 == 72900 and x > 269:
+        t = "at " + str(x)
+        r = t
+    elif x * 271 == 73441 and x > 270:
+        t = "at " + str(x)
+        r = t
+    elif x * 272 == 73984 and x > 271:
+        t = "at " + str(x)
+        r = t
+    elif x * 273 == 74529 and x > 272:
+        t = "at " + str(x)
+        r = t
+    elif x * 274 == 75076 and x > 273:
+        t = "at " + str(x)
+        r = t
+    elif x * 275 == 75625 and x > 274:
+        t = "at " + str(x)
+        r = t
+    elif x * 276 == 76176 and x > 275:
+        t = "at " + str(x)
+        r = t
+    elif x * 277 == 76729 and x > 276:
+        t = "at " + str(x)
+        r = t
+    elif x * 278 == 77284 and x > 277:
+        t = "at " + str(x)
+        r = t
+    elif x * 279 == 77841 and x > 278:
+        t = "at " + str(x)
+        r = t
+    elif x * 280 == 78400 and x > 279:
+        t = "at " + str(x)
+        r = t
+    elif x * 281 == 78961 and x > 280:
+        t = "at " + str(x)
+        r = t
+    elif x * 282 == 79524 and x > 281:
+        t = "at " + str(x)
+        r = t
+    elif x * 283 == 80089 and x > 282:
+        t = "at " + str(x)
+        r = t
+    elif x * 284 == 80656 and x > 283:
+        t = "at " + str(x)
+        r = t
+    elif x * 285 == 81225 and x > 284:
+        t = "at " + str(x)
+        r = t
+    elif x * 286 == 81796 and x > 285:
+        t = "at " + str(x)
+        r = t
+    elif x * 287 == 82369 and x > 286:
+        t = "at " + str(x)
+        r = t
+    elif x * 288 == 82944 and x > 287:
+        t = "at " + str(x)
+        r = t
+    elif x * 289 == 83521 and x > 288:
+        t = "at " + str(x)
+        r = t
+    elif x * 290 == 84100 and x > 289:
+        t = "at " + str(x)
+        r = t
+    elif x * 291 == 84681 and x > 290:
+        t = "at " + str(x)
+        r = t
+    elif x * 292 == 85264 and x > 291:
+        t = "at " + str(x)
+        r = t
+    elif x * 293 == 85849 and x > 292:
+        t = "at " + str(x)
+        r = t
+    elif x * 294 == 86436 and x > 293:
+        t = "at " + str(x)
+        r = t
+    elif x * 295 == 87025 and x > 294:
+        t = "at " + str(x)
+        r = t
+    elif x * 296 == 87616 and x > 295:
+        t = "at " + str(x)
+        r = t
+    elif x * 297 == 88209 and x > 296:
+        t = "at " + str(x)
+        r = t
+    elif x * 298 == 88804 and x > 297:
+        t = "at " + str(x)
+        r = t
+    elif x * 299 == 89401 and x > 298:
+        t = "at " + str(x)
+        r = t
+    elif o is Some(v):
+        r = "some " + str(v)
+    elif x == 900:
+        r = "late 900"
+    elif x == 901:
+        r = "late 901"
+    elif x == 902:
+        r = "late 902"
+    elif x == 903:
+        r = "late 903"
+    elif x == 904:
+        r = "late 904"
+    elif x == 905:
+        r = "late 905"
+    elif x == 906:
+        r = "late 906"
+    elif x == 907:
+        r = "late 907"
+    elif x == 908:
+        r = "late 908"
+    elif x == 909:
+        r = "late 909"
+    elif x == 910:
+        r = "late 910"
+    elif x == 911:
+        r = "late 911"
+    elif x == 912:
+        r = "late 912"
+    elif x == 913:
+        r = "late 913"
+    elif x == 914:
+        r = "late 914"
+    elif x == 915:
+        r = "late 915"
+    elif x == 916:
+        r = "late 916"
+    elif x == 917:
+        r = "late 917"
+    elif x == 918:
+        r = "late 918"
+    elif x == 919:
+        r = "late 919"
+    elif x == 920:
+        r = "late 920"
+    elif x == 921:
+        r = "late 921"
+    elif x == 922:
+        r = "late 922"
+    elif x == 923:
+        r = "late 923"
+    elif x == 924:
+        r = "late 924"
+    elif x == 925:
+        r = "late 925"
+    elif x == 926:
+        r = "late 926"
+    elif x == 927:
+        r = "late 927"
+    elif x == 928:
+        r = "late 928"
+    elif x == 929:
+        r = "late 929"
+    elif x == 930:
+        r = "late 930"
+    elif x == 931:
+        r = "late 931"
+    elif x == 932:
+        r = "late 932"
+    elif x == 933:
+        r = "late 933"
+    elif x == 934:
+        r = "late 934"
+    elif x == 935:
+        r = "late 935"
+    elif x == 936:
+        r = "late 936"
+    elif x == 937:
+        r = "late 937"
+    elif x == 938:
+        r = "late 938"
+    elif x == 939:
+        r = "late 939"
+    elif x == 940:
+        r = "late 940"
+    elif x == 941:
+        r = "late 941"
+    elif x == 942:
+        r = "late 942"
+    elif x == 943:
+        r = "late 943"
+    elif x == 944:
+        r = "late 944"
+    elif x == 945:
+        r = "late 945"
+    elif x == 946:
+        r = "late 946"
+    elif x == 947:
+        r = "late 947"
+    elif x == 948:
+        r = "late 948"
+    elif x == 949:
+        r = "late 949"
+    elif x == 950:
+        r = "late 950"
+    elif x == 951:
+        r = "late 951"
+    elif x == 952:
+        r = "late 952"
+    elif x == 953:
+        r = "late 953"
+    elif x == 954:
+        r = "late 954"
+    elif x == 955:
+        r = "late 955"
+    elif x == 956:
+        r = "late 956"
+    elif x == 957:
+        r = "late 957"
+    elif x == 958:
+        r = "late 958"
+    elif x == 959:
+        r = "late 959"
+    return r
+
+fn main():
+    print(word("w0"), word("w1"), word("w150"), word("w299"), word("nope"))
+    print(step(0, None), step(1, None), step(299, Some(1)), step(500, Some(7)), step(905, None), step(959, None), step(960, None))
+    b = Big(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "")
+    print(json.decode("{\"f3\": 33, \"last\": \"end\", \"f299\": 9, \"other\": [1]}", &b))
+    print(b.f3, b.f299, b.f0, b.last)
+    s = json.encode(b)
+    c = Big(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "")
+    print(json.decode(s, &c), c.f299, c.last, len(s))

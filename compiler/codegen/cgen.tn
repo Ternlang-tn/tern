@@ -641,8 +641,11 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             else_l: [str] = []
             block(&g, th, &then_l, ind + 1, [])
             is_done(&g)
-            block(&g, el, &else_l, ind + 1, [])
             wrapped = len(cx.pre) > 0 or len(cx.post) > 0
+            # Each elif is a block or two deeper in C, and clang stops at 256: a long chain is written as blocks one
+            # after another that jump to the end.
+            iend = tmp(&g, "_iend") if elifs(el) >= 48 else ""
+            block(&g, el, &else_l, ind if iend != "" else ind + 1, [])
             if wrapped:
                 lines.push(p + "{")
                 for x in cx.pre:
@@ -654,6 +657,12 @@ fn stmt(g: mut Gen, s: Stmt, lines: mut [str], ind: int):
             lines.push(p + f"if ({c}) {{")
             for x in then_l:
                 lines.push(x)
+            if iend != "":
+                lines.push(p + f"    goto {iend};" + (" } }" if wrapped else " }"))
+                for x in else_l:
+                    lines.push(x)
+                lines.push(p + f"{iend}:;")
+                return
             if len(else_l) > 0:
                 lines.push(p + "} else {")
                 for x in else_l:
@@ -2895,6 +2904,25 @@ fn binop(g: mut Gen, line: int, op: str, l: Expr, r: Expr, cx: mut StmtCtx) str:
     if op == "%":
         return f"tern_mod({a}, {b}, {src_line(g, line)})"
     return f"(({a}) {op} ({b}))"
+
+# How many more conditions follow in an elif chain, up to 48. One that binds names (`is Some(v)`) ends the count:
+# what it sets up would be jumped over.
+fn elifs(el: [Stmt]) int:
+    n = 0
+    at = el
+    while n < 48 and len(at) == 1:
+        next_ = at[0]
+        match next_:
+            If(l, cond, th, rest):
+                tests: [Expr] = []
+                is_chain(cond, &tests)
+                if len(tests) > 0:
+                    return n
+                n += 1
+                at = rest
+            _:
+                return n
+    return n
 
 fn enum_payload(g: Gen, t: str) bool:     # does any variant of enum t carry values?
     for v in tdecl(g, t).variants:
