@@ -157,15 +157,29 @@ fn stmts(g: mut Gen, ss0: [Stmt], lines: mut [str], ind: int):
     g.bloop.push(g.next_loop)
     g.next_loop = false
     top = len(g.bpos) - 1
+    k = cur(g)
+    held: [str] = []                  # arrays made unique for the writes up to `until` (see write_run)
+    until = 0
     for i in 0..len(ss):
         g.bpos[top] = i
         s = ss[i]
+        if len(held) > 0 and i >= until:
+            for x in held:
+                g.fxs[k].hoisted.remove(x)
+            held = []
+        if len(held) == 0:
+            place, n = write_run(g, ss, i)
+            if n > 0:
+                held = hoist_fields(&g, [place], &lines, pad(ind))
+                until = i + n
         mark = line_mark(g, stmt_line(s))
         if mark != "":
             lines.push(mark)
         sbs = open_builders(&g, s, &lines, ind)
         stmt(&g, s, &lines, ind)
         close_builders(&g, sbs, &lines, ind)
+    for x in held:
+        g.fxs[k].hoisted.remove(x)
     g.blocks.pop()
     g.bpos.pop()
     g.bloop.pop()

@@ -1,0 +1,88 @@
+# Writes that follow each other share one copy-on-write check: copies made before, between and
+# after them must still keep their own values.
+struct Inner:
+    xs: [int]
+    names: [str]
+
+struct Box:
+    a: [int]
+    b: [int]
+    n: int
+    sub: Inner
+    rows: [[int]]
+
+fn fill(x: mut Box, i: int):
+    x.a[i] = 10
+    x.a[i + 1] = 11
+    x.a[i + 2] = x.a[i] + x.a[i + 1]
+    x.b[0] = x.a[2]
+    x.b[1] = len(x.a)
+
+fn between(x: mut Box) [int]:                    # a copy between two writes sees only the first
+    x.a[0] = 1
+    x.a[1] = 2
+    keep = x.a
+    x.a[0] = 3
+    x.a[1] = 4
+    return keep
+
+fn swap_in(x: mut Box, other: [int]):            # a new array between the writes
+    x.a[0] = 5
+    x.a[1] = 6
+    x.a = other
+    x.a[0] = 7
+    x.a[1] = 8
+
+fn grow(x: mut Box):                             # a push may move it
+    x.a[0] = 20
+    x.a[1] = 21
+    x.a.push(99)
+    x.a[len(x.a) - 1] = 22
+    x.a[len(x.a) - 2] = 23
+
+fn poke(x: mut Box) int:
+    saved = x.a
+    x.a = [0, 0, 0, 0]
+    x.a[3] = saved[0]
+    return x.a[3]
+
+fn calls(x: mut Box):                            # a call that takes all of x, between and inside
+    x.a[0] = 30
+    x.a[1] = poke(&x)
+    x.a[2] = 31
+    x.a[1] = x.a[3] + 1
+
+fn deep(x: mut Box):
+    x.sub.xs[0] = 1
+    x.sub.xs[1] = x.sub.xs[0] + 1
+    t = x.sub.xs[1] * 2
+    x.sub.xs[2] = t
+    x.sub.names[0] = "one"
+    x.sub.names[1] = x.sub.names[0] + "!"
+    x.sub.names[0] = x.sub.names[1]
+    x.rows[0][1] = 5
+    x.rows[1][0] = x.rows[0][1]
+
+fn main():
+    x = Box([0, 0, 0, 0], [0, 0], 0, Inner([0, 0, 0], ["", ""]), [[0, 0], [0, 0]])
+    y = x                                        # shares every array with x
+    fill(&x, 0)
+    print(x.a, x.b, y.a, y.b)
+    k = between(&x)
+    print(k, x.a)
+    o = [9, 9, 9]
+    swap_in(&x, o)
+    print(x.a, o)
+    grow(&x)
+    print(x.a, o)
+    calls(&x)
+    print(x.a)
+    z = x
+    deep(&x)
+    print(x.sub.xs, x.sub.names, x.rows, z.sub.xs, z.sub.names, z.rows)
+    x.a[0] = 1                                   # here in the same function as the copies
+    x.a[1] = 2
+    w = x
+    x.a[0] = 3
+    x.a[1] = 4
+    print(x.a, w.a)

@@ -730,6 +730,50 @@ fn hoistable_fields(g: Gen, body: [Stmt], extra: [Expr]) [str]:
             out.push(p)
     return out
 
+# The same for writes that follow each other: `h.items[a] = x`, `h.items[b] = y`. When statement
+# i of a block writes such an element, and more writes to the same array come before anything
+# uses it whole, returns the array's path and how many statements that covers. (0: nothing to
+# gain. It looks a few statements ahead only, so a long block costs no more than its length.)
+fn write_run(g: Gen, ss: [Stmt], i: int) (str, int):
+    place = ""
+    match ss[i]:
+        Assign(l, target, e):
+            match target:
+                Index(l2, t, obj, idx):
+                    place = field_path(obj)
+                _:
+                    pass
+        _:
+            pass
+    if place.find(".") < 0 or place in g.fxs[cur(g)].hoisted:
+        return "", 0
+    writes = 0
+    n = 0
+    for j in i..min(len(ss), i + 24):
+        match ss[j]:
+            Assign(l, target, e):
+                pass
+            Decl(l, name, annot, e, ty):
+                pass
+            _:
+                break
+        written: {str: bool} = {}
+        whole: {str: bool} = {}
+        has_scope = false
+        hf_stmts([ss[j]], &written, &whole, &has_scope)
+        clash = has_scope
+        for q in keys(whole):
+            if q == place or place.starts_with(q + ".") or q.starts_with(place + "."):
+                clash = true
+        if clash:
+            break
+        if place in written:
+            writes += 1
+            n = j - i + 1
+    if writes < 2:
+        return "", 0
+    return place, n
+
 fn hf_place(e: Expr, written: mut {str: bool}, whole: mut {str: bool}):     # a place written (or passed as `&`)
     match e:
         Index(l, t, obj, idx):
