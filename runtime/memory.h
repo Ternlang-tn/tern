@@ -289,6 +289,17 @@ static void *tern_region_take(size_t bytes) {
     return tern_base + off;
 }
 
+// The same, starting on a page (16KB, the largest pages we meet): what is skipped to get there comes before the
+// block, so it can still grow in place at its end.
+static void *tern_region_take_paged(size_t bytes) {
+    size_t was = __atomic_load_n(&tern_region_top, __ATOMIC_SEQ_CST), off;
+    do off = (was + 16383) & ~(size_t)16383;
+    while (!__atomic_compare_exchange_n(&tern_region_top, &was, off + bytes, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+    if (TERN_UNLIKELY(off + bytes > __atomic_load_n(&tern_slab_low, __ATOMIC_SEQ_CST))) TERN_REGION_FULL(bytes);
+    TERN_COMMIT_UP(off + bytes);
+    return tern_base + off;
+}
+
 // grow the block ending at `end` in place, if it is the last block taken from the region
 static bool tern_region_extend(char *end, size_t extra) {
     size_t off = (size_t)(end - tern_base);
@@ -473,6 +484,11 @@ static void *tern_big_alloc(size_t bytes, uint32_t *bucket, bool *fresh) {
     size_t sz = tern_bucket_size(b);
     if (sz < 4096) return tern_region_take(sz);
     tern_warm_big_drop();
+#ifndef __wasm__
+    // From 1MB on, blocks start on a page: C code can map a file over such an array's pages, and nearly all of a
+    // free one goes back to the OS. (Few enough of these are in use at once that the coloring below isn't missed.)
+    if (sz >= ((size_t)1 << 20)) return tern_region_take_paged(sz);
+#endif
     // Cache coloring: blocks of one bucket are a power-of-two-ish size apart, so their
     // first bytes (the header and refcount) would all map to the same few cache sets and
     // evict one another (an array of rows copied or freed touches every row's count).
@@ -496,7 +512,7 @@ static void tern_big_cool(void *p, size_t sz, bool now) {
         } else if (hi > lo) VirtualAlloc(lo, (size_t)(hi - lo), MEM_RESET, PAGE_READWRITE);
     }
 #elif defined(MADV_FREE) && !defined(__wasm__)
-    if (sz >= 65536) {               // whole pages past the first 16KB (blocks aren't page-aligned)
+    if (sz >= 65536) {               // whole pages past the first 16KB (most blocks aren't page-aligned)
         uintptr_t lo = ((uintptr_t)p + 16384 + 16383) & ~(uintptr_t)16383, hi = ((uintptr_t)p + sz) & ~(uintptr_t)16383;
         // MADV_FREE lets the OS take the pages back only under memory pressure; until
         // then (always, on macOS) they count as resident. So an array that grew by
