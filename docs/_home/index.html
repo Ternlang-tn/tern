@@ -315,19 +315,6 @@ fn main():
 
   <div class="proof">
     <div>
-      <p class="eyebrow">StackGrep</p>
-      <h3 class="proof-h">Grep the source code of the web.</h3>
-      <p>Search the HTML of 38M+ websites by text or regex, or filter by the 1,500+ technologies it detects, to find who uses a library, a tracker or a pattern. The whole thing is written in Tern: crawler, live fetcher, HTML-to-Markdown converter, a trigram index served straight from S3, technology detection, the API and its MCP server for AI agents.</p>
-      <a class="btn" href="https://stackgrep.com">Visit StackGrep &rarr;</a>
-    </div>
-    <div class="proof-stats">
-      <div><b>38M+</b><span>homepages from Common Crawl, searchable on stackgrep.com<br>from one small server reading S3</span></div>
-      <div><b>15&times;</b><span>less CPU converting HTML to Markdown than Firecrawl&rsquo;s Go converter<br>5&times; less than Rust&rsquo;s fast_html2md</span></div>
-      <div><b>4,000+ sites</b><span>fetched live in 68 s on 2 vCPUs, in 63 MB<br>half the CPU of Go&rsquo;s net/http</span></div>
-    </div>
-  </div>
-  <div class="proof">
-    <div>
       <p class="eyebrow">SkimmerDB</p>
       <h3 class="proof-h">Search for agents, on object storage.</h3>
       <p>A search database for AI agents: full-text and vector search with filters behind one API, and an MCP server with OAuth and scoped keys. Every document lives in S3; the namespaces agents are using stay warm in RAM and NVMe, so idle data costs only its bytes. The whole thing is written in Tern: the storage engine, the text and vector indexes, the API and the MCP server.</p>
