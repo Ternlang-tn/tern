@@ -1,0 +1,52 @@
+# What a request may say. The rules are the API's; nothing here touches the database.
+import crypto
+import roost
+
+const SLUG_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+# Slugs that would be hidden behind another route.
+fn reserved(slug: str) bool:
+    return slug == "healthz"
+
+# Characters, not bytes: UTF-8 continuation bytes don't count.
+fn char_count(s: str) int:
+    n = 0
+    for i in 0..len(s):
+        b = s.byte(i)
+        if b < 128 or b >= 192:
+            n += 1
+    return n
+
+fn check_signup(email: str, password: str) roost.Check:
+    v = roost.check()
+    parts = email.split("@")
+    if len(parts) < 2 or not parts[len(parts) - 1].contains("."):
+        v.fail("email", "must be an email address")
+    if char_count(password) < 8:
+        v.fail("password", "must be at least 8 characters")
+    return v
+
+fn valid_url(url: str) bool:
+    if not (url.starts_with("http://") or url.starts_with("https://")):
+        return false
+    for i in 0..len(url):
+        b = url.byte(i)
+        if b < 32 or b == 127:           # it goes into a Location header
+            return false
+    return true
+
+fn valid_slug(slug: str) bool:
+    if len(slug) < 3 or len(slug) > 32:
+        return false
+    for i in 0..len(slug):
+        b = slug.byte(i)
+        if not ((b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45):
+            return false
+    return true
+
+fn random_slug() str:
+    s = ""
+    for i in 0..7:
+        k = crypto.random_int(0, len(SLUG_CHARS) - 1)
+        s += SLUG_CHARS[k]
+    return s

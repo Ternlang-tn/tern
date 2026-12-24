@@ -8,7 +8,28 @@ counts the click) under 128 keep-alive connections for 5 s. macOS, Apple M-serie
 CPU per request is the steadier measure. How the agents got on writing Tern is a separate,
 diagnostic note: [usability.md](usability.md).
 
-## Where it ended
+## 2026-12-23: four languages
+
+Fresh agents (Claude Sonnet), one per language, from [SPEC.md](SPEC.md) and an empty directory; none load-tested. Three
+rounds, medians. Sources in [apps/](apps/). All pass 32/32 with exact counts.
+
+| build | redirects/s | CPU per redirect | code (tests) | deployed | idle | under load |
+|---|---:|---:|---:|---:|---:|---:|
+| Tern, as written (clicks saved in the background) | 157,281 | 30.8 µs | 295 (163) | 536 KB | 3.0 MB | 12.8 MB |
+| Tern, each click committed first | 143,719 | 46.5 µs | 295 (163) | 536 KB | 3.0 MB | 20.5 MB |
+| Rust (axum, rusqlite) | 160,582 | 31.7 µs | 823 (319) | 2.7 MB | 21.6 MB | 28.7 MB |
+| Go (net/http, go-sqlite3) | 139,561 | 42.1 µs | 800 (257) | 7.4 MB | 24.3 MB | 28.7 MB |
+| TypeScript (Fastify, better-sqlite3) | 103,073 | 10.0 µs | 424 (251) | 70.5 MB | 77.0 MB | 200.3 MB |
+
+- Rust, Go and TypeScript commit every click before they redirect, many clicks to a transaction. The Tern agent used
+  `exec_later` (a crash loses the last ~50 ms); the site shows the second row, the same app with `exec` in that one place.
+- All four hash a dummy password at startup (Argon2id in three of them, 19 MB). Tern kept that memory too until this
+  benchmark showed it: it idled at 22 MB before 13b64f6, which was made between the first rounds and these.
+- Memory is what macOS charges the process (footprint); `ps` adds some 18 MB of shared system libraries to each.
+- "Deployed" is what start.sh needs: the binary, or dist and node_modules. The earlier tables count the whole directory.
+- The apps from September are lost, so its numbers below can't be compared with these row by row.
+
+## September 2026: where it ended
 
 Three alternating rounds (load average 14-24 throughout; medians, and the three CPU readings).
 All three apps cache the link lookup in memory and write clicks in the background (a crash can

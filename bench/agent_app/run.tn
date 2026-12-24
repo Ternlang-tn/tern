@@ -6,7 +6,7 @@
 #
 #   bin/tern run bench/agent_app/run.tn -- DIR [NAME=SUBDIR ...]
 #
-# DIR holds one directory per build (default names: tern, ts, go). Needs Go for the load
+# DIR holds one directory per build (default names: tern, ts, go, rust). Needs Go for the load
 # generator (bench/web/load). LOADPROCS (6) cores for it, DUR (5s), CONNS (128).
 import benchkit
 import fmt
@@ -28,7 +28,7 @@ struct Row:
     build_s: float
     code: int                   # lines of source, tests apart
     test_code: int
-    disk_kb: float              # the directory after building (sources, dependencies, output)
+    disk_kb: float              # what start.sh needs: the binary, or the scripts and their node_modules
     start_ms: float
     accept: str                 # "35/35"
     rps: float
@@ -41,7 +41,7 @@ struct Row:
 fn lines_of(dir: str, exts: [str], tests: bool) int:
     n = 0
     for f in fs.walk(dir):
-        if f.contains("/node_modules/") or f.contains("/deps/") or f.contains("/dist/") or f.contains("/build/") or f.contains("/.git/"):
+        if f.contains("/node_modules/") or f.contains("/deps/") or f.contains("/dist/") or f.contains("/build/") or f.contains("/target/") or f.contains("/.git/"):
             continue
         is_test = f.contains("_test.") or f.contains(".test.") or f.contains(".spec.") or f.contains("/test/") or f.contains("/tests/")
         ok = false
@@ -52,9 +52,19 @@ fn lines_of(dir: str, exts: [str], tests: bool) int:
             n += len(fs.read(f).trim().split("\n"))
     return n
 
-# Resident memory of a process and everything it started (start.sh may run the server as a child).
+# What a process's memory costs the machine. On macOS that's its footprint: ps counts the system's shared
+# libraries too, some 18 MB in every process.
+fn own_mb(pid: int) float:
+    if os.name() == "macos":
+        for l in benchkit.sh(f"footprint -p {pid} -f bytes 2>/dev/null").out.split("\n"):
+            k = l.find("phys_footprint: ")
+            if k >= 0:
+                return l[k + 16..].trim().split(" ")[0].to_float(0.0) / 1048576.0
+    return benchkit.rss_mb(pid)
+
+# Memory of a process and everything it started (start.sh may run the server as a child).
 fn tree_mb(pid: int) float:
-    total = benchkit.rss_mb(pid)
+    total = own_mb(pid)
     for c in benchkit.words(benchkit.sh(f"pgrep -P {pid}").out):
         total += tree_mb(c.to_int(0))
     return total
@@ -110,7 +120,10 @@ fn measure(b: Build, port: int, tern: str, here: str, load_bin: str) Row:
     out = benchkit.sh(f"cd {benchkit.q(b.dir)} && ./build.sh > build.log 2>&1")
     r.build_s = float(time.mono_ns() - t0) / 1e9
     r.built = out.status == 0
-    r.disk_kb = benchkit.sh(f"du -sk {benchkit.q(b.dir)}").out.split("\t")[0].to_float(0.0)
+    if r.built:
+        for f in ["dist", "node_modules", "bin/server", "build/server", "target/release/shortener"]:
+            if fs.exists(b.dir + "/" + f):
+                r.disk_kb += benchkit.sh(f"du -sk {benchkit.q(b.dir + "/" + f)}").out.split("\t")[0].to_float(0.0)
     if not r.built:
         print(f"{b.name}: ./build.sh failed (see {b.dir}/build.log)")
         return r
@@ -168,7 +181,7 @@ fn main():
         benchkit.must(f"cd {benchkit.q(root + "/bench/web/load")} && go build -o ../bin_load .", "go build load")
     dir = args[0]
     builds = [Build("Tern", dir + "/tern", [".tn"]), Build("TypeScript", dir + "/ts", [".ts", ".mts"]),
-              Build("Go", dir + "/go", [".go"])]
+              Build("Go", dir + "/go", [".go"]), Build("Rust", dir + "/rust", [".rs"])]
     if len(args) > 1:
         builds = []
         for a in args[1..]:
@@ -178,6 +191,8 @@ fn main():
                 exts = [".ts", ".mts"]
             elif a[k + 1..].contains("go"):
                 exts = [".go"]
+            elif a[k + 1..].contains("rust"):
+                exts = [".rs"]
             builds.push(Build(a[..k], dir + "/" + a[k + 1..], exts))
     rows: [Row] = []
     for i, b in builds:

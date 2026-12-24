@@ -6,7 +6,7 @@
 <title>The best programming language for AI coding agents (Claude Code, Codex, Cursor)</title>
 <meta name="description" content="What should Claude Code, Codex or Cursor write your app in? Tern is a compiled language built for AI agents: errors that name the fix, a reference that fits in context, and apps a third the size of Go's that idle in 4 MB.">
 <meta property="og:title" content="The best programming language for AI coding agents">
-<meta property="og:description" content="Same spec, same agent, three languages: the Tern app was a third the code of Go's, 408 KB on disk, and idled in 4.4 MB.">
+<meta property="og:description" content="Same spec, same agent, four languages: the Tern app was about a third the code of Rust's or Go's, 536 KB on disk, and idled in 3 MB.">
 <meta property="og:image" content="https://ternlang.dev/og.png">
 <meta property="og:url" content="https://ternlang.dev/agents/">
 <meta property="og:type" content="article">
@@ -26,7 +26,7 @@
  {"@type": "Question", "name": "Does Codex work with Tern?",
   "acceptedAnswer": {"@type": "Answer", "text": "Yes. Codex reads AGENTS.md, which every tern new project includes: it points the agent at tern guide for the language, tern check --json for errors with fix hints, and tern test."}},
  {"@type": "Question", "name": "Why not just let the agent write Python or TypeScript?",
-  "acceptedAnswer": {"@type": "Answer", "text": "Models know them best, but Python reports type mistakes only when the code runs, and both need a runtime that costs memory. In our test the TypeScript app idled at 89.6 MB and took 25.8 MB on disk; the Tern app idled at 4.4 MB and was 408 KB."}}
+  "acceptedAnswer": {"@type": "Answer", "text": "Models know them best, but Python reports type mistakes only when the code runs, and both need a runtime that costs memory. In our test the TypeScript app idled at 77 MB and took 70.5 MB on disk; the Tern app idled at 3 MB and was 536 KB."}}
 ]}
 </script>
 </head>
@@ -70,29 +70,30 @@ main.tn:4: hint: arrays grow with `xs.push(value)`</pre></div>
 </section>
 
 <section class="wrap">
-  <h2>Same spec, same agent, three languages</h2>
-  <p>We gave a coding agent a spec for a link shortener (a database, click counts, a JSON API) and an empty directory, once each in Tern, Go and TypeScript. All three apps pass the same 32 black-box acceptance checks.</p>
+  <h2>Same spec, same agent, four languages</h2>
+  <p>We gave a coding agent a spec for a link shortener (a database, click counts, a JSON API) and an empty directory, once each in Tern, Rust, Go and TypeScript. All four apps pass the same 32 black-box acceptance checks.</p>
   <div class="table cmp bench-table">
   <table>
-    <thead><tr><th>Agent-built app</th><th>Tern</th><th>Go</th><th>TypeScript</th></tr></thead>
+    <thead><tr><th>Agent-built app</th><th>Tern</th><th>Rust</th><th>Go</th><th>TypeScript</th></tr></thead>
     <tbody>
-      <tr><td>Lines of code <small>excluding tests</small></td><td><b>273</b></td><td>805</td><td>502</td></tr>
-      <tr><td>Redirects per second</td><td>146k</td><td><b>154k</b></td><td>47k</td></tr>
-      <tr><td>CPU per redirect</td><td><b>23 &micro;s</b></td><td>32 &micro;s</td><td>21 &micro;s <small>one thread</small></td></tr>
-      <tr><td>Deployed size</td><td><b>408 KB</b></td><td>13.6 MB</td><td>25.8 MB</td></tr>
-      <tr><td>Memory at idle</td><td><b>4.4 MB</b></td><td>18.6 MB</td><td>89.6 MB</td></tr>
+      <tr><td>Lines of code <small>excluding tests</small></td><td><b>295</b></td><td>823</td><td>800</td><td>424</td></tr>
+      <tr><td>Redirects per second</td><td>144k</td><td><b>161k</b></td><td>140k</td><td>103k</td></tr>
+      <tr><td>CPU per redirect</td><td>47 &micro;s</td><td>32 &micro;s</td><td>42 &micro;s</td><td><b>10 &micro;s</b> <small>one thread</small></td></tr>
+      <tr><td>Deployed size</td><td><b>536 KB</b></td><td>2.7 MB</td><td>7.4 MB</td><td>70.5 MB</td></tr>
+      <tr><td>Memory at idle</td><td><b>3.0 MB</b></td><td>21.6 MB</td><td>24.3 MB</td><td>77.0 MB</td></tr>
     </tbody>
   </table>
   </div>
-  <p>Less code means less for you to review. A 408 KB binary that idles in 4 MB means the cheapest server you can rent will run it. Go served slightly more redirects per second, and we show that too. More numbers, losses included, are on the <a href="../#benchmarks">benchmarks</a>.</p>
+  <p class="note-small"><small>Every app here saves each click to SQLite before it redirects. The Tern agent had chosen to save clicks in the background, up to about 50 ms later, so we changed that one call to match the others; as the agent wrote it, it serves 157k a second at 31 &micro;s. Medians of three rounds on an Apple M4 Pro, December 2026.</small></p>
+  <p>Less code means less for you to review. A 536 KB binary that idles in 3 MB means the cheapest server you can rent will run it. Rust served the most redirects per second and Node used the least CPU for each, and we show that too. More numbers, losses included, are on the <a href="../#benchmarks">benchmarks</a>.</p>
 </section>
 
 <section class="wrap">
   <h2>How it compares with what agents usually write</h2>
   <ul>
     <li><b>Python.</b> Models know it best, but type mistakes surface only when that line runs, and it&rsquo;s slow and heavy to deploy. Tern keeps the syntax and checks everything before it runs.</li>
-    <li><b>TypeScript.</b> Types help, but it runs on Node: in our test, 25.8 MB on disk and 89.6 MB at idle against Tern&rsquo;s 408 KB and 4.4 MB.</li>
-    <li><b>Go.</b> Simple and fast, and a strong choice for agents. The same app took 805 lines against Tern&rsquo;s 273.</li>
+    <li><b>TypeScript.</b> Types help, but it runs on Node: in our test, 70.5 MB on disk and 77 MB at idle against Tern&rsquo;s 536 KB and 3 MB.</li>
+    <li><b>Go.</b> Simple and fast, and a strong choice for agents. The same app took 800 lines against Tern&rsquo;s 295.</li>
     <li><b>Rust.</b> As fast as anything, but agents spend turns on lifetimes and the borrow checker. Tern has no references (every value is a copy), so there&rsquo;s no borrow checker to satisfy, and data races are compile errors.</li>
   </ul>
 </section>

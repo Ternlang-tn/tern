@@ -57,7 +57,7 @@
      "name": "Is Tern faster than Go?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "On our benchmarks, yes: ahead on all 10 compute benchmarks and on HTTP throughput per thread. Go served slightly more redirects per second in the agent-built app test."
+      "text": "On our benchmarks, yes: ahead on all 10 compute benchmarks and on HTTP throughput per thread. In the agent-built app test the two were about level: 144k redirects per second for Tern, 140k for Go, with Go using slightly less CPU for each."
      }
     },
     {
@@ -107,8 +107,8 @@ tern new myapp &amp;&amp; cd myapp</pre></div>
       <tr><td>100k waiting tasks</td><td><b>28 MB</b></td><td>277 MB</td></tr>
       <tr><td>Web server binary</td><td><b>289 KB</b></td><td>8.1 MB</td></tr>
       <tr><td>Rebuild after an edit <small>optimized</small></td><td><b>0.67 s</b></td><td>2.54 s</td></tr>
-      <tr><td>Agent-built link shortener <small>lines</small></td><td><b>273</b></td><td>805</td></tr>
-      <tr><td>Same app, redirects/s</td><td>146k</td><td><b>154k</b></td></tr>
+      <tr><td>Agent-built link shortener <small>lines</small></td><td><b>295</b></td><td>800</td></tr>
+      <tr><td>Same app, redirects/s</td><td><b>144k</b></td><td>140k</td></tr>
     </tbody>
   </table>
   </div>
@@ -134,7 +134,7 @@ tern new myapp &amp;&amp; cd myapp</pre></div>
 <section class="wrap">
   <h2>Questions</h2>
   <h3>Is Tern faster than Go?</h3>
-  <p>On our benchmarks, yes: ahead on all 10 compute benchmarks and on HTTP throughput per thread. Go served slightly more redirects per second in the agent-built app test.</p>
+  <p>On our benchmarks, yes: ahead on all 10 compute benchmarks and on HTTP throughput per thread. In the agent-built app test the two were about level: 144k redirects per second for Tern, 140k for Go, with Go using slightly less CPU for each.</p>
   <h3>Is Tern like Go?</h3>
   <p>In spirit: one binary, a small language, fast builds. The syntax is Python-like, and there is no nil and no shared mutable data.</p>
 </section>

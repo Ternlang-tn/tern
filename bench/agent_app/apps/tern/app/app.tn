@@ -1,0 +1,33 @@
+# The app's settings and state.
+import crypto
+import log
+import os
+import sqlite
+
+struct Config:
+    db_path: str
+    secret: str
+
+struct App:
+    store: sqlite.Db
+    secret: str
+    dummy_hash: str        # checked when a login names no user, so both failures take as long
+
+fn config() Config:
+    secret = os.env("APP_SECRET", "")
+    if secret == "":
+        log.warn("APP_SECRET is not set: using an insecure development secret")
+        secret = "dev-only-secret-change-me"
+    return Config(os.env("DB_PATH", "app.db"), secret)
+
+# Opens the database (creating it and its schema).
+fn open(c: Config) App:
+    d = sqlite.open(c.db_path)
+    d.exec("PRAGMA foreign_keys = ON", [])
+    match d.run_script(SCHEMA):
+        Err(why):
+            os.eprint(f"cannot create the schema in {c.db_path}: {why}")
+            os.exit(1)
+        Ok(_):
+            pass
+    return App(d, c.secret, crypto.hash_password("no such user"))

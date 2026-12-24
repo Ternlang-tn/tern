@@ -1,0 +1,72 @@
+# The schema and the SQL. Parameters are bound, never pasted into a query.
+import sqlite
+
+# AUTOINCREMENT: a link's id is never used again, so a click still queued for a deleted link
+# can't be counted on a newer one.
+const SCHEMA = """
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        slug TEXT NOT NULL UNIQUE,
+        url TEXT NOT NULL,
+        clicks INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS links_by_user ON links (user_id, id);
+    """
+
+struct Id:
+    id: int
+
+struct User:
+    id: int
+    password_hash: str
+
+struct Target:
+    id: int
+    url: str
+
+struct Link:
+    slug: str
+    url: str
+    clicks: int
+
+# The new user's id, or 0 when the email is taken.
+fn add_user(a: App, email: str, password_hash: str) int:
+    row = Id(0)
+    a.store.query_into("INSERT INTO users (email, password_hash) VALUES (?, ?) ON CONFLICT (email) DO NOTHING RETURNING id",
+                       [email, password_hash], &row)
+    return row.id
+
+fn find_user(a: App, email: str, u: mut User) bool:
+    return a.store.query_into("SELECT id, password_hash FROM users WHERE email = ?", [email], &u) > 0
+
+# false when the slug is taken.
+fn add_link(a: App, user: str, slug: str, url: str) bool:
+    row = Id(0)
+    return a.store.query_into("INSERT INTO links (user_id, slug, url) VALUES (?, ?, ?) ON CONFLICT (slug) DO NOTHING RETURNING id",
+                              [user, slug, url], &row) > 0
+
+fn links_of(a: App, user: str) [Link]:
+    a.store.flush()                                  # counts include every click so far
+    out: [Link] = []
+    a.store.query_into("SELECT slug, url, clicks FROM links WHERE user_id = ? ORDER BY id DESC", [user], &out)
+    return out
+
+fn find_link(a: App, user: str, slug: str, link: mut Link) bool:
+    a.store.flush()
+    return a.store.query_into("SELECT slug, url, clicks FROM links WHERE slug = ? AND user_id = ?", [slug, user], &link) > 0
+
+fn delete_link(a: App, user: str, slug: str) bool:
+    return a.store.exec_count("DELETE FROM links WHERE slug = ? AND user_id = ?", [slug, user]) > 0
+
+fn find_target(a: App, slug: str, t: mut Target) bool:
+    return a.store.query_into("SELECT id, url FROM links WHERE slug = ?", [slug], &t) > 0
+
+# Queued, and committed with the other clicks within about 50 ms.
+fn count_click(a: App, id: int):
+    a.store.exec_later("UPDATE links SET clicks = clicks + 1 WHERE id = ?", [str(id)])

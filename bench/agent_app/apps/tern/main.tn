@@ -1,0 +1,9 @@
+# A link shortener: a JSON API on SQLite. See README.md.
+import app
+import os
+import roost
+
+fn main():
+    a = app.open(app.config())
+    roost.serve(app.routes(a), os.env("PORT", "8080").to_int(8080))
+    a.store.flush()                     # clicks still queued when SIGINT / SIGTERM arrived

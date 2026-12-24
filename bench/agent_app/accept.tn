@@ -136,15 +136,16 @@ fn main():
     check(&t, "redirect: 302 to the url", r.status == 302 and r.get_header("Location") == "https://example.com/a", show(r) + " Location=" + r.get_header("Location"))
     r = send("GET", base + "/nope-" + run, "", "")
     check(&t, "redirect: unknown slug is 404", r.status == 404, show(r))
-    hs: [task[int]] = []
-    for i in 0..400:
-        u = base + "/" + slug
-        hs.push(task.spawn(fn() hit(u)))
     all302 = true
-    for h in hs:
-        if h.join() != 302:
-            all302 = false
-    check(&t, "redirect: 400 concurrent requests all 302", all302, "")
+    for round in 0..4:                           # (macOS lets 128 connections wait to be accepted and refuses the rest)
+        hs: [task[int]] = []
+        for i in 0..100:
+            u = base + "/" + slug
+            hs.push(task.spawn(fn() hit(u)))
+        for h in hs:
+            if h.join() != 302:
+                all302 = false
+    check(&t, "redirect: 400 requests, 100 at a time, all 302", all302, "")
     n = get_link(base, slug, ada).clicks
     check(&t, "clicks: exact after 401 redirects", n == 401, str(n))
 

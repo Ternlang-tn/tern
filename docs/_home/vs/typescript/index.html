@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tern vs TypeScript and Node.js: static types without the runtime</title>
-<meta name="description" content="Tern vs TypeScript on Node: the same agent-built app was 273 lines vs 502, served 146k vs 47k requests/s, shipped 408 KB vs 25.8 MB, and idled in 4.4 MB vs 89.6 MB.">
+<meta name="description" content="Tern vs TypeScript on Node: the same agent-built app was 295 lines vs 424, served 144k vs 103k requests/s, shipped 536 KB vs 70.5 MB, and idled in 3 MB vs 77 MB.">
 <meta property="og:title" content="Tern vs TypeScript and Node.js: static types without the runtime">
-<meta property="og:description" content="Tern vs TypeScript on Node: the same agent-built app was 273 lines vs 502, served 146k vs 47k requests/s, shipped 408 KB vs 25.8 MB, and idled in 4.4 MB vs 89.6 MB.">
+<meta property="og:description" content="Tern vs TypeScript on Node: the same agent-built app was 295 lines vs 424, served 144k vs 103k requests/s, shipped 536 KB vs 70.5 MB, and idled in 3 MB vs 77 MB.">
 <meta property="og:image" content="https://ternlang.dev/og.png">
 <meta property="og:url" content="https://ternlang.dev/vs/typescript/">
 <meta property="og:type" content="article">
@@ -24,7 +24,7 @@
   {
    "@type": "TechArticle",
    "headline": "Tern vs TypeScript and Node.js: static types without the runtime",
-   "description": "Tern vs TypeScript on Node: the same agent-built app was 273 lines vs 502, served 146k vs 47k requests/s, shipped 408 KB vs 25.8 MB, and idled in 4.4 MB vs 89.6 MB.",
+   "description": "Tern vs TypeScript on Node: the same agent-built app was 295 lines vs 424, served 144k vs 103k requests/s, shipped 536 KB vs 70.5 MB, and idled in 3 MB vs 77 MB.",
    "url": "https://ternlang.dev/vs/typescript/",
    "about": {
     "@type": "ComputerLanguage",
@@ -57,7 +57,7 @@
      "name": "Is Tern faster than Node.js?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "For the server in our test, yes: 146k vs 47k requests per second, because Tern uses every core. Per request on one thread, Node used slightly less CPU (21 vs 23 microseconds)."
+      "text": "For the server in our test, yes: 144k vs 103k requests per second, because Tern uses every core. Per request Node used much less CPU (10 vs 47 microseconds): its one thread gathers many clicks into each database write."
      }
     },
     {
@@ -101,11 +101,11 @@ tern new myapp &amp;&amp; cd myapp</pre></div>
   <table>
     <thead><tr><th>Agent-built link shortener</th><th>Tern</th><th>TypeScript (Node)</th></tr></thead>
     <tbody>
-      <tr><td>Lines of code <small>excluding tests</small></td><td><b>273</b></td><td>502</td></tr>
-      <tr><td>Redirects per second</td><td><b>146k</b></td><td>47k</td></tr>
-      <tr><td>CPU per redirect</td><td>23 &micro;s</td><td><b>21 &micro;s</b> <small>one thread</small></td></tr>
-      <tr><td>Deployed size</td><td><b>408 KB</b></td><td>25.8 MB</td></tr>
-      <tr><td>Memory at idle</td><td><b>4.4 MB</b></td><td>89.6 MB</td></tr>
+      <tr><td>Lines of code <small>excluding tests</small></td><td><b>295</b></td><td>424</td></tr>
+      <tr><td>Redirects per second</td><td><b>144k</b></td><td>103k</td></tr>
+      <tr><td>CPU per redirect</td><td>47 &micro;s</td><td><b>10 &micro;s</b> <small>one thread</small></td></tr>
+      <tr><td>Deployed size</td><td><b>536 KB</b></td><td>70.5 MB</td></tr>
+      <tr><td>Memory at idle</td><td><b>3.0 MB</b></td><td>77.0 MB</td></tr>
     </tbody>
   </table>
   </div>
@@ -132,7 +132,7 @@ tern new myapp &amp;&amp; cd myapp</pre></div>
 <section class="wrap">
   <h2>Questions</h2>
   <h3>Is Tern faster than Node.js?</h3>
-  <p>For the server in our test, yes: 146k vs 47k requests per second, because Tern uses every core. Per request on one thread, Node used slightly less CPU (21 vs 23 microseconds).</p>
+  <p>For the server in our test, yes: 144k vs 103k requests per second, because Tern uses every core. Per request Node used much less CPU (10 vs 47 microseconds): its one thread gathers many clicks into each database write.</p>
   <h3>Can Tern run in the browser?</h3>
   <p>As WebAssembly: tern build --lib --target wasm writes a module, a JavaScript loader and TypeScript types.</p>
 </section>

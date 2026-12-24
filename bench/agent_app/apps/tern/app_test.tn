@@ -1,0 +1,163 @@
+# tern test: the validation rules, then the whole API through a real server on a free port,
+# each test against a fresh SQLite database.
+import app
+import auth
+import fs
+import http
+import json
+import roost
+import task
+import testing
+
+struct Running:
+    a: app.App
+    srv: roost.Server
+    base: str
+    dir: str
+
+fn start() Running:
+    dir = fs.temp_dir("shortener")
+    a = app.open(app.Config(dir + "/test.db", "test-secret"))
+    srv = roost.start(app.routes(a), 0)
+    return Running(a, srv, f"http://127.0.0.1:{srv.port}", dir)
+
+fn stop(r: Running):
+    r.srv.stop()
+    r.a.store.flush()
+    fs.remove_all(r.dir)
+
+# Sends a request without following redirects.
+fn send(method: str, url: str, body: str, token: str) roost.Response:
+    cr = http.request(method, url)
+    cr.redirects = 0
+    cr.headers = http.header_line("Content-Type", "application/json")
+    if token != "":
+        cr.headers += http.header_line("Authorization", "Bearer " + token)
+    cr.body = body
+    return http.fetch(cr)
+
+fn creds(email: str, password: str) str:
+    return "{\"email\":" + email.json_quote() + ",\"password\":" + password.json_quote() + "}"
+
+fn login_as(base: str, email: str) str:
+    testing.eq_int(send("POST", base + "/api/signup", creds(email, "correct horse"), "").status, 201)
+    res = send("POST", base + "/api/login", creds(email, "correct horse"), "")
+    testing.eq_int(res.status, 200)
+    t = app.Token("")
+    testing.is_true(json.decode(res.body, &t), "a token")
+    return t.token
+
+fn link(base: str, token: str, slug: str) app.Link:
+    res = send("GET", base + "/api/links/" + slug, "", token)
+    testing.eq_int(res.status, 200)
+    l = app.Link("", "", 0)
+    testing.is_true(json.decode(res.body, &l), "a link")
+    return l
+
+fn test_validation():
+    testing.is_true(app.check_signup("a@b.co", "12345678").valid(), "a good signup")
+    bad = app.check_signup("a.example.com", "short")
+    testing.eq_int(len(bad.errors), 2)
+    testing.is_false(app.check_signup("a@nodot", "12345678").valid(), "domain without a dot")
+    testing.is_false(app.check_signup("a@b.co", "ééééééé").valid(), "seven characters")
+    testing.is_true(app.valid_slug("abc") and app.valid_slug("a-1" * 10), "good slugs")
+    for s in ["ab", "a" * 33, "Abc", "a_c", "a b"]:
+        testing.is_false(app.valid_slug(s), s)
+    testing.is_true(app.valid_url("https://example.com/x"), "https")
+    testing.is_false(app.valid_url("ftp://example.com"), "ftp")
+    testing.is_false(app.valid_url("http://a\r\nX: y"), "header injection")
+    testing.is_true(app.valid_slug(app.random_slug()) and len(app.random_slug()) == 7, "random slug")
+
+fn test_accounts():
+    r = start()
+    base = r.base
+    testing.eq_str(send("GET", base + "/healthz", "", "").body, "ok")
+    first = send("POST", base + "/api/signup", creds("Ada@Example.com", "correct horse"), "")
+    testing.eq_int(first.status, 201)
+    testing.includes(first.body, "\"id\":")
+    testing.eq_int(send("POST", base + "/api/signup", creds("ada@example.COM", "correct horse"), "").status, 409)
+    res = send("POST", base + "/api/signup", "{}", "")
+    testing.eq_int(res.status, 422)
+    testing.includes(res.body, "\"email\"")
+    testing.includes(res.body, "\"password\"")
+    for body in ["{", "[1]", "", "{} x"]:
+        testing.eq_int(send("POST", base + "/api/signup", body, "").status, 400)
+    testing.eq_int(send("POST", base + "/api/login", creds("ADA@example.com", "correct horse"), "").status, 200)
+    testing.eq_int(send("POST", base + "/api/login", creds("ada@example.com", "wrong horse"), "").status, 401)
+    testing.eq_int(send("POST", base + "/api/login", creds("bob@example.com", "correct horse"), "").status, 401)
+    stored = r.a.store.query("SELECT password_hash FROM users", [])
+    testing.is_true(stored[0]["password_hash"].starts_with("$argon2id$"), "a slow salted hash")
+    stop(r)
+
+fn test_links():
+    r = start()
+    base = r.base
+    ada = login_as(base, "ada@example.com")
+    bob = login_as(base, "bob@example.com")
+    api = base + "/api/links"
+    testing.eq_int(send("GET", api, "", "").status, 401)
+    testing.eq_int(send("GET", api, "", "nonsense").status, 401)
+    testing.eq_int(send("GET", api, "", auth.jwt_for("1", "other-secret", 60)).status, 401)
+    testing.eq_str(send("GET", api, "", ada).body, "[]")
+
+    res = send("POST", api, "{\"url\":\"https://example.com/a\",\"slug\":\"first\"}", ada)
+    testing.eq_int(res.status, 201)
+    testing.eq_str(res.body, "{\"slug\":\"first\",\"url\":\"https://example.com/a\",\"clicks\":0}")
+    testing.eq_int(send("POST", api, "{\"url\":\"https://example.com\",\"slug\":\"first\"}", bob).status, 409)
+    testing.eq_int(send("POST", api, "{\"url\":\"https://example.com\",\"slug\":\"healthz\"}", bob).status, 409)
+    bad = send("POST", api, "{\"url\":\"nope\",\"slug\":\"NO\"}", ada)
+    testing.eq_int(bad.status, 422)
+    testing.includes(bad.body, "\"url\"")
+    testing.includes(bad.body, "\"slug\"")
+    testing.eq_int(send("POST", api, "{\"url\":\"http://x.io\",\"slug\":123}", ada).status, 422)
+    testing.eq_int(send("POST", api, "{", ada).status, 400)
+    gen = send("POST", api, "{\"url\":\"http://example.com/b\"}", ada)
+    testing.eq_int(gen.status, 201)
+    g = app.Link("", "", 0)
+    testing.is_true(json.decode(gen.body, &g), "a link")
+    testing.eq_int(len(g.slug), 7)
+
+    mine: [app.Link] = []
+    testing.is_true(json.decode(send("GET", api, "", ada).body, &mine), "a list")
+    testing.eq_int(len(mine), 2)
+    testing.eq_str(mine[0].slug, g.slug)                 # newest first
+    testing.eq_str(send("GET", api, "", bob).body, "[]")
+    testing.eq_int(send("GET", api + "/first", "", bob).status, 404)
+    testing.eq_int(send("DELETE", api + "/first", "", bob).status, 404)
+
+    hop = send("GET", base + "/first", "", "")
+    testing.eq_int(hop.status, 302)
+    testing.eq_str(hop.get_header("location"), "https://example.com/a")
+    testing.eq_int(send("HEAD", base + "/first", "", "").status, 302)
+    testing.eq_int(link(base, ada, "first").clicks, 1)
+    testing.eq_int(send("GET", base + "/missing", "", "").status, 404)
+
+    testing.eq_int(send("DELETE", api + "/first", "", ada).status, 204)
+    testing.eq_int(send("DELETE", api + "/first", "", ada).status, 404)
+    testing.eq_int(send("GET", base + "/first", "", "").status, 404)
+    stop(r)
+
+fn clicks(base: str, n: int) int:
+    ok = 0
+    for i in 0..n:
+        if send("GET", base + "/busy", "", "").status == 302:
+            ok += 1
+    return ok
+
+# Many clients at once, reading the count while they click: none is lost or counted twice.
+fn test_concurrent_clicks():
+    r = start()
+    base = r.base
+    ada = login_as(base, "ada@example.com")
+    testing.eq_int(send("POST", base + "/api/links", "{\"url\":\"http://example.com\",\"slug\":\"busy\"}", ada).status, 201)
+    hs: [task[int]] = []
+    for i in 0..50:
+        hs.push(task.spawn(fn() clicks(base, 40)))
+    during = link(base, ada, "busy").clicks
+    total = 0
+    for h in hs:
+        total += h.join()
+    testing.eq_int(total, 2000)
+    testing.is_true(during <= 2000, "a partial count")
+    testing.eq_int(link(base, ada, "busy").clicks, 2000)
+    stop(r)

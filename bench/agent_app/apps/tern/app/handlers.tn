@@ -1,0 +1,129 @@
+# The HTTP API: routes, and one handler per route.
+import auth
+import crypto
+import json
+import roost
+
+struct Created:
+    id: int
+
+struct Token:
+    token: str
+
+fn error_json(status: int, message: str) roost.Response:
+    return roost.with_status(roost.json("{\"error\":" + message.json_quote() + "}"), status)
+
+fn created(body: str) roost.Response:
+    return roost.with_status(roost.json(body), 201)
+
+# The request's body as a JSON object; None when it isn't one.
+fn body_object(req: roost.Request) Option[json.Value]:
+    match json.parse(req.body):
+        Ok(v):
+            match v:
+                Obj(_, _):
+                    return Some(v)
+                _:
+                    return None
+        Err(_):
+            return None
+
+# A field's text; "" when it is missing or not a string (which every rule rejects).
+fn text_of(body: json.Value, name: str) str:
+    return body.field(name).str_or("")
+
+fn bad_body() roost.Response:
+    return error_json(400, "expected a JSON object")
+
+fn signup(a: App, req: roost.Request) roost.Response:
+    if body_object(req) is Some(body):
+        email = text_of(body, "email")
+        password = text_of(body, "password")
+        v = check_signup(email, password)
+        if not v.valid():
+            return v.problems()
+        id = add_user(a, email.lower(), crypto.hash_password(password))
+        if id == 0:
+            return error_json(409, "that email is taken")
+        return created(json.encode(Created(id)))
+    return bad_body()
+
+fn login(a: App, req: roost.Request) roost.Response:
+    if body_object(req) is Some(body):
+        password = text_of(body, "password")
+        u = User(0, "")
+        found = find_user(a, text_of(body, "email").lower(), &u)
+        ok = crypto.verify_password(password, u.password_hash if found else a.dummy_hash)
+        if not (found and ok):
+            return error_json(401, "wrong email or password")
+        return roost.json(json.encode(Token(auth.jwt_for(str(u.id), a.secret, 86400))))
+    return bad_body()
+
+# The /api/links handlers run behind auth.require_jwt, which puts the user id in "jwt.sub".
+fn create_link(a: App, req: roost.Request) roost.Response:
+    if body_object(req) is Some(body):
+        user = req.ctx_value("jwt.sub")
+        url = text_of(body, "url")
+        slug = ""
+        chosen = false
+        v = roost.check()
+        if not valid_url(url):
+            v.fail("url", "must start with http:// or https://")
+        match body.field("slug"):
+            Null:
+                pass
+            _:
+                chosen = true
+                slug = text_of(body, "slug")
+                if not valid_slug(slug):
+                    v.fail("slug", "must be 3 to 32 characters of a-z, 0-9 and -")
+        if not v.valid():
+            return v.problems()
+        if chosen:
+            if reserved(slug) or not add_link(a, user, slug, url):
+                return error_json(409, "that slug is taken")
+        else:
+            slug = random_slug()
+            while not add_link(a, user, slug, url):
+                slug = random_slug()
+        return created(json.encode(Link(slug, url, 0)))
+    return bad_body()
+
+fn list_links(a: App, req: roost.Request) roost.Response:
+    return roost.json(json.encode(links_of(a, req.ctx_value("jwt.sub"))))
+
+fn get_link(a: App, req: roost.Request) roost.Response:
+    link = Link("", "", 0)
+    if not find_link(a, req.ctx_value("jwt.sub"), req.param("slug"), &link):
+        return error_json(404, "no such link")
+    return roost.json(json.encode(link))
+
+fn remove_link(a: App, req: roost.Request) roost.Response:
+    if not delete_link(a, req.ctx_value("jwt.sub"), req.param("slug")):
+        return error_json(404, "no such link")
+    return roost.no_content()
+
+# The hot path: one indexed read, and the click queued for the next batch.
+fn follow(a: App, req: roost.Request) roost.Response:
+    t = Target(0, "")
+    if not find_target(a, req.param("slug"), &t):
+        return error_json(404, "no such link")
+    if req.method != "HEAD":              # a HEAD request isn't a click
+        count_click(a, t.id)
+    return roost.redirect(t.url)
+
+fn routes(a: App) roost.Router:
+    r = roost.router()
+    r.get("/healthz", fn(req) roost.text("ok"))
+    r.post("/api/signup", fn(req) signup(a, req))
+    r.post("/api/login", fn(req) login(a, req))
+    links = roost.router()
+    links.get("/", fn(req) list_links(a, req))
+    links.post("/", fn(req) create_link(a, req))
+    links.get("/{slug}", fn(req) get_link(a, req))
+    links.delete("/{slug}", fn(req) remove_link(a, req))
+    links.layer(auth.require_jwt(a.secret))
+    r.nest("/api/links", links)
+    r.get("/{slug}", fn(req) follow(a, req))
+    r.fallback(fn(req) error_json(404, "not found"))
+    return r

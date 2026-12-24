@@ -1,14 +1,14 @@
 ok    healthz
-ok    signup ada-54f047db@example.com
-ok    login ada-54f047db@example.com
+ok    signup ada-1f1636d2@example.com
+ok    login ada-1f1636d2@example.com
 ok    signup: email taken (any case) is 409
 ok    signup: bad email and password are 422 with both fields
 ok    signup: domain without a dot is 422
 ok    signup: malformed JSON is 400
 ok    login: wrong password is 401
 ok    login: unknown email is 401
-ok    signup bob-54f047db@example.com
-ok    login bob-54f047db@example.com
+ok    signup bob-1f1636d2@example.com
+ok    login bob-1f1636d2@example.com
 ok    links: no token is 401
 ok    links: bad token is 401
 ok    create with a slug
@@ -17,14 +17,14 @@ ok    create: generated slug is 7 of a-z0-9
 ok    create: 422 for {"url":"ftp://example.com"}
 ok    create: 422 for {"url":"https://example.com","slug":"ab"}
 ok    create: 422 for {"url":"https://example.com","slug":"Has_Caps"}
-ok    create: 422 for {"slug":"no-url-54f047db"}
+ok    create: 422 for {"slug":"no-url-1f1636d2"}
 ok    list: newest first
 ok    list: only the caller's
 ok    get: owner sees it
 ok    get: someone else's is 404
 ok    redirect: 302 to the url
 ok    redirect: unknown slug is 404
-ok    redirect: 400 concurrent requests all 302
+ok    redirect: 400 requests, 100 at a time, all 302
 ok    clicks: exact after 401 redirects
 ok    delete: someone else's is 404
 ok    delete: 204
