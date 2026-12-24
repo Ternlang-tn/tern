@@ -42,6 +42,16 @@
 #include <sys/stat.h>
 #include <sys/utime.h>       // (before our utime: it defines its own inline)
 #undef environ
+// Words the headers above define, which a program's own fields and names may be.
+#undef near
+#undef far
+#undef small
+#undef hyper
+#undef interface
+#undef NEAR
+#undef FAR
+#define NEAR
+#define FAR
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
