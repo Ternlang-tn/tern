@@ -1,0 +1,36 @@
+# os.release_memory(): what was freed goes back, what is in use stays as it was
+import os
+import task
+
+fn work(seed: int) int:
+    sum = 0
+    for round in 0..20:
+        xs = [seed] * (20000 + round * 9000)
+        ys = xs
+        ys[round] = 7
+        if round % 5 == 0:
+            os.release_memory()
+        for i in 0..len(ys):
+            if ys[i] != (7 if i == round else seed) or xs[i] != seed:
+                return -1
+        sum += len(ys)
+    return sum
+
+fn main():
+    keep: [[int]] = []
+    for i in 0..30:
+        keep.push([i] * 50000)
+    print(work(3))
+    fs: [fn() int] = []
+    for k in 0..8:
+        fs.push(fn() work(k + 1))
+    for r in task.all(fs):
+        print(r)
+    os.release_memory()
+    ok = true
+    for i in 0..30:
+        for v in keep[i]:
+            ok = ok and v == i
+    print(ok)
+    big = [1] * 12000000
+    print(len(big))

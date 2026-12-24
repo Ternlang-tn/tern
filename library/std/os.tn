@@ -6,6 +6,9 @@
 #                                           stdout isn't a terminal)
 #   os.cpu_count() int                      the cores this process may use (Linux: its affinity mask)
 #   os.load_avg() float                     the 1-minute load average (-1.0 where there's none)
+#   os.release_memory()                     give freed memory back to the system now. A program keeps up
+#                                           to 64 MB of it at hand for its next step; a server that has
+#                                           finished starting, or goes quiet, can let go of that
 #   os.name() str                           the system this program was built for: "macos", "linux",
 #                                           "windows", "ios", "android" or "wasm"
 #   os.getpid() int                         this process's id

@@ -615,6 +615,8 @@ fn builtin_modes(name: str) [str]:
         return ["let", "let"]
     if name == "os.load_avg":
         return []
+    if name == "os.release_memory":
+        return []
     if name == "os.getpid" or name == "os.executable" or name == "os.name" or name == "path._win":
         return []
     if name == "os.eprint":
@@ -1277,6 +1279,8 @@ fn is_builtin(name: str) bool:
         return true
     if name == "os.load_avg":
         return true
+    if name == "os.release_memory":
+        return true
     if name == "os.getpid" or name == "os.executable" or name == "os.name" or name == "path._win":
         return true
     if name == "os.eprint":
@@ -1810,6 +1814,8 @@ fn std_spec(name: str) [Spec]:      # STD_FNS; [] if not one
         return [Spec(["str", "int"], "void")]
     if name == "os.load_avg":
         return [Spec([], "float")]
+    if name == "os.release_memory":
+        return [Spec([], "void")]
     if name == "os.getpid":
         return [Spec([], "int")]
     if name == "os.executable" or name == "os.name":
@@ -2339,6 +2345,8 @@ fn std_template(name: str) str:
         return "web_pool_put_s({0}, {1})"
     if name == "os.load_avg":
         return "tern_os_load_avg()"
+    if name == "os.release_memory":
+        return "tern_release_memory()"
     if name == "os.getpid":
         return "tern_os_getpid()"
     if name == "os.executable":

@@ -604,6 +604,35 @@ static void tern_big_release_ex(void *p, uint32_t b, bool warm) {
 }
 static void tern_big_release(void *p, uint32_t b) { tern_big_release_ex(p, b, true); }
 
+// os.release_memory(): the program has come to rest. What the warm list keeps for the next step goes back to
+// the OS, and so do the free blocks whose pages it was only allowed to take (MADV_FREE, which macOS counts as ours).
+static void tern_release_memory(void) {
+    tern_warm_big_drop();
+    void *l[TERN_WARM];
+    uint32_t lb[TERN_WARM], n;
+    tern_lock(&tern_big_lock);
+    n = tern_nwarm;
+    for (uint32_t i = 0; i < n; i++) { l[i] = tern_warm[i]; lb[i] = tern_warm_b[i]; }
+    tern_nwarm = 0;
+    tern_warm_bytes = 0;
+    for (uint32_t i = 0; i < n; i++) { *(void **)l[i] = tern_big_free[lb[i]]; tern_big_free[lb[i]] = l[i]; }
+    tern_unlock(&tern_big_lock);
+    for (uint32_t b = tern_bucket_for(65536); b < TERN_BUCKETS; b++) {
+        size_t sz = tern_bucket_size(b);
+        tern_lock(&tern_big_lock);                          // (nobody can take one while its pages are swapped)
+        void *all = tern_big_free[b];
+        tern_big_free[b] = NULL;
+        tern_unlock(&tern_big_lock);
+        if (!all) continue;
+        void *last = all;
+        for (void *p = all; p; p = *(void **)p) { tern_big_cool(p, sz, true); last = p; }    // (its first 16KB stay)
+        tern_lock(&tern_big_lock);
+        *(void **)last = tern_big_free[b];
+        tern_big_free[b] = all;
+        tern_unlock(&tern_big_lock);
+    }
+}
+
 static tern_block *tern_global[TERN_CLASSES + 1];  // batches any thread can take
 static int tern_global_lock[TERN_CLASSES + 1];
 
