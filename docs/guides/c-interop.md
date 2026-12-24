@@ -70,7 +70,7 @@ Every part after `extern` is optional:
 |---|---|
 | `"header.h"` | `#include "header.h"`; the header's prototypes are used. Headers next to your `.tn` file are found too. |
 | `source "impl.c"` | compile this C file along with the program (path relative to the `.tn` file; repeatable) |
-| `link "z"` | link with `-lz`. A value starting with `-` is passed as linker flags as-is (repeatable) |
+| `link "z"` | link with `-lz`. A value starting with `-` is passed as linker flags as-is; `link "linux:-lrt"` and `link "macos:-framework Metal"` count on that system only (repeatable) |
 | `= "c_name"` | call the C function `c_name` under a different Tern name |
 
 On the command line, `-l lib`, `-L dir`, and `-I dir` do the same for libraries and headers

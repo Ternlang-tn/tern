@@ -1,5 +1,5 @@
 # A bundled C file: buffers in and out, `mut` out-parameters, strings, and opaque handles.
-extern "geom.h" source "geom.c":
+extern "geom.h" source "geom.c" link "linux:-lm -lpthread" link "macos:-lm":
     fn area(w: float, h: float) float
     fn fill(buf: mut [float], v: float, n: int)
     fn fsum(xs: [float], n: int) float = "sum"            # `sum` is a builtin: rename it

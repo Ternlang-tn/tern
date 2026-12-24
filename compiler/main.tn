@@ -767,7 +767,15 @@ fn build(g: Gen, csrc: str, o: Options, root: str, tmp: str, out: str) bool:
         cflags.push("-I" + p)
         ldflags.push("-L" + p)
     for l in bi.links:
-        ldflags.push(l)
+        i = l.find(":")
+        if l.starts_with("linux:") or l.starts_with("macos:"):       # link "linux:-lrt": for that system only
+            mac = t.kind == "native" and on_mac() or t.kind == "mac-x86"
+            linux = t.kind == "linux" or t.kind == "native" and not on_mac()
+            if mac and l[..i] == "macos" or linux and l[..i] == "linux":
+                for w in l[i + 1..].split(" "):
+                    ldflags.push(w)
+        else:
+            ldflags.push(l)
     for l in o.libs:
         ldflags.push("-l" + l)
     if o.profile_gen:

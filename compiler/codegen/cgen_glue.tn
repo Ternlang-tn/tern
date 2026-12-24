@@ -710,6 +710,8 @@ fn c_build_inputs(g: Gen) BuildInputs:
                 for w in lib.split(" "):
                     if w != "":
                         flags.push(w)
+            elif lib.starts_with("linux:") or lib.starts_with("macos:"):
+                flags.push(lib)               # (which system it is for is known when linking)
             else:
                 flags.push("-l" + lib)
             for fl in flags:
